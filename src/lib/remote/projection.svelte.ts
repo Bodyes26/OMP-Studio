@@ -329,8 +329,6 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 			return [...rows.values()];
 		})));
 
-		// I canali sono indipendenti: il desktop si costruisce solo se c'e' una
-		// macchina in linea; il telefono solo se e' abbinato.
 		const desktopState = $derived.by<DesktopHostSnapshot>(() => ({
 			version: 1,
 			platform: linkStore.status.platform,

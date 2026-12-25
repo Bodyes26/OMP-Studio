@@ -26,9 +26,9 @@ export function formatRelativeDate(timestamp: number): string {
 	const now = Date.now();
 	const diffMs = timestamp - now;
 	const diffSec = Math.round(diffMs / 1000);
-	const diffMin = Math.round(diffSec / 60);
-	const diffHours = Math.round(diffMin / 60);
-	const diffDays = Math.round(diffHours / 24);
+	const diffMin = Math.trunc(diffSec / 60);
+	const diffHours = Math.trunc(diffMin / 60);
+	const diffDays = Math.trunc(diffHours / 24);
 
 	try {
 		const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto', style: 'short' });

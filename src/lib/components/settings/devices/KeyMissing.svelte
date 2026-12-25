@@ -24,7 +24,7 @@
 	}
 </script>
 
-{#if !dismissed}
+{#if linkStore.status.keyMissing && !dismissed}
 	<section class="key-missing" role="alert" aria-labelledby="devices-key-title">
 		<h5 id="devices-key-title">{m.devices_key_missing_title()}</h5>
 		<p>{m.devices_key_missing_description()}</p>

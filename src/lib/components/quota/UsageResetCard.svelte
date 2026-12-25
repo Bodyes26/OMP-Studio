@@ -16,7 +16,7 @@
 
 	let {
 		candidate,
-		now = Date.now(),
+		now: givenNow,
 		startConfirming = false,
 		redeeming = false,
 		outcome = null,
@@ -31,6 +31,15 @@
 		onConfirm?: (target: string) => void | Promise<void>;
 		onDismiss?: () => void;
 	}>();
+
+	// Senza un orologio del chiamante il conto alla rovescia ha il suo.
+	let clock = $state(Date.now());
+	const now = $derived(givenNow ?? clock);
+	$effect(() => {
+		if (givenNow !== undefined) return;
+		const timer = window.setInterval(() => (clock = Date.now()), 30_000);
+		return () => window.clearInterval(timer);
+	});
 
 	let confirming = $state(false);
 	let lastEpisodeKey = $state('');

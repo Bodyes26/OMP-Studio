@@ -42,9 +42,8 @@
 	const videoDuration = $derived(measuredDuration ?? attachment.duration);
 	function formatDuration(sec?: number): string {
 		if (sec === undefined || !Number.isFinite(sec)) return '';
-		const m = Math.floor(sec / 60);
-		const s = Math.round(sec % 60);
-		return `${m}:${String(s).padStart(2, '0')}`;
+		const total = Math.round(sec);
+		return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 	}
 
 	function formatFileSize(bytes: number): string {

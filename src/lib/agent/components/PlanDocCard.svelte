@@ -145,7 +145,7 @@
 						<span class="ui-badge">{m.plan_doc_edited_badge()}</span>
 					{/if}
 				</h3>
-				{#if editing === section.id}
+				{#if reviewing && editing === section.id}
 					<textarea
 						id={`plan-ed-${doc.id}-${section.id}`}
 						class="ui-input pd-input pd-textarea font-mono"

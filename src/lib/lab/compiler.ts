@@ -452,6 +452,7 @@ export async function compileLabPrototype(files: LabFile[]): Promise<LabCompileR
 interface CompileWorkerPending {
 	resolve: (result: LabCompileResult) => void;
 	timer: ReturnType<typeof setTimeout>;
+	signature: string;
 }
 
 let compileWorker: Worker | null = null;
@@ -476,21 +477,6 @@ export function snapshotSignature(files: LabFile[]): string {
 	return `${files.length}:${(hash >>> 0).toString(16)}`;
 }
 
-function timeoutResult(timeoutMs: number): LabCompileResult {
-	return {
-		ok: false,
-		errors: [
-			{
-				kind: 'compile',
-				message: m.l10n_lab_remote_compile_timeout({ ms: String(timeoutMs) })
-			}
-		],
-		compiledJs: '',
-		compiledCss: '',
-		importMap: { ...LOCAL_VENDOR_SPECIFIERS }
-	};
-}
-
 function ensureCompileWorker(): Worker | null {
 	if (typeof Worker === 'undefined') return null;
 	if (compileWorker) return compileWorker;
@@ -504,6 +490,8 @@ function ensureCompileWorker(): Worker | null {
 			if (!pending) return;
 			compilePending.delete(event.data.id);
 			clearTimeout(pending.timer);
+			// Solo un esito vero si ricorda: un timeout non e' una compilazione.
+			lastCompiled = { signature: pending.signature, result: event.data.result };
 			pending.resolve(event.data.result);
 		};
 		created.onerror = () => resetCompileWorker(m.l10n_lab_remote_compile_worker_error());
@@ -551,28 +539,13 @@ export async function compileLabPrototypeInWorker(
 	const id = ++compileSeq;
 	const { promise, resolve } = Promise.withResolvers<LabCompileResult>();
 	const timer = setTimeout(() => {
-		compilePending.delete(id);
 		resetCompileWorker(m.l10n_lab_remote_compile_timeout({ ms: String(timeoutMs) }));
 	}, timeoutMs);
-	compilePending.set(id, {
-		timer,
-		resolve: (result) => {
-			lastCompiled = { signature, result };
-			resolve(result);
-		}
-	});
+	compilePending.set(id, { timer, signature, resolve });
 	try {
 		instance.postMessage({ id, files });
 	} catch (err) {
-		compilePending.delete(id);
-		clearTimeout(timer);
 		resetCompileWorker(err instanceof Error ? err.message : String(err));
 	}
 	return promise;
-}
-
-/** Chiude il worker di compilazione (smontaggio, test). */
-export function disposeLabCompileWorker(): void {
-	resetCompileWorker('disposed');
-	lastCompiled = null;
 }

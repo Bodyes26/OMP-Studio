@@ -186,13 +186,6 @@ pub fn filter_matching_paths(
                 matched.push(orig.clone());
             }
         }
-        let clean = strip_unc_prefix(p);
-        let norm_clean = normalize_for_compare(&clean);
-        if let Some(orig) = lookup.get(&norm_clean) {
-            if seen.insert(orig.clone()) {
-                matched.push(orig.clone());
-            }
-        }
     }
     matched
 }
@@ -218,6 +211,11 @@ fn desired_watch(all_paths: &[String]) -> (HashMap<String, String>, HashSet<Path
                     parent_dirs.insert(canon_parent);
                 }
                 parent_dirs.insert(parent.to_path_buf());
+                // Anche la cartella sopra: se il genitore viene eliminato e ricreato
+                // (cambio di ramo), solo da li' arriva l'evento che lo riosserva.
+                if let Some(above) = parent.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+                    parent_dirs.insert(above.to_path_buf());
+                }
             }
         }
     }
@@ -695,7 +693,7 @@ mod tests {
         let file = late.join("a.rs");
         let paths = vec![file.to_string_lossy().to_string()];
         let (lookup, parents) = desired_watch(&paths);
-        assert_eq!(parents, HashSet::from([late.clone()]));
+        assert_eq!(parents, HashSet::from([late.clone(), dir.clone()]), "il genitore e la cartella sopra");
         // Prima della creazione la cartella non esiste e non e' osservata.
         let watched = HashSet::new();
 

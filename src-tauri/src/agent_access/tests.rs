@@ -9,14 +9,10 @@ use super::*;
 #[derive(Default)]
 struct FakeFrontend {
     events: Arc<Mutex<Vec<CommandEvent>>>,
-    fail: bool,
 }
 
 impl Frontend for FakeFrontend {
     fn emit_command(&self, event: &CommandEvent) -> Result<(), String> {
-        if self.fail {
-            return Err("window gone".into());
-        }
         self.events.lock().push(event.clone());
         Ok(())
     }
@@ -51,7 +47,6 @@ fn fixture(tag: &str) -> Fixture {
     let events = Arc::new(Mutex::new(Vec::new()));
     let frontend = FakeFrontend {
         events: events.clone(),
-        fail: false,
     };
     let access = Arc::new(AgentAccess::new(
         dir.0.join("agent-access"),

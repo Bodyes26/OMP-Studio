@@ -3,6 +3,7 @@ import { projectStore, normalizeProjectPath, type Project } from './projects.sve
 import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 import { settingsStore } from './settings.svelte';
 import { taskStore } from './tasks.svelte';
+import { linkStore } from '#lib/backend/link.svelte.ts';
 import { githubStore } from './github.svelte';
 import type { RepositoryIdentity } from './projectIdentity.ts';
 import { groupByRepositoryPerMachine, repositoryIdentityOf } from './projectCopyIdentity.ts';
@@ -56,6 +57,8 @@ interface GroupsMemo {
 	signature: string;
 	decisions: unknown;
 	canonical: unknown;
+	/** Le decisioni salvate valgono dal punto di vista di questa macchina. */
+	machineId: string | null | undefined;
 	value: Project[][];
 	byProject: Map<string, Project[]>;
 }
@@ -152,13 +155,15 @@ class ProjectOrder {
 		const signature = identitySignature(list);
 		const decisions = projectLinks.decisions;
 		const canonical = projectLinks.canonical;
+		const machineId = linkStore.status.machineId;
 		const memo = this.groupsMemo;
 		if (
 			memo &&
 			memo.list === list &&
 			memo.signature === signature &&
 			memo.decisions === decisions &&
-			memo.canonical === canonical
+			memo.canonical === canonical &&
+			memo.machineId === machineId
 		) {
 			return memo.value;
 		}
@@ -168,6 +173,7 @@ class ProjectOrder {
 			signature,
 			decisions,
 			canonical,
+			machineId,
 			value,
 			byProject: copiesByProject(value)
 		};

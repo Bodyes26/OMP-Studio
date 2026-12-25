@@ -2,7 +2,6 @@
 	import { tick } from 'svelte';
 	import { createAsciiReveal } from 'ascii-reveal/core';
 
-	// Tipi per i progetti e le sessioni simulate
 	interface Ask {
 		q: string;
 		a: string[];
@@ -100,27 +99,23 @@
 		idle: 'agent idle'
 	} as const;
 
-	// Stato reattivo principale Svelte 5
 	let projects = $state<Project[]>(INITIAL_PROJECTS);
 	let active = $state(0);
 	let renderedActive = $state(0);
 	let frame = $state(0);
 	const spinChar = $derived(SPIN[frame % 4]);
 
-	// Progetto correntemente visualizzato nelle colonne
 	const currentProject = $derived(projects[renderedActive]);
 	const activeTreeFile = $derived.by(() => {
 		const p = projects[renderedActive];
 		return p.tree.find((l) => l.startsWith('*'))?.slice(1).trim() || p.tree[p.tree.length - 1].trim();
 	});
 
-	// Riferimenti agli elementi DOM
 	let rootEl: HTMLElement | undefined = $state();
 	let colsEl: HTMLElement | undefined = $state();
 	let chatEl: HTMLElement | undefined = $state();
 	let tileButtons: HTMLButtonElement[] = $state([]);
 
-	// Istanza controller ascii-reveal
 	let reveal: ReturnType<typeof createAsciiReveal> | null = null;
 	let switching = false;
 
@@ -166,7 +161,6 @@
 		}
 	}
 
-	// Variabili di controllo per il ciclo temporale unico
 	let animId: number | null = null;
 	let last = 0;
 	let isVisible = false;
@@ -191,9 +185,6 @@
 				p.asked = true;
 			} else {
 				p.state = 'idle';
-				if (p.queue) {
-					p.queue--;
-				}
 			}
 			if (i === renderedActive) {
 				activeNeedsReveal = true;
@@ -207,7 +198,7 @@
 			idle.state = 'working';
 			idle.step = 0;
 			idle.chat = [['you', 'Next task from the queue']];
-			idle.working = ['Read  app/screens/Settings.tsx', 'Edit  app/screens/Settings.tsx  +9', 'Done'];
+			idle.working = ['Read  the task', 'Edit  2 files  +9', 'Done'];
 		}
 
 		if (activeNeedsReveal && !switching) {
@@ -238,14 +229,12 @@
 		}
 	}
 
-	// Montaggio ed effetti: fonts, ascii-reveal, observer e animazione
 	$effect(() => {
 		if (typeof window === 'undefined') return;
 
 		let disposed = false;
 		let revealInstance: ReturnType<typeof createAsciiReveal> | null = null;
 
-		// Rispetto impostazione prefers-reduced-motion
 		const reducedMotionMedia = window.matchMedia('(prefers-reduced-motion: reduce)');
 		reduced = reducedMotionMedia.matches;
 
@@ -492,9 +481,6 @@
 	.code {
 		color: var(--slate);
 	}
-	.code :global(.k) {
-		color: var(--stone);
-	}
 	.ln {
 		color: var(--faint);
 		display: inline-block;
@@ -508,10 +494,6 @@
 	}
 	.chat .tool {
 		color: var(--faint);
-	}
-	.chat .tool :global(b) {
-		font-weight: 400;
-		color: var(--slate);
 	}
 	.chat .say {
 		font-family: var(--sans);

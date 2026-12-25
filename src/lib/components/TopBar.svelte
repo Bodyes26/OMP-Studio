@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
+	import { anchoredPopover } from '#lib/anchoredPopover.ts';
 	import { notificationManager } from '#lib/stores/notifications.svelte.ts';
 	import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
 	import { projectSettle } from '#lib/stores/projectSettle.svelte.ts';
@@ -196,7 +197,7 @@
 		contextMenu.open(event, {
 			label: m.topbar_action_scratchpad(),
 			items,
-			invoker: event.currentTarget as HTMLElement
+			invoker: ghostMenuAnchor ?? undefined
 		});
 	}
 
@@ -364,6 +365,8 @@
 		externalProjects.slice().sort((a, b) => (b.lastOpened || 0) - (a.lastOpened || 0))[0]
 	);
 	let externalMenuOpen = $state(false);
+	/** Il menu vive nel top layer: dentro la barra scorrevole verrebbe tagliato. */
+	let externalTabEl = $state<HTMLButtonElement | null>(null);
 
 	function handleExternalTileClick() {
 		if (externalProjects.length === 0) return;
@@ -498,11 +501,11 @@
 		// Se non e' forzato ed entrambi gli stati sono gia' freschi (< 5 s),
 		// saltiamo per evitare spawn git inutili e tracciamento a vuoto.
 		if (fresh) {
-			gitDiffStore.markSharedFresh(workspacePath);
+			gitDiffStore.markSharedFresh(workspacePath, project.machineId);
 			githubStore.markUpstreamStale(identityPath);
 		} else if (
 			!force &&
-			gitDiffStore.wasRefreshedRecently(workspacePath, 5000) &&
+			gitDiffStore.wasRefreshedRecently(workspacePath, 5000, project.machineId) &&
 			githubStore.wasUpstreamRefreshedRecently(identityPath, 5000)
 		) {
 			return true;
@@ -511,7 +514,7 @@
 		const end = perfSpan('poll', `topbar ${project.name} reason=${reason}`);
 		try {
 			const [, upstream] = await Promise.all([
-				gitDiffStore.load(workspacePath, force, true),
+				gitDiffStore.load(workspacePath, force, true, project.machineId),
 				// La macchina che possiede la copia va dichiarata: a parità di
 				// percorso `machineOfPath` sceglierebbe quella locale.
 				// PF-Q3: i poll viaggiano come `background`: non occupano i posti
@@ -677,7 +680,7 @@
 			const activeProject = projectStore.projects.find((p) => p.id === projectStore.activeId);
 			if (activeProject?.lane.workspacePath) {
 				const identityPath = activeProject.canonicalProjectPath ?? activeProject.lane.workspacePath;
-				gitDiffStore.markOthersStale(activeProject.lane.workspacePath);
+				gitDiffStore.markOthersStale(activeProject.lane.workspacePath, activeProject.machineId);
 				githubStore.markOtherUpstreamsStale(identityPath);
 				void refreshTopBarProject(activeProject, 'event', true);
 			}
@@ -1346,7 +1349,7 @@
 			{@const isActive = projectStore.activeId === p.id}
 			{@const showName = isActive || settingsStore.projectBar.label === 'name'}
 			{@const queueStyle = settingsStore.projectBar.queueBadge}
-			{@const gitDiff = p.lane.kind !== 'lab' && p.lane.workspacePath ? gitDiffStore.forPath(p.lane.workspacePath) : null}
+			{@const gitDiff = p.lane.kind !== 'lab' && p.lane.workspacePath ? gitDiffStore.forPath(p.lane.workspacePath, p.machineId) : null}
 			{@const gitDiffLabel = gitDiff && hasGitChanges(gitDiff) ? ` · Git +${gitDiff.additions} -${gitDiff.deletions}` : ''}
 			{@const upstream = p.lane.kind === 'git' && p.lane.workspacePath
 				? gitStateStore.snapshotFor(p.lane.workspacePath, p.machineId ?? LOCAL_MACHINE)
@@ -1546,6 +1549,7 @@
 		{#if externalProjects.length > 0}
 			<div class="tab-container external-container" role="presentation">
 				<button
+					bind:this={externalTabEl}
 					class="tab external-tab ui-press"
 					type="button"
 					role="tab"
@@ -1579,6 +1583,8 @@
 					></button>
 					<div
 						class="order-popover rv-lift external-popover"
+						popover="manual"
+						use:anchoredPopover={{ anchor: externalTabEl }}
 						role="menu"
 						aria-label={m.topbar_external_files()}
 						tabindex="-1"

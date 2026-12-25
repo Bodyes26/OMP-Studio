@@ -1544,9 +1544,6 @@
 		insertQuote(text);
 	}
 
-	/**
-	 * Tasti che spostano il caret senza toccare il testo...
-	 */
 	function handleKeyDown(e: KeyboardEvent) {
 		// Composizione IME (CJK, tasti morti): i tasti appartengono all'IME,
 		// anche quelli che la palette o il genitore intercetterebbero (Invio

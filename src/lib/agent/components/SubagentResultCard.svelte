@@ -125,7 +125,7 @@
 			job.agentId ??
 			job.envelope?.id ??
 			(job.jobType === 'task' && job.jobId && job.jobId !== 'unknown' ? job.jobId : undefined);
-		const key = job.jobId || subagentId || String(idx);
+		const key = (job.jobId !== 'unknown' && job.jobId) || subagentId || String(idx);
 		const jobName = subagentId || job.jobId || `job-${idx + 1}`;
 		const statusKind = resolveStatusKind(job);
 		const duration = resolveDuration(job);
@@ -138,12 +138,10 @@
 			name: jobName,
 			status: statusKind,
 			summary,
-			durationMs: job.durationMs
 		};
 
 		const base = asyncJobToTaskRow(asyncData, idx);
 
-		// Controlla se esistono dettagli da mostrare nella disclosure
 		const hasDetails = Boolean(
 			bodyContent ||
 				job.envelope?.mergeSummary ||
@@ -176,7 +174,6 @@
 			details: {
 				...base.details,
 				description: summary || undefined,
-				durationMs: job.durationMs
 			}
 		};
 	}
@@ -197,7 +194,7 @@
 
 	{#if jobs.length > 0}
 	<div class="jobs-list" role="list">
-		{#each jobs as job, idx (job.jobId || job.agentId || job.envelope?.id || idx)}
+		{#each jobs as job, idx ((job.jobId !== 'unknown' && job.jobId) || job.agentId || job.envelope?.id || idx)}
 			{@const model = buildTaskRowModel(job, idx)}
 			{@const subagentId =
 				job.agentId ??

@@ -496,13 +496,6 @@ pub(crate) fn split_rel_path(rel: &str) -> Result<(String, String), String> {
     }
 
     let parts: Vec<&str> = clean.split('/').filter(|s| !s.is_empty()).collect();
-    if parts.is_empty() {
-        return Err(crate::tr!(
-            "Operazione non consentita sulla radice del progetto",
-            "Operation not allowed on the project root"
-        )
-        .to_string());
-    }
 
     let leaf = parts.last().unwrap();
     validate_basename(leaf)?;
@@ -884,7 +877,6 @@ pub async fn tree_read(project_path: String, rel: String) -> Result<Vec<Dirent>,
             let name = entry.file_name().to_string_lossy().to_string();
             let is_dir = path.is_dir();
 
-            // Normalize path string
             let rel_p = if rel.is_empty() {
                 name.clone()
             } else {
@@ -898,7 +890,6 @@ pub async fn tree_read(project_path: String, rel: String) -> Result<Vec<Dirent>,
             });
         }
 
-        // Sort: directories first, then alphabetical
         entries.sort_by(|a, b| {
             b.is_dir
                 .cmp(&a.is_dir)
@@ -1816,6 +1807,7 @@ pub(crate) fn run_git(project_path: &str, args: &[&str]) -> Option<Vec<u8>> {
 
 /// Comandi git che leggono soltanto: valgono `GIT_OPTIONAL_LOCKS=0`.
 fn git_read_only(args: &[&str]) -> bool {
+    let args = if args.first() == Some(&"-c") { args.get(2..).unwrap_or_default() } else { args };
     match args.first().copied() {
         Some("cat-file" | "diff" | "for-each-ref" | "log" | "ls-files" | "merge-base" | "rev-list"
             | "rev-parse" | "show" | "status" | "symbolic-ref") => true,
@@ -2025,6 +2017,21 @@ pub async fn git_diff_stats(project_path: String) -> Result<GitDiffStats, String
 
 /// Unisce `--name-status` e `--numstat` sulla stessa lista di path.
 /// Le rinomine ("R100\tvecchio\tnuovo") vengono attribuite al nuovo nome.
+/// Percorso nuovo di una riga `--numstat`: una rinomina vi compare come
+/// `vecchio => nuovo` oppure `pref/{vecchio => nuovo}/suff`.
+fn numstat_path(raw: &str) -> String {
+    let path = raw.replace('\\', "/");
+    let Some((left, right)) = path.split_once(" => ") else {
+        return path;
+    };
+    match (left.rfind('{'), right.find('}')) {
+        (Some(open), Some(close)) => {
+            format!("{}{}{}", &left[..open], &right[..close], &right[close + 1..]).replace("//", "/")
+        }
+        _ => right.to_owned(),
+    }
+}
+
 pub(crate) fn merge_name_status_numstat(
     status_out: &[u8],
     numstat_out: &[u8],
@@ -2051,7 +2058,7 @@ pub(crate) fn merge_name_status_numstat(
         let mut parts = line.splitn(3, '\t');
         let (ins, del, path) = (parts.next(), parts.next(), parts.next());
         if let Some(p) = path {
-            if let Some(entry) = files.get_mut(&p.replace('\\', "/")) {
+            if let Some(entry) = files.get_mut(&numstat_path(p)) {
                 entry.1 = ins.and_then(|s| s.parse().ok());
                 entry.2 = del.and_then(|s| s.parse().ok());
             }
@@ -2085,7 +2092,7 @@ fn git_last_commit_sync(project_path: &str) -> Result<Option<CommitInfo>, String
     let fmt = format!("%H{sep}%h{sep}%an{sep}%at{sep}%s{sep}%P");
     let Some(out) = run_git(
         project_path,
-        &["log", "-1", &format!("--pretty=format:{fmt}"), "--raw", "--numstat", "-M"],
+        &["-c", "core.quotepath=false", "log", "-1", &format!("--pretty=format:{fmt}"), "--raw", "--numstat", "-M"],
     ) else {
         return Ok(None);
     };
@@ -2159,6 +2166,8 @@ fn git_recent_commits_sync(
     let Some(out) = run_git(
         project_path,
         &[
+            "-c",
+            "core.quotepath=false",
             "log",
             &format!("-n{n}"),
             &format!("--pretty=format:{fmt}"),
@@ -2260,7 +2269,7 @@ pub(crate) fn parse_numstat_map(out: &[u8]) -> HashMap<String, NumStat> {
         let (ins, del, path) = (parts.next(), parts.next(), parts.next());
         if let Some(p) = path {
             map.insert(
-                p.replace('\\', "/"),
+                numstat_path(p),
                 NumStat {
                     insertions: ins.and_then(|s| s.parse().ok()),
                     deletions: del.and_then(|s| s.parse().ok()),
@@ -2571,17 +2580,37 @@ fn parse_candidate(raw: &str) -> (String, Option<usize>) {
         s = rest;
     }
 
-    s = s.trim_end_matches(|c: char| {
-        matches!(
-            c,
-            '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '>' | '\'' | '"' | '`'
-        )
-    });
+    // `file(42)` e `file (42,7)` finiscono con una parentesi che e' del formato.
+    let line_in_parens = |text: &str| {
+        text.strip_suffix(')')
+            .and_then(|text| text.rsplit_once('('))
+            .is_some_and(|(_, inside)| {
+                inside.starts_with(|c: char| c.is_ascii_digit())
+                    && inside.chars().all(|c| c.is_ascii_digit() || matches!(c, ',' | ' '))
+            })
+    };
+    while !line_in_parens(s) {
+        let Some(rest) = s.strip_suffix(|c: char| {
+            matches!(
+                c,
+                '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '>' | '\'' | '"' | '`'
+            )
+        }) else {
+            break;
+        };
+        s = rest;
+    }
 
     let mut line: Option<usize> = None;
     let mut path_part = s.to_string();
 
-    if let Some(hash_idx) = path_part.rfind('#') {
+    // Dopo il `#` c'e' un'ancora (`L12`, `42`, tag di hashline): `notes#1.md` e
+    // `src/C#/Foo.cs` sono invece nomi.
+    let anchor = path_part.rfind('#').filter(|index| {
+        let tag = path_part[index + 1..].split(':').next().unwrap_or_default();
+        !tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    });
+    if let Some(hash_idx) = anchor {
         let after_hash = &path_part[hash_idx + 1..];
         if let Some(colon_idx) = after_hash.find(':') {
             let line_str = &after_hash[colon_idx + 1..];
@@ -2598,7 +2627,7 @@ fn parse_candidate(raw: &str) -> (String, Option<usize>) {
                 }
             }
         } else if let Some(line_str) = after_hash.strip_prefix('L') {
-            if let Ok(n) = line_str.parse::<usize>() {
+            if let Ok(n) = line_str.split('-').next().unwrap_or(line_str).parse::<usize>() {
                 if n > 0 {
                     line = Some(n);
                 }
@@ -2648,6 +2677,7 @@ fn parse_candidate(raw: &str) -> (String, Option<usize>) {
                     if n > 0 {
                         line = Some(n);
                         path_part.truncate(paren_idx);
+                        path_part.truncate(path_part.trim_end().len());
                     }
                 }
             }
@@ -2900,6 +2930,21 @@ pub fn project_canonicalize_child_dir_sync(root: &str, candidate: &str) -> Resul
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn riga_fra_parentesi_e_cancelletto_nel_nome() {
+        let parse = |raw: &str| {
+            let (path, line) = super::parse_candidate(raw);
+            (path, line)
+        };
+        assert_eq!(parse("src/foo.ts(42)"), ("src/foo.ts".into(), Some(42)));
+        assert_eq!(parse("src/foo.ts (42,7)"), ("src/foo.ts".into(), Some(42)));
+        assert_eq!(parse("src/foo.ts)"), ("src/foo.ts".into(), None));
+        assert_eq!(parse("notes#1.md"), ("notes#1.md".into(), None));
+        assert_eq!(parse("src/C#/Foo.cs:12"), ("src/C#/Foo.cs".into(), Some(12)));
+        assert_eq!(parse("src/foo.ts#L12-L15"), ("src/foo.ts".into(), Some(12)));
+        assert_eq!(parse("[src/foo.ts#A44A]"), ("src/foo.ts".into(), None));
+    }
+
     #[cfg(windows)]
     use super::resolve_parent_dir;
     use super::{
@@ -2917,7 +2962,6 @@ mod tests {
     #[cfg(windows)]
     use std::process::Command;
 
-    /// Crea una cartella temporanea vuota e ne restituisce il percorso.
     fn temp_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("omp-studio-test-{}", name));
         let _ = fs::remove_dir_all(&dir);
@@ -3271,7 +3315,7 @@ mod tests {
     #[test]
     fn unisce_name_status_e_numstat_sugli_stessi_path() {
         let status = b"M\tsrc/a.rs\nA\tsrc/b.rs\nR90\told.txt\tnew.txt\n";
-        let numstat = b"12\t3\tsrc/a.rs\n0\t0\tsrc/b.rs\n5\t1\tnew.txt\n";
+        let numstat = b"12\t3\tsrc/a.rs\n0\t0\tsrc/b.rs\n5\t1\told.txt => new.txt\n";
 
         let files = merge_name_status_numstat(status, numstat);
 
@@ -3283,6 +3327,8 @@ mod tests {
         let r = files.iter().find(|f| f.path == "new.txt").unwrap();
         assert_eq!(r.status, "R");
         assert_eq!(r.insertions, Some(5));
+        assert_eq!(super::numstat_path("src/{old.rs => new.rs}"), "src/new.rs");
+        assert_eq!(super::numstat_path("a/{b => }/c.rs"), "a/c.rs");
     }
 
     #[test]
@@ -3726,7 +3772,6 @@ mod tests {
         assert!(err_root.is_err());
     }
 
-    /// Nomi dei residui della rinomina in due passi presenti in una directory.
     fn residui_rinomina(dir: &std::path::Path) -> Vec<String> {
         fs::read_dir(dir)
             .unwrap()

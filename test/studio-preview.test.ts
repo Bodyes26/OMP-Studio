@@ -339,7 +339,7 @@ describe('Estensione studio_preview: sicurezza, confinamento e I/O atomico', () 
 				getSessionId: () => 'test-session-ack'
 			}
 		};
-		const exchangeDir = join(tempExchangeRoot, '.omp-studio', 'previews');
+		const exchangeDir = join(tempExchangeRoot, process.platform === 'win32' ? 'omp-studio' : '.omp-studio', 'previews');
 		// I test precedenti hanno lasciato le loro notifiche: conta solo quella nuova.
 		const before = new Set(existsSync(exchangeDir) ? readdirSync(exchangeDir) : []);
 		const started = Date.now();

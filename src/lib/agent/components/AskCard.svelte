@@ -131,7 +131,7 @@
 					const isRec = o.label.endsWith(' (Recommended)') || q.recommended === oIdx;
 					return {
 						label: o.label,
-						cleanLabel: clean,
+						cleanLabel: isOtherOption(o.label) ? m.chat_v2_ask_other() : clean,
 						description: o.description,
 						preview: o.preview,
 						isRecommended: isRec,

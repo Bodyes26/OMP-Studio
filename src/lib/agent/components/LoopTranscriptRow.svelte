@@ -8,7 +8,7 @@
 	 * - `end`: la riga tratteggiata con l'esito della ripetizione.
 	 */
 	import type { LoopState } from '#lib/agent/loopMode.ts';
-	import { giroDurationMs, isLoopActive } from '#lib/agent/loopMode.ts';
+	import { formatDurationToken, giroDurationMs, isLoopActive } from '#lib/agent/loopMode.ts';
 	import { formatElapsed } from '../tools/types';
 	import { IconChevronRight, IconRepeat, IconCheck, IconStop, IconWarning } from '#lib/icons.ts';
 	import { m } from '#lib/paraglide/messages.js';
@@ -34,16 +34,13 @@
 	const giro = $derived(loop?.giri.find((g: LoopState['giri'][number]) => g.n === n) ?? null);
 	const check = $derived(giro?.check ?? null);
 	const duration = $derived(giro && giro.endedAt !== undefined ? giroDurationMs(giro, Date.now()) : null);
-	const headlineText = $derived(headline || (giro?.aborted ? m.loop_giro_aborted() : ''));
-
 	function limitText(state: LoopState): string {
 		const limit = state.limit;
 		if (limit?.kind === 'iterations') {
 			return limit.initial === 1 ? m.loop_limit_one_iteration() : m.loop_limit_iterations({ count: limit.initial });
 		}
 		if (limit?.kind === 'duration') {
-			const minutes = Math.round(limit.durationMs / 60000);
-			return m.loop_limit_duration({ spec: minutes >= 60 && minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m` });
+			return m.loop_limit_duration({ spec: formatDurationToken(limit.durationMs) });
 		}
 		return m.loop_limit_none();
 	}
@@ -126,7 +123,7 @@
 	>
 		<span class="loop-chev" aria-hidden="true"><IconChevronRight /></span>
 		<b class="font-mono">{m.loop_giro_label({ n })}</b>
-		<span class="loop-head muted" title={headlineText}>{headlineText}</span>
+		<span class="loop-head muted" title={headline}>{headline}</span>
 		{#if check}
 			<span class="loop-exit font-mono" class:good={check.exit === 0} class:bad={check.exit !== 0}>exit {check.exit ?? '?'}</span>
 		{:else if giro?.aborted}

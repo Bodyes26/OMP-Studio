@@ -425,15 +425,11 @@
 		color: var(--ink-muted);
 	}
 
-	/* ---------------------------------------------------- Batches paralleli */
-
 	.parallel-batch {
 		border-left: 2px solid var(--line-strong);
 		margin-left: -13px;
 		padding-left: 11px;
 	}
-
-	/* ------------------------------------------------------ Riga del tool */
 
 	.row-container {
 		display: flex;
@@ -687,8 +683,6 @@
 		font-size: var(--text-base);
 		line-height: 1.65;
 	}
-
-	/* ----------------------------------------------- Riepilogo concluso */
 
 
 	.summary-btn {

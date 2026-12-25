@@ -220,7 +220,6 @@ impl Engine {
         ctx: &AutomationContext,
     ) -> bool {
         if let AutomationAction::Prompt(pa) = &occ.definition.action {
-            // Verifica quote
             if !quota::evaluate(&pa.model, &occ.definition.policy.quota).allowed {
                 return false;
             }
@@ -754,7 +753,6 @@ impl Engine {
             return Ok(occ);
         }
 
-        // Crea le esecuzioni
         let run_id = uuid_v4();
         let mut executions = Vec::new();
 
@@ -875,6 +873,7 @@ impl Engine {
                         if is_expired {
                             crate::rpc::close_automation_execution(&self.app, &exec.id);
                             self.needs_input_executions.lock().remove(&exec.id);
+                            self.pending_ai_requests.lock().remove(&exec.id);
                             self.release_project_locks(&exec.id);
 
                             let update = AutomationAiUpdate {
@@ -1185,7 +1184,6 @@ impl Engine {
             let is_open = req.operation == "open";
             self.storage.set_project_open(&req.path, is_open);
 
-            // Aggiorna anche il contesto in memoria
             let mut ctx = self.context.write();
             let norm = normalize_project_path(&req.path);
             for p in &mut ctx.projects {
@@ -1259,6 +1257,11 @@ impl Engine {
                         format!("Execution '{}' not found in the occurrence", execution_id)
                     )
                 })?;
+            // Un prompt o un retry di un'esecuzione gia' in corso: slot, quota e
+            // lock sono suoi, non c'e' nulla da riacquisire.
+            if exec.state == "running" {
+                return Ok(true);
+            }
             if exec.state != "needsInput" {
                 return Err(crate::tr!(
                     format!(
@@ -1285,7 +1288,7 @@ impl Engine {
         // dal numero di corsie aperte.
         let global_ai_cap = AUTOMATION_GLOBAL_AI_CAP;
         let total_ai_usage = ctx.interactive_agent_count
-            + self.pending_ai_requests.lock().len()
+            + self.running_ai_executions.lock().len()
             + self.active_titles.lock().len();
         if total_ai_usage >= global_ai_cap {
             return Ok(false);
@@ -1335,6 +1338,10 @@ impl Engine {
         self.pending_ai_requests
             .lock()
             .insert(execution_id.to_string(), ai_req);
+        self.needs_input_executions.lock().remove(execution_id);
+        self.running_ai_executions
+            .lock()
+            .insert(execution_id.to_string());
 
         self.emit_changed();
         Ok(true)
@@ -1342,6 +1349,7 @@ impl Engine {
 
     pub fn resume_release(&self, execution_id: &str) -> Result<(), String> {
         self.pending_ai_requests.lock().remove(execution_id);
+        self.running_ai_executions.lock().remove(execution_id);
 
         let occurrences = self.storage.get_occurrences(50)?;
         for mut occ in occurrences {
@@ -1350,6 +1358,9 @@ impl Engine {
                     exec.state = "needsInput".to_string();
                     occ.recompute_state();
                     self.storage.save_occurrence(&occ)?;
+                    self.needs_input_executions
+                        .lock()
+                        .insert(execution_id.to_string());
                     self.emit_changed();
                     break;
                 }
@@ -1468,6 +1479,7 @@ impl Engine {
             }
 
             let mut occ_changed = false;
+            let mut commands_to_spawn = Vec::new();
 
             for exec_idx in 0..occ.executions.len() {
                 if occ.executions[exec_idx].state != "waiting" {
@@ -1518,13 +1530,7 @@ impl Engine {
                         // stesso tick altrimenti superano `max_commands` (S9-07).
                         active_cmds += 1;
 
-                        self.spawn_command_execution(
-                            &occ.definition,
-                            ca,
-                            &occ.executions[exec_idx],
-                            &occ.id,
-                            admitted,
-                        );
+                        commands_to_spawn.push((exec_idx, admitted));
                     }
                     AutomationAction::Prompt(pa) => {
                         let global_ai_cap = AUTOMATION_GLOBAL_AI_CAP;
@@ -1600,7 +1606,6 @@ impl Engine {
                         self.running_ai_executions.lock().insert(exec_id.clone());
                         self.spawn_ai_execution(
                             &occ.definition,
-                            pa,
                             &occ.executions[exec_idx],
                             &occ.id,
                         );
@@ -1612,6 +1617,20 @@ impl Engine {
                 occ.recompute_state();
                 let _ = self.storage.save_occurrence(&occ);
                 self.emit_changed();
+            }
+
+            // I comandi partono dopo il salvataggio: l'esito di uno rapidissimo,
+            // o un segreto non leggibile, non viene riscritto con `running`.
+            if let AutomationAction::Command(ca) = &occ.definition.action {
+                for (exec_idx, admitted) in commands_to_spawn {
+                    self.spawn_command_execution(
+                        &occ.definition,
+                        ca,
+                        &occ.executions[exec_idx],
+                        &occ.id,
+                        admitted,
+                    );
+                }
             }
         }
     }
@@ -1742,7 +1761,6 @@ impl Engine {
         let timeout_secs = def.policy.timeout_minutes * 60;
 
         let request = CommandRequest {
-            execution_id: execution_id.clone(),
             cwd: cwd_path,
             action: serde_json::to_value(ca).unwrap_or_default(),
             environment: env,
@@ -1766,7 +1784,6 @@ impl Engine {
                 }
             });
 
-            // Cleanup
             let _ = fs::remove_file(&ctx_path);
             engine_running.lock().remove(&execution_id);
             release_owned_lock_keys(&engine_locks, &lock_keys, &execution_id);
@@ -1781,6 +1798,7 @@ impl Engine {
                         .any(|t| normalize_project_path(&t.path) == req_norm)
                     {
                         req.status = "requested".to_string();
+                        let _ = storage.save_project_request(req);
                         let _ = app.emit("automations://project-request", &*req);
                     }
                 }
@@ -1832,7 +1850,6 @@ impl Engine {
     fn spawn_ai_execution(
         &self,
         def: &AutomationDefinition,
-        _pa: &PromptAction,
         exec: &AutomationExecution,
         run_id: &str,
     ) {
@@ -1909,7 +1926,19 @@ impl Engine {
                 .insert(update.execution_id.clone());
         }
 
-        let occ = self.storage.set_execution_update(&update, None)?;
+        // La scadenza della risposta umana e' quella della regola (AUT-044).
+        let human_wait_minutes = if update.state == "needsInput" {
+            self.storage
+                .get_occurrences(50)?
+                .into_iter()
+                .find(|occ| occ.executions.iter().any(|e| e.id == update.execution_id))
+                .map(|occ| occ.definition.policy.human_wait_minutes)
+        } else {
+            None
+        };
+        let occ = self
+            .storage
+            .set_execution_update(&update, human_wait_minutes)?;
 
         // Se terminale, rilascia i lock sui target dell'esecuzione
         if is_terminal {
@@ -2375,7 +2404,6 @@ impl Engine {
             _ => {}
         }
 
-        // Esclusioni esplicite
         candidates.retain(|c| !targets.exclude_paths.iter().any(|ex| ex == &c.path));
 
         // Inclusione studio se richiesta

@@ -21,8 +21,8 @@
 
 	function bodyText(draft: ChatDraft): string {
 		const machine = machineName(draft.machineId);
-		if (draft.status === 'rejected') return m.chat_receipt_rejected_body({ machine });
 		if (draft.recoveredAt) return m.chat_receipt_recovered();
+		if (draft.status === 'rejected') return m.chat_receipt_rejected_body({ machine });
 		const check = chatReceiptStore.lastCheck[draft.deliveryId];
 		if (check?.result === 'missing') return m.chat_receipt_missing_body({ machine });
 		if (check?.result === 'error' && linkStore.machineFor(draft.machineId)?.online !== true) {

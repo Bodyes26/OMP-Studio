@@ -167,16 +167,6 @@ export function parseDiffStats(diffText?: string | null): [number, number] | und
 	return [added, removed];
 }
 
-/**
- * Formatta millisecondi come 'X,Y s' con il separatore decimale della lingua
- * dell'interfaccia (virgola in italiano, punto in inglese).
- */
-export function formatDurationSecs(ms: number): string {
-	const clamped = Math.max(0.1, ms / 1000);
-	// Arrotondato al decimo prima di formattare: 0.1 s e non 0.0 s.
-	return `${formatDecimal(Math.round(clamped * 10) / 10, 1)} s`;
-}
-
 function formatFileSize(bytes: number | undefined): string | undefined {
 	if (bytes === undefined) return undefined;
 	if (bytes < 1024) return `${bytes} B`;

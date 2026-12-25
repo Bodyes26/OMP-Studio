@@ -26,7 +26,6 @@
 </script>
 
 <div class="settings-section">
-	<!-- Intestazione standard di sezione con ripristino ai valori predefiniti -->
 	<div class="section-header">
 		<h4>{m.settings_nav_companion()}</h4>
 		<button type="button" class="ui-button ui-button-secondary" onclick={() => settingsStore.reset('companion')}>{m.settings_section_reset()}</button>

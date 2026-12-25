@@ -93,18 +93,26 @@
 	}
 </script>
 
+<svelte:window
+	onkeydowncapture={(e) => {
+		if (e.key !== 'Escape') return;
+		e.preventDefault();
+		e.stopPropagation();
+		onClose();
+	}}
+/>
+
 <div
 	class="sheet-backdrop"
 	transition:scrim
 	onclick={onClose}
-	onkeydown={(e) => { if (e.key === 'Escape') onClose(); }}
 	role="presentation"
 >
 	<div
 		class="sheet-surface"
 		transition:responsiveDialog
 		onclick={(e) => e.stopPropagation()}
-		onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } else { e.stopPropagation(); } }}
+		onkeydown={(e) => e.stopPropagation()}
 		role="dialog"
 		aria-modal="true"
 		tabindex="-1"

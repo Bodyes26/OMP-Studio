@@ -62,7 +62,6 @@ pub fn build_machines_url(relay_url: &str) -> Result<url::Url, String> {
 /// Apre o mette a fuoco la finestra «Altre macchine».
 #[tauri::command]
 pub async fn remote_open_machines_window(app: AppHandle) -> Result<(), String> {
-    // 1. Se la finestra esiste gia', portala in primo piano e dalle il fuoco.
     if let Some(window) = app.get_webview_window(MACHINES_WINDOW_LABEL) {
         let _ = window.unminimize();
         let _ = window.show();
@@ -75,7 +74,6 @@ pub async fn remote_open_machines_window(app: AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
-    // 2. Verifica che il controllo remoto sia configurato e abbinato.
     let manager = app.try_state::<RemoteManager>().ok_or_else(|| {
         crate::tr!(
             "Modulo di controllo remoto non inizializzato",

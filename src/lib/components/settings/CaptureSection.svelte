@@ -198,7 +198,7 @@
 		border-bottom: 1px solid var(--line);
 	}
 
-	.form-row:last-of-type {
+	.form-row:last-child {
 		border-bottom: none;
 	}
 

@@ -12,9 +12,6 @@ import { findReferences, parseReferenceAt, type ReferenceKind as CanonicalRefere
 
 export type { Token, Tokens };
 
-/** Token di blocco che il transcript sa rendere; gli altri cadono su testo. */
-export type BlockToken = Token;
-
 /**
  * Dimensione massima della cache LRU dei token markdown.
  * Evita ricalcoli sincroni ripetuti nel template per i blocchi di testo statici
@@ -119,8 +116,6 @@ const FENCE_OPEN = /^(`{3,}|~{3,})/;
 const FENCE_CLOSE = /^(`{3,}|~{3,})[ \t\r]*$/;
 /** Una definizione `[x]: …` vale per tutto il documento: il prefisso non e' piu' indipendente. */
 const LINK_DEFINITION = /(^|\n)[ \t]{0,3}\[[^\]\n]+\]:/;
-/** Quanti caratteri di coda del prefisso stabile si ricontrollano a ogni aggiornamento. */
-const PREFIX_PROBE = 64;
 
 /**
  * Ultima posizione in cui il testo puo' essere spezzato in due documenti
@@ -233,13 +228,6 @@ export class IncrementalMarkdownLexer {
 			this.#stable = '';
 			this.#tokens = [];
 			return lexMarkdown(source);
-		}
-		if (this.#stable) {
-			const probe = Math.min(PREFIX_PROBE, this.#stable.length);
-			if (source.slice(this.#stable.length - probe, this.#stable.length) !== this.#stable.slice(-probe)) {
-				this.#stable = '';
-				this.#tokens = [];
-			}
 		}
 		const boundary = stableMarkdownPrefix(source, this.#stable.length);
 		if (boundary > this.#stable.length) {
@@ -614,7 +602,7 @@ export function parseFilePathLine(rawLine: string): FilePathItem | null {
 			pathCandidate = pathCandidate.slice(0, lineColonMatch.index).trim();
 		}
 	} else {
-		const hashMatch = pathCandidate.match(/#(?:L)?(\d+)(?:-\d+)?$/i);
+		const hashMatch = pathCandidate.match(/#(?:L)?(\d+)(?:-L?\d+)?$/i);
 		if (hashMatch && typeof hashMatch.index === 'number') {
 			const parsed = parseInt(hashMatch[1], 10);
 			if (!Number.isNaN(parsed) && parsed > 0) {

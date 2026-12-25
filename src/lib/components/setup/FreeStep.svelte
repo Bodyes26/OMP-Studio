@@ -137,7 +137,7 @@
 		// invece di lasciare lo switch acceso su un ruolo che non e' stato scritto.
 		enableError = freeModelsStore.error;
 		await freeModelsStore.load();
-		enabled = freeModelsStore.view?.settings.enabled ?? before;
+		enabled = freeModelsStore.error ? before : freeModelsStore.view?.settings.enabled ?? before;
 	}
 
 	function builtinState(provider: ProviderView) {

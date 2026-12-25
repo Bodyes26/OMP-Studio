@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import {
 	classifyFailureReason,
 	recommendRecoveryModel,
-	hasEffectiveReserves,
 	type BlockedQuotaState
 } from '../src/lib/agent/quotaRecovery.ts';
 import {
@@ -94,46 +93,6 @@ test('recommendRecoveryModel seleziona il prossimo ruolo sano e privilegia provi
 
 	assert.ok(recWithExhausted.primary);
 	assert.equal(recWithExhausted.primary.selector, 'openai/gpt-4o-mini');
-});
-
-test('hasEffectiveReserves verifica correttamente la copertura delle fallbackChains', () => {
-	const configWithChains: ModelConfigDto = {
-		modelRoles: {
-			default: 'openai/gpt-4o',
-			fast: 'openai/gpt-4o-mini'
-		},
-		cycleOrder: ['default', 'fast'],
-		disabledProviders: [],
-		fallbackChains: {
-			fast: ['anthropic/claude-haiku-3-5'],
-			'openai/gpt-4o': ['anthropic/claude-sonnet-5'],
-			'google/*': ['openai/gpt-4o']
-		}
-	};
-
-	// Coperto per ruolo
-	assert.equal(hasEffectiveReserves('openai/gpt-4o-mini', 'fast', configWithChains), true);
-
-	// Coperto per selettore esatto
-	assert.equal(hasEffectiveReserves('openai/gpt-4o', null, configWithChains), true);
-
-	// Coperto per wildcard provider
-	assert.equal(hasEffectiveReserves('google/gemini-pro', null, configWithChains), true);
-
-	// Non coperto (modello custom isolato senza catena)
-	assert.equal(hasEffectiveReserves('ollama/llama-3-8b', null, configWithChains), false);
-
-	// Con fallbackOn = 'usage-limit', la copertura resta attiva per errori di quota
-	assert.equal(
-		hasEffectiveReserves('openai/gpt-4o', null, { ...configWithChains, fallbackOn: 'usage-limit' }),
-		true
-	);
-
-	// Con fallbackOn = 'except-usage-limit', omp non cambia modello sui limiti di quota
-	assert.equal(
-		hasEffectiveReserves('openai/gpt-4o', null, { ...configWithChains, fallbackOn: 'except-usage-limit' }),
-		false
-	);
 });
 
 test('buildAttentionRequest e sameAttentionRequest gestiscono quota_blocked in modo convergente', () => {

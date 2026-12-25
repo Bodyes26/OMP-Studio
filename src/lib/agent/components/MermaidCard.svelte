@@ -109,7 +109,6 @@
 </script>
 
 <div class="mermaid-card">
-	<!-- Testata con titolo, badge e azioni rapide -->
 	<div class="card-header">
 		<div class="header-left">
 			<span class="type-icon"><IconSparkles /></span>
@@ -172,7 +171,6 @@
 		</div>
 	</div>
 
-	<!-- Corpo: sorgente o visualizzatore -->
 	<div class="card-body">
 		{#if showSource}
 			<pre class="source-pre"><code>{text}</code></pre>
@@ -205,7 +203,6 @@
 	</div>
 </div>
 
-<!-- Lightbox a schermo intero / modale -->
 {#if lightboxOpen}
 	<Dialog
 		open={true}

@@ -2,8 +2,6 @@
   InteractiveTabs.svelte — Intelligent UI: Schede a tab commutabili all'interno della chat.
 -->
 <script lang="ts">
-	import type { Token } from '../markdown';
-	import MarkdownInline from '../components/MarkdownInline.svelte';
 	import CodeBlock from '../components/CodeBlock.svelte';
 	import { m } from '../../paraglide/messages.js';
 

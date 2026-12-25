@@ -172,7 +172,7 @@
 					<button
 						type="button"
 						class="ui-button ui-button-ghost"
-						onclick={() => rulesStore.dismissSuggestion(suggestion.id)}
+						onclick={() => rulesStore.dismissSuggestion(projectPath, suggestion.id)}
 					>
 						<IconClose />
 						{m.rules_dismiss()}

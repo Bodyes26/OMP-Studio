@@ -138,7 +138,7 @@
 	}
 
 	function formatCatalogAge(days: number): string {
-		if (days < 0.1) return i18n.formatRelativeTime(-2, 'hour');
+		if (days < 1 / 24) return i18n.formatRelativeTime(-Math.max(1, Math.round(days * 24 * 60)), 'minute');
 		if (days < 1) return i18n.formatRelativeTime(-Math.round(days * 24), 'hour');
 		return i18n.formatRelativeTime(-Math.round(days), 'day');
 	}

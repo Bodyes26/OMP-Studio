@@ -93,12 +93,14 @@ export function extractPhasesFromCall(call: TodoCallInput): ExtractedPhases {
 	const phases: TodoPhase[] = [];
 	for (let pIdx = 0; pIdx < rawPhases.length; pIdx++) {
 		const p = rawPhases[pIdx];
+		if (!p || typeof p !== 'object') continue;
 		const phaseName = typeof p.name === 'string' ? p.name : `Fase ${pIdx + 1}`;
 		const rawTasks = (Array.isArray(p.tasks) ? p.tasks : []) as Record<string, unknown>[];
 		const tasks: TodoItem[] = [];
 
 		for (let tIdx = 0; tIdx < rawTasks.length; tIdx++) {
 			const t = rawTasks[tIdx];
+			if (!t || typeof t !== 'object') continue;
 			const content =
 				typeof t.content === 'string'
 					? t.content
@@ -347,26 +349,4 @@ export class TodoTraceTracker {
 		return items;
 	}
 
-	reset(): void {
-		this.hasCreated = false;
-		this.lastPhases = [];
-		this.lastActiveKey = null;
-		this.lastActiveStatus = null;
-		this.lastPhaseIndexEmitted = null;
-		this.allCompletedEmitted = false;
-	}
-}
-
-/**
- * Funzione pura: data una sequenza completa di chiamate todo, calcola l'elenco
- * ordinato di tracce nel flusso.
- */
-export function deriveTodoTraces(calls: TodoCallInput[]): TodoTraceItem[] {
-	const tracker = new TodoTraceTracker();
-	const out: TodoTraceItem[] = [];
-	for (const call of calls) {
-		const emitted = tracker.process(call);
-		out.push(...emitted);
-	}
-	return out;
 }

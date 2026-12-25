@@ -29,11 +29,9 @@
 	import CompanionMarkdown from './CompanionMarkdown.svelte';
 
 	let {
-		tokens = [],
-		onOpenFile
+		tokens = []
 	}: {
 		tokens?: Token[];
-		onOpenFile?: (path: string) => void;
 	} = $props();
 </script>
 {#each tokens as token, idx (idx)}
@@ -57,7 +55,7 @@
 		{:else if lang === 'ui:tabs'}
 			{@const tabs = parseTabsBlock(token.text)}
 			{#if tabs}
-				<InteractiveTabs {tabs} {onOpenFile} />
+				<InteractiveTabs {tabs} />
 			{:else}
 				<pre class="cmd-code">{token.text}</pre>
 			{/if}
@@ -91,11 +89,11 @@
 		{@const callout = parseCallout(token)}
 		{#if callout}
 			<CalloutCard kind={callout.kind} title={callout.title}>
-				<CompanionMarkdown tokens={callout.bodyTokens} {onOpenFile} />
+				<CompanionMarkdown tokens={callout.bodyTokens} />
 			</CalloutCard>
 		{:else}
 			<blockquote class="cmd-quote">
-				<CompanionMarkdown tokens={token.tokens ?? []} {onOpenFile} />
+				<CompanionMarkdown tokens={token.tokens ?? []} />
 			</blockquote>
 		{/if}
 	{:else if token.type === 'list'}
@@ -115,7 +113,7 @@
 		{/if}
 	{:else if token.type === 'table'}
 		{@const table = token as Tokens.Table}
-		<SmartTable header={table.header} rows={table.rows} {onOpenFile} />
+		<SmartTable header={table.header} rows={table.rows} />
 	{:else if token.type === 'hr'}
 		<hr class="cmd-rule" />
 	{:else if token.type === 'space'}

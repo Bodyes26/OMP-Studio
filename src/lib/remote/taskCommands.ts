@@ -260,7 +260,7 @@ function resolveTaskMachine(deps: TaskCommandDeps, machineId: string | null): st
 }
 
 function resolveRoleDefault(project?: { taskDefaults?: { role?: string } | null }): string {
-	return project?.taskDefaults?.role || 'default';
+	return project?.taskDefaults?.role || settingsStore.taskDefaults?.role || 'default';
 }
 
 function resolveRoleConfig(deps: TaskCommandDeps, roleId: string): { model: string; thinking: string } {
@@ -584,10 +584,3 @@ export function createTaskCommands(customDeps?: Partial<TaskCommandDeps>) {
 		}
 	};
 }
-
-const defaultCommands = createTaskCommands();
-export const getRemoteTask = defaultCommands.getRemoteTask;
-export const createRemoteTask = defaultCommands.createRemoteTask;
-export const updateRemoteTask = defaultCommands.updateRemoteTask;
-export const deleteRemoteTask = defaultCommands.deleteRemoteTask;
-export const moveRemoteTask = defaultCommands.moveRemoteTask;

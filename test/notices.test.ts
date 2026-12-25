@@ -19,6 +19,8 @@ import {
 import { useLocale } from './locale.ts';
 
 describe('Gestione avvisi di sistema (notices.ts)', () => {
+	useLocale('it');
+
 	// Caso 1: envelope con <preview full-output="agent://X">
 	it('1. analizza envelope con <preview full-output="agent://X"> valorizzando fullOutputUri, lines, size e statusKind', () => {
 		const xml = `<task-result id="agent_123" agent="ScoutAgent" status="completed" duration="1m50s">
@@ -279,7 +281,6 @@ No one replies on your behalf.
 
 	// Caso 11: display: false -> kind: 'hidden'
 	it('11. classifica i messaggi con display: false come hidden', () => {
-		useLocale('it');
 		const classified = classifySystemMessage({
 			role: 'custom',
 			customType: 'plan-mode-context',

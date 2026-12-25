@@ -199,5 +199,3 @@ export function normalizeProviderId(raw: string | null | undefined): ResolvedPro
 
 	return KNOWN_PROVIDERS.get(s) ?? 'custom';
 }
-
-export { default as ProviderLogo } from './ProviderLogo.svelte';

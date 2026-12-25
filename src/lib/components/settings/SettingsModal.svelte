@@ -132,6 +132,7 @@
 	function forceClose() {
 		showDiscardConfirm = false;
 		modelSettingsStore.resetDraft();
+		modelSettingsStore.modelPickCallback = null;
 		settingsStore.close();
 	}
 
@@ -210,7 +211,6 @@
 	{/snippet}
 
 	<div class="modal-layout">
-		<!-- Nav di primo livello -->
 		<nav class="section-nav" aria-label={m.ui_settingsmodal_sezioni_impostazioni_7e84()}>
 			{#each NAV_GROUPS as group (group.label)}
 				<div class="section-nav-group">

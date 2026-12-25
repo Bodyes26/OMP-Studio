@@ -48,7 +48,7 @@
 	const entries = $derived(messagesOf(transcript));
 </script>
 
-<Dialog open title={m.session_move_readonly({ machine })} {onClose}>
+<Dialog open title={m.session_move_readonly({ machine })} dismissible={!busy} {onClose}>
 	{#snippet body()}
 		<div class="archive">
 			{#each entries as entry}

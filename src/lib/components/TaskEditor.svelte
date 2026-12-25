@@ -135,7 +135,6 @@
 		IconListTodo,
 		IconMonitor,
 		IconPlay,
-		IconSchedule,
 		IconTrash,
 		IconViewPreview
 	} from '#lib/icons.ts';
@@ -315,10 +314,12 @@
 	// Avvio gia' in corso per questo task (R-MI-88, TM-7): «Avvia» resta spento
 	// finche' l'esito non arriva, cosi' un doppio clic non lo fa partire due volte.
 	const startPending = $derived(taskStartPending.forTask(task.id));
-	const activeRole = $derived<string>(
-		ROLE_CHOICES.includes(options.role as RoleChoice) ? (options.role as RoleChoice) : 'custom'
+	const activeRole = $derived<string>(options.role || 'custom');
+	// Un ruolo fuori dall'elenco breve (per esempio `vision`) compare solo se e' quello scelto.
+	const roleOptions = $derived(
+		(ROLE_CHOICES.includes(activeRole as RoleChoice) ? ROLE_CHOICES : [...ROLE_CHOICES, activeRole])
+			.map((id) => ({ value: id, label: id === 'default' ? 'Default' : id }))
 	);
-	const roleOptions = $derived(ROLE_CHOICES.map((id) => ({ value: id, label: id === 'default' ? 'Default' : id })));
 	const selectedModel = $derived<ModelDto | undefined>(
 		modelSettingsStore.assignableCatalog.find((model) => model.selector === options.modelSelector) ??
 		modelSettingsStore.catalog.find((model) => model.selector === options.modelSelector)
@@ -556,22 +557,6 @@
 		if (!needle) return undefined;
 		const direct = THINKING_LEVEL_ITEMS.find((item) => item.id === needle);
 		if (direct) return direct.id;
-		const aliases: Record<string, string> = {
-			spento: 'off',
-			nessuno: 'off',
-			'nessun ragionamento': 'off',
-			minimo: 'minimal',
-			bassa: 'low',
-			basso: 'low',
-			media: 'medium',
-			medio: 'medium',
-			alta: 'high',
-			alto: 'high',
-			'molto alto': 'xhigh',
-			massimo: 'max',
-			'estra alto': 'xhigh'
-		};
-		return aliases[needle];
 	}
 
 	function withResearchDirective(
@@ -1332,11 +1317,6 @@
 		}
 	}
 
-	/** Restituisce la seed corrente per chi deve conservarla cambiando superficie. */
-	export function currentSeed(): { text: string; attachments: ComposerAttachment[] } {
-		return { text: prompt, attachments: copyAttachments(attachments) };
-	}
-
 	function refreshInspection() {
 		const includeContext = options.includeEditorContext !== false;
 		const storedPrompt = composeStoredPrompt(includeContext, isPrepared);
@@ -1586,7 +1566,7 @@
 	// Esc chiude solo se la tastiera e' dentro l'editor e nessuna palette o menu
 	// e' aperto: palette e popover consumano Esc per primi.
 	function handleRootKeydown(e: KeyboardEvent) {
-		if (e.key !== 'Escape' || e.defaultPrevented || currentTrigger || activeMenu) return;
+		if (e.key !== 'Escape' || e.defaultPrevented || (currentTrigger && suggestItems.length > 0) || activeMenu) return;
 		if (previewOpen && inspection.current) {
 			e.preventDefault();
 			inspection.current = null;

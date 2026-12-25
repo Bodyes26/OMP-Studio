@@ -10,7 +10,6 @@
 	import CommandIcon from './CommandIcon.svelte';
 	import Switch from '#lib/ui/Switch.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
-	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import {
 		IconLock,
 		IconCopy,
@@ -77,10 +76,16 @@
 	}
 
 	let copiedSlash = $state(false);
-	function copySlashCommand(cmd: string) {
-		void navigator.clipboard.writeText(cmd);
+	let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+	async function copySlashCommand(cmd: string) {
+		try {
+			await navigator.clipboard.writeText(cmd);
+		} catch {
+			return;
+		}
 		copiedSlash = true;
-		setTimeout(() => {
+		clearTimeout(copiedTimer);
+		copiedTimer = setTimeout(() => {
 			copiedSlash = false;
 		}, 1800);
 	}

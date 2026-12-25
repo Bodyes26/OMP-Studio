@@ -427,7 +427,8 @@ fn parse_gh_auth_status(success: bool, output: &str) -> (bool, Option<String>, S
             in_active = true;
             continue;
         }
-        if trimmed.contains("Git operations protocol:") {
+        let legacy_protocol = trimmed.contains("configured to use") && trimmed.ends_with("protocol.");
+        if trimmed.contains("Git operations protocol:") || legacy_protocol {
             let value = if trimmed.to_lowercase().contains("ssh") {
                 "ssh"
             } else {
@@ -500,7 +501,6 @@ async fn validate_github_token(token: &str) -> Result<GithubUserApi, String> {
 pub async fn github_get_status() -> Result<GithubAuthStatus, String> {
     let saved_token = get_saved_token();
 
-    // 1. Se c'è un token salvato manualmente, prova a validarlo
     if let Some(token) = &saved_token {
         match validate_github_token(token).await {
             Ok(user) => {
@@ -516,7 +516,6 @@ pub async fn github_get_status() -> Result<GithubAuthStatus, String> {
                 });
             }
             Err(err) => {
-                // Token salvato ma non valido
                 if run_blocking(find_gh_binary).await?.is_none() {
                     return Ok(GithubAuthStatus {
                         installed: false,
@@ -551,7 +550,6 @@ pub async fn github_get_status() -> Result<GithubAuthStatus, String> {
         return Ok(status);
     }
 
-    // 3. Né token né gh CLI
     Ok(GithubAuthStatus {
         installed: false,
         authenticated: false,

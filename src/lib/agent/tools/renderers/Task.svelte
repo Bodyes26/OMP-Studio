@@ -218,8 +218,6 @@
 				{#if asyncJobId && asyncJobId !== asyncAgentId}
 					<span class="async-id">({asyncJobId})</span>
 				{/if}
-			{:else if asyncJobId}
-				<span class="async-id">{asyncJobId}</span>
 			{/if}
 			{#if asyncState}<span class="async-state">({asyncState})</span>{/if}
 		</div>

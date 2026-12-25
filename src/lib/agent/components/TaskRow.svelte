@@ -1,11 +1,4 @@
 <script lang="ts">
-	/**
-	 * TaskRow.svelte
-	 *
-	 * Componente primitivo per il nuovo linguaggio UI TaskRows (fasi Todo, subagenti, job asincroni).
-	 * Supporta Svelte 5 runes, markup disclosure accessibile, anello SVG 24px,
-	 * pillola di stato terminale/bloccato, metrica tabulare e dettagli generici.
-	 */
 	import { getContext, onDestroy, type Snippet } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import {
@@ -185,17 +178,14 @@
 		{/if}
 	</div>
 
-	<!-- Sezione Dettagli espandibile -->
 	{#if detailsLinger.shown !== undefined}
 		<div class={detailsLinger.leaving ? 'tray-out' : 'tray-in'}>
 			<div class="tray-fold-inner">
 				<div id={detailsId} class="row-details">
-					<!-- Descrizione testuale -->
 					{#if model.details?.description}
 						<p class="details-description">{model.details.description}</p>
 					{/if}
 
-					<!-- Lista task Todo figli -->
 					{#if model.details?.items && model.details.items.length > 0}
 						<ul class="task-items-list" role="list">
 							{#each model.details.items as item, itemIdx (item.id ?? `${model.key}-item-${itemIdx}`)}
@@ -209,7 +199,6 @@
 						</ul>
 					{/if}
 
-			<!-- Griglia metadati per subagente / job -->
 			{#if model.details?.model || (model.details?.tokens !== undefined && model.details.tokens > 0) || (model.details?.cost !== undefined && model.details.cost > 0)}
 				<div class="details-meta-grid">
 					{#if model.details?.model}
@@ -233,14 +222,12 @@
 				</div>
 			{/if}
 
-			<!-- Ultimo intent o tool recenti -->
 			{#if model.details?.lastIntent}
 				<div class="details-intent">
-					<span class="intent-text">{model.details.lastIntent}</span>
+					<span>{model.details.lastIntent}</span>
 				</div>
 			{/if}
 
-			<!-- Azione Transcript se fornita -->
 			{#if onOpenTranscript}
 				<div class="details-actions">
 					<button type="button" class="btn-transcript" onclick={onOpenTranscript}>
@@ -250,14 +237,12 @@
 				</div>
 			{/if}
 
-			<!-- Indicazione terminale Alt+A se subagente -->
-			{#if (model.status === 'running' || model.status === 'pending') && (model.details?.terminalHint || (!model.details?.items && model.details?.model))}
+			{#if (model.status === 'running' || model.status === 'pending') && !model.details?.items && model.details?.model}
 				<p class="terminal-guidance">
-					{model.details?.terminalHint ?? m.task_row_terminal_hint()}
+					{m.task_row_terminal_hint()}
 				</p>
 			{/if}
 
-			<!-- Slot generico figli per estendibilita' -->
 			{#if children}
 				<div class="details-custom">
 					{@render children()}

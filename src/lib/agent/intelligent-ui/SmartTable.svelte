@@ -47,7 +47,6 @@
 
 	let copiedFormat = $state<'csv' | 'md' | null>(null);
 
-	// Filtro di ricerca su tutte le celle della riga
 	const filteredRows = $derived.by(() => {
 		const q = searchQuery.trim().toLowerCase();
 		if (!q) return rows;
@@ -56,7 +55,6 @@
 		);
 	});
 
-	// Ordinamento
 	const sortedRows = $derived.by(() => {
 		if (sortCol === null) return filteredRows;
 		const col = sortCol;
@@ -66,7 +64,6 @@
 			const textA = a[col]?.text?.trim() ?? '';
 			const textB = b[col]?.text?.trim() ?? '';
 
-			// Verifica se entrambi sono numerici
 			const numA = Number(textA.replace(/[^0-9.-]+/g, ''));
 			const numB = Number(textB.replace(/[^0-9.-]+/g, ''));
 			const isNum = !isNaN(numA) && !isNaN(numB) && textA !== '' && textB !== '';
@@ -80,7 +77,6 @@
 		});
 	});
 
-	// Paginazione
 	const totalPages = $derived(Math.ceil(sortedRows.length / PAGE_SIZE) || 1);
 	const paginatedRows = $derived.by(() => {
 		if (sortedRows.length <= PAGE_SIZE) return sortedRows;
@@ -114,11 +110,12 @@
 	}
 
 	function buildMarkdown(): string {
+		const cell = (text: string) => text.replace(/\|/g, '\\|');
 		const lines: string[] = [];
-		lines.push(`| ${header.map((h) => h.text).join(' | ')} |`);
+		lines.push(`| ${header.map((h) => cell(h.text)).join(' | ')} |`);
 		lines.push(`| ${header.map(() => '---').join(' | ')} |`);
 		for (const r of sortedRows) {
-			lines.push(`| ${r.map((c) => c.text).join(' | ')} |`);
+			lines.push(`| ${r.map((c) => cell(c.text)).join(' | ')} |`);
 		}
 		return lines.join('\n');
 	}
@@ -156,13 +153,13 @@
 </script>
 
 <div class="smart-table-card">
-	<!-- Barra superiore: ricerca e strumenti -->
 	<div class="table-toolbar">
 		<div class="search-box">
 			<span class="search-icon"><IconSearch /></span>
 			<input
 				type="search"
 				bind:value={searchQuery}
+				oninput={() => (currentPage = 0)}
 				placeholder={m.smart_table_search_placeholder()}
 				class="search-input"
 			/>
@@ -203,7 +200,6 @@
 		</div>
 	</div>
 
-	<!-- Griglia tabellare -->
 	<div class="table-scroll-container">
 		<table class="data-table">
 			<thead>
@@ -262,7 +258,6 @@
 		</table>
 	</div>
 
-	<!-- Paginatore (visibile se necessario) -->
 	{#if totalPages > 1}
 		<div class="table-pagination">
 			<span class="page-info">

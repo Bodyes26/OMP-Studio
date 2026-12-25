@@ -111,7 +111,9 @@
 	const confirming = $derived(queueDeleteConfirm.isOpen(confirmKey));
 	const isCards = $derived((settingsStore.appearance.queueView ?? 'compact') === 'cards');
 	const text = $derived(splitTaskText(task));
-	const label = $derived(taskLabel(task) || m.queue_drawer_title_new_task());
+	const label = $derived(
+		taskLabel(task) || (task.images?.length ? m.queue_drawer_title_only_images() : m.queue_drawer_title_new_task())
+	);
 	const imageCount = $derived(task.images?.length ?? 0);
 	const launchDisabled = $derived(!task.prompt.trim() && imageCount === 0);
 	/**
@@ -368,7 +370,7 @@
 		}
 		const siblings = taskStore.tasksFor(task.projectPath).filter((t) => t.status !== 'dispatching');
 		const index = siblings.findIndex((t) => t.id === task.id);
-		const items: ContextMenuEntry[] = [
+		const launch: ContextMenuEntry[] = [
 			{
 				kind: 'item',
 				label: m.queue_drawer_run_btn(),
@@ -383,7 +385,11 @@
 				shortcut: 'Shift+Click',
 				disabled: launchBusy,
 				run: () => onLaunch({ shiftKey: true, ctrlKey: false })
-			},
+			}
+		];
+		const items: ContextMenuEntry[] = [
+			// Un task in corso o concluso non si avvia.
+			...(isQueued ? launch : []),
 			{ kind: 'item', label: m.queue_drawer_edit_btn_title(), icon: IconPencil, run: onEdit },
 			{
 				kind: 'item',

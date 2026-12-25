@@ -34,7 +34,6 @@ OUT = ROOT / "assets" / "screenshots"
 # Token di site/src/styles/global.css
 GROUND = np.array([14, 14, 12], dtype=np.float32) / 255
 STONE = (242, 240, 234)
-SLATE = (163, 167, 170)
 OCHRE = (227, 192, 106)
 LINE = (242, 240, 234, 31)  # --line: pietra al 12%
 

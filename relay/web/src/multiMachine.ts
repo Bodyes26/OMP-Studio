@@ -467,22 +467,6 @@ export function runTaskTarget(
 }
 
 /**
- * La copia di «Avvia» quando la macchina è raggiungibile. Resta per i
- * chiamanti che vogliono solo la copia: la decisione esplicita è
- * `runTaskTarget`, che sa dire anche «spenta».
- */
-export function runTaskCopy(group: ProjectGroup, task: RemoteTask, machineId?: string | null): ProjectCopy {
-	const target = runTaskTarget(group, task, machineId);
-	if (target.kind === 'copy') return target.copy;
-	// Macchina non disponibile: si tiene la sua copia, cosi' il comando
-	// fallisce in modo esplicito invece di partire su un'altra macchina.
-	return (
-		group.copies.find((copy) => (copy.linkMachineId ?? copy.hostId) === target.machineId) ??
-		group.primary
-	);
-}
-
-/**
  * Dove mandare modifica, spostamento o eliminazione (R-REM-19): una copia
  * raggiungibile, preferendo la macchina del lavoro; la replica della coda
  * porta la modifica alle altre. Solo se nessuna e' in linea si sceglie la

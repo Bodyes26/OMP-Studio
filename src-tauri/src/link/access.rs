@@ -45,19 +45,22 @@ impl Roots {
         declared.retain(|path| !path.trim().is_empty());
         declared.sort_unstable();
         declared.dedup();
-        if declared == self.declared { return Ok(()); }
+        // Una radice che non si risolveva (disco non montato, corsia da
+        // ricreare) si riprova a ogni snapshot; il log esce solo la prima volta.
+        let unchanged = declared == self.declared;
+        if unchanged && self.canonical.len() == declared.len() { return Ok(()); }
         let canonical: Vec<PathBuf> = declared.iter().filter_map(|path| {
             if !Path::new(path).is_absolute() {
                 // Un percorso relativo non puo' essere una radice: lo si dice
                 // nel log invece di scartarlo in silenzio, altrimenti una coda
                 // rifiutata sembra un errore di permessi (S3-06).
-                crate::studio_log::info("link", format!("Radice remota scartata (non assoluta): {path}"));
+                if !unchanged { crate::studio_log::info("link", format!("Radice remota scartata (non assoluta): {path}")); }
                 return None;
             }
             match crate::projects::canonical_project_base(path) {
                 Ok(base) => Some(base),
                 Err(error) => {
-                    crate::studio_log::info("link", format!("Radice remota scartata ({error}): {path}"));
+                    if !unchanged { crate::studio_log::info("link", format!("Radice remota scartata ({error}): {path}")); }
                     None
                 }
             }

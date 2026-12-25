@@ -41,8 +41,8 @@
 		if (listArg.length > 0) {
 			return listArg.map((p, idx) => ({
 				name: str(p.phase) ?? str(p.name) ?? m.l10n_tools_label_phase_n({ index: idx + 1 }),
-				tasks: recordList(p.items).map((t, tIdx) => ({
-					content: str(t.task) ?? str(t.content) ?? (typeof t === 'string' ? t : m.l10n_tools_label_activity_n({ index: tIdx + 1 })),
+				tasks: (Array.isArray(p.items) ? p.items : []).map((t: unknown, tIdx: number) => ({
+					content: str(t) ?? m.l10n_tools_label_activity_n({ index: tIdx + 1 }),
 					status: 'pending' as TodoStatus
 				}))
 			}));

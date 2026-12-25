@@ -716,7 +716,7 @@ export class TerminalSession {
 					this.flushTerminalOutput();
 					// I timer d'avvio non hanno piu' senso: il processo non sta
 					// partendo, e il messaggio d'attesa resterebbe a schermo.
-					this.clearBootTimers();
+					this.endBootHint();
 					// Lo stesso epilogo di `release()`, che e' il modo in cui il
 					// frontend chiude il PTY: l'id non e' piu' valido (il prossimo
 					// `fit()` ridimensiona solo la vista) e la corsia torna a

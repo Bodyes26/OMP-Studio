@@ -130,7 +130,11 @@ pub async fn project_detect_github_remotes(
                         } else {
                             path.join(target)
                         };
-                        resolved.join("config")
+                        // La gitdir di un worktree non ha `config`: sta in quella comune.
+                        match std::fs::read_to_string(resolved.join("commondir")) {
+                            Ok(common) => resolved.join(common.trim()).join("config"),
+                            Err(_) => resolved.join("config"),
+                        }
                     } else {
                         continue;
                     }

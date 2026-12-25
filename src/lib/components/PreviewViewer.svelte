@@ -283,7 +283,8 @@
 		if (detail?.projectPath) {
 			const normDetailProj = normalizePath(detail.projectPath);
 			const normProj = normalizePath(projectPath);
-			if (normDetailProj !== normProj && !normProj.startsWith(normDetailProj) && !normDetailProj.startsWith(normProj)) {
+			const within = (child: string, parent: string) => child === parent || child.startsWith(parent.endsWith('/') ? parent : `${parent}/`);
+			if (!within(normProj, normDetailProj) && !within(normDetailProj, normProj)) {
 				return;
 			}
 		}

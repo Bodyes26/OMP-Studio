@@ -430,7 +430,14 @@ export function buildPreviewHarnessScript(
           };
           if (request.addEventListener) request.addEventListener('loadend', settle, { once: true });
           if (settlePump) settlePump();
-          return nativeSend.apply(this, arguments);
+          try {
+            return nativeSend.apply(this, arguments);
+          } catch (e) {
+            /* Mai partita: nessun loadend la chiudera'. */
+            if (request.removeEventListener) request.removeEventListener('loadend', settle);
+            settle();
+            throw e;
+          }
         };
       }
     } catch (e) {}

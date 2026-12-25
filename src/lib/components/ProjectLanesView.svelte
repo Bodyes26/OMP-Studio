@@ -386,21 +386,21 @@
 	 * una lettura fallita non diventa mai «niente da perdere».
 	 */
 	function confirmPrompt(state: ConfirmState): string {
+		const parts: string[] = [];
 		if (state.ignoredFiles?.length) {
 			const { shown, more } = ignoredFilesPreview(state.ignoredFiles);
 			const files =
 				more > 0
 					? `${shown.join(', ')} ${m.lanestrip_delete_ignored_more({ count: more })}`
 					: shown.join(', ');
-			return m.project_tabs_lanes_confirm_ignored({ files });
+			parts.push(m.project_tabs_lanes_confirm_ignored({ files }));
 		}
 		if (state.loss.kind === 'known') {
-			return state.loss.loss.commits > 0
+			parts.push(state.loss.loss.commits > 0
 				? m.project_tabs_lanes_confirm_loss({ commits: state.loss.loss.commits })
-				: m.project_tabs_lanes_confirm_loss_unknown();
-		}
-		if (state.loss.kind === 'unknown') return m.project_tabs_lanes_confirm_loss_unknown();
-		return m.project_tabs_lanes_confirm_prompt();
+				: m.project_tabs_lanes_confirm_loss_unknown());
+		} else if (state.loss.kind === 'unknown') parts.push(m.project_tabs_lanes_confirm_loss_unknown());
+		return parts.join(' ') || m.project_tabs_lanes_confirm_prompt();
 	}
 
 	function confirmGroupLabel(entry: ClosedLaneEntry): string {
@@ -424,10 +424,6 @@
 	function stale(startedAt: string): boolean {
 		return disposed || startedAt !== untrack(() => project.id);
 	}
-
-	// ------------------------------------------------------------------
-	// Creazione
-	// ------------------------------------------------------------------
 
 	function createWorktree() {
 		if (creatingWorktree || creatingPrototype) return;
@@ -534,10 +530,6 @@
 		});
 	}
 
-	// ------------------------------------------------------------------
-	// Aperte: apri, revisiona, chiudi
-	// ------------------------------------------------------------------
-
 	function openLane(lane: AgentLane | LaneRecord) {
 		const ownerId: ProjectId = project.id;
 		const targetLaneId: LaneId = lane.laneId;
@@ -586,10 +578,6 @@
 			if (!stale(startedAt)) busyKey = null;
 		}
 	}
-
-	// ------------------------------------------------------------------
-	// Chiuse: riapri, elimina con conferma in linea
-	// ------------------------------------------------------------------
 
 	async function reopenClosedLane(entry: ClosedLaneEntry) {
 		if (busyKey) return;

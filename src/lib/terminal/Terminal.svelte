@@ -131,7 +131,7 @@
 					kind: 'item',
 					label: stop.armed ? m.force_kill_session_btn() : m.terminal_stop_agent_btn(),
 					icon: IconStop,
-					shortcut: stop.armed ? 'SIGKILL' : `${mod}C`,
+					shortcut: stop.armed ? 'SIGKILL' : isMac ? '⌃C' : 'Ctrl+C',
 					run: () => stop.press()
 				},
 				{ kind: 'separator' }
@@ -143,7 +143,8 @@
 				kind: 'item',
 				label: m.context_menu_item_copy(),
 				icon: IconCopy,
-				shortcut: `${mod}C`,
+				// Altrove Ctrl+C e Ctrl+A arrivano al programma nel terminale.
+				shortcut: isMac ? '⌘C' : undefined,
 				disabled: !hasSel,
 				hint: !hasSel ? m.context_menu_hint_no_selection() : undefined,
 				run: () => void session?.copy()
@@ -159,7 +160,7 @@
 				kind: 'item',
 				label: m.context_menu_item_select_all(),
 				icon: IconSelectAll,
-				shortcut: `${mod}A`,
+				shortcut: isMac ? '⌘A' : undefined,
 				run: () => session?.selectAll()
 			},
 			{
@@ -169,7 +170,6 @@
 				kind: 'item',
 				label: m.terminal_context_clear(),
 				icon: IconClear,
-				shortcut: isMac ? '⌘K' : 'Ctrl+L',
 				run: () => session?.clear()
 			}
 		);

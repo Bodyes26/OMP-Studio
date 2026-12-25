@@ -10,6 +10,7 @@ import { m as msg } from '#lib/paraglide/messages.js';
 import {
 	LOOP_CONTROL_COMMAND,
 	LOOP_STATUS_KEY,
+	formatDurationToken,
 	formatLoopCommand,
 	parseLoopArgs,
 	type LoopBetween,
@@ -22,7 +23,7 @@ import {
 import type { RpcLoopState } from './wire';
 
 export type { LoopBetween, LoopGiro, LoopProbe, LoopSnapshot, LoopState, ParsedLoopArgs };
-export { LOOP_CONTROL_COMMAND, LOOP_STATUS_KEY, formatLoopCommand, parseLoopArgs };
+export { formatDurationToken, LOOP_CONTROL_COMMAND, LOOP_STATUS_KEY, formatLoopCommand, parseLoopArgs };
 
 /** Valida il `loop` di `get_state`/`loop_updated`: `null` se malformato o assente. */
 export function parseNativeLoop(raw: unknown): RpcLoopState | null {
@@ -234,11 +235,6 @@ export function parseLoopSnapshot(text: unknown): LoopSnapshot | null {
 /** Il loop tiene la sessione: anche in pausa (attivo) o armato. */
 export function isLoopActive(loop: LoopState | null | undefined): boolean {
 	return Boolean(loop) && loop!.status !== 'done' && loop!.status !== 'stopped' && loop!.status !== 'error';
-}
-
-/** Il loop sta facendo girare l'agente (non in pausa, non armato). */
-export function isLoopRunning(loop: LoopState | null | undefined): boolean {
-	return isLoopActive(loop) && loop!.status !== 'paused' && loop!.status !== 'armed';
 }
 
 export type SegmentState = 'done' | 'ok' | 'cur' | 'stop' | 'fail' | 'todo';

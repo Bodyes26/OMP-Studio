@@ -339,7 +339,8 @@ export class CopySyncEngine<P extends { key: string }, R extends EngineReport> {
 		if (timer !== undefined) this.deps.timers.clearTimeout(timer);
 		this.retryTimers.set(pair.key, this.deps.timers.setTimeout(() => {
 			this.retryTimers.delete(pair.key);
-			void this.sync(pair);
+			// Un giro riuscito nel frattempo ha gia' chiuso il guasto.
+			if (this.retryHistory.has(pair.key)) void this.sync(pair);
 		}, syncRetryDelay(state.failures)));
 	}
 

@@ -107,6 +107,10 @@
 
 	function saveAdvanced(): void {
 		void perform(m.tm_devices_saving(), async () => {
+			const nextServer = server.trim();
+			if (nextServer && nextServer !== remoteStore.status.relayUrl) {
+				server = (await devicesSetServer(nextServer)).remoteRelay;
+			}
 			await linkStore.configure({
 				enabled: linkStore.status.enabled,
 				name: name.trim() || linkStore.status.name,

@@ -29,8 +29,6 @@ function tr(it: string, en: string): string {
 	return code.startsWith("it") ? it : en;
 }
 
-/* ------------------------------------------------------------------ tipi --- */
-
 interface ZodType {
 	optional(): ZodType;
 	describe(text: string): ZodType;
@@ -145,7 +143,6 @@ export interface StudioAutomationsParams {
 	message?: string;
 	limit?: number;
 	offset?: number;
-	rawDefinition?: Record<string, unknown>;
 	projectOperation?: "list" | "open" | "close";
 	projectPath?: string;
 }
@@ -155,8 +152,6 @@ interface BridgeReply {
 	text?: string;
 	details?: Record<string, unknown>;
 }
-
-/* ------------------------------------------------------------- ambiente --- */
 
 export function readEnvironment(): AutomationsEnvironment {
 	return {
@@ -198,8 +193,6 @@ function cleanString(val: unknown): string | undefined {
 	return typeof val === "string" && val.trim() ? val.trim() : undefined;
 }
 
-/* ------------------------------------------------------- chiamata bridge --- */
-
 export async function callBridge(
 	env: AutomationsEnvironment,
 	action: AutomationActionKind,
@@ -229,7 +222,7 @@ export async function callBridge(
 				)
 			);
 		}
-		const details = { ...(data?.details ?? {}), action };
+		const details = { action, ...(data?.details ?? {}) };
 		const text =
 			data?.text ||
 			(data?.ok
@@ -380,12 +373,6 @@ export function isSessionQuiet(ctx: ExtensionContext | undefined, event: AgentEn
 			return false;
 		}
 
-		// Se isTerminal e' assente (runtime precedenti), pretendiamo isIdle() esplicito da ctx
-		if (event.isTerminal === undefined) {
-			if (typeof ctx.isIdle === "function" && !ctx.isIdle()) {
-				return false;
-			}
-		}
 	} else if (event.isTerminal !== true) {
 		// Senza ExtensionContext e senza isTerminal === true esplicito, fail-closed
 		return false;
@@ -488,8 +475,6 @@ export async function emitAgentEvent(
 	} catch {}
 }
 
-/* ------------------------------------------------ condensazione bozze --- */
-
 /**
  * Condensa una richiesta dalla chat in una bozza strutturata compatibile con AutomationDefinition.
  */
@@ -497,70 +482,8 @@ export function condenseCreatePayload(
 	params: StudioAutomationsParams,
 	cwd: string
 ): Record<string, unknown> {
-	if (params.rawDefinition && typeof params.rawDefinition === "object") {
-		const raw = params.rawDefinition;
-		const rawAction =
-			raw && typeof raw === "object" && "action" in raw && raw.action && typeof raw.action === "object"
-				? (raw.action as Record<string, unknown>)
-				: null;
-		const rawTargets =
-			raw && typeof raw === "object" && "targets" in raw && raw.targets && typeof raw.targets === "object"
-				? (raw.targets as Record<string, unknown>)
-				: null;
-		const rawPolicy =
-			raw && typeof raw === "object" && "policy" in raw && raw.policy && typeof raw.policy === "object"
-				? (raw.policy as Record<string, unknown>)
-				: null;
 
-		const def = {
-			id: typeof raw.id === "string" && raw.id ? raw.id : randomUUID(),
-			revision: typeof raw.revision === "number" ? raw.revision : 0,
-			name: cleanString(raw.name) || cleanString(params.name) || tr("Nuova automazione", "New automation"),
-			description: cleanString(raw.description) || cleanString(params.description) || "",
-			state: (cleanString(raw.state) as string) || "draft",
-			action: rawAction ?? {
-				kind: "prompt",
-				prompt: cleanString(params.prompt) || cleanString(params.message) || "",
-				modelMode: "role",
-				model: "smol",
-				allowPayAsYouGo: false,
-				maxCostUsd: null
-			},
-			targets: rawTargets ?? {
-				source: cwd ? "selected" : "directory",
-				projectPaths: cwd ? [cwd] : [],
-				excludePaths: [],
-				includeStudio: false,
-				mode: "each",
-				cwd,
-				filters: []
-			},
-			triggers: Array.isArray(raw.triggers) ? raw.triggers : [{ id: randomUUID(), kind: "manual" }],
-			branches: Array.isArray(raw.branches) ? raw.branches : [],
-			policy: rawPolicy ?? {
-				timezone: "UTC",
-				maxWaitMinutes: 60,
-				timeoutMinutes: 60,
-				humanWaitMinutes: 60,
-				missed: "notify",
-				recoveryMinutes: 15,
-				overlap: "coalesce",
-				quota: { shortPct: 10, weeklyPct: 10, otherPct: 10, windows: {} },
-				notifySuccess: false,
-				fileQuietSeconds: 2,
-				fileMaxWaitSeconds: 30
-			},
-			createdAt: typeof raw.createdAt === "number" ? raw.createdAt : Date.now(),
-			updatedAt: Date.now(),
-			origin: typeof raw.origin === "string" ? raw.origin : "user"
-		};
-		return {
-			definition: def,
-			message: cleanString(params.message) ?? "Proposta automazione dall'agente"
-		};
-	}
-
-	const name = cleanString(params.name) || cleanString(params.description) || "Nuova automazione";
+	const name = cleanString(params.name) || cleanString(params.description) || tr("Nuova automazione", "New automation");
 	const description = cleanString(params.description) || cleanString(params.message) || "";
 
 	const actionKind = params.actionKind || (params.command ? "command" : "prompt");
@@ -684,7 +607,10 @@ export function mergeUpdatePayload(
 	}
 
 	const isWin = process.platform === "win32";
-	if (params.actionKind === "command" || params.command) {
+	const currentKind = (merged.action as { kind?: string } | undefined)?.kind;
+	const patchesCommand = params.command || (currentKind === "command" && (params.args !== undefined || params.interpreter !== undefined));
+	const patchesPrompt = params.prompt || (currentKind === "prompt" && (params.modelMode !== undefined || params.model !== undefined));
+	if (params.actionKind === "command" || (params.actionKind !== "prompt" && patchesCommand)) {
 		let existingCmd: Record<string, unknown> = {};
 		if (
 			merged.action &&
@@ -729,7 +655,7 @@ export function mergeUpdatePayload(
 					: {},
 			watchedFiles: Array.isArray(existingCmd.watchedFiles) ? existingCmd.watchedFiles : []
 		};
-	} else if (params.actionKind === "prompt" || params.prompt) {
+	} else if (params.actionKind === "prompt" || patchesPrompt) {
 		let existingPrompt: Record<string, unknown> = {};
 		if (
 			merged.action &&
@@ -743,7 +669,7 @@ export function mergeUpdatePayload(
 			kind: "prompt",
 			prompt: cleanString(params.prompt) || cleanString(existingPrompt.prompt) || "",
 			modelMode:
-				params.modelMode === "model" ? "model" : cleanString(existingPrompt.modelMode) || "role",
+				params.modelMode || cleanString(existingPrompt.modelMode) || "role",
 			model: cleanString(params.model) || cleanString(existingPrompt.model) || "smol",
 			allowPayAsYouGo:
 				params.allowPayAsYouGo !== undefined
@@ -829,10 +755,6 @@ export function mergeUpdatePayload(
 		};
 	}
 
-	if (params.rawDefinition && typeof params.rawDefinition === "object") {
-		Object.assign(merged, params.rawDefinition);
-	}
-
 	merged.id = existing.id;
 	merged.revision = typeof existing.revision === "number" ? existing.revision : 0;
 	merged.state = "draft";
@@ -840,8 +762,6 @@ export function mergeUpdatePayload(
 
 	return merged;
 }
-
-/* ---------------------------------------------------------- entrypoint --- */
 
 /**
  * Entrypoint dell'estensione OMP per le automazioni di Studio.
@@ -922,7 +842,8 @@ export default function studioAutomationsExtension(
 						at: z.number().optional().describe("Per once: timestamp epoch ms dell'esecuzione singola."),
 						branches: z.array(z.string()).optional().describe("Per gitBranch: nomi dei rami monitorati."),
 						includePatterns: z.array(z.string()).optional().describe("Per file watcher: pattern glob inclusi."),
-						excludePatterns: z.array(z.string()).optional().describe("Per file watcher: pattern glob esclusi.")
+						excludePatterns: z.array(z.string()).optional().describe("Per file watcher: pattern glob esclusi."),
+						roots: z.array(z.string()).optional().describe("Per file watcher: cartelle sorvegliate.")
 					})
 				)
 				.optional()
@@ -949,6 +870,8 @@ export default function studioAutomationsExtension(
 						.enum(["notify", "ignore", "recover"])
 						.optional()
 						.describe("Politica per esecuzioni mancate: 'notify', 'ignore', 'recover'."),
+					recoveryMinutes: z.number().optional().describe("Minuti entro cui recuperare un'esecuzione mancata."),
+					overlap: z.enum(["coalesce", "skip"]).optional().describe("Se parte mentre la precedente e' in corso: 'coalesce' o 'skip'."),
 					notifySuccess: z.boolean().optional().describe("Invia notifica anche in caso di successo.")
 				})
 				.optional()

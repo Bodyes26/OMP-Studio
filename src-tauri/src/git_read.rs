@@ -152,8 +152,16 @@ pub(crate) fn is_inside_work_tree(path: &Path) -> Option<bool> {
 /// `None`: gix non risponde, decide la CLI.
 pub(crate) fn remote_url(path: &Path, name: &str) -> Option<Option<String>> {
     let repo = open(path)?;
-    let key = format!("remote.{name}.url");
-    Some(repo.config_snapshot().string(key.as_str()).map(|url| url.to_string()))
+    // `find_remote` applica `url.*.insteadOf`, come `git remote get-url`.
+    let Some(remote) = repo.try_find_remote(name) else {
+        return Some(None);
+    };
+    let remote = remote.ok()?;
+    Some(
+        remote
+            .url(gix::remote::Direction::Fetch)
+            .map(|url| url.to_bstring().to_string()),
+    )
 }
 
 /// Cime di tutti i rif che viaggiano con le copie (`refs/heads`,
@@ -206,20 +214,6 @@ pub(crate) fn common_dir(path: &Path) -> Option<PathBuf> {
 pub(crate) fn open_git_dir(path: &Path) -> Option<PathBuf> {
     let repo = open(path)?;
     Some(repo.git_dir().to_path_buf())
-}
-
-/// Percorsi dei worktree registrati, principale incluso, come
-/// `git worktree list`: serve alla lettura, non alla loro gestione (le
-/// mutazioni restano sulla CLI).
-#[allow(dead_code)] // usata dai test e disponibile alle letture dei worktree
-pub(crate) fn worktree_paths(path: &Path) -> Option<Vec<PathBuf>> {
-    let repo = open(path)?;
-    let mut paths = Vec::new();
-    for entry in repo.worktrees_including_main().ok()? {
-        let entry = entry.ok()?;
-        paths.push(entry.workdir().map(Path::to_path_buf).unwrap_or_else(|| entry.git_dir().to_path_buf()));
-    }
-    Some(paths)
 }
 
 /// Radice del primo commit raggiungibile da HEAD, come il primo hash di
@@ -349,11 +343,6 @@ mod tests {
             "worktree: stessa cartella comune"
         );
         assert_eq!(Some("lane".to_string()), head_branch(&lane));
-        // Elenco dei worktree come `git worktree list`: principale piu' corsia.
-        let paths = worktree_paths(&root).expect("gix worktrees");
-        let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        assert!(paths.iter().any(|path| canonical(path) == canonical(&root)));
-        assert!(paths.iter().any(|path| canonical(path) == canonical(&lane)));
 
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&lane);

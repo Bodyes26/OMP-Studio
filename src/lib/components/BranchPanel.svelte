@@ -7,14 +7,12 @@
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import MachineGlyph from '#lib/ui/MachineGlyph.svelte';
 	import { IconCheck, IconEyeOff, IconGitBranch, IconPin, IconViewPreview } from '#lib/icons.ts';
-	import type { Project } from '#lib/stores/projects.svelte.ts';
 	import type { BranchOverview, BranchInfo, RemoteBranchInfo } from '#lib/git/api.ts';
 	import { formatRelativeDate } from '#lib/lanes/laneActions.ts';
 	import type { PeerBranchInput } from '#lib/lanes/branchPills.ts';
 
 	let {
 		open,
-		project,
 		overview,
 		prefs = {},
 		peers = [],
@@ -30,7 +28,6 @@
 		onToggleVisibility
 	}: {
 		open: boolean;
-		project: Project;
 		overview: BranchOverview | null;
 		prefs?: Readonly<Record<string, { pinned?: boolean; lastUsedAt?: number | null }>>;
 		peers?: readonly PeerBranchInput[];
@@ -56,7 +53,11 @@
 	let showIntegrated = $state(false);
 	let integratedLimit = $state(80);
 
-	const now = Date.now();
+	// Riletto a ogni apertura: il pannello resta montato per giorni.
+	const now = $derived.by(() => {
+		void open;
+		return Date.now();
+	});
 	const DAY = 24 * 60 * 60 * 1000;
 
 	const lowerSearch = $derived(search.trim().toLowerCase());
@@ -269,7 +270,7 @@
 				<p class="branch-empty">{m.branches_loading()}</p>
 			{:else if error}
 				<p class="branch-empty branch-error" role="alert">{error}</p>
-			{:else if !overview?.branches.length && !remoteGroups.length && !peerGroups.length}
+			{:else if !locals.length && !remoteGroups.length && !peerGroups.length}
 				<p class="branch-empty">{m.branches_empty()}</p>
 			{:else}
 				<div class="branch-groups">

@@ -64,6 +64,8 @@ import {
 		keep: IconKeepHistory
 	};
 
+	let rootEl = $state<HTMLElement | null>(null);
+
 	function optionLabel(mode: PlanExecMode): string {
 		switch (mode) {
 			case 'fresh':
@@ -121,8 +123,7 @@ import {
 	}
 
 	function focusOption(targetMode: PlanExecMode) {
-		if (typeof document === 'undefined') return;
-		document.querySelector<HTMLElement>(`[role="radio"][data-mode="${targetMode}"]`)?.focus();
+		rootEl?.querySelector<HTMLElement>(`[role="radio"][data-mode="${targetMode}"]`)?.focus();
 	}
 
 	function approve() {
@@ -154,7 +155,7 @@ import {
 <svelte:window onkeydown={handleKeydown} />
 
 {#if doc}
-	<div class="plan-approval rv-lift" style="--dur: 240ms;" role="region" aria-label={isLab ? m.plan_lab_approval_title() : m.plan_approval_title()}>
+	<div bind:this={rootEl} class="plan-approval rv-lift" style="--dur: 240ms;" role="region" aria-label={isLab ? m.plan_lab_approval_title() : m.plan_approval_title()}>
 		<div class="pa-head">
 			<span class="pa-icon" aria-hidden="true"><IconPlan /></span>
 			<div class="pa-q ui-card-title">{isLab ? m.plan_lab_approval_title() : m.plan_approval_title()}</div>

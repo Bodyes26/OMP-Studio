@@ -129,7 +129,7 @@
 							</button>
 						</Tooltip>
 					{/each}
-					{#if !intoRole}
+					{#if !intoRole || !roles.includes(intoRole)}
 						<Tooltip text={targets.into}>
 							<button type="button" class="ui-chip" aria-pressed="true" disabled={busy}>
 								{shortModel(targets.into)}

@@ -9,13 +9,12 @@
 // oh-my-pi 19.6.0 (MIT): prompts/system/plan-mode-approved.md e
 // plan-mode-compact-instructions.md (identici a 19.0.0; cambia solo il testo
 // del Piano attivo, in extensions/studio-plan.ts).
+import { CodeFence } from './codeFence.ts';
 
 export const PLAN_REVIEW_TITLE_PREFIX = 'studio-plan-review:';
 export const PLAN_STATUS_KEY = 'studio-plan';
 /** Comando dell'estensione: nel Terminale resta il `/plan` nativo. */
 export const PLAN_EXTENSION_COMMAND = '/studio-plan';
-
-/* ------------------------------------------------------------------ strade */
 
 /** Strade di esecuzione nell'ordine dei tasti 1–4. La prima e' la predefinita. */
 export type PlanExecMode = 'fresh' | 'lane' | 'compact' | 'keep';
@@ -38,8 +37,6 @@ export function execModeForKey(key: string, isLab = false): PlanExecMode | null 
 	const modes = isLab ? LAB_PLAN_EXEC_MODES : PLAN_EXEC_MODES;
 	return modes[index - 1] ?? null;
 }
-
-/* ------------------------------------------------------ richiesta di revisione */
 
 export interface PlanReviewRequest {
 	slug: string;
@@ -102,8 +99,6 @@ export function parsePlanStatus(raw: unknown): PlanStatus | null {
 	}
 }
 
-/* ------------------------------------------------------------------ sezioni */
-
 export interface PlanSection {
 	/** Stabile entro un piano: `s<indice>-<slug del titolo>`. */
 	id: string;
@@ -121,7 +116,6 @@ export interface PlanDocument {
 }
 
 const HEADING_RE = /^(#{1,6})\s+(.+?)\s*#*\s*$/;
-const FENCE_RE = /^\s*(```|~~~)/;
 
 function headingSlug(text: string): string {
 	return (
@@ -142,13 +136,9 @@ function headingSlug(text: string): string {
 export function splitPlanSections(markdown: string): PlanDocument {
 	const lines = markdown.replace(/\r\n/g, '\n').split('\n');
 	const headings: { line: number; level: number; text: string }[] = [];
-	let inFence = false;
+	const fence = new CodeFence();
 	lines.forEach((line, index) => {
-		if (FENCE_RE.test(line)) {
-			inFence = !inFence;
-			return;
-		}
-		if (inFence) return;
+		if (fence.take(line)) return;
 		const match = HEADING_RE.exec(line);
 		if (match) headings.push({ line: index, level: match[1].length, text: match[2] });
 	});
@@ -236,8 +226,6 @@ export function buildRefineFeedback(
 	return lines.length > 0 ? `${labels.intro}\n${lines.join('\n')}` : '';
 }
 
-/* ---------------------------------------------------------------- decisione */
-
 export interface PlanDecision {
 	action: 'approve' | 'refine' | 'save' | 'cancel';
 	mode?: PlanExecMode;
@@ -257,8 +245,6 @@ export function encodePlanDecision(decision: PlanDecision): string {
 	if (decision.content !== undefined) out.content = decision.content;
 	return JSON.stringify(out);
 }
-
-/* ---------------------------------------------------------------- passaggio */
 
 export type PlanHandoffStepId =
 	| 'save'
@@ -391,8 +377,6 @@ export function buildCompactInstructions(planFilePath: string): string {
 	].join('\n');
 }
 
-/* -------------------------------------------------- voci client nel transcript */
-
 /**
  * Le card del Piano sono voci del solo client: `get_messages_page` non le
  * conosce e una ricostruzione del transcript (compattazione, riattacco) le
@@ -438,8 +422,6 @@ export function reanchorEntries<E extends object, C extends AnchoredEntry & E>(
 	for (const list of byAnchor.values()) out.push(...list);
 	return out;
 }
-
-/* ----------------------------------------------------- vassoio in costruzione */
 
 /** Le sezioni attese: 5 per il Piano ordinario, 6 per il brief del Lab (R-LAB-02). */
 export type ExpectedSectionId =
@@ -492,7 +474,7 @@ export function headingsFromToolArgs(args: unknown): string[] {
 	const found: string[] = [];
 	const visit = (value: unknown) => {
 		if (typeof value === 'string') {
-			let inFence = false;
+			const fence = new CodeFence();
 			// Sotto `@@:find` (edit sloppy) c'e' il testo vecchio: i suoi titoli non sono scritti.
 			let inFind = false;
 			for (const line of value.split(/\r?\n/)) {
@@ -505,8 +487,7 @@ export function headingsFromToolArgs(args: unknown): string[] {
 					continue;
 				}
 				if (inFind) continue;
-				if (FENCE_RE.test(line)) inFence = !inFence;
-				if (inFence) continue;
+				if (fence.take(line)) continue;
 				// Il formato hashline antepone `+`/`N:` alle righe: si toglie.
 				const match = /^(?:[+>]|\d+[:|]\s?)?\s*##\s+(.+?)\s*#*\s*$/.exec(line);
 				if (match) found.push(match[1]);
@@ -555,8 +536,6 @@ export function buildPlanOutline(
 	for (const heading of writing) place(heading, 'writing');
 	return items;
 }
-
-/* ----------------------------------------------------- piano approvato in chat */
 
 export interface ApprovedPlanMessage {
 	planFilePath: string;

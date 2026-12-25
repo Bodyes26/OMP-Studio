@@ -138,7 +138,6 @@ describe('chat event merging', () => {
 	it('handles thinking and text block deltas with index routing', () => {
 		const initial: RemoteChatMessage[] = [];
 
-		// 1. Thinking delta begins
 		const step1 = applyChatEvent(initial, {
 			kind: 'delta',
 			messageId: 'm1',
@@ -150,7 +149,6 @@ describe('chat event merging', () => {
 		expect(step1[0].blocks).toEqual([{ type: 'thinking', text: 'I need to check' }]);
 		expect(step1[0].text).toBe('');
 
-		// 2. More thinking on same block
 		const step2 = applyChatEvent(step1, {
 			kind: 'delta',
 			messageId: 'm1',
@@ -161,7 +159,6 @@ describe('chat event merging', () => {
 
 		expect(step2[0].blocks).toEqual([{ type: 'thinking', text: 'I need to check the files.' }]);
 
-		// 3. Text block begins at index 1
 		const step3 = applyChatEvent(step2, {
 			kind: 'delta',
 			messageId: 'm1',
@@ -286,7 +283,6 @@ describe('tool grouping and turn footers', () => {
 			expect(items[1].summary.durationMs).toBe(300); // 1400 - 1100
 		}
 
-		// Turn footer at index 2 (assistant text item)
 		const footer = turnFootersByIndex.get(2);
 		expect(footer).toBeDefined();
 		expect(footer?.assistantText).toBe('Bug fixed!');

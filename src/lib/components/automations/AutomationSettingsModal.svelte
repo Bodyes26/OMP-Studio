@@ -26,8 +26,12 @@
 	let isSaving = $state(false);
 	let error = $state<string | null>(null);
 
+	// Una volta sola: ogni evento delle automazioni ricrea lo snapshot e
+	// cancellerebbe le modifiche non salvate.
+	let synced = false;
 	$effect(() => {
-		if (currentSettings) {
+		if (currentSettings && !synced) {
+			synced = true;
 			maxAi = currentSettings.maxAi ?? 1;
 			maxCommands = currentSettings.maxCommands ?? 1;
 			retentionDays = currentSettings.retentionDays ?? 90;
@@ -78,7 +82,6 @@
 			{/if}
 
 			<div class="settings-form">
-				<!-- Concorrenza -->
 				<fieldset class="form-section">
 					<legend class="section-legend">{t('settings_concurrency_heading')}</legend>
 					<div class="field-row">
@@ -105,7 +108,6 @@
 					</div>
 				</fieldset>
 
-				<!-- Limiti output e ritenzione -->
 				<fieldset class="form-section">
 					<legend class="section-legend">{t('settings_retention_heading')}</legend>
 					<div class="field-row">
@@ -143,7 +145,6 @@
 					</div>
 				</fieldset>
 
-				<!-- Assistente creazione AI -->
 				<fieldset class="form-section">
 					<legend class="section-legend">{t('settings_assistant_heading')}</legend>
 					<div class="field-row">

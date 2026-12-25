@@ -252,14 +252,19 @@
 	/** Studio riconosce la fine della TUI dallo stato reale (SET-004). */
 	$effect(() => {
 		if (setupFlow.phase !== 'tui') return;
+		let finishing = false;
+		let stopped = false;
 		const timer = window.setInterval(() => {
 			void setupFlow.readStatus().then(async (s) => {
-				if (!s) return;
+				// La lettura puo' finire dopo «torna» o dopo un altro giro.
+				if (!s || finishing || setupFlow.phase !== 'tui') return;
 				const usable = s.ompInstalled && !s.ompBroken && s.hasCredentials && !!s.defaultModel;
 				// Serve un passaggio vero: da «manca qualcosa» a «usabile». Se lo era
 				// già, la TUI sta solo mostrando un setup facoltativo.
 				if (!usable || tuiWasUsable) return;
+				finishing = true;
 				await setupFlow.complete();
+				if (stopped) return;
 				setupFlow.phase = 'done';
 				window.setTimeout(() => {
 					setupFlow.open = false;
@@ -267,7 +272,10 @@
 				}, reduced ? 0 : 320);
 			});
 		}, 1500);
-		return () => window.clearInterval(timer);
+		return () => {
+			stopped = true;
+			window.clearInterval(timer);
+		};
 	});
 
 	function exitSetup() {
@@ -281,6 +289,8 @@
 
 	function onProviderConnected(ids: string[]) {
 		setupFlow.connectedProviders = ids;
+		// Anche lo stato va riletto: dopo uno scollegamento direbbe ancora «collegato».
+		void setupFlow.readStatus();
 	}
 </script>
 

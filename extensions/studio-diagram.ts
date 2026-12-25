@@ -480,7 +480,6 @@ interface PreviewParams {
 	title: string;
 	code: string;
 	name?: string;
-	description?: string;
 	snapshot?: boolean;
 }
 
@@ -632,10 +631,6 @@ export default function studioExtension(pi: StudioExtensionApi) {
 				.string()
 				.optional()
 				.describe("Optional file slug name, e.g. 'quota-card'. Defaults to a slug from title."),
-			description: z
-				.string()
-				.optional()
-				.describe("Optional short summary of what the component does or interactive parts"),
 			snapshot: z
 				.boolean()
 				.optional()

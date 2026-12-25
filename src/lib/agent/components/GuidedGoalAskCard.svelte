@@ -36,12 +36,16 @@
 		const recommended = question?.options.findIndex((option) => option.recommended) ?? -1;
 		selected = isIdea || !question?.options.length ? -1 : Math.max(0, recommended);
 		other = '';
-		if (visible) {
-			void tick().then(() => {
-				if (selected === -1) otherEl?.focus();
-				else cardEl?.focus();
-			});
-		}
+	});
+
+	// Il fuoco arriva anche quando la chat torna visibile con la stessa domanda.
+	$effect(() => {
+		void [interview.id, interview.phase, interview.step, question?.question];
+		if (!visible) return;
+		void tick().then(() => {
+			if (selected === -1) otherEl?.focus();
+			else cardEl?.focus();
+		});
 	});
 
 	const otherVague = $derived(question?.field === 'criteria' && selected === -1 && isVagueCriterion(other));
@@ -66,7 +70,8 @@
 			session.cancelGuidedGoal();
 			return;
 		}
-		if (event.key === 'Enter' && !event.shiftKey) {
+		// Invio su un pulsante attiva quel pulsante, non risponde alla domanda.
+		if (event.key === 'Enter' && !event.shiftKey && !target?.closest('button')) {
 			event.preventDefault();
 			send();
 			return;

@@ -41,10 +41,10 @@
 
 	// Rilettura all'apertura della scheda e ogni volta che l'agente finisce:
 	// e' li' che di solito aggiorna diario e documenti.
-	let wasBusy = false;
+	let wasBusy = true;
 	$effect(() => {
 		const busy = agentBusy;
-		if (!busy && (wasBusy || !projectDocsStore.views[projectPath])) void projectDocsStore.load(projectPath);
+		if (!busy && wasBusy) void projectDocsStore.load(projectPath);
 		wasBusy = busy;
 	});
 

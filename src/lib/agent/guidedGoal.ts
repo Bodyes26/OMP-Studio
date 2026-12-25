@@ -91,9 +91,7 @@ export interface GoalInterview {
 	agent: GoalAgentStatus;
 }
 
-// ---------------------------------------------------------------------------
 // Criteri vaghi
-// ---------------------------------------------------------------------------
 
 const VAGUE_WORDS =
 	/(pi[uù] (veloce|rapid|reattiv|pulit|semplic|robust|chiar|leggibil|stabil)|meglio|miglior|ottimizz|veloce|rapido|pulito|elegante|faster|quicker|better|cleaner|nicer|improve|optimi[sz]e|snappier|more robust|simpler|smoother)/i;
@@ -113,9 +111,7 @@ export function isVagueCriterion(text: string): boolean {
 	return !BINARY_WORDS.test(value);
 }
 
-// ---------------------------------------------------------------------------
 // Proposte fisse (flusso deterministico)
-// ---------------------------------------------------------------------------
 
 function verificationCommand(hints: GoalProjectHints | undefined): string {
 	return hints?.testCommand ?? m.guided_goal_opt_verif_tests_generic();
@@ -257,9 +253,7 @@ export function formatTokenCount(tokens: number): string {
 	return String(tokens);
 }
 
-// ---------------------------------------------------------------------------
 // Risposte libere
-// ---------------------------------------------------------------------------
 
 /** Una riga per voce: a capo, `;` o elenco puntato. */
 export function splitItems(text: string): string[] {
@@ -345,9 +339,7 @@ export function parseFreeAnswer(field: GoalFieldKey, text: string): GoalAnswerVa
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Bozza e intervista
-// ---------------------------------------------------------------------------
 
 export function emptyDraft(objective = ''): GoalDraft {
 	return {
@@ -467,9 +459,7 @@ export function mergeAgentSuggestions(interview: GoalInterview, suggestions: Goa
 	return { ...interview, questions, draft: { ...interview.draft, objective }, agent: 'ready' };
 }
 
-// ---------------------------------------------------------------------------
 // Controlli prima dell'avvio
-// ---------------------------------------------------------------------------
 
 export interface GoalDraftIssue {
 	field: GoalFieldKey | 'objective';
@@ -528,9 +518,7 @@ export function fieldStates(interview: GoalInterview): Record<GoalFieldKey, Goal
 	return states;
 }
 
-// ---------------------------------------------------------------------------
 // Markdown dell'obiettivo (per `goal create`)
-// ---------------------------------------------------------------------------
 
 const clean = (items: readonly string[]) => items.map((item) => item.trim()).filter(Boolean);
 
@@ -592,9 +580,7 @@ export function goalSection(objective: string, heading: string): string[] {
 	return out;
 }
 
-// ---------------------------------------------------------------------------
 // Tentativi e tetto
-// ---------------------------------------------------------------------------
 
 /**
  * Dopo la fine di un tentativo: va messo in pausa quando il tetto e' raggiunto
@@ -604,9 +590,7 @@ export function shouldPauseForCap(attemptsDone: number, cap: number | null, stat
 	return cap !== null && cap > 0 && status === 'active' && attemptsDone >= cap;
 }
 
-// ---------------------------------------------------------------------------
 // Estensione `studio-goal`: richiesta e risposta
-// ---------------------------------------------------------------------------
 
 /** Chiave di `setStatus` con cui l'estensione risponde a Studio. */
 export const STUDIO_GOAL_STATUS_KEY = 'studio.goal';

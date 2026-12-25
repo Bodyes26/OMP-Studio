@@ -82,18 +82,6 @@ export function getDirtyFilesForProject(
 	return files ? Array.from(files) : [];
 }
 
-/**
- * Ritorna true se il progetto ha modifiche non ancora salvate nell'editor.
- */
-export function isProjectEditorDirty(
-	projectPath: string,
-	machine: string = LOCAL_MACHINE_ID
-): boolean {
-	void dirtyRevision;
-	const files = dirtyProjectsMap.get(dirtyKey(projectPath, machine));
-	return Boolean(files && files.size > 0);
-}
-
 // ---------------------------------------------------------------------------
 // Salvataggio in blocco chiesto da una scheda (COM-007).
 //

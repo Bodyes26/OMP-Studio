@@ -70,6 +70,12 @@
 					description: m.git_status_ignored(),
 					color: 'var(--ink-faint)'
 				};
+			case 'T':
+				return {
+					abbr: 'T',
+					description: m.git_status_type_changed(),
+					color: 'var(--warn)'
+				};
 			// `X` arriva da `git diff --name-status` per le modifiche che git
 			// non sa esprimere (file non unibile): colore d'allarme, non warn.
 			case 'X':

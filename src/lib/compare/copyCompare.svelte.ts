@@ -19,9 +19,7 @@ import {
 	sideFromServer,
 	stateFromError,
 	validateRelativePath,
-	variantChoices,
 	type CompareCopyInfo,
-	type ComparePlan,
 	type CompareServerSide,
 	type CompareSide
 } from './copyCompare.ts';
@@ -49,7 +47,6 @@ class CopyCompareStore {
 	open = $state(false);
 	loading = $state(false);
 	comparing = $state(false);
-	error = $state<string | null>(null);
 	rel = $state('');
 	left = $state<CompareSide | null>(null);
 	right = $state<CompareSide | null>(null);
@@ -104,7 +101,6 @@ class CopyCompareStore {
 		if (!normalized || !found) return;
 		this.requestToken += 1;
 		this.open = true;
-		this.error = normalized ? null : 'invalid';
 		this.rel = normalized;
 		this.leftCopy = found.own;
 		this.candidates = found.others;
@@ -157,7 +153,6 @@ class CopyCompareStore {
 		}
 		const token = this.requestToken;
 		this.loading = true;
-		this.error = null;
 		this.result = null;
 		const [left, right] = await Promise.all([
 			this.probeOne(leftCopy, this.rel, token),
@@ -177,7 +172,6 @@ class CopyCompareStore {
 		const token = ++this.requestToken;
 		this.loading = true;
 		this.result = null;
-		this.error = null;
 		const next = await this.probeOne(copy, variant, token, true);
 		if (token !== this.requestToken) return;
 		if (side === 'left') this.left = next;
@@ -197,7 +191,6 @@ class CopyCompareStore {
 		if (!left || !right || !this.plan.canCompare) return;
 		const token = ++this.requestToken;
 		this.comparing = true;
-		this.error = null;
 		try {
 			const [freshLeft, freshRight] = await Promise.all([
 				this.probeOne(left.copy, left.resolved ?? left.requestedRel, token, true),
@@ -221,7 +214,6 @@ class CopyCompareStore {
 		this.open = false;
 		this.loading = false;
 		this.comparing = false;
-		this.error = null;
 		this.left = null;
 		this.right = null;
 		this.leftCopy = null;
@@ -233,5 +225,3 @@ class CopyCompareStore {
 }
 
 export const copyCompare = new CopyCompareStore();
-export type { ComparePlan, CompareSide, CompareCopyInfo };
-export { variantChoices };

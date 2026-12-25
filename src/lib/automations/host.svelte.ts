@@ -81,13 +81,10 @@ export async function startAutomationHost(options: AutomationHostOptions): Promi
 	};
 
 	try {
-		// 1. Inizializza lo store nativo delle automazioni
 		await automationsStore.init();
 
-		// 2. Avvia il runtime AI dedicato alle automazioni
 		stopRuntime = await startAutomationRuntime();
 
-		// 3. Stato di readiness del contesto e buffer per richieste arrivate prima del boot
 		let isContextReady = false;
 		const earlyProjectRequests: AutomationProjectRequest[] = [];
 		const inFlightRequests = new Set<string>();
@@ -225,7 +222,6 @@ export async function startAutomationHost(options: AutomationHostOptions): Promi
 		});
 		unlisteners.push(unlistenPresence);
 
-		// 5. ORA AVVIA $effect.root che attende context non-null e primo updateContext riuscito
 		cleanupRoot = $effect.root(() => {
 			$effect(() => {
 				const context = options.getContext();

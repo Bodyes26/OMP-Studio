@@ -35,6 +35,9 @@ import { m } from '#lib/paraglide/messages.js';
 import { isAskFormDraft, type AskFormRequest, type FormBlock } from '#lib/agent/askForm.ts';
 import type { LaneStateSummary } from '#lib/backend/host.ts';
 
+/** Il relay conta i byte, non le unita' UTF-16. */
+const utf8 = new TextEncoder();
+
 export interface ProjectInput {
 	id: string;
 	name: string;
@@ -459,8 +462,8 @@ function mapAttention(requests: AttentionRequest[], projectId: string): RemoteAt
 		// stanno solo in form.draft: azzerare la bozza separata lascerebbe
 		// partire uno stato che il relay scarta per intero.
 		const estimatedBytes =
-			(formProj ? JSON.stringify(formProj).length : 0) +
-			(draftProj ? JSON.stringify(draftProj).length : 0);
+			(formProj ? utf8.encode(JSON.stringify(formProj)).length : 0) +
+			(draftProj ? utf8.encode(JSON.stringify(draftProj)).length : 0);
 		const overFrame = (formProj !== null || draftProj !== null) && estimatedBytes > REMOTE_ATTENTION_MAX_BYTES;
 		return {
 			requestId: pending.requestId,

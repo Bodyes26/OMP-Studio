@@ -462,7 +462,7 @@ async function deleteWorktreeLaneNow(
 			// gli altri errori restano da riprovare senza archiviare nulla.
 			const stillListed =
 				worktreeErrorCode(error) !== 'invalid_path' ||
-				!(await fetchLaneWorktreeListed(
+				(await fetchLaneWorktreeListed(
 					(command, args) => invoke(command, args, { machine: project.machineId }),
 					project.canonicalProjectPath,
 					lane.laneId,

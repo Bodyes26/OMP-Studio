@@ -9,8 +9,6 @@
 import type { BackendCommand } from '#lib/backend/commands.ts';
 import { invoke, type MachineId } from '#lib/backend/ipc.ts';
 
-// ─── Tipi ────────────────────────────────────────────────────────────────
-
 export type GitOperation = 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'bisect';
 
 export type RemoteProvider = 'github' | 'gitlab' | 'bitbucket' | 'azure' | 'gitea' | 'other';
@@ -267,8 +265,6 @@ export interface PrCapability {
 	/** Pagina «nuova PR» nel browser, per ogni provider riconosciuto. */
 	compareUrl: string | null;
 }
-
-// ─── Comandi ─────────────────────────────────────────────────────────────
 
 /** Comandi git instradati alla macchina che possiede la copia. */
 export function gitApiFor(machine: MachineId) {

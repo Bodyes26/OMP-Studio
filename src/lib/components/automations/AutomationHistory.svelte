@@ -68,6 +68,8 @@
 							role="button"
 							onclick={() => onSelectRun?.(run.id)}
 							onkeydown={(e) => {
+								// Invio su un pulsante della riga attiva il pulsante.
+								if (e.target !== e.currentTarget) return;
 								if (e.key === 'Enter' || e.key === ' ') {
 									e.preventDefault();
 									onSelectRun?.(run.id);

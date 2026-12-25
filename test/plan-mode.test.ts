@@ -819,3 +819,10 @@ describe('Piano: orchestrazione del controller', () => {
 		assert.equal(stale.ok, false);
 	});
 });
+
+describe('Blocchi di codice annidati', () => {
+	it('un blocco piu corto o di un altro carattere non chiude quello aperto', () => {
+		const text = ['## A', '````md', '```', '## Spuria', '```', '````', '~~~', '## Altra', '```', '~~~', '## B'].join('\n');
+		assert.deepEqual(splitPlanSections(text).sections.map((section) => section.heading), ['A', 'B']);
+	});
+});

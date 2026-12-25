@@ -6,9 +6,6 @@ import {
 	type LanguagePreference
 } from './locale';
 
-export type { AppLocale, LanguagePreference };
-export { resolveAppLocale, resolveFormatLocale };
-
 function navigatorLanguages(): string[] {
 	if (typeof navigator === 'undefined') return [];
 	return navigator.languages?.length ? [...navigator.languages] : [navigator.language];

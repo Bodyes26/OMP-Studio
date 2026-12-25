@@ -204,8 +204,8 @@
 	function findCommit(hash: string): CommitInfo | null {
 		const wanted = hash.toLowerCase();
 		if (olderCommit?.hash.startsWith(wanted)) return olderCommit;
-		if (lastCommit?.hash === wanted) return lastCommit;
-		return commits.find(commit => commit.hash === wanted) ?? null;
+		if (lastCommit?.hash.startsWith(wanted)) return lastCommit;
+		return commits.find(commit => commit.hash.startsWith(wanted)) ?? null;
 	}
 
 	/** Commit scelto nello storico unificato: i suoi file stanno sotto, senza lista doppia. */
@@ -429,7 +429,6 @@
 			branchTip: current?.tip ?? null,
 			pr,
 			prFlow,
-			prApi: capability?.api ?? false,
 			running: running !== null
 		});
 		// Solo le azioni che dipendono dalla PR aspettano il poll: commit,
@@ -1409,7 +1408,6 @@
 	{#if notGit}
 		<div class="empty">
 			{m.git_no_repo()}
-			{#if !loading}<span class="reading">· {m.tm_git_reading()}</span>{/if}
 		</div>
 	{:else if readError}
 		<div class="git-error" role="alert">
@@ -2284,9 +2282,6 @@
 		gap: 6px;
 	}
 
-	.reading {
-		color: var(--ink-faint);
-	}
 
 	.git-error {
 		display: flex;

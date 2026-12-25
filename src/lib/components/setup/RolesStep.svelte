@@ -33,12 +33,9 @@
 		connected = [],
 		/** Scelte dell'utente: `selector[:thinking]`. Il guscio le legge su «Continua». */
 		picks = $bindable<RolePicks>({}),
-		/** «Personalizza»: di default apre l'editor dei ruoli che Studio ha già. */
-		onCustomize
 	} = $props<{
 		connected?: string[];
 		picks?: RolePicks;
-		onCustomize?: () => void;
 	}>();
 
 	let proposal = $state<RoleProposalResponse>(EMPTY_PROPOSAL);
@@ -102,10 +99,6 @@
 	}
 
 	function customize() {
-		if (onCustomize) {
-			onCustomize();
-			return;
-		}
 		// L'editor completo dei ruoli esiste già ed è la via più breve: si apre
 		// sulla sezione Modelli, tab Ruoli, senza costruirne un secondo.
 		modelSettingsStore.openModal('roles');

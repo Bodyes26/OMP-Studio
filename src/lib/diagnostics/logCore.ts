@@ -115,7 +115,7 @@ export class MessageThrottle {
 		}
 		if (this.minuteCount >= this.maxPerMinute) {
 			if (last) last.suppressed++;
-			else this.lastByKey.set(key, { at: now, suppressed: 1 });
+			else if (this.lastByKey.size < 500) this.lastByKey.set(key, { at: now, suppressed: 1 });
 			return { admit: false, suppressed: 0 };
 		}
 		this.minuteCount++;

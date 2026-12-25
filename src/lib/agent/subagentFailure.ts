@@ -70,7 +70,7 @@ export function groupFailures(jobs: readonly JobResult[]): FailureGroup[] {
 		if (!isStoppedSubagent(job)) continue;
 		const cause = failureCause(job);
 		// La frase mostra anche i numeri: si uniscono solo le voci che la condividono.
-		const key = [cause.kind, cause.provider, cause.resetsAt, cause.count, cause.kind === 'other' ? cause.text : ''].join('|');
+		const key = [cause.kind, cause.provider, cause.resetsAt, cause.count, cause.max, cause.kind === 'other' ? cause.text : ''].join('|');
 		const group = groups.get(key);
 		if (group) group.jobs.push(job);
 		else groups.set(key, { key, cause, jobs: [job] });

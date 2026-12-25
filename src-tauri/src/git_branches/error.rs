@@ -17,7 +17,6 @@ pub enum GitOpErrorCode {
     OperationInProgress,
     BusyProcess,
     CheckedOutElsewhere,
-    Locked,
     Unborn,
     NotFound,
     InvalidName,

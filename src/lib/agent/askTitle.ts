@@ -25,7 +25,7 @@ export function parseAskTitle(raw: string | null | undefined): ParsedAskTitle {
 	let text = source;
 	let counter: string | null = null;
 
-	const selectedMatch = text.match(/^\(([^)]+)\)\s*(.*)$/);
+	const selectedMatch = text.match(/^\((\d+\s+(?:selected|selezionat\w*))\)\s*(.*)$/i);
 	if (selectedMatch) {
 		counter = selectedMatch[1].trim();
 		text = selectedMatch[2].trim() || source;

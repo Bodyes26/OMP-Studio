@@ -118,8 +118,6 @@ export function firstUnansweredIndex(questions: AnswerableQuestion[]): number {
 	return questions.findIndex((question) => !isQuestionAnswered(question));
 }
 
-export const OTHER_LABEL = 'Other (type your own)';
-
 /**
  * Testo convenzionale con cui "Decidi tu" viaggia sul filo: la risposta
  * libera deve essere distinguibile da una scelta tra le opzioni. Va al
@@ -220,7 +218,6 @@ export function buildAskDialogAnswers(questions: AnswerableQuestion[]): AskDialo
 			};
 		}
 
-		// Opzione personalizzata ("Altro...")
 		if (question.isCustom) {
 			const customVal = question.customInput.trim();
 			const custom = note ? `${customVal} (nota: ${note})` : (customVal || undefined);
@@ -235,7 +232,7 @@ export function buildAskDialogAnswers(questions: AnswerableQuestion[]): AskDialo
 			const selected = Array.from(question.selectedOptions).map((key) =>
 				originalLabel(question, key)
 			);
-			const custom = note ? `nota: ${note}` : undefined;
+			const custom = note ? `(nota: ${note})` : undefined;
 			return {
 				id: question.id,
 				selectedOptions: selected,
@@ -243,16 +240,7 @@ export function buildAskDialogAnswers(questions: AnswerableQuestion[]): AskDialo
 			};
 		}
 
-		// Scelta singola:
 		const selectedKeys = Array.from(question.selectedOptions);
-		if (selectedKeys.length === 0) {
-			const custom = note ? `nota: ${note}` : undefined;
-			return {
-				id: question.id,
-				selectedOptions: [],
-				customInput: custom
-			};
-		}
 
 		const label = originalLabel(question, selectedKeys[0]);
 		if (note) {
@@ -293,54 +281,11 @@ export function buildAskImageSteers(
 }
 
 /**
- * Domande dichiarate negli argomenti del tool. Le forme malformate vengono
- * normalizzate perche' gli argomenti arrivano dal modello: quello che non si
- * riesce a leggere diventa un'etichetta vuota, non un errore.
- */
-export function parseAskQuestions(args: unknown): AskQuestion[] | undefined {
-	if (!args || typeof args !== 'object') return undefined;
-	const raw = (args as Record<string, unknown>).questions;
-	if (!Array.isArray(raw)) return undefined;
-	const questions = raw
-		.filter((entry): entry is Record<string, unknown> => entry !== null && typeof entry === 'object')
-		.map((entry, index) => ({
-			id: typeof entry.id === 'string' ? entry.id : `q${index + 1}`,
-			question:
-				typeof entry.question === 'string'
-					? entry.question
-					: typeof entry.prompt === 'string'
-						? entry.prompt
-						: '',
-			header: typeof entry.header === 'string' ? entry.header : undefined,
-			multi: entry.multi === true,
-			recommended: typeof entry.recommended === 'number' ? entry.recommended : undefined,
-			options: Array.isArray(entry.options)
-				? entry.options.map((option) => {
-						if (typeof option === 'string') return { label: option };
-						if (option && typeof option === 'object') {
-							const fields = option as Record<string, unknown>;
-							return {
-								label:
-									typeof fields.label === 'string'
-										? fields.label
-										: String(fields.name ?? fields.text ?? ''),
-								description: typeof fields.description === 'string' ? fields.description : undefined,
-								preview: typeof fields.preview === 'string' ? fields.preview : undefined
-							};
-						}
-						return { label: String(option) };
-					})
-				: []
-		}));
-	return questions.length > 0 ? questions : undefined;
-}
-
-/**
  * Inverso per una singola etichetta: serve al renderer che rilegge le risposte
  * gia' inviate e deve mostrare separatamente l'opzione scelta e la nota che l'utente le aveva allegato.
  */
 export function extractNoteFromLabel(label: string): { clean: string; note?: string } {
-	const match = label.match(/^(.*?)\s*\((?:nota|note):\s*([^)]+)\)$/i);
+	const match = label.match(/^(.*?)\s*\((?:nota|note):\s*(.+)\)$/i);
 	if (match) {
 		return { clean: match[1].trim(), note: match[2].trim() };
 	}

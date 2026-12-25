@@ -10,13 +10,9 @@ import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 import { LocalViewPinStore, type LanePinState } from '#lib/agent/localViewPin.ts';
 
 export {
-	MAX_PENDING_SURFACES,
 	isKnownRemoteOrigin,
-	localViewPinKey,
 	pendingSurfaceFromEvent,
-	type LanePinState,
 	type PendingSurface,
-	type PinnedSurfaceKind
 } from '#lib/agent/localViewPin.ts';
 
 const lanes = $state<Record<string, LanePinState>>({});

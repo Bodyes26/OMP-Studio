@@ -302,8 +302,6 @@
 				return m.photo_editor_error_canvas();
 			case 'save':
 				return m.photo_editor_error_save();
-			case 'cancel':
-				return '';
 			default:
 				return '';
 		}
@@ -495,13 +493,6 @@
 		if (a.kind === 'label') return m.photo_tool_label();
 		if (a.kind === 'note') return m.photo_tool_note();
 		return '';
-	}
-
-	function annotationLabel(a: PhotoAnnotation): string {
-		const kind = annotationKindLabel(a);
-		if (isNumberedAnnotation(a)) return `${kind} ${a.n}`;
-		const text = a.kind === 'blackout' ? '' : a.text.trim();
-		return text ? `${kind}: ${text}` : kind;
 	}
 
 	function textPlaceholder(a: PhotoAnnotation): string {
@@ -819,11 +810,9 @@
 		{:else if photoEditor.status === 'error'}
 			<div class="pe-state pe-state-error" role="alert">
 				<span>{errorText || m.photo_editor_error_unreadable()}</span>
-				{#if photoEditor.status === 'error'}
 					<button type="button" class="ui-button ui-button-secondary" onclick={() => photoEditor.close()}>
 						{m.photo_editor_close()}
 					</button>
-				{/if}
 			</div>
 		{:else if session && stageGeometry}
 			<div class="pe-toolbar" role="toolbar" aria-label={m.photo_tools_aria()}>

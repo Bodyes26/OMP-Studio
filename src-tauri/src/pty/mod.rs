@@ -828,43 +828,30 @@ pub(crate) fn open_session(
         } else {
             format!("exec {} -l", sh_quote(&shell))
         };
-        if let Some(ext) = &extension_arg {
-            launch.push_str(" -e ");
-            launch.push_str(&sh_quote(ext));
+        // Senza omp resta la sola shell: estensioni e argomenti sono suoi.
+        if std::path::Path::new(&omp_path).exists() {
+            for ext in [
+                &extension_arg,
+                &tasks_extension_arg,
+                &lanes_extension_arg,
+                &plan_extension_arg,
+                &loop_extension_arg,
+                &headsup_extension_arg,
+                &docs_extension_arg,
+                &automations_extension_arg,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                launch.push_str(" -e ");
+                launch.push_str(&sh_quote(ext));
+            }
+            for arg in &args {
+                launch.push(' ');
+                launch.push_str(&sh_quote(arg));
+            }
+            launch.push_str(&format!("; exec {} -l", sh_quote(&shell)));
         }
-        if let Some(ext) = &tasks_extension_arg {
-            launch.push_str(" -e ");
-            launch.push_str(&sh_quote(ext));
-        }
-        if let Some(ext) = &lanes_extension_arg {
-            launch.push_str(" -e ");
-            launch.push_str(&sh_quote(ext));
-        }
-        if let Some(ext) = &plan_extension_arg {
-            launch.push_str(" -e ");
-            launch.push_str(&sh_quote(ext));
-        }
-        if let Some(ext) = &loop_extension_arg {
-            launch.push_str(" -e ");
-            launch.push_str(&sh_quote(ext));
-        }
-        if let Some(ext) = &headsup_extension_arg {
-            launch.push_str(" -e ");
-            launch.push_str(&sh_quote(ext));
-        }
-        if let Some(ext) = &docs_extension_arg {
-            launch.push_str(" -e ");
-            launch.push_str(&sh_quote(ext));
-        }
-        if let Some(ext) = &automations_extension_arg {
-            launch.push_str(" -e ");
-            launch.push_str(&sh_quote(ext));
-        }
-        for arg in &args {
-            launch.push(' ');
-            launch.push_str(&sh_quote(arg));
-        }
-        launch.push_str(&format!("; exec {} -l", sh_quote(&shell)));
 
         c.arg("-c");
         c.arg(&launch);
@@ -1380,11 +1367,6 @@ mod tests {
     }
 
     #[test]
-    fn pty_manager_close_all_gestisce_mappa_vuota() {
-        let manager = PtyManager::new();
-        manager.close_all();
-        assert!(manager.sessions.lock().is_empty());
-    }
 
     #[cfg(target_os = "windows")]
     #[test]

@@ -81,12 +81,12 @@ pub fn validate_secret_id(id: &str) -> Result<(), String> {
 /// Etichetta localizzata dell'operazione sul portachiavi, indicata nei messaggi.
 fn keyring_action_label(action: &str) -> &'static str {
     match action {
-        "create_entry" => crate::tr!("create_entry", "creating the entry"),
-        "save_value" => crate::tr!("save_value", "saving the value"),
-        "read_value" => crate::tr!("read_value", "reading the value"),
-        "delete" => crate::tr!("delete", "deleting the entry"),
-        "check_exists" => crate::tr!("check_exists", "checking existence"),
-        _ => crate::tr!("accesso al portachiavi", "accessing the keychain"),
+        "create_entry" => crate::tr!("la creazione della voce", "creating the entry"),
+        "save_value" => crate::tr!("il salvataggio del valore", "saving the value"),
+        "read_value" => crate::tr!("la lettura del valore", "reading the value"),
+        "delete" => crate::tr!("l'eliminazione della voce", "deleting the entry"),
+        "check_exists" => crate::tr!("la verifica della voce", "checking existence"),
+        _ => crate::tr!("l'accesso al portachiavi", "accessing the keychain"),
     }
 }
 

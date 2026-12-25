@@ -71,6 +71,7 @@ const ALLOWED_READ_SCHEMES: Record<string, true> = {
 const DENIED_FILE_PATTERNS: RegExp[] = [
 	/(?:^|[\\/])\.git(?:[\\/]|$)/i,
 	/(?:^|[\\/])\.env(?:\.[^\\/]+)?$/i,
+	/(?:^|[\\/])web\.config$/i,
 	/(?:^|[\\/])parametri\.ini$/i,
 	/(?:^|[\\/])appsettings(?:\.[^\\/]+)?\.json$/i,
 	/(?:^|[\\/])[^\\/]+\.pem$/i,
@@ -109,12 +110,18 @@ function isWithinRoot(childPath: string, rootPath: string): boolean {
 	return !rel.startsWith("..") && !isAbsolute(rel);
 }
 
-function stripSelector(path: string): string {
-	// Rimuove selettori :N-M o #TAG
-	const hashIdx = path.indexOf("#");
-	let cleaned = hashIdx !== -1 ? path.slice(0, hashIdx) : path;
-	cleaned = cleaned.replace(/:\d+(?:-\d+|\+.*)?$/g, "");
-	return cleaned.trim();
+/**
+ * File a cui `path` puo' riferirsi: senza selettore (`:50-100`, `:raw`,
+ * `:1-2,4-5`) e anche senza `#TAG`. Un `#` puo' far parte del nome (`C#/`),
+ * quindi entrambe le letture devono superare i controlli.
+ */
+function candidatePaths(path: string): string[] {
+	const drive = /^[a-zA-Z]:(?=[\\/])/.exec(path)?.[0] ?? "";
+	const rest = path.slice(drive.length);
+	const colon = rest.indexOf(":");
+	const clean = (drive + (colon === -1 ? rest : rest.slice(0, colon))).trim();
+	const hash = clean.indexOf("#");
+	return hash > 0 ? [clean, clean.slice(0, hash).trim()] : [clean];
 }
 
 export function parseAllowedRoots(): string[] {
@@ -138,7 +145,6 @@ export function createReadonlyHook(allowedRoots = parseAllowedRoots()) {
 		const toolName = event.toolName;
 		const input = event.input || {};
 
-		// 1. Blocco immediato di tool di scrittura o esecuzione
 		const forbidden = FORBIDDEN_WRITE_TOOLS[toolName];
 		if (forbidden) {
 			return {
@@ -147,7 +153,6 @@ export function createReadonlyHook(allowedRoots = parseAllowedRoots()) {
 			};
 		}
 
-		// 2. Controllo percorsi per tool di lettura
 		if (toolName === "read" || toolName === "glob" || toolName === "grep") {
 			const rawPath = typeof input.path === "string" ? input.path.trim() : "";
 			if (!rawPath && toolName === "read") {
@@ -176,17 +181,16 @@ export function createReadonlyHook(allowedRoots = parseAllowedRoots()) {
 					};
 				}
 
-				const clean = stripSelector(rawPath);
-				if (isDeniedSensitivePath(clean)) {
-					return {
-						block: true,
-						reason: tr(`Accesso negato al file sensibile: '${clean}'.`, `Access to the sensitive file denied: '${clean}'.`)
-					};
-				}
-
-				if (allowedRoots.length > 0) {
-					const inAnyRoot = allowedRoots.some((root) => isWithinRoot(clean, root));
-					if (!inAnyRoot) {
+				// `glob` e `grep` accettano piu' percorsi separati da `;`.
+				const parts = toolName === "read" ? [rawPath] : rawPath.split(";").map((part) => part.trim()).filter(Boolean);
+				for (const clean of parts.flatMap(candidatePaths)) {
+					if (isDeniedSensitivePath(clean)) {
+						return {
+							block: true,
+							reason: tr(`Accesso negato al file sensibile: '${clean}'.`, `Access to the sensitive file denied: '${clean}'.`)
+						};
+					}
+					if (allowedRoots.length > 0 && !allowedRoots.some((root) => isWithinRoot(clean, root))) {
 						return {
 							block: true,
 							reason: tr(

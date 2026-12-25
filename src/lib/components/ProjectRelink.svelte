@@ -94,7 +94,7 @@
 	const openElsewhere = $derived.by(() => {
 		const map = new Map<string, string>();
 		for (const project of projectStore.projects) {
-			if (projectStore.isRemote(project) || project.external || project.labDraft || !project.canonicalProjectPath) continue;
+			if (project.id === targetProject?.id || projectStore.isRemote(project) || project.external || project.labDraft || !project.canonicalProjectPath) continue;
 			map.set(relinkPathKey(project.canonicalProjectPath), project.name);
 		}
 		return map;

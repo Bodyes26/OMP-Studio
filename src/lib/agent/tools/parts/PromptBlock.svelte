@@ -4,7 +4,6 @@
 	 *
 	 * Visualizza prompt, obiettivi e domande nel registro "voce" (15/24),
 	 * conforme alla Two Voices Rule (Gate R32 - C10).
-	 * Struttura: bolla su fondo `--bg-base`, bordo `--line`, raggio `--radius-xl` (12px).
 	 */
 	let {
 		text,

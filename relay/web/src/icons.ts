@@ -14,10 +14,8 @@ export { default as IconChevronRight } from '@lucide/svelte/icons/chevron-right'
 export { default as IconChevronLeft } from '@lucide/svelte/icons/chevron-left';
 export { default as IconChevronDown } from '@lucide/svelte/icons/chevron-down';
 export { default as IconChevronUp } from '@lucide/svelte/icons/chevron-up';
-export { default as IconArrowLeft } from '@lucide/svelte/icons/arrow-left';
 export { default as IconArrowDown } from '@lucide/svelte/icons/arrow-down';
 export { default as IconArrowUp } from '@lucide/svelte/icons/arrow-up';
-export { default as IconExternalLink } from '@lucide/svelte/icons/external-link';
 export { default as IconRefresh } from '@lucide/svelte/icons/refresh-cw';
 export { default as IconSearch } from '@lucide/svelte/icons/search';
 export { default as IconGlobe } from '@lucide/svelte/icons/globe';
@@ -27,9 +25,6 @@ export { default as IconMore } from '@lucide/svelte/icons/ellipsis';
 // Guscio, macchine e dispositivi.
 export { default as IconSettings } from '@lucide/svelte/icons/settings';
 export { default as IconWarning } from '@lucide/svelte/icons/triangle-alert';
-export { default as IconInfo } from '@lucide/svelte/icons/info';
-export { default as IconQuota } from '@lucide/svelte/icons/gauge';
-export { default as IconRemote } from '@lucide/svelte/icons/cast';
 export { default as IconMachine } from '@lucide/svelte/icons/monitor';
 export { default as IconLaptop } from '@lucide/svelte/icons/laptop';
 export { default as IconPhone } from '@lucide/svelte/icons/smartphone';
@@ -42,7 +37,6 @@ export { default as IconLogout } from '@lucide/svelte/icons/log-out';
 export { default as IconFolder } from '@lucide/svelte/icons/folder';
 export { default as IconFile } from '@lucide/svelte/icons/file';
 export { default as IconGitBranch } from '@lucide/svelte/icons/git-branch';
-export { default as IconNewChat } from '@lucide/svelte/icons/message-square-plus';
 
 // Task e coda.
 export { default as IconPlay } from '@lucide/svelte/icons/play';
@@ -56,11 +50,9 @@ export { default as IconTerminal } from '@lucide/svelte/icons/square-terminal';
 export { default as IconSparkles } from '@lucide/svelte/icons/sparkles';
 export { default as IconAsk } from '@lucide/svelte/icons/message-circle-question-mark';
 export { default as IconSubagents } from '@lucide/svelte/icons/split';
-export { default as IconBot } from '@lucide/svelte/icons/bot';
 export { default as IconStop } from '@lucide/svelte/icons/square';
 export { default as IconAttach } from '@lucide/svelte/icons/paperclip';
 export { default as IconImage } from '@lucide/svelte/icons/image';
-export { default as IconHistory } from '@lucide/svelte/icons/history';
 
 // Anteprime e diagrammi
 export { default as IconZoomIn } from '@lucide/svelte/icons/zoom-in';

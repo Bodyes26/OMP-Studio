@@ -14,7 +14,7 @@
 
 	let openId = $state<string | null>(null);
 	const openNote = $derived(notes.notes.find((n: LabNote) => n.id === openId) ?? null);
-	const labels = labNotesLabels();
+	const labels = $derived(labNotesLabels());
 
 	function chipLabel(note: LabNote): string {
 		if (note.kind === 'area') return m.lab_note_area_label({ count: String(note.total ?? note.targets.length) });

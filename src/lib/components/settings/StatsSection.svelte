@@ -428,7 +428,6 @@
 		{/if}
 	{:else}
 		<div class="stats-data" in:fade={{ duration: motionReduced() ? 0 : 250, easing: revealEase }}>
-			<!-- KPI -->
 			<div class="kpis">
 				<div class="kpi">
 					<span class="kpi-label">{m.settings_stats_kpi_cost()}</span>
@@ -533,7 +532,6 @@
 			</section>
 		{/if}
 
-		<!-- Attivita' nel tempo -->
 		<section class="block" aria-labelledby="stats-activity-title">
 			<div class="block-head">
 				<div class="block-copy">
@@ -552,7 +550,6 @@
 			<StatsActivityChart {buckets} {metric} {range} {f} />
 		</section>
 
-		<!-- Modelli -->
 		<section class="block" aria-labelledby="stats-models-title">
 			<div class="block-head">
 				<div class="block-copy">
@@ -617,7 +614,6 @@
 		</section>
 
 		<div class="pair">
-			<!-- Progetti -->
 			<section class="block" aria-labelledby="stats-projects-title">
 				<div class="block-head">
 					<div class="block-copy">
@@ -649,7 +645,6 @@
 				{/if}
 			</section>
 
-			<!-- Agente principale e subagenti -->
 			<section class="block" aria-labelledby="stats-agents-title">
 				<div class="block-head">
 					<div class="block-copy">

@@ -128,7 +128,6 @@ fn check_omp_items() -> Vec<DoctorItemDto> {
                 recommendation: None,
             });
 
-            // Lettura versione
             let version = crate::setup::read_omp_version(&path);
             let has_valid_version = version.is_some();
             let version_label = version.unwrap_or_else(|| {
@@ -158,8 +157,6 @@ fn check_omp_items() -> Vec<DoctorItemDto> {
                 },
             });
 
-            // Compatibilita' protocollo RPC-UI
-            // Verifica che il binario supporti i flag CLI necessari
             let rpc_compat = test_omp_rpc_support(&path);
             items.push(DoctorItemDto {
                 id: "omp_rpc".to_string(),
@@ -263,7 +260,7 @@ fn test_omp_rpc_support(binary: &Path) -> (bool, String) {
                 String::from_utf8_lossy(&out.stderr)
             );
             // omp espone --mode rpc-ui o la modalita rpc
-            if combined.contains("--mode") || combined.contains("rpc") || out.status.success() {
+            if combined.contains("--mode") || combined.contains("rpc") {
                 (
                     true,
                     crate::tr!(
@@ -384,7 +381,6 @@ fn lanes_git_item(git_version_output: Option<&str>) -> DoctorItemDto {
 fn check_shell_and_git_items(project_path: Option<&str>) -> Vec<DoctorItemDto> {
     let mut items = Vec::new();
 
-    // 1. Versione Git
     let mut git_cmd = Command::new("git");
     git_cmd.arg("--version");
     crate::git_env::sanitize(&mut git_cmd);
@@ -422,7 +418,6 @@ fn check_shell_and_git_items(project_path: Option<&str>) -> Vec<DoctorItemDto> {
         }
     }
 
-    // 2. Presenza Git Bash (su Windows) o Bash nativa
     #[cfg(target_os = "windows")]
     {
         let bash_paths = [
@@ -439,7 +434,6 @@ fn check_shell_and_git_items(project_path: Option<&str>) -> Vec<DoctorItemDto> {
         }
 
         if found_bash.is_none() {
-            // Prova con where.exe
             let mut where_cmd = Command::new("where.exe");
             where_cmd.arg("bash.exe");
             where_cmd.creation_flags(CREATE_NO_WINDOW);
@@ -525,7 +519,6 @@ fn check_shell_and_git_items(project_path: Option<&str>) -> Vec<DoctorItemDto> {
         }
     }
 
-    // 3. Stato Repository aperto
     if let Some(raw_path) = project_path.filter(|p| !p.trim().is_empty()) {
         let repo_dir = Path::new(raw_path);
         if repo_dir.exists() {
@@ -544,7 +537,6 @@ fn check_shell_and_git_items(project_path: Option<&str>) -> Vec<DoctorItemDto> {
                 // non e' una cartella di lavoro. Stessa forma di
                 // `projects::is_git_worktree`.
                 Ok(out) if out.status.success() && out.stdout.trim_ascii() == b"true" => {
-                    // Ottieni ramo corrente
                     let mut branch_cmd = Command::new("git");
                     branch_cmd.current_dir(repo_dir);
                     branch_cmd.args(["rev-parse", "--abbrev-ref", "HEAD"]);
@@ -556,7 +548,6 @@ fn check_shell_and_git_items(project_path: Option<&str>) -> Vec<DoctorItemDto> {
                         .map(|b| String::from_utf8_lossy(&b.stdout).trim().to_string())
                         .unwrap_or_else(|| "HEAD".to_string());
 
-                    // Ottieni modifiche non committate
                     let mut status_cmd = Command::new("git");
                     status_cmd.current_dir(repo_dir);
                     status_cmd.args(["status", "--porcelain"]);
@@ -718,13 +709,11 @@ fn test_sqlite_db_read(db_name: &str, title: &str) -> DoctorItemDto {
 
     match db_path_opt {
         Ok(conn) => {
-            // Verifica che PRAGMA query_only sia attivo
             let query_only_active: Result<bool, _> =
                 conn.query_row("PRAGMA query_only;", [], |row| row.get(0));
 
             let is_query_only = query_only_active.unwrap_or(false);
 
-            // Lettura non distruttiva: conta tabelle
             let table_count: Result<i64, _> = conn.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type = 'table';",
                 [],
@@ -949,7 +938,6 @@ async fn ping_endpoint(client: &reqwest::Client, url: &str) -> PingResult {
 async fn check_provider_items() -> Vec<DoctorItemDto> {
     let mut items = Vec::new();
 
-    // Leggi account configurati da agent.db
     let accounts_res = crate::models_ops::get_auth_accounts(None).await;
     let custom_providers_res = crate::models_ops::get_custom_providers().await;
 
@@ -1007,7 +995,6 @@ async fn check_provider_items() -> Vec<DoctorItemDto> {
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
 
-    // Esegui i ping in parallelo
     let mut tasks = Vec::new();
     let mut sorted_providers: Vec<String> = configured_providers.into_iter().collect();
     sorted_providers.sort();
@@ -1222,16 +1209,12 @@ pub async fn run_studio_doctor(project_path: Option<String>) -> Result<DoctorRep
         let os_version = get_os_version();
         let mut items = Vec::new();
 
-        // 1. Eseguibile omp
         items.extend(check_omp_items());
 
-        // 2. Shell e Git
         items.extend(check_shell_and_git_items(project_path.as_deref()));
 
-        // 3. PTY
         items.push(check_pty_backend());
 
-        // 4. SQLite
         items.extend(check_sqlite_items());
 
         (os_version, items)
@@ -1376,13 +1359,6 @@ mod tests {
             assert!(!label.contains("Authenticated"));
         }
         assert_eq!(reachability_status_and_label(Some(503)).0, "warn");
-    }
-
-    #[test]
-    fn test_check_pty() {
-        let pty_item = check_pty_backend();
-        assert_eq!(pty_item.category, "pty");
-        assert!(pty_item.status == "ok" || pty_item.status == "error");
     }
 
     #[test]

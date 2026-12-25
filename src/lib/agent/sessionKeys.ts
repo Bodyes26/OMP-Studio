@@ -9,6 +9,3 @@ function keySegment(value: string, name: string): string {
 export function laneSessionKey(projectKey: string, laneId: string): string {
 	return `lane:${keySegment(projectKey, 'projectKey')}:${keySegment(laneId, 'laneId')}`;
 }
-export function mainSessionKey(projectKey: string): string {
-	return laneSessionKey(projectKey, 'main');
-}

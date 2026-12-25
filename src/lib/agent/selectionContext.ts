@@ -263,11 +263,6 @@ export function formatSelectionReferenceBlock(
 	]);
 }
 
-/** Contesto della selezione attiva per il progetto, pronto da accodare. */
-export function buildSelectionContext(scope: SelectionScope | null | undefined): string | null {
-	return formatSelectionReferenceBlock(getActiveSelectionReference(scope));
-}
-
 /**
  * Accoda il contesto al prompt in modo idempotente. Usato anche dai task che
  * vogliono fissare un riferimento/istantanea al momento della preparazione.

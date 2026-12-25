@@ -36,7 +36,6 @@
 	import CommandDetail from './commands/CommandDetail.svelte';
 	import CommandIcon from './commands/CommandIcon.svelte';
 	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
-	import { IconLock, IconGrip } from '#lib/icons.ts';
 
 	// Stato ricerca e selezione
 	let searchQuery = $state('');

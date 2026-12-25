@@ -205,10 +205,6 @@ fn save_settings(path: &std::path::Path, settings: &DesktopPresenceSettings) -> 
     crate::fs_atomic::atomic_write(path, json.as_bytes())
 }
 
-// =========================================================================
-// Autostart tramite tauri-plugin-autostart (ManagerExt)
-// =========================================================================
-
 fn apply_autostart(app: &AppHandle, enabled: bool) -> Result<(), String> {
     let autolaunch = app.autolaunch();
     if enabled {
@@ -228,10 +224,6 @@ fn apply_autostart(app: &AppHandle, enabled: bool) -> Result<(), String> {
     }
     Ok(())
 }
-
-// =========================================================================
-// Creazione e Aggiornamento Menu / Tray
-// =========================================================================
 
 fn build_tray_menu(
     app: &AppHandle,
@@ -460,10 +452,6 @@ fn update_tray_menu_state(app: &AppHandle) {
     }
 }
 
-// =========================================================================
-// API Pubbliche del Modulo (Init, Hook Window Event, Hook Run Event)
-// =========================================================================
-
 /// Inizializza il modulo di presenza desktop, caricando le preferenze e istanziando
 /// la tray icon su Windows e macOS. Su Linux o in caso di errore, garantisce fallback
 /// trasparente senza lasciare la finestra nascosta orfana (AUT-084).
@@ -563,6 +551,11 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) -> bool {
             // Se l'utente ha scelto "quit", emettiamo sempre exit-requested affinche' il frontend
             // esegua prima il callback di salvataggio (setBeforeExit) e solo poi confermi l'uscita
             if remember && close_action == "quit" {
+                // D3: anche la X ricordata come «esci» chiude se la WebView e' muta.
+                if exit_response_overdue() {
+                    confirm_exit_and_close(window.app_handle());
+                    return true;
+                }
                 let (auto, interactive) = get_active_counts();
                 let total = auto + interactive;
                 mark_exit_pending();
@@ -651,10 +644,6 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) -> bool {
         _ => false,
     }
 }
-
-// =========================================================================
-// Operazioni Finestra e Tray
-// =========================================================================
 
 /// Vero se la finestra principale e' nascosta nella menu bar o ridotta a icona:
 /// l'utente che riapre Studio dal Dock vuole rivederla.
@@ -746,10 +735,6 @@ fn handle_tray_quit(app: &AppHandle) -> Result<(), String> {
     );
     Ok(())
 }
-
-// =========================================================================
-// Comandi Tauri IPC (chiamabili dal frontend)
-// =========================================================================
 
 #[tauri::command]
 pub fn desktop_presence_get_state(_app: AppHandle) -> Result<DesktopPresenceState, String> {
@@ -1019,6 +1004,7 @@ fn confirm_exit_and_close(app: &AppHandle) {
 pub fn desktop_presence_respond_exit(app: AppHandle, confirm: bool) -> Result<(), String> {
     if confirm {
         EXIT_CONFIRMED.store(true, Ordering::SeqCst);
+        EXIT_CONFIRMED_EXPIRES_AT_MS.store(0, Ordering::SeqCst);
         EXIT_PENDING.store(false, Ordering::SeqCst);
         EXIT_PENDING_SINCE_MS.store(0, Ordering::SeqCst);
         app.exit(0);

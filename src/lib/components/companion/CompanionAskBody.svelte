@@ -9,6 +9,7 @@
 	// Le opzioni inviano al click: non c'e' una scelta da confermare, quindi
 	// niente radio; l'indice e' un dato, non una scorciatoia.
 	import { m } from '#lib/paraglide/messages.js';
+	import { askKey } from './companionAsk.ts';
 	import { tick } from 'svelte';
 	import { askQuestionText, parseAskTitle, sanitizeAskDetail } from '#lib/agent/askTitle.ts';
 	import { cleanOptionLabel, isOtherOption } from '#lib/agent/askAnswers.ts';
@@ -64,8 +65,8 @@
 	} = $props<{
 		req: AttentionRequest;
 		customReplyOpen?: boolean;
-		onCustomReplyToggle: (projectId: string, open: boolean) => void;
-		onReplyDraftChange: (projectId: string, value: string) => void;
+		onCustomReplyToggle: (key: string, open: boolean) => void;
+		onReplyDraftChange: (key: string, value: string) => void;
 		onQuickReplySelect: (projectId: string, value: string, laneId?: string | null, requestId?: string | null, note?: string) => void | Promise<void>;
 		onQuickReplyConfirm: (projectId: string, confirmed: boolean, laneId?: string | null, requestId?: string | null) => void | Promise<void>;
 		onQuickReplyCancel: (projectId: string, laneId?: string | null, requestId?: string | null) => void | Promise<void>;
@@ -152,7 +153,7 @@
 		} else if (closeOnEscape && e.key === 'Escape') {
 			e.preventDefault();
 			e.stopPropagation();
-			onCustomReplyToggle(req.projectId, false);
+			onCustomReplyToggle(askKey(req.projectId, req.laneId), false);
 		}
 	}
 
@@ -375,12 +376,12 @@
 					aria-label={m.ui_companionview_scrivi_qui_la_tua_risposta_personalizzata_9d6c()}
 					placeholder={m.ui_companionview_scrivi_qui_la_tua_risposta_personalizzata_9d6c()}
 					value={draft}
-					oninput={(e) => onReplyDraftChange(req.projectId, e.currentTarget.value)}
+					oninput={(e) => onReplyDraftChange(askKey(req.projectId, req.laneId), e.currentTarget.value)}
 					onkeydown={(e) => handleReplyKeydown(e, true)}
 				></textarea>
 				<div class="ask-actions-row">
 					<span class="reply-hint">{m.companion_reply_enter_hint()}</span>
-					<button type="button" class="ui-button ui-button-ghost" onclick={() => onCustomReplyToggle(req.projectId, false)}>
+					<button type="button" class="ui-button ui-button-ghost" onclick={() => onCustomReplyToggle(askKey(req.projectId, req.laneId), false)}>
 						{m.companion_options_back()}
 					</button>
 					<button
@@ -408,7 +409,7 @@
 						class="ask-opt"
 						onclick={() => {
 							if (isOther) {
-								onCustomReplyToggle(req.projectId, true);
+								onCustomReplyToggle(askKey(req.projectId, req.laneId), true);
 								void tick().then(() => replyEl?.focus());
 							} else {
 								void onQuickReplySelect(req.projectId, opt, req.laneId, req.pendingUi.requestId, noteText.trim() || undefined);
@@ -436,7 +437,7 @@
 						type="button"
 						class="ask-opt ask-opt-other"
 						onclick={() => {
-							onCustomReplyToggle(req.projectId, true);
+							onCustomReplyToggle(askKey(req.projectId, req.laneId), true);
 							void tick().then(() => replyEl?.focus());
 						}}
 					>
@@ -503,7 +504,7 @@
 				aria-label={sanitizeAskDetail(req.pendingUi.placeholder) || m.ui_companionview_scrivi_la_risposta_f401()}
 				placeholder={sanitizeAskDetail(req.pendingUi.placeholder) || m.ui_companionview_scrivi_la_risposta_f401()}
 				value={draft}
-				oninput={(e) => onReplyDraftChange(req.projectId, e.currentTarget.value)}
+				oninput={(e) => onReplyDraftChange(askKey(req.projectId, req.laneId), e.currentTarget.value)}
 				onkeydown={(e) => handleReplyKeydown(e, false)}
 			></textarea>
 			<div class="ask-actions-row">

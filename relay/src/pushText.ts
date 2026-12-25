@@ -20,10 +20,7 @@ export function normalizePushLanguage(value: unknown): PushLanguage {
 
 const STRINGS = {
 	it: {
-		attention: 'Domanda',
-		attentionTitle: 'Studio',
 		attentionBody: 'richiede una risposta',
-		attentionSuffix: 'domanda',
 		quotaExhausted: 'Quota esaurita',
 		providerError: 'Errore fornitore',
 		quotaBlockedSuffix: 'blocco di quota',
@@ -32,10 +29,8 @@ const STRINGS = {
 		laneFallback: 'Corsia'
 	},
 	en: {
-		attention: 'Question',
 		attentionTitle: 'Studio',
 		attentionBody: 'requests a reply',
-		attentionSuffix: 'question',
 		quotaExhausted: 'Quota exhausted',
 		providerError: 'Provider error',
 		quotaBlockedSuffix: 'quota block',

@@ -35,7 +35,6 @@
 	let isExtending = $state(false);
 	let extendError = $state<string | null>(null);
 
-	// Select first execution by default if available
 	$effect(() => {
 		if (occurrence.executions.length > 0 && !selectedExecutionId) {
 			selectedExecutionId = occurrence.executions[0].id;
@@ -199,7 +198,6 @@
 </script>
 
 <div class="occurrence-detail">
-	<!-- Intestazione occorrenza -->
 	<div class="occurrence-header">
 		<div class="header-main">
 			<div class="status-row">
@@ -287,7 +285,6 @@
 		</div>
 	</div>
 
-	<!-- Motivi di attivazione (Reasons) -->
 	{#if occurrence.reasons && occurrence.reasons.length > 0}
 		<div class="section-box">
 			<span class="section-label">{t('occ_reasons')}</span>
@@ -313,7 +310,6 @@
 		</div>
 	{/if}
 
-	<!-- Lista delle esecuzioni per destinatario -->
 	<div class="section-box">
 		<span class="section-label">{t('occ_targets', { count: occurrence.executions.length })}</span>
 		<div class="executions-grid">
@@ -348,7 +344,6 @@
 		</div>
 	</div>
 
-	<!-- Dettaglio esecuzione selezionata -->
 	{#if selectedExecution}
 		<div class="execution-detail-panel">
 			<div class="exec-detail-header">
@@ -485,7 +480,6 @@
 				</div>
 			{/if}
 
-			<!-- Risultato AI (se presente) -->
 			{#if selectedExecution.result}
 				<div class="ai-result-box">
 					<div class="result-header-row">
@@ -505,7 +499,6 @@
 				</div>
 			{/if}
 
-			<!-- Output comandi paginato -->
 			<AutomationOutputViewer
 				executionId={selectedExecution.id}
 				outputTruncated={selectedExecution.outputTruncated}

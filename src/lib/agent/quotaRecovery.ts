@@ -4,7 +4,6 @@
  * Fornisce logiche pure per:
  * 1. Classificazione a due livelli dell'errore (quota esaurita vs errore provider).
  * 2. Selezione del modello di riserva consigliato («prossimo ruolo sano»).
- * 3. Verifica preventiva dell'esistenza di riserve effettive per un modello attivo.
  */
 
 import type {
@@ -234,50 +233,4 @@ export function recommendRecoveryModel(params: RecommendRecoveryParams): {
 		primary: sorted[0] || null,
 		all: candidates
 	};
-}
-
-/**
- * Decisione Q8: Verifica preventiva dell'esistenza di riserve effettive.
- * Determina se il modello attivo corrente è coperto da una catena di fallback configurata.
- */
-export function hasEffectiveReserves(
-	modelSelector: string | undefined,
-	activeRoleId: string | null,
-	config: ModelConfigDto | null
-): boolean {
-	if (!config || !config.fallbackChains) return false;
-	if (config.fallbackOn === 'except-usage-limit') return false;
-	const chains = config.fallbackChains;
-
-	// 1. Catena associata al ruolo attivo
-	if (activeRoleId && Array.isArray(chains[activeRoleId]) && chains[activeRoleId].length > 0) {
-		return true;
-	}
-
-	if (!modelSelector) {
-		return Array.isArray(chains['default']) && chains['default'].length > 0;
-	}
-
-	const slashIdx = modelSelector.indexOf('/');
-	const provider = slashIdx >= 0 ? modelSelector.slice(0, slashIdx) : '';
-
-	// 2. Corrispondenza esatta sul selettore del modello
-	if (Array.isArray(chains[modelSelector]) && chains[modelSelector].length > 0) {
-		return true;
-	}
-
-	// 3. Wildcard del provider: "provider/*"
-	if (provider) {
-		const wildcard = `${provider}/*`;
-		if (Array.isArray(chains[wildcard]) && chains[wildcard].length > 0) {
-			return true;
-		}
-	}
-
-	// 4. Catena predefinita
-	if (Array.isArray(chains['default']) && chains['default'].length > 0) {
-		return true;
-	}
-
-	return false;
 }

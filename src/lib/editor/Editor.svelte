@@ -123,7 +123,7 @@
 		return ['html', 'htm', 'jsx', 'tsx'].includes(path.split('.').pop()?.toLowerCase() || '');
 	}
 
-	const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'bmp', 'ico'];
+	const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'avif', 'bmp', 'ico'];
 
 	let editorRoot = $state<HTMLElement>();
 	let container = $state<HTMLElement>();
@@ -535,7 +535,6 @@
 			return;
 		}
 		const baseline = state.initialContent;
-		// Rilettura da disco
 		let diskContent: string | null = null;
 		let readFailure: 'missing' | 'unreachable' | null = null;
 		try {
@@ -644,7 +643,6 @@
 		if (!project || !paths || paths.length === 0) return;
 		const normChanged = normalizeProjectPath(changedPath);
 
-		// Individua la tab aperta corrispondente al percorso notificato
 		const matchingTab = paths.find((tabPath: string) => {
 			const abs = joinProjectPath(project, tabPath);
 			return pathKey(abs) === pathKey(normChanged);
@@ -656,7 +654,6 @@
 		const targetKey = fileKey(project, targetPath);
 
 		const state = ws.files.get(targetKey);
-		// Se il file non e' ancora mai stato aperto/istanziato in memoria/Monaco
 		if (!state) {
 			try {
 				await invoke('file_read', { projectPath: project, rel: targetPath });
@@ -1389,7 +1386,8 @@
 			host,
 			original,
 			modified,
-			languageForFile(filePath, modified)
+			languageForFile(filePath, modified),
+			readOnly
 		);
 		diffEditorInstance = diffInst;
 
@@ -1899,7 +1897,7 @@
 				kind: 'item',
 				label: m.editor_compare_head(),
 				icon: IconDiff,
-				disabled: isTabImage || isTabError,
+				disabled: isTabImage || isTabError || isPdfFile(tabPath),
 				hint: isTabImage ? m.editor_diff_no_images() : undefined,
 				run: () => openDiff(tabPath)
 			},
@@ -2803,11 +2801,6 @@
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-	}
-
-	.tab-slot > :global(.tooltip-wrapper) {
-		position: absolute;
-		inset: 0;
 	}
 
 	.dirty-dot {

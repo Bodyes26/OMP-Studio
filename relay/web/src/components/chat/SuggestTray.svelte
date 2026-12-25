@@ -56,7 +56,6 @@
 				{@const prev = items[index - 1]}
 				{@const cmd = item.command}
 
-				<!-- Header di sezione: comandi regolari o skill -->
 				{#if !prev || prev.isSkill !== item.isSkill}
 					<div class="section-header">
 						{item.isSkill ? t('suggestSkills') : t('suggestCommands')}

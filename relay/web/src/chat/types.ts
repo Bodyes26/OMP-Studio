@@ -3,17 +3,8 @@
  */
 import type {
 	RemoteChatMessage,
-	RemoteToolCall,
 	RemoteToolCategory,
-	RemoteTodoItem
 } from '../../../src/protocol.ts';
-
-export type {
-	RemoteChatMessage,
-	RemoteToolCall,
-	RemoteToolCategory,
-	RemoteTodoItem
-};
 
 export interface ToolGroupSummary {
 	totalCalls: number;
@@ -48,9 +39,3 @@ export type DisplayItem =
 			summary: ToolGroupSummary;
 	  }
 	| { kind: 'system'; id: string; message: RemoteChatMessage };
-
-export interface DiffRow {
-	sign: '+' | '-' | ' ';
-	line: number | null;
-	text: string;
-}

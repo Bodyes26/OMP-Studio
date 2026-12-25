@@ -133,7 +133,8 @@ export function censusHtml(html: string): HtmlCensus {
 				if (CONTROL_TAGS.has(tag) || (tag === 'a' && 'href' in attrs) || 'contenteditable' in attrs) census.controls++;
 			}
 			// Il disegno SVG resta un solo livello: i suoi figli non sono elementi della pagina.
-			if (tag !== 'svg') visit(el.children);
+			// `template` e `noscript` non si vedono mai.
+			if (tag !== 'svg' && tag !== 'template' && tag !== 'noscript') visit(el.children);
 		}
 	};
 	visit(dom.children);

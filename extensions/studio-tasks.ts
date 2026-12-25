@@ -106,7 +106,7 @@ export interface ProjectTaskPayload {
  * aggiorna quando modifica un campo: senza, una sua modifica sembrerebbe del
  * record intero e cancellerebbe quella di un campo diverso fatta altrove.
  */
-export const TASK_FIELD_GROUPS = ["content", "options", "schedule", "machine", "position", "state"] as const;
+export const TASK_FIELD_GROUPS = ["content", "options", "schedule", "machine", "branch", "position", "state"] as const;
 export type TaskFieldGroup = (typeof TASK_FIELD_GROUPS)[number];
 
 function taskInstant(task: ProjectTask): number {
@@ -123,8 +123,14 @@ function taskInstant(task: ProjectTask): number {
  * fatta dopo aver visto il file lo supera sempre.
  */
 function nextInstant(tasks: readonly ProjectTask[]): number {
+	// Come `LogicalClock` di Studio: un istante oltre un giorno nel futuro e' un
+	// dato corrotto, seguirlo falserebbe ogni confronto successivo.
+	const limit = Date.now() + 24 * 60 * 60 * 1000;
 	let max = 0;
-	for (const task of tasks) max = Math.max(max, taskInstant(task));
+	for (const task of tasks) {
+		const at = taskInstant(task);
+		if (at <= limit) max = Math.max(max, at);
+	}
 	return Math.max(Date.now(), max + 1);
 }
 
@@ -241,6 +247,7 @@ export function normalizeTaskOptions(options?: TaskOptions): TaskOptions | undef
 					id: d.id,
 					factoryKey: d.factoryKey,
 					name: typeof d.name === "string" ? d.name : d.id,
+					...(typeof d.description === "string" ? { description: d.description } : {}),
 					tag: typeof d.tag === "string" ? d.tag : "",
 					prompt: d.prompt,
 					placement: d.placement,
@@ -431,7 +438,7 @@ export function ensureProjectOmpDir(cwd: string): string {
 
 	if (needsIgnore) {
 		try {
-			const entry = "\n# OMP Studio: task locali non versionati\ntasks.json\ntasks.json.tmp*\n";
+			const entry = "\n# OMP Studio: task locali non versionati\ntasks.json\n.tasks.json.*.tmp\n";
 			writeFileSync(gitignorePath, entry, { flag: "a", encoding: "utf8" });
 		} catch {
 			// ignora errori di scrittura gitignore
@@ -521,18 +528,21 @@ export function loadProjectTaskFile(cwd: string): ProjectTaskFile {
 export function saveProjectTasks(cwd: string, tasks: ProjectTask[], receipts?: Record<string, unknown>): void {
 	const ompDir = ensureProjectOmpDir(cwd);
 	const targetPath = join(ompDir, "tasks.json");
-	const tempPath = join(ompDir, `tasks.json.tmp.${process.pid}.${Date.now()}`);
+	// Stesso schema di nome di Studio (`atomic_write`): una sola regola in `.gitignore`.
+	const tempPath = join(ompDir, `.tasks.json.${process.pid}.${Date.now()}.tmp`);
 
 	// Le ricevute le scrive Studio: questo tool non le interpreta e non deve
 	// cancellarle riscrivendo la coda (un lavoro gia' consegnato tornerebbe).
 	const kept = receipts ?? loadProjectTaskFile(cwd).receipts;
+	// Un riordino e' una modifica: senza istante la replica lo perderebbe.
+	let movedAt: number | undefined;
 	const payload: ProjectTaskPayload = {
 		version: 1,
-		tasks: tasks.map((t, idx) => ({
-			...t,
-			position: idx,
-			options: normalizeTaskOptions(t.options)
-		})),
+		tasks: tasks.map((t, idx) => {
+			const next = { ...t, position: idx, options: normalizeTaskOptions(t.options) };
+			if (t.position !== idx) stampFields(next, ["position"], (movedAt ??= nextInstant(tasks)));
+			return next;
+		}),
 		...(Object.keys(kept).length > 0 ? { receipts: kept } : {})
 	};
 
@@ -610,7 +620,6 @@ class TasksTuiOverlay {
 		const lines: string[] = [];
 		const c = this.theme;
 
-		// Intestazione
 		const total = this.tasks.length;
 		const completed = this.tasks.filter((t) => t.status === "completed").length;
 		const inProgress = this.tasks.filter((t) => t.status === "in_progress").length;
@@ -736,17 +745,14 @@ class TasksTuiOverlay {
 	}
 
 	handleInput(data: string): void {
-		// Modalità inserimento nuovo prompt
 		if (this.isAdding) {
 			if (data === "\x1b") {
-				// Annulla aggiunta
 				this.isAdding = false;
 				this.newPromptBuffer = "";
 				this.tui?.requestRender?.();
 				return;
 			}
 			if (data === "\r" || data === "\n") {
-				// Salva nuovo task
 				const prompt = this.newPromptBuffer.trim();
 				if (prompt) {
 					const at = nextInstant(this.tasks);
@@ -783,7 +789,6 @@ class TasksTuiOverlay {
 			return;
 		}
 
-		// Modalità normale di navigazione
 		this.statusMessage = "";
 
 		// Chiusura overlay
@@ -837,11 +842,12 @@ class TasksTuiOverlay {
 		// D: elimina task
 		if (data === "d" || data === "D") {
 			if (this.tasks.length > 0 && this.tasks[this.selectedIndex]) {
-				const removed = this.tasks.splice(this.selectedIndex, 1)[0];
+				const number = this.selectedIndex + 1;
+				this.tasks.splice(this.selectedIndex, 1);
 				if (this.selectedIndex >= this.tasks.length && this.selectedIndex > 0) {
 					this.selectedIndex = this.tasks.length - 1;
 				}
-				this.statusMessage = tr(`Task #${this.selectedIndex + 1} eliminato`, `Task #${this.selectedIndex + 1} deleted`);
+				this.statusMessage = tr(`Task #${number} eliminato`, `Task #${number} deleted`);
 				this.saveAndRefresh();
 			}
 			return;
@@ -1022,7 +1028,6 @@ function errorResult(text: string): ToolResult {
 export default function studioTasksExtension(pi: StudioTasksApi): void {
 	const z = pi.zod;
 
-	// 1. Registrazione del Tool `project_tasks` per l'Agente
 	pi.registerTool({
 		name: "project_tasks",
 		label: "Project Tasks",
@@ -1257,7 +1262,6 @@ export default function studioTasksExtension(pi: StudioTasksApi): void {
 	});
 
 
-	// 2. Registrazione dello Slash Command `/tasks` per TUI
 	pi.registerCommand("tasks", {
 		description: tr(
 			"Apri il gestore interattivo dei task del progetto (.omp/tasks.json)",
@@ -1267,7 +1271,6 @@ export default function studioTasksExtension(pi: StudioTasksApi): void {
 			const cwd = ctx?.sessionManager?.getCwd?.() ?? process.cwd();
 
 			if (!ctx.hasUI) {
-				// Modalità non interattiva: stampa sommario testuale
 				const tasks = loadProjectTasks(cwd);
 				if (tasks.length === 0) {
 					ctx.ui.notify(tr("Nessun task in coda in .omp/tasks.json", "No tasks queued in .omp/tasks.json"), "info");
@@ -1278,7 +1281,6 @@ export default function studioTasksExtension(pi: StudioTasksApi): void {
 				return;
 			}
 
-			// Modalità interattiva TUI a tutto schermo
 			await ctx.ui.custom((tui, theme, keybindings, done) => {
 				return new TasksTuiOverlay(tui, theme, keybindings, done, cwd, pi);
 			}, { overlay: true });

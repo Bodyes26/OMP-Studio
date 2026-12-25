@@ -648,8 +648,9 @@
 		if (e.altKey && !e.metaKey && e.code === 'KeyI' && (!e.ctrlKey || IS_MAC)) {
 			e.preventDefault();
 			toggleInspect();
-		} else if (e.key === 'Escape' && inspectMode !== 'off' && !popover) {
-			setInspectMode('off');
+		} else if (e.key === 'Escape') {
+			if (popover) closePopover();
+			else if (inspectMode !== 'off') setInspectMode('off');
 		}
 	}
 

@@ -128,9 +128,6 @@
 	function handlePointerDown(e: PointerEvent, entry: CommandManifestEntry) {
 		if (e.button !== 0) return;
 		if (entry.supported.length === 0) return;
-		// Se il clic cade sul bottone rapido di aggiunta, non avviamo il drag
-		const target = e.target as HTMLElement | null;
-		if (target?.closest('.quick-pin-btn')) return;
 
 		onStartDrag(entry, e.clientX, e.clientY);
 	}

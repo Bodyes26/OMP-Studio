@@ -148,15 +148,6 @@ pub enum AutomationRoute {
 }
 
 impl AutomationRoute {
-    pub const ALL: [AutomationRoute; 7] = [
-        AutomationRoute::List,
-        AutomationRoute::Get,
-        AutomationRoute::Runs,
-        AutomationRoute::ProposeCreate,
-        AutomationRoute::ProposeUpdate,
-        AutomationRoute::Projects,
-        AutomationRoute::Event,
-    ];
 
     pub fn as_str(self) -> &'static str {
         match self {

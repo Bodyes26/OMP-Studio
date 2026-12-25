@@ -30,7 +30,7 @@
 
 	function getMenuItems(): HTMLButtonElement[] {
 		if (!menuEl) return [];
-		return Array.from(menuEl.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'));
+		return Array.from(menuEl.querySelectorAll<HTMLButtonElement>('button[role="menuitem"], .secondary-action-btn'));
 	}
 
 	function contextMenuEvents(node: HTMLElement) {

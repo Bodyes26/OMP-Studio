@@ -3,7 +3,6 @@
   import { SvelteSet } from 'svelte/reactivity';
   import { createAsciiReveal, type AsciiRevealController } from 'ascii-reveal/core';
 
-  // Costanti per spinner e intestazioni di stato
   const SPIN = ['-', '\\', '|', '/'];
   const STATE = {
     question: 'Waiting for answer',
@@ -86,12 +85,10 @@
     }
   });
 
-  // Coda globale delle attivita da avviare
   let queue = $state<QueueTask[]>([
     { p: 'infra', t: 'Rotate the staging TLS certificate' }
   ]);
 
-  // Stato dell'interfaccia utente
   let current = $state('docs-site');
   let frame = $state(0);
   const fresh = new SvelteSet<string>();
@@ -102,7 +99,6 @@
   let k1 = $state('Alt');
   let reduced = $state(false);
 
-  // Campi di input e stato delle note di cattura
   let capValue = $state('');
   let repValue = $state('');
   type CapNoteState =
@@ -111,7 +107,6 @@
     | { type: 'added'; target: string };
   let capNoteState = $state<CapNoteState>({ type: 'suggestions' });
 
-  // Riferimenti ai nodi DOM principali
   let deskEl: HTMLElement | undefined = $state();
   let cpEl: HTMLElement | undefined = $state();
   let msgsEl: HTMLElement | undefined = $state();
@@ -119,7 +114,6 @@
   let capInEl: HTMLInputElement | undefined = $state();
   let keysBtnEl: HTMLButtonElement | undefined = $state();
 
-  // Istanza di ascii-reveal
   let reveal: AsciiRevealController | null = null;
 
   // Gestione timer con pulizia allo smontaggio per prevenire memory leak
@@ -133,7 +127,6 @@
     return id;
   }
 
-  // Evidenziazione temporanea delle novita nella barra laterale
   function markFresh(name: string) {
     fresh.add(name);
     safeTimeout(() => {
@@ -141,17 +134,14 @@
     }, 1600);
   }
 
-  // Carattere spinner calcolato per l'indicatore di lavoro
   let spinChar = $derived(SPIN[frame % 4]);
 
-  // Liste derivate per le quattro sezioni della barra laterale
   let questionProjects = $derived(Object.keys(projects).filter((n) => projects[n].state === 'question'));
   let readProjects = $derived(Object.keys(projects).filter((n) => projects[n].state === 'read'));
   let workingProjects = $derived(Object.keys(projects).filter((n) => projects[n].state === 'working'));
   let idleProjects = $derived(Object.keys(projects).filter((n) => projects[n].state === 'idle'));
   let currentProject = $derived(projects[current]);
 
-  // Apertura e chiusura della finestra flottante Companion
   async function toggle() {
     opened = !opened;
     if (opened) {
@@ -170,7 +160,6 @@
     await toggle();
   }
 
-  // Selezione di un progetto dalla barra destra con animazione reveal
   async function selectProject(name: string) {
     if (name === current) return;
     if (!reduced && reveal && msgsEl) {
@@ -184,7 +173,6 @@
     }
   }
 
-  // Avvio di un task in coda: passa il progetto corrispondente allo stato working
   async function startQueueItem(index: number) {
     const [q] = queue.splice(index, 1);
     if (!q) return;
@@ -201,7 +189,6 @@
     }
   }
 
-  // Ripresa del lavoro con messaggio dell'utente (risposta a domanda o chiarimento)
   async function resume(name: string, text: string) {
     const p = projects[name];
     if (!p) return;
@@ -224,7 +211,6 @@
     }
   }
 
-  // Invio della risposta nella conversazione
   async function sendReply() {
     const t = repValue.trim();
     if (!t) return;
@@ -232,13 +218,11 @@
     await resume(current, t);
   }
 
-  // Inserimento rapido del suggerimento nel campo prompt
   function pickSuggestion(s: string) {
     capValue = s;
     capInEl?.focus();
   }
 
-  // Cattura di una nuova richiesta in alto con instradamento su progetto via #tag
   let hintTimer: ReturnType<typeof setTimeout> | undefined;
   async function capture() {
     const raw = capValue.trim();
@@ -270,7 +254,6 @@
     }, 2600);
   }
 
-  // Inizializzazione di ascii-reveal al caricamento dei font
   $effect(() => {
     let destroyed = false;
     async function initReveal() {
@@ -294,7 +277,6 @@
     };
   });
 
-  // Rilevamento piattaforma Mac e preferenze di accessibilita del browser
   $effect(() => {
     if (typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)) {
       k1 = '⌥';
@@ -350,7 +332,6 @@
     };
   });
 
-  // Ciclo unico di clock: requestAnimationFrame attivo solo a finestra aperta e visibile
   $effect(() => {
     let animId: number;
     let last = 0;
@@ -376,7 +357,6 @@
           p.line = (p.result || 'Done.').replace(/^Done\.\s*/, '');
           markFresh(name);
 
-          // Se e il progetto attualmente visualizzato, aggiorna anche la vista centrale
           if (name === current) {
             tick().then(() => {
               if (msgsEl) {
@@ -524,7 +504,6 @@
       </div>
 
       <nav class="rail" bind:this={railEl} aria-label="Projects">
-        <!-- Sezione Questions -->
         <div class="sec">
           <div class="t">
             <span>Questions</span>
@@ -551,7 +530,6 @@
           {/if}
         </div>
 
-        <!-- Sezione To read -->
         <div class="sec">
           <div class="t">
             <span>To read</span>
@@ -578,7 +556,6 @@
           {/if}
         </div>
 
-        <!-- Sezione Working -->
         <div class="sec">
           <div class="t">
             <span>Working</span>
@@ -605,7 +582,6 @@
           {/if}
         </div>
 
-        <!-- Sezione Global queue -->
         <div class="sec">
           <div class="t">
             <span>Global queue</span>
@@ -635,7 +611,6 @@
           {/if}
         </div>
 
-        <!-- Sezione Idle -->
         <div class="sec">
           <div class="t">
             <span>Idle</span>

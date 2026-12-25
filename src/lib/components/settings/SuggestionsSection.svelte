@@ -37,7 +37,6 @@
 	// variabile locale proprio per non ombreggiare il namespace dei messaggi).
 	const otherProviderLabel = $derived(m.l10n_cmp_model_picker_other_provider());
 
-	// Raggruppa i modelli per provider per una select ordinata
 	const groupedModels = $derived.by(() => {
 		const map: Record<string, ModelDto[]> = {};
 		for (const model of availableModels) {
@@ -48,7 +47,6 @@
 		return Object.entries(map).sort(([a], [b]) => a.localeCompare(b));
 	});
 
-	// --- Stato Editor Inline Suggerimento Fisso ---
 	let suggestionPromptField = $state<ReturnType<typeof PromptField> | null>(null);
 	let editingSuggestionId = $state<string | null>(null);
 	let editLabel = $state('');
@@ -173,11 +171,9 @@
 </script>
 
 <div class="settings-section">
-	<!-- Blocco A: Suggerimenti dinamici (AI) -->
 	<div class="section-block">
 		<span class="block-title">{m.settings_suggestions_dynamic_title()}</span>
 		<div class="section-group">
-			<!-- Toggle abilitazione dinamica -->
 			<div class="form-row">
 				<div class="form-row-copy">
 					<span id="switch-dynamic-suggestions-label" class="form-row-label">{m.settings_suggestions_dynamic_enable()}</span>
@@ -203,7 +199,6 @@
 				</div>
 			</div>
 
-			<!-- Selettore del modello -->
 			<div class="form-row">
 				<div class="form-row-copy">
 					<label for="suggestion-model-selector" id="suggestion-model-label" class="form-row-label">{m.ui_suggestionssection_modello_per_suggerimenti_13bc()}</label>
@@ -263,7 +258,6 @@
 				</div>
 			</div>
 
-			<!-- Numero massimo di suggerimenti dinamici -->
 			<div class="form-row">
 				<div class="form-row-copy">
 					<label for="suggestion-max-dynamic" id="suggestion-max-dynamic-label" class="form-row-label">{m.settings_suggestions_max_label()}</label>
@@ -292,7 +286,6 @@
 				</div>
 			</div>
 
-			<!-- Timeout di generazione in secondi -->
 			<div class="form-row">
 				<div class="form-row-copy">
 					<label for="suggestion-timeout" id="suggestion-timeout-label" class="form-row-label">{m.settings_suggestions_timeout_label()}</label>
@@ -323,7 +316,6 @@
 		</div>
 	</div>
 
-	<!-- Blocco B: Suggerimenti fissi -->
 	<div class="section-block">
 		<div class="suggestions-header">
 			<div class="header-left">
@@ -345,14 +337,12 @@
 			</div>
 		</div>
 
-		<!-- Nota informativa slot composer -->
 		<div class="info-banner">
 			<span class="info-banner-text">
 				{m.settings_suggestions_slots_info()}
 			</span>
 		</div>
 
-		<!-- Form inline di creazione o modifica -->
 		{#if editingSuggestionId !== null}
 			<div
 				class="inline-editor-card"
@@ -438,7 +428,6 @@
 			</div>
 		{/if}
 
-		<!-- Elenco Suggerimenti a Righe Dense -->
 		<div class="suggestions-list" role="list" aria-label={m.settings_suggestions_list_aria()}>
 			{#if (settingsStore.promptSuggestions || []).length === 0}
 				<div class="empty-note">{m.settings_suggestions_empty_note()}</div>
@@ -453,7 +442,6 @@
 						class:ui-selected={editingSuggestionId === s.id}
 						role="listitem"
 					>
-						<!-- Riordino -->
 						<div class="col-order">
 							<Tooltip text={m.settings_move_up()}>
 								<button
@@ -479,7 +467,6 @@
 							</Tooltip>
 						</div>
 
-						<!-- Info Suggerimento -->
 						<div class="col-main">
 							<div class="row-top">
 								<span class="sug-name">{s.label}</span>
@@ -500,7 +487,6 @@
 							<p class="sug-prompt">{s.prompt}</p>
 						</div>
 
-						<!-- Azioni sulla riga -->
 						<div class="col-actions">
 							<Tooltip text={m.settings_suggestions_edit_title()}>
 								<button

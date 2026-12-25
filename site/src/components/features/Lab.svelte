@@ -2,7 +2,6 @@
   import { tick, untrack } from 'svelte';
   import { createAsciiReveal, type AsciiRevealController } from 'ascii-reveal/core';
 
-  // Tipi per i messaggi della chat e per le note visive
   type ChatMessage =
     | { kind: 'you'; text: string }
     | { kind: 'notes'; notes: { id: number; text: string }[] }
@@ -19,7 +18,6 @@
     typed: boolean;
   }
 
-  // Costanti per le scritte, suggerimenti e risposte preconfezionate
   const HINT = {
     point: 'Click: new note · Shift+click: add · Esc: exit',
     area: 'Drag a box over the elements · Esc: exit',
@@ -28,7 +26,6 @@
 
   const SPIN = ['-', '\\', '|', '/'];
 
-  // Mappa delle istruzioni automatiche associate a ciascun elemento del prototipo
   const ASK: Record<string, string> = {
     button: 'Make this button full width and dark.',
     Price: 'Make the price bigger.',
@@ -41,14 +38,12 @@
   };
   const EMPTY_ASK = 'Give this part of the page more breathing room.';
 
-  // Restituisce il testo della nota unendo le richieste dei singoli elementi
   function askFor(n: { els: HTMLElement[] }): string {
     return n.els.length
       ? [...new Set(n.els.map((el) => ASK[el.dataset.name || '']))].join(' ')
       : EMPTY_ASK;
   }
 
-  // Riferimenti DOM
   let labEl = $state<HTMLElement | null>(null);
   let stageEl = $state<HTMLElement | null>(null);
   let frameEl = $state<HTMLElement | null>(null);
@@ -57,36 +52,29 @@
   let msgsEl = $state<HTMLElement | null>(null);
   let doneBtnEl = $state<HTMLButtonElement | null>(null);
 
-  // Stato interattivo del componente
   let mode = $state<'none' | 'point' | 'area'>('none');
   let rev = $state(3);
   let busy = $state(false);
   let notes = $state<NoteItem[]>([]);
   let openNote = $state<NoteItem | null>(null);
 
-  // Stato per la casella del testo digitato nel popover
   let popTypedText = $state('');
   let popPos = $state({ left: 0, top: 0 });
 
-  // Coordinate delle scatole delle note sul canvas overlay
   let noteRects = $state<Map<number, { x: number; y: number; w: number; h: number }>>(new Map());
 
-  // Stato per l'evidenziazione al passaggio del mouse in modalita Point
   let hovVisible = $state(false);
   let hovRect = $state({ x: 0, y: 0, w: 0, h: 0 });
   let hovTag = $state('');
 
-  // Stato per il trascinamento dell'area
   let dragVisible = $state(false);
   let dragRect = $state({ x: 0, y: 0, w: 0, h: 0 });
   let dragStart: { x: number; y: number } | null = null;
   let activePointerId: number | null = null;
 
-  // Classi ed effetti visivi applicati alla scheda prototipo
   let fxElements = $state<Set<string>>(new Set());
   let hasFxGap = $state(false);
 
-  // Messaggi iniziali della chat dell'agente Lab
   let chatMessages = $state<ChatMessage[]>([
     {
       kind: 'you',
@@ -112,7 +100,6 @@
     }
   ]);
 
-  // Testo di suggerimento derivato dalla modalita attiva
   const hintText = $derived(HINT[mode]);
 
   // Testo riepilogativo di ciò che l'agente riceve (formato visual notes)
@@ -135,7 +122,6 @@
     return lines.join('\n');
   });
 
-  // Funzioni geometriche per posizionare le scatole relative al riquadro dell'anteprima
   function relTo(
     node: HTMLElement,
     r: DOMRect | { left: number; top: number; width: number; height: number }
@@ -167,7 +153,6 @@
     };
   }
 
-  // Ricalcola le posizioni delle scatole numerate
   function updateNoteRects() {
     if (!frameEl) return;
     const map = new Map<number, { x: number; y: number; w: number; h: number }>();
@@ -181,14 +166,12 @@
     noteRects = map;
   }
 
-  // Cambio modalita con tasti Point e Area
   function toggleMode(m: 'point' | 'area') {
     if (openNote) closePop();
     mode = mode === m ? 'none' : m;
     hovVisible = false;
   }
 
-  // Gestione del popover di digitazione automatica
   let typingTimer: ReturnType<typeof setInterval> | null = null;
   let isVisible = true;
   let unmounted = false;
@@ -250,7 +233,6 @@
     }
   }
 
-  // Rimozione della nota corrente dal popover
   function removeCurrentNote() {
     if (!openNote) return;
     const current = openNote;
@@ -262,14 +244,12 @@
     updateNoteRects();
   }
 
-  // Cancellazione di tutte le note
   function clearNotes() {
     notes = [];
     closePop();
     updateNoteRects();
   }
 
-  // Selezione per elemento (Point) o aggiunta a selezione esistente con Shift
   function pick(el: HTMLElement, add: boolean) {
     if (add && openNote && openNote.kind === 'el') {
       if (!openNote.els.includes(el)) {
@@ -293,7 +273,6 @@
     openPop(n);
   }
 
-  // Interazioni con la scheda del prototipo
   function onPpPointerMove(e: PointerEvent) {
     if (mode !== 'point' || !frameEl) return;
     const el = (e.target as HTMLElement).closest<HTMLElement>('[data-src]');
@@ -328,7 +307,6 @@
     }
   }
 
-  // Interazioni per il disegno del riquadro Area con pointer capture
   function onStagePointerDown(e: PointerEvent) {
     if (mode !== 'area' || (e.target as HTMLElement).closest('.pop')) return;
     e.preventDefault();
@@ -412,7 +390,6 @@
     }
   }
 
-  // Flusso di invio delle note all'agente con simulazione passaggi, decodifica e revisione
   async function sendNotes() {
     if (!notes.length || busy) return;
     busy = true;
@@ -423,7 +400,6 @@
     }
     const sent = [...notes];
 
-    // Aggiunge il messaggio utente con l'elenco delle note inserite
     chatMessages = [
       ...chatMessages,
       {
@@ -508,7 +484,6 @@
     rev++;
     busy = false;
 
-    // Messaggi finali dell'agente con la revisione salvata
     chatMessages = [
       ...chatMessages,
       {
@@ -528,11 +503,9 @@
     }
   }
 
-  // Ciclo di vita: inizializzazione di ascii-reveal, osservatore di visibilita ed eventi globali
   $effect(() => {
     let destroyed = false;
 
-    // Inizializza ascii-reveal dopo che i font sono pronti
     (async () => {
       if (typeof document !== 'undefined' && document.fonts) {
         await document.fonts.ready;
@@ -561,13 +534,11 @@
       observer.observe(labEl);
     }
 
-    // Gestione ridimensionamento della finestra per riposizionare le caselle
     const handleResize = () => {
       updateNoteRects();
     };
     window.addEventListener('resize', handleResize);
 
-    // Gestione tasto Escape per uscire dalle modalita
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (openNote) closePop();
@@ -579,7 +550,6 @@
     };
     document.addEventListener('keydown', handleKeyDown);
 
-    // Pulizia e rilascio risorse allo smontaggio
     return () => {
       destroyed = true;
       unmounted = true;
@@ -1042,7 +1012,6 @@
     opacity: 0.35;
     cursor: default;
   }
-  /* Chat del Laboratorio a destra */
   .chat {
     display: flex;
     flex-direction: column;

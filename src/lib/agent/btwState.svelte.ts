@@ -98,8 +98,6 @@ export class SessionBtw {
 		return this.selected;
 	}
 
-	/* ------------------------------------------------------------ frame */
-
 	applyRecordFrame(raw: unknown): void {
 		const record = parseBtwRecord(raw);
 		if (!record) return;
@@ -119,8 +117,6 @@ export class SessionBtw {
 		if (typeof recordId !== 'string' || typeof delta !== 'string') return;
 		this.records = applyBtwDelta(this.records, recordId, delta);
 	}
-
-	/* ---------------------------------------------------------- comandi */
 
 	/**
 	 * Carica lo storico; fa anche da sonda: un omp che non conosce il comando

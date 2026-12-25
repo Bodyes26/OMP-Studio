@@ -11,7 +11,7 @@
   7. Accessibilita' APG: dialog modale, trapFocus, navigazione tastiera, contrasti WCAG AA.
 -->
 <script lang="ts">
-	import { unintegratedWarning } from '#lib/lanes/laneCleanup.ts';
+	import { ignoredFilesPreview, unintegratedWarning } from '#lib/lanes/laneCleanup.ts';
 	import { invoke } from '#lib/backend/ipc.ts';
 	import { m } from '#lib/paraglide/messages.js';
 	import Dialog from '#lib/ui/Dialog.svelte';
@@ -164,6 +164,8 @@
 	let rejectError = $state<string | null>(null);
 	/** Commit mai integrati che il rifiuto cancellerebbe: mostrati prima della conferma. */
 	let rejectLoss = $state<LaneUnintegratedLoss | null>(null);
+	/** File ignorati che il rifiuto cancellerebbe: mostrati, il secondo clic li accetta. */
+	let rejectIgnored = $state<string[] | null>(null);
 	let integrateMessage = $state('');
 	let isIntegrating = $state(false);
 	let integrateError = $state<string | null>(null);
@@ -246,21 +248,30 @@
 		if (open && lane && lane.workspacePath) {
 			loadReviewData();
 		} else {
+			reviewLoad += 1;
+			loading = false;
 			cleanupDiff();
 			reviewData = null;
 			selectedFilePath = null;
+			fileFilter = '';
 			confirmReject = false;
 			confirmStopReject = false;
 			integrateMessage = '';
 			integrateError = null;
 			rejectError = null;
 			rejectLoss = null;
+			rejectIgnored = null;
 			processCheckFailed = false;
 		}
 	});
 
+	let reviewLoad = 0;
+
 	async function loadReviewData() {
 		if (!lane || !lane.workspacePath) return;
+		// Una risposta della corsia vista prima non scrive su quella attuale.
+		const load = ++reviewLoad;
+		const stale = () => load !== reviewLoad;
 		loading = true;
 		loadError = null;
 
@@ -272,14 +283,17 @@
 					targetBranch: lane.targetBranch ?? undefined
 				}
 			}, { machine: project.machineId });
+			if (stale()) return;
 			reviewData = inspection;
 
 			// Carica i processi vivi runtime per la corsia
 			try {
 				const allProc = await listLaneProcesses();
+				if (stale()) return;
 				liveProcesses = laneProcessesFor(allProc, project.id, lane.laneId);
 				processCheckFailed = false;
 			} catch {
+				if (stale()) return;
 				liveProcesses = [];
 				processCheckFailed = true;
 			}
@@ -295,9 +309,9 @@
 				selectedFilePath = inspection.files.length > 0 ? inspection.files[0].path : null;
 			}
 		} catch (err: any) {
-			loadError = err?.message || String(err);
+			if (!stale()) loadError = err?.message || String(err);
 		} finally {
-			loading = false;
+			if (!stale()) loading = false;
 		}
 	}
 
@@ -436,6 +450,7 @@
 	async function requestReject() {
 		confirmReject = true;
 		rejectLoss = null;
+		rejectIgnored = null;
 		const target = lane;
 		if (!target) return;
 		const loss = await inspectUnintegratedWork(project.id as ProjectId, target.laneId);
@@ -449,7 +464,8 @@
 		try {
 			const outcome = await deleteWorktreeLane(project.id as ProjectId, lane.laneId, {
 				stopProcesses: false,
-				discardUnintegrated: rejectLoss !== null
+				discardUnintegrated: rejectLoss !== null,
+				discardIgnored: rejectIgnored !== null
 			});
 			if (outcome.kind === 'deleted') {
 				onClose();
@@ -463,6 +479,10 @@
 			}
 			if (outcome.kind === 'processes-active') {
 				confirmStopReject = true;
+				return;
+			}
+			if (outcome.kind === 'ignored-files') {
+				rejectIgnored = outcome.files;
 				return;
 			}
 			rejectError = outcome.message;
@@ -480,7 +500,8 @@
 		try {
 			const outcome = await deleteWorktreeLane(project.id as ProjectId, lane.laneId, {
 				stopProcesses: true,
-				discardUnintegrated: rejectLoss !== null
+				discardUnintegrated: rejectLoss !== null,
+				discardIgnored: rejectIgnored !== null
 			});
 			if (outcome.kind === 'deleted') {
 				onClose();
@@ -494,6 +515,10 @@
 			}
 			if (outcome.kind === 'processes-active') {
 				confirmStopReject = true;
+				return;
+			}
+			if (outcome.kind === 'ignored-files') {
+				rejectIgnored = outcome.files;
 				return;
 			}
 			rejectError = outcome.message;
@@ -900,6 +925,18 @@
 						</div>
 					{/if}
 
+					{#if (confirmReject || confirmStopReject) && rejectIgnored}
+						{@const ignored = ignoredFilesPreview(rejectIgnored)}
+						<div class="update-outcome error" role="alert">
+							<IconWarning />
+							<span>
+								{m.lanestrip_delete_ignored_warning()}
+								{ignored.shown.join(', ')}
+								{ignored.more > 0 ? m.lanestrip_delete_ignored_more({ count: ignored.more }) : ''}
+							</span>
+						</div>
+					{/if}
+
 					{#if rejectError}
 						<div class="update-outcome error" role="alert">
 							<IconWarning />
@@ -925,7 +962,7 @@
 						{m.lanereview_action_return()}
 					</button>
 
-					{#if reviewData?.hasUnresolvedConflicts || liveLane?.status === 'conflict'}
+					{#if reviewData && (reviewData.hasUnresolvedConflicts || liveLane?.status === 'conflict')}
 						<button type="button" class="ui-button ui-button-secondary" onclick={handleAskAgent}>
 							{m.lanereview_conflict_ask()}
 						</button>

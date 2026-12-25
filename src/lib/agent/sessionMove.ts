@@ -86,13 +86,11 @@ export type SwitchResult = 'instant' | 'moved' | 'deferred' | 'pending' | 'block
  */
 const running = new Set<string>();
 
-// ---------------------------------------------------------------------------
 // Avvisi sotto il composer: spostamento prenotato e modifiche portate.
 //
 // Vivono fuori dalle rune perche' li scrive il flusso del cambio macchina e li
 // legge il composer di una corsia qualsiasi: un registro con ascoltatori, come
 // `sessionRegistry`, evita stato reattivo in un modulo `.ts`.
-// ---------------------------------------------------------------------------
 
 export interface MachineSwitchNotice {
 	id: number;
@@ -212,7 +210,6 @@ export function cancelMachineSwitch(sessionKey: string): void {
 	clearNotice(sessionKey);
 }
 
-// ---------------------------------------------------------------------------
 // Scheda decisione dello spostamento (COM-005, COM-007).
 //
 // Il flusso non apre finestre: pubblica una richiesta e aspetta la risposta
@@ -222,7 +219,6 @@ export function cancelMachineSwitch(sessionKey: string): void {
 //
 // Lo stato vive fuori dalle rune, come gli avvisi sotto il composer: lo
 // scrive il flusso e lo legge la chat della corsia con un ascoltatore.
-// ---------------------------------------------------------------------------
 
 export type MoveDecisionStepKey = 'align' | 'transfer' | 'resume';
 
@@ -411,12 +407,10 @@ export function openMoveBlockGit(id: number): void {
 	openGitOn(block.projectId);
 }
 
-// ---------------------------------------------------------------------------
 // Esiti dello spostamento che chiedono un intervento dopo (COM-008).
 //
 // Una finestra «OK» si chiude e il compito sparisce: qui l'esito resta nella
 // chat dove e' successo, con l'azione concreta, finche' non lo si archivia.
-// ---------------------------------------------------------------------------
 
 export type MoveOutcomeTone = 'info' | 'warn' | 'error';
 
@@ -500,9 +494,7 @@ function goToCopy(projectId: ProjectId): void {
 }
 
 
-// ---------------------------------------------------------------------------
 // Chi occupa davvero una cartella (D1, D2).
-// ---------------------------------------------------------------------------
 
 /**
  * Una copia e' occupata solo se un agente ci sta lavorando o aspetta una
@@ -595,9 +587,7 @@ export function switchBlockText(block: SwitchBlocked): string {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Allineamento delle copie (R-MI-61, R-MI-62).
-// ---------------------------------------------------------------------------
 
 function localBusy(copy: Project): string[] {
 	return (copy.machineId ?? LOCAL_MACHINE) === LOCAL_MACHINE ? busyPaths(copy) : [];
@@ -667,9 +657,7 @@ function alignBlock(verdict: SettledVerdict, to: Project): MoveBlock | null {
 	return { reason: 'align', machine: machineName(to.machineId), detail: m.session_move_commit() };
 }
 
-// ---------------------------------------------------------------------------
 // Dalla regola pura alla scheda (COM-005, COM-007).
-// ---------------------------------------------------------------------------
 
 /**
  * Quale copia nomina un blocco. Con lo stesso nome su entrambe (due copie
@@ -737,18 +725,16 @@ async function filesInFlight(from: Project, session: AgentSession): Promise<numb
 async function readMovePlan(from: Project, to: Project, session: AgentSession): Promise<MovePlanRead> {
 	const destination = to.machineId ?? LOCAL_MACHINE;
 	const toMachine = machineName(to.machineId);
-	try {
-		await modelSettingsStore.ensureMachineModels(destination);
-	} catch {
-		// Offline: lo dice il config assente qui sotto.
-	}
+	await modelSettingsStore.ensureMachineModels(destination);
+	// La copia in cache dei modelli non prova che la macchina risponda.
+	const offline = Boolean(to.machineId && linkStore.machineFor(to.machineId)?.online === false);
 	const config = modelSettingsStore.configFor(destination);
 	const requestedModel = session.model ? `${session.model.provider}/${session.model.id}` : '';
 	const known = modelSettingsStore.knownSelectorsFor(destination);
 	const fallback = config?.modelRoles.default ?? '';
 	const missing = Boolean(requestedModel && !known.has(requestedModel));
 	const model = missing && fallback ? { requested: requestedModel, fallback, choices: [...known].sort() } : null;
-	const block: MoveBlock | null = !config
+	const block: MoveBlock | null = !config || offline
 		? { reason: 'offline', machine: toMachine }
 		: missing && !fallback
 			? { reason: 'model', machine: toMachine, model: requestedModel }
@@ -1036,6 +1022,7 @@ async function waitUntilFree(entry: MoveDecisionEntry, free: () => boolean): Pro
 async function waitUnblocked(run: MoveRun): Promise<SwitchResult | null> {
 	const { entry, from, to, session } = run;
 	for (;;) {
+		if (entry.cancelled) return 'cancelled';
 		const state = decision(from, to, session);
 		if (!isBlocked(state)) {
 			updateDecision(entry, { block: null, waitingSince: null });
@@ -1102,7 +1089,9 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 		// nella scheda con l'azione che lo risolve; «Riprova» rigira il giro.
 		if (!laneMove) {
 			for (;;) {
-				const block = alignBlock(await alignCopies(from, to, sourcePath, targetPath), to);
+				const aligned = await alignCopies(from, to, sourcePath, targetPath);
+				if (entry.cancelled) return 'cancelled';
+				const block = alignBlock(aligned, to);
 				if (!block) break;
 				setMoveStep(entry, 'align', 'failed');
 				updateDecision(entry, { block });
@@ -1502,6 +1491,8 @@ async function instantSwitch(from: Project, to: Project, session: AgentSession |
 	const source = from.machineId ?? LOCAL_MACHINE;
 	const sourcePath = session?.cwd ?? from.canonicalProjectPath ?? '';
 	const targetPath = to.canonicalProjectPath ?? '';
+	// La copia di arrivo si attiva subito: gli avvisi vanno nella sua chat.
+	const arrivalKey = laneSessionKey(to.id, to.lane.laneId);
 	if (!isLaneMove(from) && sourcePath && targetPath) {
 		try {
 			const commit = await headOf(sourcePath, source);
@@ -1514,7 +1505,7 @@ async function instantSwitch(from: Project, to: Project, session: AgentSession |
 			const occupied = pending > 0 && [folderState(from, sourcePath), folderState(to, targetPath)]
 				.some((state) => state.working || state.question || state.unsaved.length > 0);
 			if (occupied) {
-				noteMoveOutcome(originKey, {
+				noteMoveOutcome(arrivalKey, {
 					key: 'instant-busy',
 					tone: 'info',
 					title: m.move_outcome_busy_title({ machine: machineName(from.machineId) }),
@@ -1523,16 +1514,16 @@ async function instantSwitch(from: Project, to: Project, session: AgentSession |
 			} else if (commit && pending > 0) {
 				updateTransit(originKey, { phase: 'carry', files: pending });
 				const carried = await carryChanges(from, to, sourcePath, targetPath, commit);
-				clearMoveOutcome(originKey, 'instant-busy', 'instant-failed');
+				clearMoveOutcome(arrivalKey, 'instant-busy', 'instant-failed');
 				// L'avviso si aggancia alla corsia che la copia di arrivo
 				// attiverà: è lì che l'utente si troverà dopo il cambio.
-				notifyMoved(laneSessionKey(to.id, to.lane.laneId), carried, {
+				notifyMoved(arrivalKey, carried, {
 					fromMachine: from.machineId, fromPath: sourcePath,
 					toMachine: to.machineId, toPath: targetPath
 				});
 			}
 		} catch (error) {
-			noteMoveOutcome(originKey, {
+			noteMoveOutcome(arrivalKey, {
 				key: 'instant-failed',
 				tone: 'error',
 				title: m.move_outcome_failed_title(),

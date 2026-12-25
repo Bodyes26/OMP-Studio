@@ -30,7 +30,7 @@ export class QueueHydration {
 	 * condividono lo stesso tentativo. Ritorna `false` se la lettura fallisce,
 	 * lasciando la chiave non idratata perche' il prossimo tentativo riprovi.
 	 * Se `forget` viene invocata mentre una lettura e' in corso, l'esito obsoleto
-	 * viene scartato e il tentativo successivo esegue una nuova lettura.
+	 * viene scartato (`false`) e il tentativo successivo esegue una nuova lettura.
 	 */
 	async ensure(key: string, read: () => Promise<void>): Promise<boolean> {
 		if (this.hydrated.has(key)) return true;
@@ -49,10 +49,9 @@ export class QueueHydration {
 		const execute = async (): Promise<boolean> => {
 			try {
 				await read();
-				if ((this.epochs.get(key) ?? 0) === epoch) {
-					this.hydrated.add(key);
-				}
-				return true;
+				const current = (this.epochs.get(key) ?? 0) === epoch;
+				if (current) this.hydrated.add(key);
+				return current;
 			} catch (err) {
 				console.warn(`Lettura della coda fallita per ${key}:`, err);
 				return false;

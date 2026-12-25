@@ -19,6 +19,11 @@
 
 	const chosen = $derived(setupFlow.projectFolder);
 
+	// Le cartelle rilevate si propongono all'apertura del passo (SET-015).
+	$effect(() => {
+		void setupFlow.loadProjectRoots();
+	});
+
 	/** La cartella scelta a mano non è nell'elenco dei candidati: la si aggiunge. */
 	const folders = $derived.by<RootCandidate[]>(() => {
 		const list = setupFlow.projectRoots;

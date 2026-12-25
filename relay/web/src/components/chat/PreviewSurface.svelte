@@ -134,15 +134,12 @@
 		reset(): void;
 	}
 
-	// Riferimento a PanZoom
 	let panZoomRef = $state<PanZoomHandle | null>(null);
 	let zoomScale = $state(1);
 
-	// Errori di rendering Mermaid
 	let mermaidError = $state<string | null>(null);
 	let mermaidReady = $state(false);
 
-	// Stato copia sorgente
 	let copied = $state(false);
 	let copyTimeout: ReturnType<typeof setTimeout> | null = null;
 
@@ -179,18 +176,16 @@
 	}
 
 	function handleKeyDown(e: KeyboardEvent): void {
-		if (!store?.isOpen) return;
+		if (!store?.isOpen || e.defaultPrevented || document.querySelector('dialog[open], [aria-modal="true"]')) return;
 		const target = e.target;
 		if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]')) return;
 
-		// Esc chiude
 		if (e.key === 'Escape') {
 			e.preventDefault();
 			store.close();
 			return;
 		}
 
-		// Tasti zoom solo per diagrammi e SVG (e quando non si visualizza il sorgente)
 		if (!store.showSource && (kind === 'mermaid' || kind === 'svg')) {
 			if (e.key === '+' || e.key === '=') {
 				e.preventDefault();
@@ -242,9 +237,6 @@
 			aria-hidden={!store.isOpen}
 		>
 		{#if isDesktop}
-			<!-- ============================================================ -->
-			<!-- VISTA DESKTOP (Docked column beside transcript)             -->
-			<!-- ============================================================ -->
 			<header class="desktop-toolbar">
 				<div class="toolbar-left">
 					<span class="kind-pill">{kindBadge}</span>
@@ -393,7 +385,6 @@
 				</div>
 			</header>
 
-			<!-- Corpo del contenuto Desktop -->
 			<div class="preview-body">
 				{#if store.isLoading}
 					<div class="loading-state">
@@ -414,7 +405,6 @@
 						<pre class="source-code font-mono"><code>{content}</code></pre>
 					</div>
 				{:else}
-					<!-- Render visuale per tipo -->
 					{#if kind === 'mermaid'}
 						<div class="canvas-wrap">
 							<PanZoom bind:this={panZoomRef} bind:scale={zoomScale} label={title}>
@@ -461,9 +451,6 @@
 			</div>
 
 		{:else}
-			<!-- ============================================================ -->
-			<!-- VISTA MOBILE (Full-screen overlay sheet)                     -->
-			<!-- ============================================================ -->
 			<header class="mobile-topbar">
 				<button
 					bind:this={backBtnEl}
@@ -527,7 +514,6 @@
 				</div>
 			</header>
 
-			<!-- Contenuto Mobile -->
 			<div class="mobile-body">
 				{#if store.isLoading}
 					<div class="loading-state">
@@ -548,7 +534,6 @@
 						<pre class="source-code font-mono"><code>{content}</code></pre>
 					</div>
 				{:else}
-					<!-- Vista visuale mobile -->
 					{#if kind === 'mermaid'}
 						<div class="canvas-wrap mobile-canvas">
 							<PanZoom bind:this={panZoomRef} bind:scale={zoomScale} label={title}>
@@ -567,7 +552,6 @@
 								</div>
 							{/if}
 
-							<!-- Pulsanti galleggianti di zoom secondari per mobile -->
 							<div class="mobile-floating-zoom">
 								<button
 									type="button"
@@ -664,9 +648,6 @@
 {/if}
 
 <style>
-	/* ============================================================ */
-	/* LAYOUT GENERALE E CONTENITORI                                */
-	/* ============================================================ */
 	.preview-surface {
 		box-sizing: border-box;
 		display: flex;
@@ -676,7 +657,6 @@
 		user-select: none;
 	}
 
-	/* DESKTOP (Docked column beside transcript) */
 	.preview-surface.desktop {
 		flex: 0 0 55%;
 		width: 55%;
@@ -751,9 +731,6 @@
 			transition: none;
 		}
 	}
-	/* ============================================================ */
-	/* DESKTOP TOOLBAR                                              */
-	/* ============================================================ */
 	.desktop-toolbar {
 		display: flex;
 		align-items: center;
@@ -910,9 +887,6 @@
 		border-color: color-mix(in oklab, var(--danger) 25%, transparent);
 	}
 
-	/* ============================================================ */
-	/* MOBILE TOPBAR                                                */
-	/* ============================================================ */
 	.mobile-topbar {
 		display: flex;
 		align-items: center;
@@ -986,9 +960,6 @@
 		background: var(--bg-hover);
 	}
 
-	/* ============================================================ */
-	/* CORPO CONTENUTI                                              */
-	/* ============================================================ */
 	.preview-body,
 	.mobile-body {
 		flex: 1;
@@ -1052,7 +1023,6 @@
 		border-color: var(--line-strong);
 	}
 
-	/* SORGENTE */
 	.source-viewport {
 		flex: 1;
 		min-height: 0;
@@ -1071,7 +1041,6 @@
 		word-break: break-all;
 	}
 
-	/* CANVAS PANZOOM */
 	.canvas-wrap {
 		flex: 1;
 		min-height: 0;
@@ -1145,7 +1114,6 @@
 		color: var(--ink);
 	}
 
-	/* HTML PROTOTYPE CONTAINER */
 	.html-container {
 		flex: 1;
 		min-height: 0;
@@ -1200,7 +1168,6 @@
 		display: block;
 	}
 
-	/* FLOATING ZOOM BUTTONS (Mobile secondary affordance) */
 	.mobile-floating-zoom {
 		position: absolute;
 		right: 16px;

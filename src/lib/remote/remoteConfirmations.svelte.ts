@@ -13,7 +13,6 @@ import { linkStore } from '#lib/backend/link.svelte.ts';
 import { projectStore } from '#lib/stores/projects.svelte.ts';
 import {
 	collectRemoteConfirmations,
-	confirmationForTask,
 	respondDispatchCommand,
 	type RemoteConfirmationEntry
 } from './remoteConfirmations.ts';
@@ -58,11 +57,6 @@ class RemoteConfirmationsStore {
 	 */
 	openById(confirmationId: string): void {
 		this.openedId = confirmationId;
-	}
-
-	/** La conferma che riguarda il task di questa riga. */
-	forTask(machineId: string, taskId: string): RemoteConfirmationEntry | null {
-		return confirmationForTask(this.entries, machineId, taskId);
 	}
 
 	/**

@@ -689,11 +689,6 @@
 		color: var(--brand-ink);
 	}
 
-	.chip-badge.selection-badge {
-		background: color-mix(in oklch, var(--warn) 15%, transparent);
-		color: var(--warn);
-	}
-
 	.snippet-toggle-btn {
 		display: inline-flex;
 		align-items: center;

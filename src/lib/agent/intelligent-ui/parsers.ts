@@ -66,7 +66,6 @@ export function parseMetricBlock(text: string): StatItem[] | null {
 	const trimmed = text.trim();
 	if (!trimmed) return null;
 
-	// Prova JSON
 	if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
 		try {
 			const parsed = JSON.parse(trimmed);
@@ -80,7 +79,6 @@ export function parseMetricBlock(text: string): StatItem[] | null {
 				subtext: item.subtext
 			}));
 		} catch {
-			// Continua con parser a righe
 		}
 	}
 
@@ -118,7 +116,6 @@ export function parseTabsBlock(text: string): TabItem[] | null {
 	const trimmed = text.trim();
 	if (!trimmed) return null;
 
-	// Prova JSON
 	if (trimmed.startsWith('[')) {
 		try {
 			const parsed = JSON.parse(trimmed);
@@ -131,7 +128,6 @@ export function parseTabsBlock(text: string): TabItem[] | null {
 				}));
 			}
 		} catch {
-			// Continua
 		}
 	}
 
@@ -164,7 +160,6 @@ export function parseStepsBlock(text: string): StepItem[] | null {
 	const trimmed = text.trim();
 	if (!trimmed) return null;
 
-	// Prova JSON
 	if (trimmed.startsWith('[')) {
 		try {
 			const parsed = JSON.parse(trimmed);
@@ -177,7 +172,6 @@ export function parseStepsBlock(text: string): StepItem[] | null {
 				}));
 			}
 		} catch {
-			// Continua
 		}
 	}
 
@@ -231,7 +225,6 @@ export function parseCompareBlock(text: string): { before: string; after: string
 	const trimmed = text.trim();
 	if (!trimmed) return null;
 
-	// Prova JSON
 	if (trimmed.startsWith('{')) {
 		try {
 			const parsed = JSON.parse(trimmed);
@@ -244,7 +237,6 @@ export function parseCompareBlock(text: string): { before: string; after: string
 				};
 			}
 		} catch {
-			// Continua
 		}
 	}
 
@@ -271,7 +263,6 @@ export function parseAccordionBlock(text: string): { title: string; badge?: stri
 	const trimmed = text.trim();
 	if (!trimmed) return null;
 
-	// Prova JSON
 	if (trimmed.startsWith('{')) {
 		try {
 			const parsed = JSON.parse(trimmed);
@@ -283,7 +274,6 @@ export function parseAccordionBlock(text: string): { title: string; badge?: stri
 				};
 			}
 		} catch {
-			// Continua
 		}
 	}
 

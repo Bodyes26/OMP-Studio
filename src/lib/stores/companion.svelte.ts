@@ -140,12 +140,6 @@ export interface CompanionClosedProject {
 	taskDefaults?: Partial<TaskDefaults> | null;
 }
 
-export interface CompanionRunTaskPayload {
-	projectId: string;
-	taskId: string;
-	follow?: boolean;
-}
-
 export interface CompanionStateDto {
 	isPinned: boolean;
 	x?: number;
@@ -844,26 +838,6 @@ class CompanionStore {
 			// secondi, e teneva il primo salvataggio in attesa per nulla.
 			await Promise.all([settingsStore.init(), modelSettingsStore.ensureConfigAndCatalog()]);
 
-			// Il file assente torna stringa vuota: un errore vero, invece, non
-			// vale coda vuota, perche' la scrittura seguente la cancellerebbe.
-			let existingTasks: StudioTask[] = [];
-			// Le ricevute di consegna sono metadati del file: si riscrive il file
-			// per intero, quindi vanno rilette e rimesse (R-MI-15). Un errore di
-			// lettura non vale coda vuota: la scrittura seguente la cancellerebbe.
-			let receipts: TaskDeliveryReceipts = {};
-			try {
-				const raw = await invoke<string>('project_tasks_read', { projectPath: parsed.projectPath });
-				if (raw && raw.trim()) {
-					const file = parseProjectTaskFile(raw, parsed.projectPath.toLowerCase());
-					existingTasks = file.tasks;
-					receipts = file.receipts;
-				}
-			} catch (err) {
-				const detail = err instanceof Error ? err.message : String(err);
-				this.parseError = messages.ui_ts_companion_salvataggio_task_fallito_value1_783d({ value1: detail });
-				return false;
-			}
-
 			// Prepara opzioni task
 			const project = this.projects.find(
 				(p) =>
@@ -909,7 +883,7 @@ class CompanionStore {
 				prompt: parsed.taskPrompt,
 				images: [...images],
 				options,
-				position: existingTasks.length,
+				position: 0,
 				createdAt: now,
 				updatedAt: now,
 				status: 'queued',
@@ -920,12 +894,25 @@ class CompanionStore {
 			// altrove su programmazione o macchina.
 			initializeTaskFields(newTask, now);
 
-			existingTasks.push(newTask);
-
-			// Scrivi file su disco, ricevute comprese: sono nello stesso payload
-			// e nello stesso rename atomico dei task.
-			const content = serializeProjectTasksFile(existingTasks, receipts);
-			await invoke('project_tasks_write', { projectPath: parsed.projectPath, content });
+			// Si riscrive il file per intero, ricevute di consegna comprese (R-MI-15):
+			// se nel frattempo ha salvato la finestra principale si rilegge e si
+			// riprova. Un errore di lettura ferma tutto, non vale coda vuota.
+			for (let attempt = 1; ; attempt++) {
+				const raw = await invoke<string>('project_tasks_read', { projectPath: parsed.projectPath });
+				const file = raw?.trim()
+					? parseProjectTaskFile(raw, parsed.projectPath.toLowerCase())
+					: { tasks: [], receipts: {} };
+				const content = serializeProjectTasksFile(
+					[...file.tasks, { ...newTask, position: file.tasks.length }],
+					file.receipts
+				);
+				try {
+					await invoke('project_tasks_write', { projectPath: parsed.projectPath, content, expected: raw ?? '' });
+					break;
+				} catch (error) {
+					if (!String(error).includes('tasks_conflict') || attempt === 5) throw error;
+				}
+			}
 
 			// Notifica il cambio a tutti i watcher
 			// Anche il mittente deve rileggere: questo percorso scrive il file

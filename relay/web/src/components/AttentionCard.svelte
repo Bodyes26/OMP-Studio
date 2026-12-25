@@ -147,6 +147,10 @@
 	const multiSteps = $derived(attention.method === 'ask' && attention.questions.length > 1);
 	const isReviewStep = $derived(multiSteps && step >= attention.questions.length);
 	const currentQuestion = $derived(isReviewStep ? undefined : attention.questions[step]);
+	$effect(() => {
+		const state = currentQuestion ? askState[currentQuestion.id] : undefined;
+		if (state && !state.visited) state.visited = true;
+	});
 	const allAnswered = $derived(attention.questions.every((q: RemoteAskQuestion) => isQuestionAnswered(askState[q.id])));
 
 	function answerSummary(q: RemoteAskQuestion): string {

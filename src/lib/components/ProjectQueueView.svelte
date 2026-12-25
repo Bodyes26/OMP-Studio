@@ -74,11 +74,6 @@
 	let { project, onRunTask, onEditTask, canRunTask, runReason, onClose }: Props = $props();
 
 	/**
-	 * Avvii in corso, per chiave `progetto:task`. Non si azzera al cambio di
-	 * progetto: l'operazione del destinatario precedente resta in volo e, se si
-	 * torna su quella coda, il pulsante deve essere ancora spento.
-	 */
-	/**
 	 * Chi avvia la coda di questo progetto (F20). Su una macchina sola non c'è
 	 * nulla da dire; su un progetto condiviso la riga dice se l'auto-avvio è
 	 * qui, altrove, o spento ovunque — senza questa etichetta l'interruttore
@@ -287,10 +282,6 @@
 		return running ? labelOf(running) : '';
 	});
 
-	// Cambio progetto: la vista resta montata e cambia destinatario, quindi gli
-	// stati locali di questo destinatario si azzerano invece di raccontare il
-	// precedente. Gli avvii ancora in volo restano tracciati: sono di un'altra
-	// coda e devono ritrovare il pulsante spento se ci si torna.
 	let mountedProjectId: string | null = null;
 	$effect(() => {
 		if (project.id === mountedProjectId) return;

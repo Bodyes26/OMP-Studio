@@ -197,11 +197,13 @@
 		projectLinks.refuse(copyKeyOf(candidate.mine), copyKeyOf(candidate.other), candidate.root);
 	}
 	async function updateOrigin(update: OriginUpdate) {
+		// La card puo' passare a un altro progetto durante l'attesa.
+		const source = project;
 		try {
 			await invoke('github_update_origin', { projectPath: update.copy.canonicalProjectPath, slug: update.slug }, { machine: update.copy.machineId ?? LOCAL_MACHINE });
-			refreshCopiesGit(project, true);
+			refreshCopiesGit(source, true);
 		} catch (error) {
-			flash(String(error));
+			if (project.id === source.id) flash(String(error));
 		}
 	}
 	/** A turno in corso la macchina non si cambia: lo spostamento è la fase 3 (R-MI-14). */
@@ -367,11 +369,14 @@
 	 */
 	function pickAutoDispatch(copy: MachineCopy) {
 		if (!copy.online || copy.project.autoDispatch) return;
+		const source = project;
 		void applyAutoDispatch(
 			prov.copies.map((candidate) => autoDispatchRow(candidate.project)),
 			copy.project.id,
 			true
-		).catch((error) => flash(String(error)));
+		).catch((error) => {
+			if (project.id === source.id) flash(String(error));
+		});
 	}
 	/** Toglie le tessere remote solo da questa finestra (R-MI-20). */
 	function hideHere() {

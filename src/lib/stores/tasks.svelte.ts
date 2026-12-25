@@ -267,13 +267,13 @@ class TaskStore {
 	}
 
 	/** Contenuto del file di progetto, ricevute comprese (si scrivono insieme). */
-	private fileContent(key: string, tasks: readonly StudioTask[]): string {
+	private fileContent(key: string, tasks: readonly StudioTask[], receipts = this.receipts.get(key)): string {
 		// Il fermo del ricollegamento vive in memoria (R-MI-100): i flag che ha
 		// aggiunto non devono finire nel file al primo salvataggio della coda.
 		const toWrite = this.relinkFrozen[key]?.length
 			? tasks.map((task) => this.withoutRelinkFreezeFlags(key, task))
 			: tasks;
-		return serializeProjectTasksFile(toWrite as StudioTask[], this.receipts.get(key));
+		return serializeProjectTasksFile(toWrite as StudioTask[], receipts);
 	}
 
 	/** Copia il task senza i flag aggiunti dal ricollegamento, se ancora fermi. */
@@ -451,7 +451,10 @@ class TaskStore {
 		// dell'altra macchina sul disco di questa la trovava vuota, e scriverlo
 		// creava cartelle estranee.
 		if (this.isRemoteKey(key)) return this.remoteQueues.has(key);
-		return this.hydration.ensure(key, () => this.readProject(projectPath, key));
+		const read = () => this.readProject(projectPath, key);
+		// `false` anche quando il file e' cambiato durante la lettura: una
+		// seconda prende la copia nuova, o un salvataggio in attesa salterebbe.
+		return (await this.hydration.ensure(key, read)) || this.hydration.ensure(key, read);
 	}
 
 	/** La chiave è di un progetto che vive su un'altra macchina. */
@@ -1314,7 +1317,7 @@ class TaskStore {
 			...(this.receipts.get(key) ?? {}),
 			[deliveryId]: { taskId, at }
 		};
-		const content = serializeProjectTasksFile(tasks, receipts);
+		const content = this.fileContent(key, tasks, receipts);
 		// Unico punto in cui la consegna diventa visibile: il file prima, poi la
 		// memoria. Se la scrittura fallisce il chiamante vede l'errore e ritenta.
 		await invoke('project_tasks_write', { projectPath: input.projectPath, content });

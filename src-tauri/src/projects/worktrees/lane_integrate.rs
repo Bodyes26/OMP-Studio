@@ -208,7 +208,13 @@ fn pending_operation(dir: &Path, allowed_merge: Option<&str>) -> Option<&'static
             let ours = allowed_merge.is_some_and(|sha| {
                 crate::github::copies::git_path(dir, "MERGE_HEAD")
                     .and_then(|path| std::fs::read_to_string(path).ok())
-                    .is_some_and(|text| text.lines().any(|line| line.trim() == sha))
+                    // Il target puo' essere avanzato durante la risoluzione:
+                    // vale anche un suo antenato.
+                    .is_some_and(|text| {
+                        text.lines().map(str::trim).any(|line| {
+                            line == sha || is_ancestor(dir, line, sha).unwrap_or(false)
+                        })
+                    })
             });
             if ours {
                 return None;
@@ -1385,7 +1391,6 @@ pub(crate) fn land_sync(args: WorktreeLandArgs) -> Result<WorktreeLandOutcome, W
     // --write-tree` la corsia resterebbe committata senza poter integrare.
     ensure_git_supports_merge_tree(super::git_version())?;
 
-    // Controllo processi attivi escludendo quelli esenti
     let active_processes: Vec<_> = crate::process_tree::lane_processes_under(&worktree)
         .into_iter()
         .filter(|proc| {
@@ -1421,7 +1426,6 @@ pub(crate) fn land_sync(args: WorktreeLandArgs) -> Result<WorktreeLandOutcome, W
         }
     }
 
-    // Se ci sono percorsi in conflitto non risolti nel worktree, ritorna conflicts
     let unmerged = unmerged_paths(&worktree)?;
     if !unmerged.is_empty() {
         return Ok(WorktreeLandOutcome::Conflicts {
@@ -1431,7 +1435,6 @@ pub(crate) fn land_sync(args: WorktreeLandArgs) -> Result<WorktreeLandOutcome, W
         });
     }
 
-    // Se MERGE_HEAD esiste e nessun unmerged path, completa il merge con commit --no-edit
     if merge_in_progress(&worktree)? {
         git_without_hooks_ok(
             &worktree,
@@ -1440,7 +1443,6 @@ pub(crate) fn land_sync(args: WorktreeLandArgs) -> Result<WorktreeLandOutcome, W
         )?;
     }
 
-    // Modifiche della corsia (copie dell'allowlist escluse): add e commit.
     if !blocking_changes(&worktree, &allowlisted)?.is_empty() {
         let add_args = lane_add_args(&allowlisted);
         let add_refs: Vec<&str> = add_args.iter().map(String::as_str).collect();
@@ -1570,7 +1572,6 @@ pub(crate) fn land_sync(args: WorktreeLandArgs) -> Result<WorktreeLandOutcome, W
         (commit, IntegrateStrategy::Squash, merged_tree)
     };
 
-    // Verifica stato del checkout principale
     if attached_branch(&context.repository_root)?.as_deref() != Some(&target_branch) {
         return Err(WorktreeError::new(
             WorktreeErrorCode::CheckoutMismatch,
@@ -1620,7 +1621,6 @@ pub(crate) fn land_sync(args: WorktreeLandArgs) -> Result<WorktreeLandOutcome, W
         return Err(error);
     }
 
-    // Sincronizzazione checkout (preservando eventuali file sporchi disgiunti)
     let sync_res = if dirty.is_empty() {
         sync_checkout(
             &context.repository_root,
@@ -1673,7 +1673,6 @@ pub(crate) fn land_sync(args: WorktreeLandArgs) -> Result<WorktreeLandOutcome, W
         ));
     }
 
-    // Verifica finale
     let verified = resolve_commit(
         &context.repository_root,
         &format!("refs/heads/{target_branch}"),
@@ -1741,8 +1740,21 @@ pub(crate) fn undo_land_sync(
     // L'annullamento riporta il ref al genitore diretto dello squash: con un
     // `previousTarget` diverso (stato del frontend vecchio o manomesso) si
     // butterebbero via commit che non appartengono all'integrazione.
-    let parent = resolve_commit(&context.repository_root, &format!("{commit}^"))?;
-    if parent != previous_target {
+    // Un fast-forward (corsia adottata) puo' portare piu' commit: lo dice la
+    // ricevuta, e li' basta che il target precedente sia un antenato.
+    let lane = lane_branch_state(&context, &lane_id)?;
+    let fast_forward = lane
+        .as_ref()
+        .and_then(|lane| lane.receipt.as_ref())
+        .is_some_and(|receipt| {
+            receipt.commit == commit && receipt.strategy == IntegrateStrategy::FastForward
+        });
+    let undoable = if fast_forward {
+        is_ancestor(&context.repository_root, &previous_target, &commit)?
+    } else {
+        resolve_commit(&context.repository_root, &format!("{commit}^"))? == previous_target
+    };
+    if !undoable {
         return Err(WorktreeError::new(
             WorktreeErrorCode::TargetMoved,
             crate::tr!("Il commit da annullare non e' figlio diretto del target precedente indicato", "The commit to undo is not a direct child of the given previous target"),
@@ -1776,7 +1788,7 @@ pub(crate) fn undo_land_sync(
         &commit,
     )?;
 
-    let lane_branch = format!("{LANE_BRANCH_PREFIX}{lane_id}");
+    let lane_branch = lane.map_or_else(|| format!("{LANE_BRANCH_PREFIX}{lane_id}"), |lane| lane.branch);
 
     let sync_res = if dirty.is_empty() {
         sync_checkout(
@@ -2107,8 +2119,6 @@ pub(crate) fn delete_lane_branch_sync(args: DeleteLaneBranchArgs) -> Result<(), 
     }
     let context = discover_repository(&args.project_path)?;
     let lane_id = validate_lane_id(&args.lane_id)?;
-    // Solo `omp/lane-<id>`: l'id e' validato, quindi il nome non puo' uscire
-    // dal prefisso di corsia.
     let Some(state) = lane_branch_state(&context, lane_id)? else {
         return Ok(());
     };
@@ -2153,7 +2163,6 @@ pub(crate) fn delete_lane_branch_sync(args: DeleteLaneBranchArgs) -> Result<(), 
         }
     }
 
-    // "merged") oppure nessun commit proprio. Si prova `-d` e solo per questi
     // casi si ripiega su `-D`: il tip non contiene nulla che andrebbe perso.
     let safe = state.integrated || lane_has_no_own_work(&context, &state)?;
     if !safe {

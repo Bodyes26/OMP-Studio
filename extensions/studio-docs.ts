@@ -44,8 +44,6 @@ import {
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-/* ------------------------------------------------------------------ tipi --- */
-
 export const DOC_ROLES = ["scopo", "uso", "decisioni", "storia", "domande-aperte"] as const;
 export type DocRole = (typeof DOC_ROLES)[number];
 
@@ -119,8 +117,6 @@ const ROLE_HINTS: Record<DocRole, { it: string; en: string }> = {
 /** Riga aggiunta al prompt di sistema quando il diario e' attivo (circa 85 token). */
 export const PROMPT_LINE =
 	"Project journal active (project_docs tool). Before proposing or reopening a choice, search it there: journal, decisions, requirements, old names, validity. When a task ends with durable content (decisions and why, user-visible changes, milestones, open questions) update journal and docs yourself with project_docs update, citing the source, without asking.";
-
-/* -------------------------------------------------------------- percorsi --- */
 
 function toPosix(path: string): string {
 	return path.replace(/\\/g, "/");
@@ -203,8 +199,6 @@ function readText(path: string): string | null {
 		return null;
 	}
 }
-
-/* -------------------------------------------------------------- manifest --- */
 
 export function defaultManifest(storage: DocsStorage = "repo"): ProjectDocsManifest {
 	const base = storage === "local" ? ".omp/progetto" : "docs/progetto";
@@ -289,8 +283,6 @@ export function detectExistingMappings(root: string): Partial<Record<DocRole, st
 	return found;
 }
 
-/* -------------------------------------------------------------- .gitignore */
-
 /** Aggiunge le righe mancanti a `.omp/.gitignore` (stesso file usato per tasks.json). */
 export function ensureOmpIgnore(root: string, entries: string[]): void {
 	const path = join(root, ".omp", ".gitignore");
@@ -315,8 +307,6 @@ export function isGitIgnored(root: string, rel: string): boolean {
 		return false;
 	}
 }
-
-/* -------------------------------------------------------------- commit --- */
 
 /**
  * Esito del commit automatico dei file appena scritti (R-MI-46). `skipped`
@@ -505,8 +495,6 @@ export function describeDocsCommit(result: DocsCommitResult): string {
 	}
 }
 
-/* ---------------------------------------------------------------- date --- */
-
 function pad(n: number): string {
 	return n < 10 ? `0${n}` : String(n);
 }
@@ -518,8 +506,6 @@ export function isoDate(date: Date): string {
 export function diaryRelFor(manifest: ProjectDocsManifest, date: Date): string {
 	return `${manifest.diaryDir}/${date.getFullYear()}-${pad(date.getMonth() + 1)}.md`;
 }
-
-/* ------------------------------------------------------------- sezioni --- */
 
 export interface MdSection {
 	/** Testo del titolo senza i `#`; vuoto per il preambolo. */
@@ -581,8 +567,6 @@ export function fingerprint(body: string): string {
 	return createHash("sha1").update(normalized).digest("hex").slice(0, 16);
 }
 
-/* --------------------------------------------------------------- fonti --- */
-
 const SOURCE_TAG = /\[(?:sessione|session|commit)\s+[^\]]+\]/i;
 
 /** Aggiunge la fonte in coda se la riga non ne cita gia' una. */
@@ -605,8 +589,6 @@ export function normalizeSource(raw: string | undefined, sessionId: string | und
 	return sessionId ? `sessione ${sessionId.slice(0, 8)}` : "";
 }
 
-/* -------------------------------------------------------------- stato --- */
-
 export function loadState(root: string): ProjectDocsState {
 	const text = readText(join(root, STATE_REL));
 	if (!text) return { fingerprints: {} };
@@ -626,8 +608,6 @@ export function saveState(root: string, state: ProjectDocsState): void {
 function fpKey(rel: string, heading: string): string {
 	return `${rel}#${heading.toLowerCase().trim()}`;
 }
-
-/* ---------------------------------------------------------------- init --- */
 
 function skeleton(role: DocRole): string {
 	return `# ${tr(ROLE_TITLES[role].it, ROLE_TITLES[role].en)}\n\n_${tr(ROLE_HINTS[role].it, ROLE_HINTS[role].en)}_\n`;
@@ -691,8 +671,6 @@ export function initProject(root: string, storage: DocsStorage, now = new Date()
 	};
 }
 
-/* --------------------------------------------------------------- diario --- */
-
 /**
  * Aggiunge voci al diario del mese sotto il titolo del giorno. Ogni riga non
  * vuota diventa un punto elenco con la sua fonte.
@@ -723,8 +701,6 @@ export function appendDiary(root: string, manifest: ProjectDocsManifest, text: s
 	writeAtomic(full, `${lines.join("\n")}\n`);
 	return rel;
 }
-
-/* ------------------------------------------------------------- documenti */
 
 export type UpdateMode = "append" | "replace_section" | "add_section";
 
@@ -893,15 +869,13 @@ export function updateDoc(root: string, manifest: ProjectDocsManifest, input: Up
 	}
 	lines.splice(found.bodyStart, found.end - found.bodyStart, "", ...body, "");
 	state.fingerprints[key] = fingerprint(["", ...body, ""].join("\n"));
-	writeAtomic(full, `${lines.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\s+$/, "")}\n`);
+	writeAtomic(full, `${lines.join("\n").replace(/\s+$/, "")}\n`);
 	return {
 		ok: true,
 		rel,
 		message: tr(`Sezione «${heading}» riscritta in ${rel}.`, `Section «${heading}» rewritten in ${rel}.`)
 	};
 }
-
-/* ------------------------------------------------------------- lettura --- */
 
 export function listDiaryMonths(root: string, manifest: ProjectDocsManifest): string[] {
 	try {
@@ -919,8 +893,6 @@ function lineCount(path: string): number {
 	const text = readText(path);
 	return text ? text.split(/\r?\n/).length : 0;
 }
-
-/* ---------------------------------------------------- nomi precedenti --- */
 
 /** Nome attuale e nomi con cui la stessa cosa compare nei testi vecchi (DEC-002). */
 export interface NameGroup {
@@ -967,8 +939,6 @@ export function addNames(root: string, manifest: ProjectDocsManifest, current: s
 	return rel;
 }
 
-/* ---------------------------------------------------- validita' (DEC-003) */
-
 export interface Validity {
 	scope?: string;
 	review?: string;
@@ -1014,8 +984,6 @@ export function validityTags(input: { scope?: string; review?: string; supersede
 	if (superseded) tags.push(tr(`[superata da: ${superseded}, ${isoDate(now)}]`, `[superseded by: ${superseded}, ${isoDate(now)}]`));
 	return tags.join(" ");
 }
-
-/* ------------------------------------------------------------- ricerca --- */
 
 export interface SearchHit extends Validity {
 	rel: string;
@@ -1167,8 +1135,6 @@ export function describeHit(hit: SearchHit): string {
 	return `${hit.rel}:${hit.line} [${hit.section || "-"}] ${hit.text}${notes.length > 0 ? `\n    ↳ ${notes.join(" · ")}` : ""}`;
 }
 
-/* ---------------------------------------------------------- annotazione --- */
-
 export interface AnnotateInput {
 	/** Ruolo gia' risolto in percorso, o file di decisioni. */
 	rel: string;
@@ -1221,8 +1187,6 @@ export function annotateDecision(root: string, input: AnnotateInput, state: Proj
 	writeAtomic(full, lines.join("\n"));
 	return { ok: true, message: tr(`Annotata ${input.rel}:${at + 1}.`, `Annotated ${input.rel}:${at + 1}.`) };
 }
-
-/* --------------------------------------------------------------- fonti --- */
 
 function agentDir(): string {
 	const env = process.env.PI_CODING_AGENT_DIR;
@@ -1278,7 +1242,14 @@ export function sessionFilesFor(root: string, limit = 60): SessionFileInfo[] {
 			if (!header.includes('"cwd"')) continue;
 			try {
 				const parsed = JSON.parse(header) as { id?: string; cwd?: string; timestamp?: string };
-				if (!parsed.cwd || !sameDir(parsed.cwd, root)) continue;
+				if (!parsed.cwd) continue;
+				// Una sessione arrivata da un'altra macchina tiene il `cwd` di la':
+				// quello di qui sta nel suo segno `.arrival`.
+				const arrival = parsed.id ? join(sessionsRoot, `.studio-${parsed.id}.arrival`) : "";
+				const cwd = arrival && existsSync(arrival)
+					? (JSON.parse(readFileSync(arrival, "utf8")) as { targetPath?: string }).targetPath ?? parsed.cwd
+					: parsed.cwd;
+				if (!sameDir(cwd, root)) continue;
 				out.push({
 					path: toPosix(path),
 					id: parsed.id ?? file.replace(/\.jsonl$/, ""),
@@ -1408,44 +1379,53 @@ export function gitSummary(root: string): GitSummary | null {
 	}
 }
 
-/* -------------------------------------------------------- cambio storage */
-
 /**
  * Sposta i file del diario fra `docs/` (versionati) e `.omp/progetto/`
  * (fuori da git). I documenti mappati su file gia' esistenti (es.
  * `docs/DECISIONS.md`) restano dove sono: sono dell'utente.
  */
-export function switchStorage(root: string, target: DocsStorage): { moved: string[]; manifest: ProjectDocsManifest } {
+export function switchStorage(root: string, target: DocsStorage): { moved: string[]; kept: string[]; manifest: ProjectDocsManifest } {
 	const { manifest: current } = loadManifest(root);
 	const fromDefaults = defaultManifest(current.storage);
 	const toDefaults = defaultManifest(target);
 	const next: ProjectDocsManifest = { ...current, storage: target, docs: { ...current.docs } };
 	const moved: string[] = [];
-	const move = (fromRel: string, toRel: string) => {
+	const kept: string[] = [];
+	/** Falso se il file esiste gia' in entrambe le cartelle: resta dov'e'. */
+	const move = (fromRel: string, toRel: string): boolean => {
 		const from = join(root, fromRel);
 		const to = join(root, toRel);
-		if (!existsSync(from) || existsSync(to)) return;
+		if (!existsSync(from)) return true;
+		if (existsSync(to)) return false;
 		mkdirSync(dirname(to), { recursive: true });
 		renameSync(from, to);
 		moved.push(`${fromRel} -> ${toRel}`);
+		return true;
 	};
 	for (const role of DOC_ROLES) {
 		if (current.docs[role] === fromDefaults.docs[role]) {
-			move(current.docs[role], toDefaults.docs[role]);
-			next.docs[role] = toDefaults.docs[role];
+			if (move(current.docs[role], toDefaults.docs[role])) next.docs[role] = toDefaults.docs[role];
+			else kept.push(current.docs[role]);
 		}
 	}
 	move(namesRel(current), namesRel(next));
 	if (current.diaryDir === fromDefaults.diaryDir) {
-		for (const rel of listDiaryMonths(root, current)) {
-			move(rel, `${toDefaults.diaryDir}/${rel.slice(rel.lastIndexOf("/") + 1)}`);
+		const months = listDiaryMonths(root, current).map((rel) => ({
+			from: rel,
+			to: `${toDefaults.diaryDir}/${rel.slice(rel.lastIndexOf("/") + 1)}`
+		}));
+		// Il diario ha una cartella sola: o si sposta tutto o niente.
+		const clash = months.filter(({ to }) => existsSync(join(root, to)));
+		if (clash.length > 0) kept.push(...clash.map(({ from }) => from));
+		else {
+			for (const { from, to } of months) move(from, to);
+			next.diaryDir = toDefaults.diaryDir;
 		}
-		next.diaryDir = toDefaults.diaryDir;
 	}
 	writeAtomic(join(root, MANIFEST_REL), `${JSON.stringify(next, null, 2)}\n`);
 	ensureOmpIgnore(root, target === "local" ? ["progetto-stato.json", "progetto/", "progetto.json"] : ["progetto-stato.json"]);
 	if (target === "repo") removeOmpIgnoreEntries(root, ["progetto/", "progetto.json"]);
-	return { moved, manifest: next };
+	return { moved, kept, manifest: next };
 }
 
 function removeOmpIgnoreEntries(root: string, entries: string[]): void {
@@ -1455,8 +1435,6 @@ function removeOmpIgnoreEntries(root: string, entries: string[]): void {
 	const kept = existing.split(/\r?\n/).filter((l) => !entries.includes(l.trim()) && !entries.includes(l.trim().replace(/^\//, "")));
 	writeAtomic(path, kept.join("\n"));
 }
-
-/* ------------------------------------------------------------- prompt --- */
 
 export function initPrompt(info: {
 	init: InitResult;
@@ -1582,8 +1560,6 @@ export function askPrompt(question: string): string {
 		)
 	].join("\n");
 }
-
-/* ------------------------------------------------------------ superficie */
 
 interface ZodType {
 	optional(): ZodType;
@@ -1906,11 +1882,16 @@ export async function runProjectDocs(cwd: string, params: ProjectDocsParams, ses
 			const state = loadState(root);
 			const outcome = updateDoc(root, manifest, { role, mode: params.mode ?? "append", section: params.section, text, source: src, force: params.force }, state);
 			if (outcome.ok) saveState(root, state);
-			// Solo il file scritto: `updateDoc` non tocca il manifest, quindi
-			// un suo commit qui trascinerebbe una modifica dell'utente (R-MI-46).
-			const commit = outcome.ok ? commitDocsFiles(root, [outcome.rel], `docs: ${role}`) : null;
+			// Solo il file scritto, e solo se e' quello gestito dal diario: in un
+			// file mappato dall'utente il commit prenderebbe anche le sue
+			// modifiche non committate (R-MI-46).
+			const managed = outcome.ok && outcome.rel === defaultManifest(manifest.storage).docs[role];
+			const commit = managed ? commitDocsFiles(root, [outcome.rel], `docs: ${role}`) : null;
+			const commitNote = commit
+				? describeDocsCommit(commit)
+				: tr(" Non committato: e' un file del progetto scelto da te.", " Not committed: it is a project file you mapped.");
 			return outcome.ok
-				? textResult(outcome.message + (commit ? describeDocsCommit(commit) : ""), { rel: outcome.rel, commit: commit?.commit ?? null })
+				? textResult(outcome.message + commitNote, { rel: outcome.rel, commit: commit?.commit ?? null })
 				: {
 						content: [
 							{
@@ -2054,7 +2035,7 @@ export default function studioDocsExtension(pi: StudioDocsApi): void {
 					return;
 				}
 				if (sub === "locale" || sub === "local" || sub === "repo") {
-					const { moved, manifest } = switchStorage(root, sub === "repo" ? "repo" : "local");
+					const { moved, kept, manifest } = switchStorage(root, sub === "repo" ? "repo" : "local");
 					// Il cambio di manifest e i file spostati finiscono in un
 					// commit path-scoped (R-MI-46): altrimenti la cartella resta
 					// sporca e le copie non avanzano. Verso `local` i file di
@@ -2062,6 +2043,15 @@ export default function studioDocsExtension(pi: StudioDocsApi): void {
 					// `.omp/.gitignore` lo riscrive `switchStorage`: insieme al
 					// manifest e ai file spostati e' tutto cio' che ha scritto.
 					const paths = [MANIFEST_REL, ".omp/.gitignore", ...moved.flatMap((line) => line.split(" -> "))];
+					if (kept.length > 0) {
+						notify(
+							tr(
+								`Gia' presenti in entrambe le cartelle, lasciati dov'erano: ${kept.join(", ")}.`,
+								`Already in both folders, left in place: ${kept.join(", ")}.`
+							),
+							"warning"
+						);
+					}
 					const commit = commitDocsFiles(root, paths, `docs: diario ${manifest.storage === "local" ? "locale" : "repo"}`);
 					notify(
 						(manifest.storage === "local"

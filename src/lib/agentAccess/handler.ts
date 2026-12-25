@@ -1073,7 +1073,8 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 				patchRecord(jobId, {
 					confirmationRequester: null,
 					confirmationAttempt: null,
-					converses: ctx.canConverse(event.client.id, project.id)
+					// Se Studio richiede di nuovo il consenso, il lavoro non e' partito.
+					converses: ctx.confirmationFor(project.id, jobId) === null && ctx.canConverse(event.client.id, project.id)
 				});
 				const answeredJob = view(event, project, queuePath, jobId, delivery.at);
 				ctx.notify(event.client, project, 'answered', answeredJob.ref.laneId);

@@ -28,6 +28,9 @@ export interface ClientTally {
 
 export const RECENT_RECEIVED_FRAMES = 48;
 
+/** Conteggi fotografati: senza `recentHead`, `recent` e' gia' in ordine. */
+export type ClientTallySnapshot = Omit<ClientTally, 'recentHead'> & { recentHead?: number };
+
 export function newTally(): ClientTally {
 	return { count: 0, lastAt: 0, recent: new Array(RECENT_RECEIVED_FRAMES), recentHead: 0 };
 }
@@ -49,7 +52,7 @@ export function noteReceived(tally: ClientTally, index: number, chars: number, t
  * Estrae i frame recenti in ordine cronologico (dal piu' vecchio al piu' recente).
  * Supporta sia il ring buffer a indice fisso sia eventuali array piatti (es. mock di test).
  */
-export function getRecentFrames(tally: ClientTally): ReceivedFrame[] {
+export function getRecentFrames(tally: ClientTallySnapshot): ReceivedFrame[] {
 	if (!tally.recent || tally.recent.length === 0) return [];
 	if (tally.recentHead === undefined) {
 		return (tally.recent as (ReceivedFrame | undefined)[]).filter((f): f is ReceivedFrame => f !== undefined);
@@ -112,7 +115,7 @@ export interface HangInput {
 	command: string;
 	sentAt: number;
 	timeoutMs: number;
-	client: ClientTally;
+	client: ClientTallySnapshot;
 	pending: { id: string; command: string; sentAt: number }[];
 	backend: BackendDiagnostics | null;
 	backendError: string | null;

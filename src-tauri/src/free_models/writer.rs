@@ -476,7 +476,7 @@ pub fn apply(
     let mut disabled = string_list(nested(&mapping, &["task", "disabledAgents"]));
     let user_disabled_free = disabled.iter().any(|a| a == FREE_AGENT_NAME) && !previous.disabled_free_agent;
     disabled.retain(|a| a != FREE_AGENT_NAME);
-    if desired.free_agent && !has_pool {
+    if desired.free_agent && !has_pool && !user_disabled_free {
         next.disabled_free_agent = true;
     }
     if next.disabled_free_agent || user_disabled_free {

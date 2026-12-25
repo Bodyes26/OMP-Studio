@@ -218,7 +218,6 @@ export function resolveActionModel(action: PromptAction): ResolvedModelConfig {
 export function buildAutomationPrompt(
 	definition: AutomationDefinition,
 	targets: ResolvedAutomationTarget[],
-	contextInfo?: Record<string, unknown> | null
 ): string {
 	const action = definition.action;
 	const userPrompt = action.kind === 'prompt' ? action.prompt.trim() : '';
@@ -245,12 +244,6 @@ export function buildAutomationPrompt(
 	} else if (definition.targets.cwd) {
 		sections.push('## Cartella di lavoro');
 		sections.push(`Percorso: ${definition.targets.cwd}`);
-	}
-
-	// 3. Metadati manifest di contesto (se disponibili)
-	if (contextInfo && Object.keys(contextInfo).length > 0) {
-		sections.push('## Metadati di contesto dell\'occorrenza');
-		sections.push('```json\n' + JSON.stringify(contextInfo, null, 2) + '\n```');
 	}
 
 	// 4. Regole di sicurezza e conferme (AUT-027)

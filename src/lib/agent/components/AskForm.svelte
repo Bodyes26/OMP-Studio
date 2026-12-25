@@ -51,9 +51,7 @@
 		type FormBlock,
 		type FormCard,
 		type FormChoiceField,
-		type FormField,
 		type FormSpan,
-		type FormTextField
 	} from '../askForm';
 	import type { ImageContent } from '../wire';
 
@@ -148,7 +146,6 @@
 	const hasMediaErrors = $derived(Object.values(mediaErrors).some((msg) => !!msg));
 	const isBlocked = $derived(isSubmitting || mediaPending > 0 || hasMediaErrors);
 
-	// Calcola la dimensione totale in caratteri base64 di tutte le immagini nella bozza
 	const totalImageChars = $derived.by(() => {
 		let total = 0;
 		for (const ann of localDraft.annotations) {
@@ -768,7 +765,8 @@
 		anchorEl = anchor;
 		if (kind === 'date') {
 			const raw = String(localDraft.data[name] ?? '');
-			const parsed = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T12:00:00`) : new Date();
+			let parsed = new Date(`${raw}T12:00:00`);
+			if (!/^\d{4}-\d{2}-\d{2}$/.test(raw) || Number.isNaN(parsed.getTime())) parsed = new Date();
 			dateCursor = { y: parsed.getFullYear(), m: parsed.getMonth() };
 		} else {
 			const field = form.form.fields.find((item) => item.name === name);
@@ -1136,7 +1134,6 @@
 	</label>
 {/snippet}
 
-<!-- Blocchi di contenuto condivisi da sezioni e carte `<booldeck>` -->
 {#snippet contentBlock(block: FormBlock, key: string)}
 	{#if block.kind === 'text'}
 		{#if block.heading}
@@ -1257,7 +1254,6 @@
 	</div>
 {/snippet}
 
-<!-- Componente AskForm principale -->
 <div
 	class="ask-form-card"
 	bind:this={root}
@@ -1343,7 +1339,6 @@
 		</div>
 	</header>
 
-	<!-- Eventuale errore a livello di richiesta del modulo -->
 	{#if form.error}
 		<div class="form-banner-error" role="alert">
 			<IconWarning aria-hidden="true" />
@@ -1402,7 +1397,6 @@
 					</h3>
 				{/if}
 
-				<!-- Blocchi di contenuto e campi della sezione -->
 				<div class="section-blocks">
 					{#each section.blocks as block, bIdx (bIdx)}
 						{#if block.kind === 'field'}
@@ -1555,7 +1549,7 @@
 										<Slider
 											min={field.min ?? 0}
 											max={field.max ?? 100}
-											value={Number((localDraft.data[field.name] ?? field.value) || field.min || 0)}
+											value={Number((localDraft.data[field.name] ?? field.value ?? '') === '' ? (field.min ?? 0) : (localDraft.data[field.name] ?? field.value))}
 											ariaLabel={plain(field.label)}
 											onChange={(value) => setTextValue(field.name, String(value))}
 										/>
@@ -1650,7 +1644,6 @@
 										oninput={(e) => setNoteText(targetField, e.currentTarget.value)}
 									></textarea>
 
-									<!-- Area gestione allegati immagine -->
 									{#if supportsImages}
 										<input
 											type="file"
@@ -1706,7 +1699,6 @@
 									</div>
 								{/if}
 
-								<!-- Errore specifico per la sezione note/allegati con pulsante di rimozione esplicita -->
 								{#if sectionError}
 									<div class="section-error-banner" role="alert">
 										<IconWarning aria-hidden="true" />
@@ -1820,7 +1812,6 @@
 		</div>
 	{/if}
 
-	<!-- Eventuale banner errore aggregato se presente un errore sui media non risolto -->
 	{#if hasMediaErrors}
 		<div class="form-banner-error" role="alert">
 			<IconWarning aria-hidden="true" />

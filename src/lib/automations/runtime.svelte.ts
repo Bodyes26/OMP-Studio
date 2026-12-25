@@ -21,7 +21,6 @@ import type {
 	AutomationExecution,
 	AutomationOccurrence,
 	AutomationSnapshot,
-	PromptAction
 } from './types';
 import { rawMessagesToTranscriptEntries } from '#lib/remote/historicalCommands.ts';
 import { buildAutomationPrompt, resolveActionModel, type ResolvedModelConfig } from './runtimeHelpers';
@@ -31,7 +30,6 @@ import { t, formatLocale } from './i18n.ts';
 
 class AutomationRuntimeManager {
 	private activeSessions = new Map<string, AgentSession>();
-	private activeRequests = new Map<string, AutomationAiRequest>();
 	private sessionCleanups = new Map<string, Array<() => void>>();
 	private static readonly MAX_COMPLETED_SESSIONS = 20;
 	private completedSessions = new Map<string, AgentSession>();
@@ -132,7 +130,6 @@ class AutomationRuntimeManager {
 			this.cleanupSession(execId);
 		}
 		this.activeSessions.clear();
-		this.activeRequests.clear();
 		for (const session of this.completedSessions.values()) {
 			try {
 				void session.close();
@@ -207,9 +204,7 @@ class AutomationRuntimeManager {
 				laneId: `hist-${executionId}`,
 				projectKey: projectPath,
 				automation: {
-					id: targetOcc?.automationId,
 					executionId,
-					runId: targetExec.runId,
 					readOnly: true,
 					projectPaths: targetExec.targets.map((t) => t.path),
 					model: targetExec.model ?? undefined
@@ -308,7 +303,6 @@ class AutomationRuntimeManager {
 
 		this.cleanupSession(executionId);
 		this.activeSessions.delete(executionId);
-		this.activeRequests.delete(executionId);
 		return true;
 	}
 
@@ -371,9 +365,7 @@ class AutomationRuntimeManager {
 			laneId: `auto-${executionId}`,
 			projectKey: request.targets[0]?.path ?? request.cwd,
 			automation: {
-				id: request.definition.id,
 				executionId,
-				runId: request.runId,
 				readOnly: false,
 				projectPaths: request.targets.map((t) => t.path),
 				allowedRoots: request.targets.map((t) => t.path),
@@ -385,7 +377,6 @@ class AutomationRuntimeManager {
 		});
 
 		this.activeSessions.set(executionId, session);
-		this.activeRequests.set(executionId, request);
 		const cleanups: Array<() => void> = [];
 		this.sessionCleanups.set(executionId, cleanups);
 
@@ -409,7 +400,6 @@ class AutomationRuntimeManager {
 				reason: `${noticePrefix}${openErr instanceof Error ? openErr.message : String(openErr)}`
 			});
 			this.activeSessions.delete(executionId);
-			this.activeRequests.delete(executionId);
 			return;
 		}
 
@@ -422,7 +412,10 @@ class AutomationRuntimeManager {
 			if (completedOrErrored) return;
 
 			// Rilevamento domande utente (tool `ask`) -> stato `needsInput` (AUT-028, AUT-044)
-			if (event.type === 'extension_ui_request' || session.pendingUi) {
+			// Gli eventi terminali passano oltre: un'uscita con la domanda aperta
+			// non deve sembrare un'altra attesa.
+			const terminal = event.type === 'prompt_result' || event.type === 'session_settled' || event.type === 'studio_error' || event.type === 'studio_exit';
+			if (event.type === 'extension_ui_request' || (session.pendingUi && !terminal)) {
 				const questionText = session.blockingQuestionText || t('runtime_waiting_clarification');
 				void this.sendUpdate({
 					executionId,
@@ -528,7 +521,7 @@ class AutomationRuntimeManager {
 				const exitCode = event.exitCode ?? event.code;
 				const reason =
 					event.type === 'studio_error'
-						? event.error
+						? event.message
 						: t('runtime_process_exit', { code: exitCode === null || exitCode === undefined ? '?' : String(exitCode) });
 				void this.sendUpdate({
 					executionId,
@@ -547,7 +540,8 @@ class AutomationRuntimeManager {
 
 		// 7. Invio prompt di avvio
 		try {
-			await session.prompt(promptText);
+			// `prompt` non lancia sul rifiuto: lo dice con l'esito.
+			if ((await session.prompt(promptText)) === 'failed') throw new Error(t('runtime_provider_error'));
 		} catch (promptErr) {
 			console.error(`[automations-runtime] Invio prompt fallito per ${executionId}:`, promptErr);
 			await this.sendUpdate({
@@ -564,7 +558,6 @@ class AutomationRuntimeManager {
 		void session.close();
 		this.cleanupSession(executionId);
 		this.activeSessions.delete(executionId);
-		this.activeRequests.delete(executionId);
 		this.cacheCompletedSession(executionId, session);
 	}
 
@@ -672,7 +665,6 @@ export function createAutomationAgent(options: {
 		laneId: options.id ? `helper-${options.id}` : `helper-${crypto.randomUUID()}`,
 		projectKey: primaryPath,
 		automation: {
-			id: options.id,
 			readOnly: options.readOnly,
 			projectPaths: options.projectPaths,
 			allowedRoots: options.projectPaths,

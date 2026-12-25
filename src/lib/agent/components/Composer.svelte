@@ -209,7 +209,6 @@
 		onPickMachine?: (machineId: string) => void;
 	}>();
 
-	// Convertitore esportato per trasformare ImageContent del protocollo wire in ComposerAttachment
 	export function imageContentToAttachment(img: ImageContent): ComposerAttachment {
 		const mime = img.mimeType || 'image/jpeg';
 		return {
@@ -596,7 +595,6 @@
 			: `${m.chat_v2_composer_send_tooltip()} — ${m.chat_v2_composer_send_followup()}`
 	);
 
-	// Catalogo unificato dei comandi
 	const allCommands = $derived.by(() => {
 		return mergeCommands(STUDIO_SLASH_COMMANDS, session.availableCommands).filter(
 			(command) => command.name !== 'handoff-local' || session.handoffLocalSupported
@@ -831,7 +829,6 @@ $effect(() => {
 
 	const rolesMap = $derived(modelSettingsStore.configFor(session.machineId, session.cwd)?.modelRoles || {});
 	const machineSelectors = $derived(modelSettingsStore.knownSelectorsFor(session.machineId));
-	// Assegnazioni ruoli dal settings store
 	const roleAssignments = $derived.by(() => {
 		const out: Record<string, RoleAssignment> = {};
 		const catalog = modelSettingsStore.catalogFor(session.machineId);
@@ -999,7 +996,6 @@ $effect(() => {
 	});
 
 
-	// Stima token della bozza corrente
 	const draftTokensEstimate = $derived.by(() => {
 		let total = 0;
 		for (const seg of currentSegments) {
@@ -1060,7 +1056,6 @@ $effect(() => {
 		next.splice(to,0,...next.splice(from,1));
 		attachments = next;
 	}
-	// Aggiunta file generici e immagini
 	export async function addFiles(files: FileList | File[]): Promise<void> {
 		const list = Array.from(files);
 		for (const file of list) {
@@ -1126,11 +1121,13 @@ $effect(() => {
 	 * file da se'. Le immagini fino a 5 MB si allegano anche come immagine,
 	 * perche' il modello le veda.
 	 */
-	export async function addPaths(paths: readonly string[]): Promise<void> {
+	export async function addPaths(paths: readonly string[], machine: string = LOCAL_MACHINE): Promise<void> {
 		const list = uniquePaths(paths);
 		if (list.length === 0 || !editorRef) return;
 		for (const path of list) {
-			if (isPreviewableImagePath(path)) {
+			// L'anteprima si legge dal disco locale: un percorso di un'altra
+			// macchina resta una menzione.
+			if (machine === LOCAL_MACHINE && isPreviewableImagePath(path)) {
 				const added = await attachImageFromPath(path);
 				if (added) {
 					await insertAsset(added.id);
@@ -1194,7 +1191,7 @@ $effect(() => {
 
 	async function attachFromBrowser(selection: PathBrowserSelection): Promise<void> {
 		attachPalette = null;
-		await addPaths(selection.paths);
+		await addPaths(selection.paths, selection.machine);
 		focus();
 	}
 
@@ -1236,7 +1233,6 @@ $effect(() => {
 	// Solo alla distruzione: l'effetto non ha dipendenze e la lettura avviene nel teardown.
 	$effect(() => () => releaseAttachments(untrack(() => attachments)));
 
-	// Selezione voce dalla tendina
 	function pickSuggestion(item: SuggestionItem) {
 		if (!currentTrigger || !editorRef) return;
 
@@ -1319,6 +1315,8 @@ $effect(() => {
 				next = thinkingQueued;
 			}
 			await target.refreshState();
+		} catch (error) {
+			target.flashNotice('error', error instanceof Error ? error.message : String(error));
 		} finally {
 			thinkingInFlight = false;
 			thinkingQueued = null;
@@ -1356,7 +1354,6 @@ $effect(() => {
 		if (restored) restoreQueue([restored]);
 	}
 
-	// Filtro tasti editor
 	function handleKeydownFilter(e: KeyboardEvent): boolean {
 		// Ctrl+Tab e Ctrl+Shift+Tab sono del guscio (progetto successivo /
 		// precedente): il controllo viene prima della palette, che con Tab
@@ -1930,7 +1927,6 @@ $effect(() => {
 		{#if ask}
 			<div class="composer-ask-slot">{@render ask()}</div>
 		{/if}
-		<!-- Striscia informativa per comando/skill attivo con argomenti -->
 		{#if activeCmdDef}
 			<div class="cmd-strip rv-blur" style="--dur: var(--dur-gesture, 150ms); --blur: 4px;">
 				<span class="cmd-strip-icon">
@@ -1970,7 +1966,6 @@ $effect(() => {
 			</div>
 		{/if}
 
-		<!-- Note visive del Laboratorio (Punta / Riquadro nell'anteprima) -->
 		{#if labNotes && labNoteCount > 0}
 			<LabNotesQueue notes={labNotes} />
 		{/if}
@@ -2031,7 +2026,6 @@ $effect(() => {
 			</div>
 		{/if}
 
-		<!-- Editor di testo a badge contenteditable -->
 		<ComposerEditor
 			bind:this={editorRef}
 			{attachments}
@@ -2068,7 +2062,6 @@ $effect(() => {
 			}}
 		/>
 
-		<!-- Barra inferiore: controlli modello, ruolo, allegati, contesto, invio -->
 		{#snippet foldedItem(pin: PinnedCommand)}
 			{@const entry = manifestMap.get(pin.id)}
 			{#if entry}
@@ -2087,7 +2080,6 @@ $effect(() => {
 			{/if}
 		{/snippet}
 		<div class="composer-toolbar" bind:this={toolbarEl} data-fit={toolbarFit}>
-			<!-- Azioni primarie fisse a sinistra: allegati e menzione @ (secondo il layout) -->
 			<div class="toolbar-left">
 				{#if standardChat}
 						<MenuButton open={activeMenu === 'mode'} title={m.cmp_mode()} width="min(204px, calc(100vw - 16px))" className="composer-mode"
@@ -2120,7 +2112,6 @@ $effect(() => {
 						out:scale={{ duration: motionReduced() ? 0 : 100, start: 0.85 }}
 					>
 						{#if pin.id === 'ctl.attach'}
-							<!-- Allega file -->
 							<MenuButton
 								open={activeMenu === 'attach'}
 								title={m.chat_v2_composer_attach_title()}
@@ -2147,7 +2138,6 @@ $effect(() => {
 								{/snippet}
 							</MenuButton>
 						{:else if pin.id === 'ctl.mention'}
-							<!-- Menzione file @ -->
 							<Tooltip text={m.chat_v2_composer_mention_title()} placement="top" offset={6}>
 								<button
 									type="button"
@@ -2258,7 +2248,6 @@ $effect(() => {
 								</button>
 							</Tooltip>
 						{:else if pin.id === 'ctl.role'}
-							<!-- Menu Ruolo -->
 							<MenuButton
 								open={activeMenu === 'role'}
 								title={m.chat_v2_composer_role_title()}
@@ -2285,7 +2274,6 @@ $effect(() => {
 								{/snippet}
 							</MenuButton>
 						{:else if pin.id === 'ctl.model'}
-							<!-- Menu Modello -->
 							<MenuButton
 								open={activeMenu === 'model'}
 								title={m.chat_v2_composer_model_title()}
@@ -2318,11 +2306,13 @@ $effect(() => {
 											const provider = mod.provider || (selector.includes('/') ? selector.split('/')[0] : '');
 											const modelId = mod.id || (selector.includes('/') ? selector.split('/')[1] : selector);
 											if (provider && modelId) {
-												void session.client.send({
-													type: 'set_model',
-													provider,
-													modelId
-												}).then(() => session.refreshState());
+												const target = session;
+												void target.client
+													.send({ type: 'set_model', provider, modelId })
+													.then(() => target.refreshState())
+													.catch((error: unknown) =>
+														target.flashNotice('error', error instanceof Error ? error.message : String(error))
+													);
 											}
 										}}
 										onClose={() => (activeMenu = null)}
@@ -2330,7 +2320,6 @@ $effect(() => {
 								{/snippet}
 							</MenuButton>
 						{:else if pin.id === 'ctl.thinking'}
-							<!-- Menu Thinking -->
 							<MenuButton
 								open={activeMenu === 'thinking'}
 								title={m.chat_v2_composer_thinking_title()}
@@ -2425,7 +2414,6 @@ $effect(() => {
 						out:scale={{ duration: motionReduced() ? 0 : 100, start: 0.85 }}
 					>
 						{#if pin.id === 'ctl.context'}
-							<!-- Anello finestra di contesto -->
 							<MenuButton
 								open={activeMenu === 'context'}
 								title={m.chat_v2_composer_context_title()}

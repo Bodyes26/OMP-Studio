@@ -57,6 +57,7 @@
 	onDestroy(() => detailLinger.dispose());
 
 	let copied = $state(false);
+	let copyTimer: ReturnType<typeof setTimeout> | undefined;
 	let retrying = $state(false);
 
 	async function handleRetry() {
@@ -74,7 +75,8 @@
 		try {
 			await navigator.clipboard.writeText(diagnostic);
 			copied = true;
-			setTimeout(() => (copied = false), 1500);
+			clearTimeout(copyTimer);
+			copyTimer = setTimeout(() => (copied = false), 1500);
 		} catch (e) {
 			console.error('Impossibile copiare negli appunti:', e);
 		}

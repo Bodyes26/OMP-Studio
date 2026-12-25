@@ -1,7 +1,7 @@
 /** Controllo della risposta: stati mostrati e lista di lavoro (CRI-001…006). */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildReviewMaterial, locateQuote, resolveReview, todoGaps, todoGapsByTurns, type RawReviewPoint } from '../src/lib/agent/turnReview.ts';
+import { buildReviewMaterial, locateQuote, resolveReview, todoGapsByTurns, type RawReviewPoint } from '../src/lib/agent/turnReview.ts';
 import type { TranscriptEntry } from '../src/lib/agent/session.svelte.ts';
 
 let nextId = 1;
@@ -28,6 +28,9 @@ function material(entries: TranscriptEntry[], opening = entries[0]) {
 	assert.ok(built);
 	return built;
 }
+
+const todoGaps = (calls: Parameters<typeof todoGapsByTurns>[0][number]['calls']) =>
+	todoGapsByTurns([{ turn: 0, calls }]).get(0) ?? null;
 
 describe('Controllo della risposta: stati', () => {
 	it('tre richieste: provata, promessa e omessa (CRI-001, CRI-002)', () => {

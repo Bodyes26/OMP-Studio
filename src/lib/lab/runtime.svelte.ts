@@ -157,6 +157,12 @@ export class LabLaneRuntime {
 			await this.syncMeta(null);
 		} catch (err) {
 			console.error('Errore durante l\'avvio del runtime Lab:', err);
+			// Senza l'ascolto l'anteprima resterebbe in caricamento: si dice
+			// l'errore e si smonta, cosi' riaprirla riprova.
+			if (stopped() || this.unlistenFn) return;
+			this.compileErrors = [{ kind: 'compile', message: err instanceof Error ? err.message : String(err) }];
+			this.isInitialLoading = false;
+			await this.stop();
 		}
 	}
 
@@ -255,6 +261,11 @@ export class LabLaneRuntime {
 			this.publishSeq += 1;
 			this.lastCompiledAt = Date.now();
 			this.lastSourceStamp = sourceStamp;
+			if (this.isViewingHistorical) {
+				this.isViewingHistorical = false;
+				this.activeRevisionSha = null;
+				await this.dropHistoricalPublish();
+			}
 
 			await this.api.writePreviewStatus(this.workspacePath, {
 				url: published.url,
@@ -358,6 +369,8 @@ export class LabLaneRuntime {
 				this.compileErrors = result.errors;
 				return;
 			}
+			this.compileErrors = [];
+			this.runtimeErrors = [];
 			const bundleFile = hashedBundleName(result.compiledJs);
 			const html = buildLabPreviewHtml({
 				importMap: result.importMap,

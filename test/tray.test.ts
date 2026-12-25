@@ -7,7 +7,6 @@ import {
 	formatTrayBytes,
 	formatTrayCountdown,
 	isPhotoFile,
-	nextTrayExpiry,
 	sanitizeTrayName,
 	splitTrayItems,
 	snippetName,
@@ -56,14 +55,12 @@ describe('R-MI-98 — limiti e scadenza del vassoio', () => {
 		assert.equal(validateTrayPayload('file', 'x', Number.NaN), 'tray_empty');
 	});
 
-	it('ricalcola scadenza e prossima scadenza dalle voci attive, ignorando le scadute', () => {
+	it('mostra le voci attive, ignorando le scadute', () => {
 		const live = item({ id: 'live', expiresAt: 2000, createdAt: 10 });
 		const soon = item({ id: 'soon', expiresAt: 1500, createdAt: 20 });
 		const dead = item({ id: 'dead', expiresAt: 900, createdAt: 30 });
 		const { incoming } = splitTrayItems([live, dead, soon], 1000);
 		assert.deepEqual(incoming.map((entry) => entry.id), ['soon', 'live']);
-		assert.equal(nextTrayExpiry([live, dead, soon], 1000), 1500);
-		assert.equal(nextTrayExpiry([dead], 1000), null);
 	});
 
 	it('separa arrivi e invii e tiene i più recenti in testa', () => {

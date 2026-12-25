@@ -198,10 +198,6 @@
 							<span class="compare-rel" title={copyCompare.rel}>{copyCompare.rel}</span>
 						</div>
 
-						{#if copyCompare.error}
-							<p class="compare-error" role="alert">{copyCompare.error}</p>
-						{/if}
-
 						{#if !left || !right}
 							<p class="compare-loading" role="status">{m.compare_loading()}</p>
 						{:else}
@@ -270,7 +266,7 @@
 			<button
 				type="button"
 				class="ui-button ui-button-primary compare-submit"
-				disabled={!plan.canCompare || loading || Boolean(copyCompare.error)}
+				disabled={!plan.canCompare || loading}
 				onclick={() => void copyCompare.confirm()}
 			>
 				{copyCompare.comparing ? m.compare_loading_both() : m.compare_action()}

@@ -52,13 +52,23 @@
 
 	// Gli avvisi si consumano da soli: uno uscito dal pool resta nove secondi,
 	// un'entrata cinque. Con il puntatore sopra il tempo non scorre.
+	const head = $derived(notices[0]);
+	let timed: (typeof notices)[number] | undefined;
+	let left = 0;
 	$effect(() => {
-		const current = notices[0];
-		if (!current || hovered) return;
+		if (!head || hovered) return;
+		if (timed !== head) {
+			timed = head;
+			left = head.kind === 'removed' ? 9000 : 5000;
+		}
+		const started = Date.now();
 		const timer = window.setTimeout(() => {
 			notices = notices.slice(1);
-		}, current.kind === 'removed' ? 9000 : 5000);
-		return () => window.clearTimeout(timer);
+		}, left);
+		return () => {
+			window.clearTimeout(timer);
+			left = Math.max(0, left - (Date.now() - started));
+		};
 	});
 
 	function openFreeModels() {

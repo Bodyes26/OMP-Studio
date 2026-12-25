@@ -7,7 +7,6 @@ import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import type { OmpRpcClient } from '../src/lib/agent/client.ts';
 import type { AgentSessionEvent, RpcSessionState } from '../src/lib/agent/wire.ts';
-import { formatWireCommand } from '../src/lib/agent/wire.ts';
 import {
 	canOpenLocalHandoffPath,
 	copyLocalHandoffPath,
@@ -147,12 +146,6 @@ describe('OMP-07: decisioni pure del handoff locale', () => {
 		);
 	});
 
-	it('serializza handoff locale senza istruzioni e conserva l’handoff ordinario', () => {
-		const local = JSON.parse(formatWireCommand({ type: 'handoff', local: true }, 'h1'));
-		assert.deepEqual(local, { id: 'h1', type: 'handoff', local: true });
-		const ordinary = JSON.parse(formatWireCommand({ type: 'handoff' }, 'h2'));
-		assert.deepEqual(ordinary, { id: 'h2', type: 'handoff' });
-	});
 });
 
 describe('OMP-07: sessione e azioni del handoff locale', () => {

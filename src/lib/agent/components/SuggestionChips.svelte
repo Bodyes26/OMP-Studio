@@ -67,7 +67,6 @@
 	});
 
 	function handleKeydown(event: KeyboardEvent, index: number) {
-		if (chips.length === 0) return;
 
 		if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
 			event.preventDefault();
@@ -106,7 +105,6 @@
 			<button
 				type="button"
 				class="ui-chip suggestion-chip"
-				class:dynamic={chip.isDynamic}
 				bind:this={chipElements[index]}
 				tabindex={focusedIndex === index ? 0 : -1}
 				onclick={() => onSelect(chip.prompt)}

@@ -2,7 +2,6 @@
 	import { tick } from 'svelte';
 	import { createAsciiReveal, type AsciiRevealController } from 'ascii-reveal/core';
 
-	// Definizione degli obiettivi di lavoro assegnabili a una corsia
 	interface GoalDef {
 		id: string;
 		goal: string;
@@ -12,7 +11,6 @@
 		commit: string;
 	}
 
-	// Stato runtime di una corsia con il suo worktree e log
 	interface Lane extends GoalDef {
 		state: 'working' | 'ready';
 		log: string[];
@@ -70,7 +68,6 @@
 	const LINE = "groups.push({ id: 'format', items })";
 	const SPIN = ['-', '\\', '|', '/'];
 
-	// Stato reattivo con le rune di Svelte 5
 	let lanes = $state<Lane[]>([]);
 	let history = $state<string[]>(['Group toolbar buttons', 'Fix tooltip delay']);
 	let view = $state<string>('main');
@@ -82,16 +79,13 @@
 	let reduced = $state<boolean>(false);
 	let swapping = $state<boolean>(false);
 
-	// Riferimenti DOM per ascii-reveal e aggiornamenti mirati
 	let rootEl = $state<HTMLElement | null>(null);
 	let bodyEl = $state<HTMLElement | null>(null);
 	let laneColEl = $state<HTMLElement | null>(null);
 
 	let reveal: AsciiRevealController | null = null;
 
-	// Corsie non ancora integrate nel branch principale
 	const openLanes = $derived(lanes.filter((l) => !l.landed));
-	// Corsia attualmente visualizzata nella colonna di destra
 	const activeLane = $derived(openLanes.find((l) => l.id === view));
 	// Ultimi tre commit su main in ordine cronologico inverso
 	const latestCommits = $derived(history.slice(-3).reverse());
@@ -114,7 +108,6 @@
 		}
 	}
 
-	// Selezione della scheda nella barra superiore
 	function selectTab(v: string) {
 		if (v === view && !reviewing) return;
 		swap(() => {
@@ -123,7 +116,6 @@
 		});
 	}
 
-	// Apertura del pannello di revisione prima dell'integrazione
 	function startIntegrate(l: Lane) {
 		swap(() => {
 			reviewing = l;
@@ -132,7 +124,6 @@
 		});
 	}
 
-	// Ritorno alla corsia senza applicare l'integrazione
 	function returnToLane() {
 		swap(() => {
 			reviewing = null;

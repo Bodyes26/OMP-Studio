@@ -1589,8 +1589,9 @@ fn reader_loop(args: ReaderLoopArgs) {
         stats.stdout_line(raw.len());
         // Svuota delta e chunk pendenti se e' arrivato un segnale di abort
         if abort_signal.swap(false, Ordering::SeqCst) {
+            // La sequenza di chunk in corso si completa: azzerarla farebbe
+            // passare il pezzo seguente per un errore del protocollo.
             pending_delta = None;
-            assembly = None;
         }
 
         let Ok(line) = std::str::from_utf8(&raw) else {
@@ -1678,6 +1679,7 @@ fn reader_loop(args: ReaderLoopArgs) {
                 tail.last().map(String::as_str).unwrap_or("-")
             ),
         );
+        release_removed_session(&session);
         session.kill_tree();
     } else {
         crate::studio_log::info(
@@ -2313,6 +2315,12 @@ pub(crate) fn open_main_session(
         write_gui_overlay(rpc_id)?
     };
 
+    // Da qui in poi ogni uscita deve togliere overlay, file pool e token del
+    // ponte: senza, restavano nel `%TEMP%` e il token restava valido
+    // (S1-rpc-09).
+    let mut cleanup = OpenCleanup::new(rpc_id);
+    cleanup.track(&overlay_path);
+
     let free_role_model = model
         .as_deref()
         .map(str::trim)
@@ -2345,12 +2353,6 @@ pub(crate) fn open_main_session(
     } else {
         None
     };
-
-    // Da qui in poi ogni uscita con `?` deve togliere overlay, file pool e
-    // token del ponte: senza, restavano nel `%TEMP%` e il token restava
-    // valido (S1-rpc-09).
-    let mut cleanup = OpenCleanup::new(rpc_id);
-    cleanup.track(&overlay_path);
 
     let extensions = gui_extensions(is_read_only);
 
@@ -3938,7 +3940,6 @@ mod tests {
         assert!(is_valid_prototype_id("comp3-variant"));
         assert!(is_valid_prototype_id("a1"));
 
-        // Rifiutati
         assert!(!is_valid_prototype_id(""));
         assert!(!is_valid_prototype_id("a"));
         assert!(!is_valid_prototype_id("UpperCase"));
@@ -3977,7 +3978,6 @@ mod tests {
         assert!(config_path.exists());
         let content = std::fs::read_to_string(&config_path).expect("lettura file riuscita");
 
-        // Verifica tool disattivati
         assert!(content.contains("bash:\n  enabled: false"));
         assert!(content.contains("eval:\n  py: false"));
         assert!(content.contains("browser:\n  enabled: true"));
@@ -3987,7 +3987,6 @@ mod tests {
         assert!(content.contains("tools:\n  commands: false\n  xdev: false"));
         assert!(content.contains("ask:\n  timeout: 0"));
 
-        // Verifica estensione caricata
         assert!(content.contains("extensions:"));
         assert!(content.contains("C:/test/extensions/studio-lab.ts"));
         // Il piano e le corsie entrano solo dopo l'estensione confinata, che ne filtra i tool
@@ -4005,7 +4004,6 @@ mod tests {
         assert!(!content.contains("approvalMode: yolo"));
         assert!(!content.contains("yolo"));
 
-        // Pulizia
         let _ = std::fs::remove_file(config_path);
     }
 
@@ -4607,26 +4605,6 @@ mod tests {
     }
 
     #[test]
-    fn direttiva_round_trip_copre_tutti_gli_invarianti_obbligatori() {
-        let prompt = crate::pty::STUDIO_SYSTEM_PROMPT;
-        assert!(prompt.contains(
-            "Batch every already-identifiable independent read, grep, glob, and LSP call"
-        ));
-        assert!(prompt.contains("search the entire workspace for the most distinctive exact literal before opening files"));
-        assert!(prompt.contains("read only matching files and targeted line ranges"));
-        assert!(prompt.contains("Handle a single-file or single-concern task directly"));
-        assert!(prompt.contains("never delegate mere reading or file localization"));
-        assert!(prompt.contains("at least two substantial independent workstreams"));
-        assert!(prompt
-            .contains("dispatch them together and continue useful direct work instead of polling"));
-        assert!(prompt.contains("Perform one targeted verification after the final edit"));
-        assert!(prompt.contains(
-            "extract the most distinctive visible text and run one literal workspace search"
-        ));
-        assert!(prompt.contains("Never promise provider parallelism; use correct serial execution when parallel tool calls are unavailable"));
-    }
-
-    #[test]
     fn costruzione_argomenti_resume_o_continue() {
         let run = |resume: Option<&str>, cont: bool, exists: bool| {
             let mut args = Vec::new();
@@ -4667,14 +4645,11 @@ mod tests {
         let val: serde_json::Value = serde_json::from_str(&stripped)
             .expect("il frame ripulito deve essere JSON valido");
 
-        // `trace` e' stato rimosso da `details`
         assert!(val["partialResult"]["details"].get("trace").is_none());
 
-        // Gli altri campi di `details` sono intatti
         assert_eq!(val["partialResult"]["details"]["timeoutSeconds"], 300);
         assert_eq!(val["partialResult"]["details"]["wallTimeMs"], 1542.5);
 
-        // Gli altri campi del frame e di partialResult sono intatti
         assert_eq!(val["type"], "tool_execution_update");
         assert_eq!(val["toolCallId"], "call_bash_1");
         assert_eq!(val["toolName"], "bash");

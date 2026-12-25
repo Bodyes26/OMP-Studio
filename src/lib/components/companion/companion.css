@@ -6,8 +6,6 @@
 	app.css (.composer-shell, .chat-badge, .ask-opt, .ui-button, .ui-chip).
 */
 
-/* ---- Guscio ---------------------------------------------------------- */
-
 /* Tela opaca come quella della chat (D4): sopra il desktop la trasparenza non
    portava informazione e cambiava con il sistema operativo. */
 .companion-shell {
@@ -125,8 +123,6 @@
 	color: var(--ink-faint);
 }
 
-/* ---- Corpo ----------------------------------------------------------- */
-
 .companion-body {
 	flex: 1;
 	min-height: 0;
@@ -163,8 +159,6 @@
 	text-align: center;
 	color: var(--ink-faint);
 }
-
-/* ---- Campo del nuovo task --------------------------------------------- */
 
 /*
 	Il campo e' la ragione per cui la finestra si apre: resta in cima e non
@@ -381,8 +375,6 @@
 .note-icon.warn {
 	color: var(--warn);
 }
-
-/* ---- Layout Companion 2.0: Reader centrale + Colonna destra ------------ */
 
 .companion-body.priority-body {
 	display: flex;
@@ -753,8 +745,8 @@
 	font-size: var(--text-label);
 }
 
-.global-queue-run :global(.i),
-.global-queue-run :global(svg) {
+.global-queue-run .i,
+.global-queue-run svg {
 	--icon-size: 12px;
 	width: 12px;
 	height: 12px;
@@ -1365,8 +1357,6 @@
 	border-radius: var(--radius-sm);
 }
 
-/* ---- Coda della card ---------------------------------------------------- */
-
 /* Dentro la lastra, senza una seconda cornice: niente card annidate. */
 .project-queue {
 	display: flex;
@@ -1458,8 +1448,6 @@
 .queue-blocked {
 	color: var(--warn);
 }
-
-/* ---- Domanda nella card ------------------------------------------------- */
 
 /* Il contesto e' un estratto da ispezionare, non il transcript: traccia
    12,5/1.5 come il pannello del subagente. 140 px sono circa sei righe,

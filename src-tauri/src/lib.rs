@@ -23,7 +23,7 @@ use desktop_presence::{
 mod design;
 mod diagrams;
 mod external_open;
-use external_open::{external_open_take, external_route, external_route_many, PendingOpens};
+use external_open::{external_open_take, external_route_many, PendingOpens};
 mod file_watch;
 use file_watch::file_watch_set;
 mod fs_atomic;
@@ -96,7 +96,7 @@ mod models_ops;
 mod free_models;
 use free_models::{
     free_models_connect_provider, free_models_disconnect_provider, free_models_enable_provider,
-    free_models_probe, free_models_refresh, free_models_report_failure, free_models_resolve_conflict,
+    free_models_probe, free_models_refresh, free_models_resolve_conflict,
     free_models_set_settings, free_models_state,
 };
 mod provider_auth;
@@ -162,7 +162,6 @@ mod journal_ops;
 use journal_ops::project_docs_ask;
 pub mod session_index;
 use session_index::{session_index_refresh, session_index_untitled, session_title_save};
-mod session_titles_store;
 mod companion_ops;
 use companion_ops::{
     companion_prewarm, fit_companion_to_content, get_companion_state, hide_companion_window,
@@ -361,7 +360,6 @@ pub fn run() {
             link::streams::link_open_rpc,
             link::streams::link_open_pty,
             link::host::link_host_action,
-            link::host::link_host_snapshot,
             link::host::link_command_result,
             link::host::link_command_alive,
             link::host::link_publish_state,
@@ -475,7 +473,6 @@ pub fn run() {
             project_canonicalize_child_dir,
             resolve_project_file,
             external_open_take,
-            external_route,
             external_route_many,
             file_watch_set,
             worktree_inspect,
@@ -558,7 +555,6 @@ pub fn run() {
             free_models_enable_provider,
             free_models_connect_provider,
             free_models_disconnect_provider,
-            free_models_report_failure,
             setup_status,
             setup_apply_config,
             setup_detect_tools,

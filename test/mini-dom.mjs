@@ -2,6 +2,9 @@
 // Copre solo le API DOM usate dai componenti sotto verifica; nessun layout reale.
 import { parseDocument } from 'htmlparser2';
 
+/** Eventi fermati anche per gli altri ascoltatori dello stesso nodo. */
+const stoppedImmediately = new WeakSet();
+
 export const ELEMENT_NODE = 1;
 export const TEXT_NODE = 3;
 export const COMMENT_NODE = 8;
@@ -385,7 +388,7 @@ class FakeEventTarget {
 			if (entry.once) this.removeEventListener(type, entry.listener, { capture });
 			const fn = typeof entry.listener === 'function' ? entry.listener : entry.listener.handleEvent.bind(entry.listener);
 			fn.call(this, event);
-			if (event.cancelBubble) break;
+			if (stoppedImmediately.has(event)) break;
 		}
 	}
 	dispatchEvent(event) {
@@ -402,7 +405,10 @@ class FakeEventTarget {
 		define('composedPath', () => path.slice());
 		if (event.preventDefault === undefined) define('preventDefault', () => { define('defaultPrevented', true); });
 		if (event.stopPropagation === undefined) define('stopPropagation', () => { define('cancelBubble', true); });
-		if (event.stopImmediatePropagation === undefined) define('stopImmediatePropagation', () => { define('cancelBubble', true); });
+		define('stopImmediatePropagation', () => {
+			stoppedImmediately.add(event);
+			define('cancelBubble', true);
+		});
 
 		const path = [];
 		if (this === currentDocument?.defaultView) {
@@ -430,7 +436,6 @@ class FakeEventTarget {
 		for (let i = 0; i < path.length; i++) {
 			const target = path[i];
 			define('currentTarget', target);
-			if (i === 0) target._invokeListeners(event.type, event, true);
 			target._invokeListeners(event.type, event, false);
 			if (event.cancelBubble) break;
 		}
@@ -1192,7 +1197,6 @@ class FakeCanvas extends FakeHTMLElement {
 }
 
 class FakeHTMLInputElement extends FakeHTMLElement {
-	value = '';
 	checked = false;
 	disabled = false;
 	type = 'text';
@@ -1209,16 +1213,13 @@ class FakeHTMLButtonElement extends FakeHTMLElement {
 	type = 'button';
 }
 class FakeHTMLTextAreaElement extends FakeHTMLElement {
-	value = '';
 }
 class FakeHTMLSelectElement extends FakeHTMLElement {
-	value = '';
 	selectedIndex = -1;
 	add() {}
 	remove() {}
 }
 class FakeHTMLOptionElement extends FakeHTMLElement {
-	value = '';
 	selected = false;
 	get disabled() {
 		return this.hasAttribute('disabled');
@@ -1558,17 +1559,6 @@ export function makeEvent(type, init = {}) {
 			}
 		}
 	}
-	return event;
-}
-
-export function makeKeyboardEvent(type, init = {}) {
-	const event = makeEvent(type, init);
-	event.key = init.key ?? '';
-	event.code = init.code ?? '';
-	event.altKey = Boolean(init.altKey);
-	event.ctrlKey = Boolean(init.ctrlKey);
-	event.metaKey = Boolean(init.metaKey);
-	event.shiftKey = Boolean(init.shiftKey);
 	return event;
 }
 

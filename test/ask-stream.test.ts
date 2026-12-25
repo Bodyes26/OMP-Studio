@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AskStreamTracker, parsePartialAskStream, repairPartialJson, streamToAskQuestions } from '../src/lib/agent/askStream.ts';
+import { AskStreamTracker, parsePartialAskStream, repairPartialJson } from '../src/lib/agent/askStream.ts';
 import type { StreamAskState } from '../src/lib/agent/askStream.ts';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -96,25 +96,6 @@ describe('AskStream: parser tollerante per argomenti ask parziali', () => {
 		assert.deepEqual(repairPartialJson('{"questions": [{"options": [{"label": "opt'), {
 			questions: [{ options: [{ label: 'opt' }] }]
 		});
-	});
-
-	it('converte le domande streaming in AskQuestion[]', () => {
-		const parsed = parsePartialAskStream(realAskPayload);
-		const askQuestions = streamToAskQuestions(parsed.questions);
-		assert.equal(askQuestions.length, 2);
-		assert.equal(askQuestions[0].id, 'preferred_fruit');
-		assert.equal(askQuestions[0].question, 'Select your preferred fruit');
-		assert.equal(askQuestions[0].recommended, 0);
-		assert.deepEqual(
-			askQuestions[0].options.map((o) => o.label),
-			['Apple', 'Banana', 'Orange']
-		);
-		assert.equal(askQuestions[1].id, 'toppings');
-		assert.equal(askQuestions[1].multi, true);
-		assert.deepEqual(
-			askQuestions[1].options.map((o) => o.label),
-			['Chocolate', 'Sprinkles', 'Caramel']
-		);
 	});
 
 	it('riproduce la sequenza reale da test/fixtures/chat-v2/ask-real.ndjson', () => {

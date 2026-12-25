@@ -20,10 +20,6 @@
 // e per la GUI, che riusa il parser: niente import di moduli Node a livello di
 // file, il modulo deve restare caricabile anche nel bundle del frontend.
 
-/* ------------------------------------------------------------------------ */
-/* Tipi                                                                      */
-/* ------------------------------------------------------------------------ */
-
 export type LoopLimitConfig =
 	| { kind: "iterations"; iterations: number }
 	| { kind: "duration"; durationMs: number };
@@ -130,9 +126,7 @@ export const LOOP_GAP_MS = 800;
 export const LOOP_CONDITION_TIMEOUT_MS = 30_000;
 const MAX_KEPT_GIRI = 200;
 
-/* ------------------------------------------------------------------------ */
 /* Parser (compatibile con `modes/loop-limit.ts` di omp)                     */
-/* ------------------------------------------------------------------------ */
 
 const TIME_UNITS_MS = new Map<string, number>([
 	["s", 1_000],
@@ -336,10 +330,6 @@ export function formatLoopCommand(args: ParsedLoopArgs): string {
 	return parts.join(" ");
 }
 
-/* ------------------------------------------------------------------------ */
-/* Limite e condizione                                                       */
-/* ------------------------------------------------------------------------ */
-
 export function createLimitRuntime(config: LoopLimitConfig | undefined, now: number): LoopLimitRuntime | undefined {
 	if (!config) return undefined;
 	if (config.kind === "iterations") {
@@ -392,10 +382,6 @@ export function summarizeOutput(output: string, max = 140): string {
 	const last = lines[lines.length - 1] ?? "";
 	return last.length > max ? `${last.slice(0, max - 1)}\u2026` : last;
 }
-
-/* ------------------------------------------------------------------------ */
-/* Shell della condizione                                                    */
-/* ------------------------------------------------------------------------ */
 
 export interface ShellChoice {
 	shell: string;
@@ -475,10 +461,6 @@ function hostWhich(name: string): string | null {
 	}
 }
 
-/* ------------------------------------------------------------------------ */
-/* Motore                                                                    */
-/* ------------------------------------------------------------------------ */
-
 export interface LoopEngineDeps {
 	now(): number;
 	setTimer(callback: () => void, ms: number): unknown;
@@ -510,7 +492,6 @@ export class LoopEngine {
 	private timer: unknown = null;
 	private conditionAbort: AbortController | null = null;
 	private probeAbort: AbortController | null = null;
-	private stopRequested = false;
 	private readonly deps: LoopEngineDeps;
 
 	constructor(deps: LoopEngineDeps) {
@@ -552,7 +533,7 @@ export class LoopEngine {
 		const now = this.deps.now();
 		this.clearTimer();
 		this.abortCondition();
-		this.stopRequested = false;
+		this.dropProbe();
 		this.loop = {
 			id: this.deps.newId(),
 			prompt: parsed.prompt?.trim() || undefined,
@@ -577,7 +558,8 @@ export class LoopEngine {
 	/** Un loop armato senza prompt adotta il primo messaggio normale come prompt. */
 	adoptPrompt(text: string): boolean {
 		const loop = this.loop;
-		if (!loop || loop.status !== "armed" || !text.trim()) return false;
+		// Con l'agente al lavoro il messaggio e' una correzione, non il primo giro.
+		if (!loop || loop.status !== "armed" || !text.trim() || !this.deps.isIdle()) return false;
 		loop.prompt = text.trim();
 		this.beginGiro(false);
 		return true;
@@ -612,7 +594,6 @@ export class LoopEngine {
 			giro.endedAt = this.deps.now();
 			if (aborted) giro.aborted = true;
 		}
-		if (this.stopRequested) return;
 		if (aborted || loop.pauseRequested) {
 			// Esc/Stop di omp a meta' giro: come la TUI, il loop resta e si mette in pausa.
 			loop.status = "paused";
@@ -756,7 +737,6 @@ export class LoopEngine {
 	stop(): ControlResult {
 		const loop = this.loop;
 		if (!loop || !this.active) return { ok: false, error: "No active loop." };
-		this.stopRequested = true;
 		const giro = this.lastGiro();
 		if (giro && giro.endedAt === undefined) {
 			giro.endedAt = this.deps.now();
@@ -772,7 +752,7 @@ export class LoopEngine {
 	dismiss(): ControlResult {
 		if (this.active) return { ok: false, error: "Stop the loop before closing it." };
 		this.loop = null;
-		this.probe = null;
+		this.dropProbe();
 		this.emit(true);
 		return { ok: true };
 	}
@@ -810,7 +790,6 @@ export class LoopEngine {
 	restore(saved: LoopState | null): void {
 		this.clearTimer();
 		this.abortCondition();
-		this.stopRequested = false;
 		if (!saved) {
 			this.loop = null;
 			this.emit();
@@ -839,6 +818,13 @@ export class LoopEngine {
 		this.clearTimer();
 		this.abortCondition();
 		this.loop = null;
+		this.dropProbe();
+	}
+
+	/** «Prova ora»: ferma quella in corso e ne dimentica l'esito. */
+	private dropProbe(): void {
+		this.probeAbort?.abort();
+		this.probeAbort = null;
 		this.probe = null;
 	}
 }
@@ -876,10 +862,6 @@ export function matchLoopCommand(text: string): string | null {
 	const match = /^\/loop(?:\s+([\s\S]*))?$/i.exec(text.trim());
 	return match ? (match[1] ?? "").trim() : null;
 }
-
-/* ------------------------------------------------------------------------ */
-/* Aggancio a omp                                                            */
-/* ------------------------------------------------------------------------ */
 
 interface LoopUi {
 	setStatus(key: string, text: string | undefined): void;

@@ -220,16 +220,6 @@ pub fn project_path_for_id(project_id: &str) -> Option<String> {
         .and_then(|e| e.project_path_for_id(project_id))
 }
 
-pub fn host_handshake(host_epoch: &str) -> Result<Vec<String>, String> {
-    let engine = get_engine()?;
-    engine.host_handshake(host_epoch)
-}
-
-pub fn extend_human_wait(run_id: &str, execution_id: &str, minutes: u64) -> Result<i64, String> {
-    let engine = get_engine()?;
-    engine.extend_human_wait(run_id, execution_id, minutes)
-}
-
 fn get_engine() -> Result<Arc<Engine>, String> {
     engine_ready()
 }
@@ -669,10 +659,6 @@ pub fn agent_request(
         })),
     }
 }
-
-// =========================================================================
-// COMANDI TAURI
-// =========================================================================
 
 #[command]
 pub async fn automations_snapshot() -> Result<AutomationSnapshot, String> {

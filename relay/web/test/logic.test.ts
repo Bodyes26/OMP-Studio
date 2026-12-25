@@ -153,9 +153,11 @@ describe('ask answer building', () => {
 
 	it('treats a question as answered only with a choice or non-blank custom text', () => {
 		expect(isQuestionAnswered(undefined)).toBe(false);
-		expect(isQuestionAnswered({ selectedOptions: [], customInput: '   ' })).toBe(false);
-		expect(isQuestionAnswered({ selectedOptions: ['Approccio A'] })).toBe(true);
-		expect(isQuestionAnswered({ selectedOptions: [], customInput: 'altro' })).toBe(true);
+		expect(isQuestionAnswered({ selectedOptions: [], customInput: '   ', visited: true })).toBe(false);
+		expect(isQuestionAnswered({ selectedOptions: ['Approccio A'], visited: true })).toBe(true);
+		expect(isQuestionAnswered({ selectedOptions: [], customInput: 'altro', visited: true })).toBe(true);
+		// La scelta consigliata non risponde a una domanda mai mostrata.
+		expect(isQuestionAnswered({ selectedOptions: ['Approccio A'] })).toBe(false);
 	});
 });
 

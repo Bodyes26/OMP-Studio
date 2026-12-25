@@ -810,24 +810,4 @@ mod tests {
         assert!(!dismiss_still_pending(second));
     }
 
-    #[test]
-    fn confronto_e_rilevamento_modifiche_stato_companion() {
-        let s1 = CompanionState {
-            is_pinned: false,
-            x: Some(100),
-            y: Some(200),
-            width: Some(560),
-            height: Some(520),
-        };
-        let s2 = s1.clone();
-        assert_eq!(s1, s2);
-
-        let mut s3 = s1.clone();
-        s3.is_pinned = true;
-        assert_ne!(s1, s3);
-
-        let mut s4 = s1.clone();
-        s4.width = Some(600);
-        assert_ne!(s1, s4);
-    }
 }

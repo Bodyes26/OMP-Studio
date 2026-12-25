@@ -90,15 +90,18 @@
 		return `${dayName} ${timeStr}`;
 	}
 
+	let messageTimer: ReturnType<typeof setTimeout> | undefined;
+
 	async function handleRefresh(section: QuotaSection): Promise<void> {
 		if (isRefreshing || !section.features.includes('quota_refresh')) return;
 		isRefreshing = true;
 		refreshingHostId = section.hostId;
 		refreshMessage = null;
 		try {
+			clearTimeout(messageTimer);
 			await connection.sendCommand(section.hostId, { kind: 'refresh_quota' });
 			refreshMessage = t('quotaRefreshed');
-			setTimeout(() => {
+			messageTimer = setTimeout(() => {
 				refreshMessage = null;
 			}, 2500);
 		} catch (err) {
@@ -154,7 +157,7 @@
 							<button
 								type="button"
 								class="section-refresh"
-								disabled={isRefreshing && refreshingHostId === section.hostId}
+								disabled={isRefreshing}
 								onclick={() => void handleRefresh(section)}
 								aria-label={t('quotaRefresh')}
 								title={t('quotaRefresh')}
@@ -483,26 +486,6 @@
 		font-size: var(--text-xs);
 		color: var(--brand-ink);
 		margin-right: auto;
-	}
-
-	.refresh-btn {
-		min-height: 44px;
-		padding: 0 16px;
-		border-radius: var(--radius-md);
-		background: var(--brand);
-		color: var(--bg-base);
-		font-size: var(--text-sm);
-		font-weight: 600;
-		border: none;
-		cursor: pointer;
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-	}
-
-	.refresh-btn:disabled {
-		opacity: 0.6;
-		cursor: default;
 	}
 
 </style>

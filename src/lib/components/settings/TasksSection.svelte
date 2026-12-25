@@ -75,7 +75,6 @@
 		};
 	});
 
-	// --- Stato Editor Inline Direttiva ---
 	let directivePromptField = $state<ReturnType<typeof PromptField> | null>(null);
 	let aiPromptField = $state<ReturnType<typeof PromptField> | null>(null);
 	let editingDirectiveId = $state<string | null>(null);
@@ -86,7 +85,6 @@
 	let editPlacement = $state<DirectivePlacement>('before');
 	let editFormError = $state<string | null>(null);
 
-	// --- Stato AI Assistant (Generazione & Raffinamento) ---
 	let aiMode = $state<'idle' | 'generating' | 'refining' | 'friction'>('idle');
 	let aiPromptInput = $state('');
 	let aiContextInput = $state('');
@@ -253,7 +251,6 @@
 		settingsStore.setTaskDirectives(list);
 	}
 
-	// --- Gestione Default Scope ---
 	function updateScopeRole(role: string) {
 		if (currentProject) {
 			projectStore.setTaskDefaults(currentProject.id, { role });
@@ -301,7 +298,6 @@
 		}
 	}
 
-	// --- Azioni AI ---
 	async function runGenerateAi() {
 		if (!aiPromptInput.trim()) {
 			aiError = m.settings_tasks_err_describe();
@@ -395,6 +391,8 @@
 		await openCreateForm();
 		aiMode = 'generating';
 		aiPromptInput = '';
+		aiContextInput = '';
+		aiError = null;
 		await tick();
 		aiPromptField?.focus();
 	}
@@ -419,7 +417,6 @@
 			revision: 1
 		};
 		settingsStore.upsertTaskDirective(newDirective);
-		// Rimuovi la proposta dalla coda delle ricorrenze se presente
 		frictionProposals = frictionProposals.filter((p) => p !== proposal);
 		if (frictionProposals.length === 0 && aiMode === 'friction') {
 			aiMode = 'idle';
@@ -435,7 +432,6 @@
 </script>
 
 <div class="settings-section">
-	<!-- Blocco 1: Ambito e Valori Predefiniti dei Nuovi Task -->
 	<div class="section-block">
 		<div class="block-header-row">
 			<span class="block-title">{m.settings_tasks_scope_title()}</span>
@@ -541,7 +537,6 @@
 	</div>
 
 
-	<!-- Blocco 2: Catalogo Direttive dei Task & Selezione Predefinita -->
 	<div class="section-block">
 		<div class="directives-header">
 			<div class="header-left">
@@ -582,7 +577,6 @@
 			</div>
 		</div>
 
-		<!-- Pannello Risultati Analisi Ricorrenze (Friction) -->
 		{#if aiMode === 'friction'}
 			<div class="ai-friction-panel" transition:trayFold role="region" aria-label={m.settings_tasks_friction_aria()}>
 				<div class="panel-top">

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { automationsStore } from '#lib/automations/store.svelte.ts';
 	import { t } from '#lib/automations/i18n.ts';
 	import { IconCopy, IconCheck, IconRefresh, IconWarning } from '#lib/icons.ts';
@@ -19,15 +20,19 @@
 	let loading = $state(false);
 	let error = $state<string | null>(null);
 	let copied = $state(false);
-	let autoRefreshTimer = $state<ReturnType<typeof setInterval> | null>(null);
+
+	/** Cambia a ogni azzeramento: scarta la risposta dell'esecuzione di prima. */
+	let loadToken = 0;
 
 	async function loadChunk(reset = false) {
-		if (loading) return;
+		if (loading && !reset) return;
+		const token = reset ? ++loadToken : loadToken;
 		loading = true;
 		error = null;
 		try {
 			const offset = reset ? 0 : currentOffset;
 			const res = await automationsStore.getOutput(executionId, offset, 64 * 1024);
+			if (token !== loadToken) return;
 			if (reset) {
 				fullText = res.text;
 			} else {
@@ -37,20 +42,20 @@
 			if (res.truncated) serverTruncated = true;
 			isEnd = res.end;
 		} catch (err) {
-			error = err instanceof Error ? err.message : String(err);
+			if (token === loadToken) error = err instanceof Error ? err.message : String(err);
 		} finally {
-			loading = false;
+			if (token === loadToken) loading = false;
 		}
 	}
 
 	$effect(() => {
-		// When executionId changes, reload from start
 		if (executionId) {
 			fullText = '';
 			currentOffset = 0;
 			serverTruncated = false;
 			isEnd = false;
-			void loadChunk(true);
+			// `loading` non deve diventare una dipendenza: ricaricherebbe all'infinito.
+			untrack(() => void loadChunk(true));
 		}
 	});
 
@@ -72,9 +77,12 @@
 				copied = false;
 			}, 2000);
 		} catch {
-			// Fallback if clipboard api fails
 		}
 	}
+
+	const truncationLimit = $derived(
+		`${Math.round(((automationsStore.snapshot?.settings?.outputPerRunBytes ?? 10 * 1024 * 1024) / (1024 * 1024)) * 10) / 10} MiB`
+	);
 </script>
 
 <div class="output-viewer">
@@ -114,7 +122,7 @@
 	{#if isTruncated}
 		<div class="truncated-banner" role="status">
 			<IconWarning />
-			<span>{t('occ_output_truncated', { bytes: '10 MiB' })}</span>
+			<span>{t('occ_output_truncated', { bytes: truncationLimit })}</span>
 		</div>
 	{/if}
 

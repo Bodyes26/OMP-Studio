@@ -5,7 +5,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-	MAX_DROP_IMAGE_BYTES,
 	MAX_STAGED_ATTACHMENT_BYTES,
 	base64ToBlob,
 	dropSummary,
@@ -40,7 +39,6 @@ describe('Trascinamento nella chat', () => {
 		for (const path of ['a.svg', 'b.bmp', 'c.pdf', 'cartella', 'png']) {
 			assert.equal(isPreviewableImagePath(path), false, path);
 		}
-		assert.equal(MAX_DROP_IMAGE_BYTES, 5 * 1024 * 1024);
 		assert.equal(MAX_STAGED_ATTACHMENT_BYTES, 50 * 1024 * 1024);
 	});
 

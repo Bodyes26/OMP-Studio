@@ -212,8 +212,6 @@ export function anchoredPopover(node: HTMLElement, options: AnchoredOptions = {}
 		const isEnd = placement === 'bottom-end' || placement === 'top-end';
 		const isCenter = placement === 'bottom' || placement === 'top';
 
-		// Si ribalta solo se dall'altro lato c'e' davvero piu' spazio:
-		// un pannello alto che non entra da nessuna parte resta sul lato preferito.
 		const flip = isTop
 			? height > spaceAbove && spaceBelow > spaceAbove
 			: height > spaceBelow && spaceAbove > spaceBelow;

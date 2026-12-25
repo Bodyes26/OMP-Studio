@@ -144,7 +144,7 @@ export async function sendRemotePrompt(
 		const pathsBlock = attachments!.map((a) => `- ${a.path}`).join('\n');
 		if (!wireText.includes(pathsBlock)) {
 			wireText = wireText
-				? `${wireText}\n\nAllegati:\n${pathsBlock}`
+				? `${wireText}\n\n${m.chat_v2_composer_attachments_block()}\n${pathsBlock}`
 				: pathsBlock;
 		}
 	}

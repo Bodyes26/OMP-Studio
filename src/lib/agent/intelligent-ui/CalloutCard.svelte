@@ -129,7 +129,6 @@
 		margin-bottom: 0;
 	}
 
-	/* Varianti semantiche */
 	.callout-note {
 		--accent-color: var(--brand-ink, #0284c7);
 		--bg-surface: var(--bg-raised);

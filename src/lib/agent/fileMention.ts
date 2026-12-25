@@ -76,7 +76,8 @@ export function extractTouchedFilesFromTranscript(
 		}
 
 		for (const raw of candidates) {
-			const norm = normalizeProjectPath(raw).trim();
+			// La `/` iniziale resta: distingue un percorso assoluto da uno del progetto.
+			const norm = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '');
 			if (!norm || seen.has(norm) || isExcludedPath(norm)) continue;
 			seen.add(norm);
 			touched.push(norm);

@@ -183,8 +183,6 @@ class WorkSheetStore {
 	private openSeq = 0;
 	private confirmationSeen = false;
 
-	// --- Lettura dello stato -------------------------------------------------
-
 	get features(): Feature[] {
 		return connection.hosts.find((host) => host.id === this.hostId)?.features ?? [];
 	}
@@ -327,8 +325,6 @@ class WorkSheetStore {
 		if (this.optionsChanged(base)) return true;
 		return this.imagesChanged();
 	}
-
-	// --- Apertura e chiusura -------------------------------------------------
 
 	/**
 	 * Il progetto non si sceglie mai in automatico (R-REM-35): parte gia' scelto
@@ -569,8 +565,6 @@ class WorkSheetStore {
 		}
 	}
 
-	// --- Modifiche del modulo ------------------------------------------------
-
 	private selectProjectMachine(): void {
 		this.machineId = null;
 		const group = this.group;
@@ -783,8 +777,6 @@ class WorkSheetStore {
 		this.toast = null;
 	}
 
-	// --- Costruzione dei comandi ---------------------------------------------
-
 	private optionsPayload(): RemoteTaskOptions {
 		return {
 			role: this.role,
@@ -874,10 +866,11 @@ class WorkSheetStore {
 		return changed ? command : null;
 	}
 
-	// --- Azioni ---------------------------------------------------------------
-
-	/** «Metti in coda» di un lavoro nuovo, con la programmazione scelta. */
-	async queue(): Promise<void> {
+	/**
+	 * «Metti in coda» di un lavoro nuovo, con la programmazione scelta.
+	 * `waitingFor`: macchina spenta a cui il lavoro resta assegnato.
+	 */
+	async queue(waitingFor?: string): Promise<void> {
 		if (this.busy || !this.validate()) return;
 		this.busy = true;
 		try {
@@ -941,8 +934,8 @@ class WorkSheetStore {
 				this.machineId = draft.machineId;
 			};
 			this.showToast(
-				queued
-					? t('workDeferredToast', { machine: target.hostName })
+				queued || waitingFor
+					? t('workDeferredToast', { machine: waitingFor ?? target.hostName })
 					: t('workSavedToast', { project: target.project.name }),
 				taskId
 					? {
@@ -1044,10 +1037,7 @@ class WorkSheetStore {
 				// Il lavoro si mette in coda, che e' quanto chiede R-REM-22.
 				if ((!target.online && this.deferable) || assignedOffline) {
 					this.busy = false;
-					await this.queue();
-					if (assignedOffline && assignedName) {
-						this.showToast(t('workDeferredToast', { machine: assignedName }));
-					}
+					await this.queue(assignedOffline ? assignedName : undefined);
 					return;
 				}
 				await this.ensureImagesOnTarget(target);

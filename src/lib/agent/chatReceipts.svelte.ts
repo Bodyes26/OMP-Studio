@@ -92,11 +92,6 @@ export class ChatReceiptStore implements ChatReceiptsService {
 		}
 	}
 
-	async reload(): Promise<void> {
-		this.loaded = false;
-		await this.ensureLoaded();
-	}
-
 	private replace(deliveryId: string, update: (draft: ChatDraft) => ChatDraft): ChatDraft | null {
 		const current = this.drafts.find((draft) => draft.deliveryId === deliveryId);
 		if (!current) return null;

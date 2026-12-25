@@ -67,27 +67,30 @@
 		return null;
 	});
 
+	/** Un lavoro puo' lasciare la scelta a omp («auto»); una corsia aperta no. */
+	const allowsAuto = $derived(layout === 'row');
+
 	const modelThinkingLevels = $derived.by(() => {
 		if (selectedModelOption) {
 			const supported = supportedThinkingLevels(selectedModelOption);
 			if (supported && supported.length > 0) {
 				return THINKING_LEVEL_ITEMS.flatMap((item) =>
-					item.id !== 'auto' && supported.includes(item.id) ? [item.id] : []
+					(item.id === 'auto' ? allowsAuto : supported.includes(item.id)) ? [item.id] : []
 				);
 			}
 		}
 		const raw = catalog?.thinkingLevels ?? ['off'];
 		return THINKING_LEVEL_ITEMS.flatMap((item) =>
-			item.id !== 'auto' && raw.includes(item.id) ? [item.id] : []
+			(item.id === 'auto' ? allowsAuto : raw.includes(item.id)) ? [item.id] : []
 		);
 	});
 
 	const currentThinking = $derived(
-		modelThinkingLevels.find((level) => level === thinking) ?? 'off'
+		modelThinkingLevels.find((level) => level === thinking) ?? (allowsAuto ? 'auto' : 'off')
 	);
 
 	const canReason = $derived.by(() => {
-		const levels = modelThinkingLevels;
+		const levels = modelThinkingLevels.filter((level) => level !== 'auto');
 		return levels.length > 1 || (levels.length === 1 && levels[0] !== 'off');
 	});
 </script>

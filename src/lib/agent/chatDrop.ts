@@ -9,9 +9,6 @@
 
 import { fileBadgeLabel } from './composerDoc.ts';
 
-/** Immagini lette da disco per l'anteprima: oltre resta solo la menzione. */
-export const MAX_DROP_IMAGE_BYTES = 5 * 1024 * 1024;
-
 /** Limite degli allegati copiati nella cartella della sessione (incolla di file senza percorso). */
 export const MAX_STAGED_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 
@@ -32,7 +29,9 @@ export function uniquePaths(paths: readonly string[]): string[] {
 	for (const raw of paths) {
 		const path = raw.trim();
 		if (!path) continue;
-		const key = path.replace(/\\/g, '/').toLowerCase();
+		const slashed = path.replace(/\\/g, '/');
+		// Le maiuscole contano sui percorsi POSIX.
+		const key = /^(?:[a-zA-Z]:|\/\/)/.test(slashed) ? slashed.toLowerCase() : slashed;
 		if (seen.has(key)) continue;
 		seen.add(key);
 		out.push(path);

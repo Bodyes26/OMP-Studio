@@ -2,21 +2,8 @@ import { projectStore } from '#lib/stores/projects.svelte.ts';
 import { getActiveSelectionReference, formatSelectionReferenceBlock, type SelectionScope } from '../agent/selectionContext';
 import { EDITOR_CONTEXT_MARKER } from './editorContextParsing';
 
-export interface EditorContextOptions {
-	projectPath?: string;
-}
-
 export {
-	EDITOR_CONTEXT_MARKER,
-	SOURCE_HINTS_MARKER,
-	GIT_CONTEXT_MARKER,
-	PREFLIGHT_MARKERS,
-	type ParsedEditorCursor,
 	type ParsedEditorSelection,
-	type ParsedEditorContext,
-	type SplitMessageContextResult,
-	formatEditorContext,
-	parseEditorContext,
 	splitMessageAndEditorContext,
 	stripEditorContext
 } from './editorContextParsing';

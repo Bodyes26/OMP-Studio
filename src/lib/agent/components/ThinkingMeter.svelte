@@ -1,8 +1,4 @@
 <script lang="ts">
-	/**
-	 * Indicatore grafico a barre per il livello di reasoning / thinking.
-	 * 5 barre di altezza crescente (da 5px a 12px).
-	 */
 	import type { ThinkingLevel } from '#lib/agent/wire.ts';
 
 	let {
@@ -15,7 +11,6 @@
 
 	const BARS = [1, 2, 3, 4, 5];
 
-	// Mappatura del livello nel numero di barre accese (0..5)
 	const activeBars = $derived.by(() => {
 		if (off || level === 'off') return 0;
 		switch (level) {

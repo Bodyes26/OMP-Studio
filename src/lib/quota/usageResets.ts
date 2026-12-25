@@ -21,8 +21,6 @@ export const SALVAGE_MIN_USED_FRACTION = 0.25;
 
 export type ResetWindow = '5h' | 'weekly' | 'fable';
 
-export type ResetWindowModes = Partial<Record<ResetWindow, ResetAutoRedeemMode>>;
-
 export interface RawResetProviderPolicy {
 	autoRedeem?: ResetAutoRedeemMode | boolean;
 	autoRedeem5h?: ResetAutoRedeemMode | boolean;
@@ -589,8 +587,6 @@ function buildSingleSummary(
 		!hasBlockingWindows &&
 		(fallbackExhausted.length > 0 || Boolean(report?.metadata?.limitReached));
 
-	const exhaustedWindowLabels = fallbackExhausted.map((l) => l.label || l.window?.label || l.id);
-
 	const email = account?.email ?? (typeof report?.metadata?.email === 'string' ? report.metadata.email : undefined);
 	const accountId =
 		account?.accountId ?? (typeof report?.metadata?.accountId === 'string' ? report.metadata.accountId : undefined);
@@ -678,27 +674,9 @@ export function buildAccountResetSummaries(options: {
 		const provider = normalizeResetProvider(report.provider);
 		if (!provider) continue;
 
-		let matchedIdx = resetAccounts.findIndex(
+		const matchedIdx = resetAccounts.findIndex(
 			(acc, idx) => !matchedAccountIndices.has(idx) && reportMatchesResetAccount(report, acc)
 		);
-		// Se il report o l'account non hanno orgId ma condividono email/accountId e c'e' un solo candidato:
-		if (matchedIdx === -1) {
-			const candidates = resetAccounts
-				.map((acc, idx) => ({ acc, idx }))
-				.filter(({ acc, idx }) => {
-					if (matchedAccountIndices.has(idx)) return false;
-					if (normalizeResetProvider(acc.provider) !== provider) return false;
-					const repEmail = normStr(report.metadata?.email);
-					const accEmail = normStr(acc.email);
-					const repId = normStr(report.metadata?.accountId);
-					const accId = normStr(acc.accountId);
-					return (repId && accId && repId === accId) || (repEmail && accEmail && repEmail === accEmail);
-				});
-			if (candidates.length === 1) {
-				matchedIdx = candidates[0].idx;
-			}
-		}
-
 		const account = matchedIdx >= 0 ? resetAccounts[matchedIdx] : undefined;
 		if (matchedIdx >= 0) matchedAccountIndices.add(matchedIdx);
 
@@ -826,7 +804,7 @@ export function selectResetPromptCandidate(options: {
 			window: targetWindow,
 			settingKey,
 			mode: effectiveMode === 'yes' ? 'auto_informed' : 'prompt',
-			willBeLostWithoutManualRedeem: false
+			willBeLostWithoutManualRedeem: effectiveMode === 'no'
 		};
 	}
 

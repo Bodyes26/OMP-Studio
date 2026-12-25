@@ -20,8 +20,6 @@ const DIFF_LIMIT: usize = 12_000;
 const STAT_LIMIT: usize = 6_000;
 const GIT_TIMEOUT: Duration = Duration::from_secs(20);
 
-// ─── Tipi del contratto ──────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CommitMessageSuggestion {
@@ -50,8 +48,6 @@ pub struct PrTextSuggestArgs {
     pub branch: String,
     pub base: String,
 }
-
-// ─── Processi git ────────────────────────────────────────────────────────
 
 fn run_git(dir: &Path, args: &[String], timeout: Duration) -> Result<Output, GitOpError> {
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -149,8 +145,6 @@ fn truncate_chars(text: &str, limit: usize) -> String {
     out
 }
 
-// ─── Contesto per il messaggio di commit ─────────────────────────────────
-
 struct CommitSummary {
     stat: String,
     diff: String,
@@ -202,14 +196,16 @@ fn collect_commit_summary(dir: &Path, exclude: &[String]) -> Result<CommitSummar
         "--".to_string(),
     ];
     untracked_args.extend(specs);
-    let untracked: Vec<String> = git_stdout_opt(&root, &untracked_args)
+    let mut untracked: Vec<String> = git_stdout_opt(&root, &untracked_args)
         .unwrap_or_default()
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
-        .take(200)
         .map(str::to_string)
         .collect();
+    // Il conto e' di tutti; nel prompt ne bastano duecento.
+    let untracked_count = untracked.len();
+    untracked.truncate(200);
 
     let subjects = if has_head {
         git_stdout_opt(&root, &["log".to_string(), "-20".to_string(), "--format=%s".to_string()])
@@ -226,13 +222,11 @@ fn collect_commit_summary(dir: &Path, exclude: &[String]) -> Result<CommitSummar
     Ok(CommitSummary {
         stat: truncate_chars(&stat, STAT_LIMIT),
         diff: truncate_chars(&diff, DIFF_LIMIT),
-        changed_files: changed_tracked + untracked.len(),
+        changed_files: changed_tracked + untracked_count,
         untracked,
         subjects,
     })
 }
-
-// ─── Contesto per la PR ──────────────────────────────────────────────────
 
 struct PrSummary {
     subjects: Vec<String>,
@@ -281,8 +275,6 @@ fn collect_pr_summary(dir: &Path, base: &str, branch: &str) -> Result<PrSummary,
 
     Ok(PrSummary { subjects, stat: truncate_chars(&stat, STAT_LIMIT) })
 }
-
-// ─── Lingua e ripieghi ───────────────────────────────────────────────────
 
 /// Parole italiane tipiche dei messaggi di commit (verbi all'indicativo e
 /// funzionali). Il confronto e' per token, non per sottostringa: «update» non
@@ -371,8 +363,6 @@ fn fallback_pr_text(lang: &str, branch: &str, summary: &PrSummary) -> PrTextSugg
     }
     PrTextSuggestion { title, body: body.trim_end().to_string() }
 }
-
-// ─── Prompt e parsing ────────────────────────────────────────────────────
 
 fn commit_system_prompt(lang: &str) -> String {
     format!(
@@ -477,8 +467,6 @@ fn parse_pr_text(raw: &str) -> Option<PrTextSuggestion> {
     let body = lines.collect::<Vec<_>>().join("\n").trim().to_string();
     Some(PrTextSuggestion { title, body })
 }
-
-// ─── Comandi ─────────────────────────────────────────────────────────────
 
 fn blocking_error(error: tokio::task::JoinError) -> GitOpError {
     GitOpError::new(
@@ -593,8 +581,6 @@ pub async fn pr_text_suggest(args: PrTextSuggestArgs) -> Result<PrTextSuggestion
     };
     Ok(suggestion)
 }
-
-// ─── Test ────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {

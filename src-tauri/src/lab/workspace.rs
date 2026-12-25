@@ -6,7 +6,7 @@ use super::paths::prototype_workspace_path;
 use super::types::{LabFile, LabIndexEntry, LabPrototypeStatus};
 use super::util::{generate_prototype_id, now_iso8601};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Path};
 use tauri::command;
 
 const TEMPLATE_PACKAGE_JSON: &str = include_str!("template/package.json");
@@ -196,6 +196,8 @@ pub async fn lab_prototype_create(
         // 4. Salva la voce nell'indice appropriato (progetto o bozze)
         with_workspace_cleanup(&ws_path, || {
             let index_path = resolve_index_path(project_path.as_deref())?;
+            let lock = super::index::get_file_lock(&index_path);
+            let _guard = lock.lock();
             let mut index_file = read_index(&index_path)?;
             index_file.prototypes.push(entry.clone());
             write_index(&index_path, &index_file)
@@ -284,7 +286,7 @@ fn walk_snapshot_dir(root: &Path, current: &Path, files: &mut Vec<LabFile>) -> R
                 continue;
             }
             walk_snapshot_dir(root, &path, files)?;
-        } else if path.is_file() {
+        } else if file_type.is_file() {
             let rel = path.strip_prefix(root).map_err(|e| {
                 crate::tr!(
                     format!("Prefisso non valido: {e}"),
@@ -346,7 +348,7 @@ fn snapshot_workspace(root: &Path) -> Result<Vec<LabFile>, String> {
 
     // Include .lab/brief.md come unico file permesso da .lab nello snapshot
     let brief_path = root.join(".lab").join("brief.md");
-    if brief_path.is_file() {
+    if brief_path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
         if let Ok(meta) = brief_path.metadata() {
             if meta.len() <= 1_048_576 {
                 if let Ok(bytes) = fs::read(&brief_path) {
@@ -506,9 +508,11 @@ fn copy_dir_filtered(
             continue;
         }
         let target = dst.join(file_name);
-        if path.is_dir() {
+        // Senza seguire i link: porterebbero file esterni o un ciclo.
+        let Ok(file_type) = entry.file_type() else { continue };
+        if file_type.is_dir() {
             copy_dir_filtered(&path, &target, include_git, exclude_lab)?;
-        } else if path.is_file() {
+        } else if file_type.is_file() {
             fs::copy(&path, &target).map_err(|e| {
                 crate::tr!(
                     format!(
@@ -536,9 +540,7 @@ pub async fn lab_prototype_duplicate(
 ) -> Result<LabIndexEntry, String> {
     tokio::task::spawn_blocking(move || {
         let index_path = resolve_index_path(project_path.as_deref())?;
-        let mut index_file = read_index(&index_path)?;
-
-        let orig_entry = index_file
+        let orig_entry = read_index(&index_path)?
             .prototypes
             .iter()
             .find(|e| e.id == id)
@@ -550,7 +552,9 @@ pub async fn lab_prototype_duplicate(
                 )
             })?;
 
-        let orig_ws = PathBuf::from(&orig_entry.workspace_path);
+        // L'indice sta nel progetto e chiunque puo' scriverlo: si copia solo
+        // da un workspace del Laboratorio (S8-02).
+        let orig_ws = super::paths::confined_lab_workspace(&orig_entry.workspace_path)?;
         if !orig_ws.is_dir() {
             return Err(crate::tr!(
                 format!("Workspace di origine non esistente: {}", orig_ws.display()),
@@ -569,10 +573,6 @@ pub async fn lab_prototype_duplicate(
 
         // Copia ricorsiva del workspace (incluso .git, esclusi node_modules e dist)
         copy_dir_filtered(&orig_ws, &new_ws, true, false)?;
-        // Rimuove marker transitori di approvazione per evitare che la copia
-        // erediti lo stato di approvazione del prototipo originale.
-        let _ = fs::remove_file(new_ws.join(".lab").join(".brief-approved.json"));
-        let _ = fs::remove_file(new_ws.join(".lab").join("preview-status.json"));
 
         let now = now_iso8601();
         let new_title = crate::tr!(
@@ -615,6 +615,11 @@ pub async fn lab_prototype_duplicate(
             duplicated_from: Some(id),
         };
 
+        // La copia puo' durare: l'indice si rilegge sotto lock per non perdere
+        // le modifiche arrivate nel frattempo.
+        let lock = super::index::get_file_lock(&index_path);
+        let _guard = lock.lock();
+        let mut index_file = read_index(&index_path)?;
         index_file.prototypes.push(new_entry.clone());
         write_index(&index_path, &index_file)?;
 
@@ -666,6 +671,16 @@ pub async fn lab_export(workspace_path: String, destination: String) -> Result<(
             }
         }
 
+        // Dentro il prototipo la copia rientrerebbe in se stessa.
+        let nearest = dst.ancestors().find_map(|dir| dir.canonicalize().ok());
+        if nearest.is_some_and(|dir| src.canonicalize().is_ok_and(|src| dir.starts_with(src))) {
+            return Err(crate::tr!(
+                "Scegli una cartella fuori dal prototipo",
+                "Choose a folder outside the prototype"
+            )
+            .to_string());
+        }
+
         copy_dir_filtered(&src, dst, false, true)?;
         Ok(())
     })
@@ -706,7 +721,7 @@ mod tests {
 
     /// Radice temporanea unica, scritta come la passa Studio su Windows: lettera di
     /// unita' e separatori misti (`C:\Users\...\Temp/lab-.../p-...`).
-    fn temp_workspace(tag: &str) -> (PathBuf, String) {
+    fn temp_workspace(tag: &str) -> (std::path::PathBuf, String) {
         let dir = std::env::temp_dir().join(format!(
             "lab-snapshot-{tag}-{}-{}",
             std::process::id(),

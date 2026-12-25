@@ -506,10 +506,9 @@ pub fn evaluate_with_usage(
             || p_canonical.eq_ignore_ascii_case("openai")
             || p_canonical.eq_ignore_ascii_case("openai-codex")
             || p_canonical.eq_ignore_ascii_case("google")
-            || p_canonical.eq_ignore_ascii_case("google-antigravity")
             || p_canonical.eq_ignore_ascii_case("antigravity-cli")
             || p_canonical.eq_ignore_ascii_case("google-gemini-cli")
-            || p_canonical.eq_ignore_ascii_case("github-copilot")
+            || p_canonical.eq_ignore_ascii_case("copilot")
             || p_canonical.eq_ignore_ascii_case("factory-droid");
         if is_known_subscription {
             return QuotaEvaluation {
@@ -531,6 +530,26 @@ pub fn evaluate_with_usage(
                 usable_account_id: None,
             };
         }
+    }
+
+    // Alcuni provider pubblicano report senza limiti: non c'e' una quota da
+    // rispettare, come per il pay-as-you-go (stessa regola di
+    // `backgroundJobsHelpers.ts`).
+    let has_any_limits = matching_reports.iter().any(|report| {
+        report
+            .get("limits")
+            .and_then(|limits| limits.as_array())
+            .is_some_and(|limits| !limits.is_empty())
+    });
+    if !has_any_limits {
+        return QuotaEvaluation {
+            allowed: true,
+            provider: Some(provider),
+            remaining_pct: Some(100.0),
+            window: None,
+            reason: None,
+            usable_account_id: None,
+        };
     }
 
     // Filtra account abilitati / attivi
@@ -877,6 +896,7 @@ mod tests {
 
     #[test]
     fn cache_scaduta_conserva_il_rapporto_precedente_e_non_avvisa_senza_dati() {
+        let _guard = crate::omp_ops::USAGE_CACHE_TEST_LOCK.lock();
         // Un solo test perche' la cache e' un globale: due test in parallelo si
         // sovrascriverebbero il rapporto a vicenda.
         // Nessun `omp usage` dai test: la richiesta di refresh non deve

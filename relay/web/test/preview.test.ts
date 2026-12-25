@@ -5,8 +5,7 @@ import {
 	formatArtifactBytes,
 	mapArtifactError,
 	publishPrototype,
-	PreviewStore,
-	PROTOTYPE_MAX_BYTES
+	PreviewStore
 } from '../src/preview.svelte.ts';
 import { connection } from '../src/connection.svelte.ts';
 import { t } from '../src/i18n.ts';
@@ -54,7 +53,7 @@ describe('publishPrototype', () => {
 	});
 
 	it('rejects prototypes exceeding max threshold client-side', async () => {
-		const hugeCode = 'x'.repeat(PROTOTYPE_MAX_BYTES + 10);
+		const hugeCode = 'x'.repeat(1024 * 1024 + 10);
 		await expect(publishPrototype(hugeCode, 'Too big')).rejects.toThrow(t('previewErrorQuota'));
 	});
 

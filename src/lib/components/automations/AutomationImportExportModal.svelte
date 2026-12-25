@@ -31,8 +31,11 @@
 	const definitions = $derived(automationsStore.snapshot?.definitions || []);
 	let selectedIds = $state<string[]>([]);
 
+	// Una volta sola: chi toglie tutte le spunte vuole ripartire da zero.
+	let initialized = false;
 	$effect(() => {
-		if (definitions.length > 0 && selectedIds.length === 0) {
+		if (!initialized && definitions.length > 0) {
+			initialized = true;
 			selectedIds = definitions.map((d) => d.id);
 		}
 	});
@@ -109,7 +112,6 @@
 	>
 		<div class="io-modal-container">
 			<p class="io-desc text-xs" style="margin: -6px 0 6px;">{t('io_modal_subtitle')}</p>
-			<!-- Sub-tab navigazione -->
 			<div class="io-tabs">
 				<button
 					type="button"
@@ -131,7 +133,6 @@
 				</button>
 			</div>
 
-			<!-- Tab Esporta -->
 			{#if activeTab === 'export'}
 				<div class="tab-panel">
 					<p class="io-desc text-xs">{t('io_export_desc')}</p>
@@ -205,7 +206,6 @@
 					{/if}
 				</div>
 			{:else}
-				<!-- Tab Importa -->
 				<div class="tab-panel">
 					<p class="io-desc text-xs">{t('io_import_desc')}</p>
 

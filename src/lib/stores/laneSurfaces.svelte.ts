@@ -10,17 +10,14 @@
 
 import {
 	LaneSurfaceManager,
-	type LaneCenterSurface,
 	type LaneDiagramPayload,
 	type LanePreviewPayload,
 	type LaneSurfaceState
 } from '#lib/agent/laneSurfaces.ts';
 
 export type {
-	LaneCenterSurface,
 	LaneDiagramPayload,
 	LanePreviewPayload,
-	LaneSurfaceState
 };
 
 // Proxy `$state` passati alla base: le mutazioni `surfaces[key] = ...` restano reattive.

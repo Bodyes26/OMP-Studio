@@ -17,7 +17,6 @@ import {
 	isBlackoutAnnotation,
 	isNumberedAnnotation,
 	isUsableShape,
-	moveAnnotation,
 	orderedLegend,
 	photoMentionNumbersFor,
 	remapAnnotationsToCrop,
@@ -88,7 +87,6 @@ export interface EditPhotoOptions {
 }
 
 const MAX_HISTORY = 30;
-export const MAX_PHOTO_HISTORY = MAX_HISTORY;
 
 let designBridge: PhotoDesignBridge | null = null;
 
@@ -247,11 +245,6 @@ export class PhotoEditorController {
 		this.touch();
 	}
 
-	/** Alias esplicito per il cambio progetto/corsia. */
-	reset(): void {
-		this.close();
-	}
-
 	setTool(tool: PhotoTool): void {
 		this.tool = tool;
 		if (this.error === 'save' || this.error === 'canvas') this.error = null;
@@ -269,10 +262,6 @@ export class PhotoEditorController {
 	/** Il composer segnala il testo corrente: i richiami gia' presenti si mostrano in legenda. */
 	syncComposerText(text: string): void {
 		this.composerText = text;
-	}
-
-	refreshComposerText(): void {
-		if (this.getComposerTextCb) this.composerText = this.getComposerTextCb() ?? '';
 	}
 
 	/** Primo numero libero da richiami ancora nel testo: un richiamo non cambia bersaglio. */
@@ -389,15 +378,6 @@ export class PhotoEditorController {
 		return changed;
 	}
 
-	moveAnnotationById(id: string, dx: number, dy: number): boolean {
-		const s = this.currentSession;
-		if (!s || this.saving) return false;
-		const current = s.annotations.find((a) => a.id === id);
-		if (!current) return false;
-		const moved = moveAnnotation(current, dx, dy, s.crop);
-		return this.replaceAnnotation(id, moved);
-	}
-
 	removeAnnotation(id: string): boolean {
 		const s = this.currentSession;
 		if (!s || this.saving) return false;
@@ -473,19 +453,6 @@ export class PhotoEditorController {
 		this.lastMention = text;
 		this.onMentionCb?.(text);
 		return text;
-	}
-
-	/** Chiamato dal doppio clic del componente: richiamo + apertura nota. */
-	mentionNumber(n: number): string | null {
-		const s = this.currentSession;
-		if (!s) return null;
-		const annotation = s.annotations.find((a) => isNumberedAnnotation(a) && a.n === n);
-		if (!annotation) return null;
-		return this.mentionAnnotation(annotation.id);
-	}
-
-	legend(): PhotoAnnotation[] {
-		return orderedLegend(this.currentSession?.annotations ?? []);
 	}
 
 	/**
@@ -635,12 +602,3 @@ export async function renderPhotoPreview(): Promise<RenderedPhoto | null> {
 		s.annotations
 	);
 }
-
-// Helper di riconoscimento per composer, palette @ e dettato.
-export {
-	findPhotoMentions,
-	findSpokenPhotoReferences,
-	hasPhotoMention,
-	photoMentionNumbersFor
-} from './photoEditorModel.ts';
-export { formatPhotoMention };

@@ -34,6 +34,7 @@
 	import ProviderLogo from '#lib/components/models/ProviderLogo.svelte';
 	import { markConversationStateRead, type ConversationViewState } from '#lib/companion/companionPresentation.ts';
 	import type { CompanionAskHandlers } from './companionAsk';
+	import { askKey } from './companionAsk';
 	import CompanionAskBody from './CompanionAskBody.svelte';
 	import CompanionMarkdown from './CompanionMarkdown.svelte';
 	let {
@@ -43,11 +44,9 @@
 		convState,
 		attention = null,
 		queuedCount = 0,
-		laneLabel,
 		previousProjectName = null,
 		ask,
 		onFocusProject,
-		onNewTask,
 		onToggleExpanded,
 		onDraftChange,
 		onSendReply,
@@ -64,11 +63,9 @@
 		convState: ConversationViewState;
 		attention?: AttentionRequest | null;
 		queuedCount?: number;
-		laneLabel: string;
 		previousProjectName?: string | null;
 		ask: CompanionAskHandlers;
 		onFocusProject: (projectId: string) => void;
-		onNewTask: (project: Project) => void;
 		onToggleExpanded: () => void;
 		onDraftChange: (text: string) => void;
 		onSendReply: () => void;
@@ -428,7 +425,7 @@
 
 			<CompanionAskBody
 				req={attention}
-				customReplyOpen={ask.customReplyProjects[project.id]}
+				customReplyOpen={ask.customReplies[askKey(attention.projectId, attention.laneId)]}
 				onCustomReplyToggle={ask.onCustomReplyToggle}
 				onReplyDraftChange={ask.onReplyDraftChange}
 				onQuickReplySelect={ask.onQuickReplySelect}

@@ -472,6 +472,8 @@ export function createDiffEditorInstance(
 	language: string,
 	readOnly = false
 ) {
+	// La revisione puo' aprirsi prima di qualunque file: tema e worker servono qui.
+	initMonaco();
 	const sharedOptions = editorSettingsOptions();
 	const diffEditor = monaco.editor.createDiffEditor(container, {
 		...sharedOptions,

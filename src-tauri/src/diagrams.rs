@@ -66,13 +66,11 @@ fn read_diagram(path: &std::path::Path) -> Option<DiagramPayload> {
         .to_string();
     let lane_id = value
         .get("lane_id")
-        .or_else(|| value.get("laneId"))
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let project_id = value
         .get("project_id")
-        .or_else(|| value.get("projectId"))
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
@@ -323,27 +321,6 @@ mod tests {
         assert_eq!(payload.session_id, "sess-456");
         assert_eq!(payload.lane_id, Some("wt-feature".to_string()));
         assert_eq!(payload.project_id, Some("proj-coldiretti".to_string()));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_read_diagram_supports_camel_case_identifiers() {
-        let dir = std::env::temp_dir().join(format!("omp-test-diag-2-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("test_diagram_camel.json");
-        let content = serde_json::json!({
-            "id": "diag-camel",
-            "title": "Diagramma Camel",
-            "mermaid": "flowchart LR\nX-->Y",
-            "cwd": "C:/repos/.omp-wt-portalino-lane",
-            "session_id": "sess-789",
-            "laneId": "lane-secondaria",
-            "projectId": "proj-main"
-        });
-        std::fs::write(&path, content.to_string()).unwrap();
-        let payload = read_diagram(&path).expect("lettura diagramma fallita");
-        assert_eq!(payload.lane_id, Some("lane-secondaria".to_string()));
-        assert_eq!(payload.project_id, Some("proj-main".to_string()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

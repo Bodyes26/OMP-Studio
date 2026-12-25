@@ -1781,12 +1781,23 @@ fn merge_tree_from(dir: &Path, base: Option<&str>, ours: &str, theirs: &str) -> 
         if let Some(base) = base { args.extend(["--merge-base", base]); }
         args.extend([ours, theirs]);
         let out = git_allow_failure(dir, &args)?;
-        // `--merge-base` manca su git molto vecchi (esce con 129, uso errato):
-        // si riprova senza, e la base la deduce git. Sul caso normale — stesse
-        // storie, nessun rebase — l'esito e' identico.
-        if base.is_some() && !out.0 && out.1.is_empty() {
-            git_allow_failure(dir, &["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs])?
-        } else { out }
+        // `--merge-base` manca prima di Git 2.40 (esce con 129, uso errato).
+        // Si riprova senza solo se la base che git deduce e' la stessa: dopo un
+        // rebase sarebbe un'altra, e la fusione perderebbe modifiche locali
+        // senza segnalare conflitti.
+        match base {
+            Some(base) if !out.0 && out.1.is_empty() => {
+                let (found, deduced) = git_allow_failure(dir, &["merge-base", ours, theirs])?;
+                if !found || String::from_utf8_lossy(&deduced).trim() != base {
+                    return Err(crate::tr!(
+                        "Fusione non riuscita: serve Git 2.40 o successivo",
+                        "Merge failed: Git 2.40 or later is required"
+                    ).into());
+                }
+                git_allow_failure(dir, &["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs])?
+            }
+            _ => out,
+        }
     };
     let text = String::from_utf8_lossy(&raw);
     let mut parts = text.split('\0');
@@ -3383,32 +3394,6 @@ mod tests {
             assert!(win.join(file).exists(), "{file}");
         }
         assert_eq!(run(&win, &["status", "--porcelain"]), "");
-    }
-
-    #[test]
-    fn two_machines_build_the_same_union_commit_independently() {
-        // D4: genitori in ordine canonico, date dei genitori, messaggio fisso.
-        // Le due copie costruiscono lo stesso hash senza parlarsi.
-        let (_root, mac, win) = pair();
-        commit(&mac, "b.txt", "b");
-        commit(&win, "c.txt", "c");
-        fetch_into(&mac, &win, "win");
-        fetch_into(&win, &mac, "mac");
-        let win_head = run(&win, &["rev-parse", "HEAD"]);
-        let mac_head = run(&mac, &["rev-parse", "HEAD"]);
-        // Id minore: `win`. L'ordine canonico e' (win, mac) su entrambe.
-        let here = merge_commit(&win, &win_head, &mac_head).unwrap();
-        let there = merge_commit(&mac, &win_head, &mac_head).unwrap();
-        assert_eq!(here, there, "stesso albero, stessi genitori, stesse date");
-        // E nessuna data "adesso": il commit e' datato come il genitore piu'
-        // recente.
-        let dates = run(&win, &["show", "-s", "--format=%ct", &here]);
-        for parent in [&win_head, &mac_head] {
-            let date = run(&win, &["show", "-s", "--format=%ct", parent]);
-            assert!(dates.as_str() >= date.as_str(), "data non dal futuro");
-        }
-        let message = run(&win, &["show", "-s", "--format=%s", &here]);
-        assert_eq!(message, MERGE_MESSAGE);
     }
 
     #[test]

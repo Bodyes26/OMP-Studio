@@ -376,10 +376,6 @@ export function deleteProjectDraft(id: string): Promise<void> {
 	return projectDrafts.remove(id);
 }
 
-export function loadProjectDrafts(force = false): Promise<void> {
-	return projectDrafts.load(force);
-}
-
 /**
  * Emette la richiesta di ripristino per il composer. Il dettaglio e' una copia
  * semplice: chi ascolta puo' modificare allegati e segmenti senza toccare lo

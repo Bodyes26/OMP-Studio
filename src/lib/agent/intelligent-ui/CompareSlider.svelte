@@ -68,12 +68,10 @@
 	</div>
 
 	<div class="compare-stage">
-		<!-- Pannello Prima -->
 		<div class="pane pane-before" style:width="{splitPercent}%">
 			<pre class="content-pre">{before}</pre>
 		</div>
 
-		<!-- Maniglia del divisore -->
 		<div
 			class="divider-handle"
 			style:left="{splitPercent}%"
@@ -93,7 +91,6 @@
 			</div>
 		</div>
 
-		<!-- Pannello Dopo -->
 		<div class="pane pane-after" style:width="{100 - splitPercent}%">
 			<pre class="content-pre">{after}</pre>
 		</div>

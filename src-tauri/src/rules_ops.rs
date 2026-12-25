@@ -853,7 +853,7 @@ pub(crate) fn apply_rule_suggestion_sync(
         next.push('\n');
     }
 
-    fs::write(&full_path, next).map_err(|e| e.to_string())
+    crate::fs_atomic::atomic_write(&full_path, next.as_bytes())
 }
 
 #[command]

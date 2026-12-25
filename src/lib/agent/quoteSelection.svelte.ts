@@ -460,9 +460,9 @@ function onPointerDown(event: PointerEvent): void {
 }
 
 function onPointerUp(event: Event): void {
+	pointerDown = false;
 	const target = elementOf(event.target instanceof Node ? event.target : null);
 	if (target?.closest('.quote-selection-bar')) return;
-	pointerDown = false;
 	if (dragging) return;
 	showCurrentSelectionSoon();
 }

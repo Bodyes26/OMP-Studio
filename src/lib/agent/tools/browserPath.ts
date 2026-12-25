@@ -136,8 +136,6 @@ const KINDS: Record<string, BrowserStepKind> = {
 	downloads: 'read'
 };
 
-/* ------------------------------------------------------------- segreti --- */
-
 const SENSITIVE_FIELD =
 	/passw(?:or)?d|passcode|passphrase|\bpwd\b|secret|token|\botp\b|\b2fa\b|\bmfa\b|\bpin\b|\bcvv\b|\bcvc\b|api[-_ ]?key|one-time|verification|\bcod(?:e|ice)\b|cc-number|card[-_ ]?number|\biban\b/i;
 const SECRET_VALUE =
@@ -162,8 +160,6 @@ function coverSecrets(text: string): string {
 		.replace(/((?:token|secret|password|api[_-]?key)\s*[:=]\s*["']?)[\w.~+/-]{6,}/gi, `$1${COVER}`)
 		.replace(/https?:\/\/[^\s"'<>)]+/g, safeUrl);
 }
-
-/* ------------------------------------------------------------- lettura --- */
 
 interface Call {
 	tab?: string;
@@ -456,8 +452,6 @@ export function shotForStep(
 	for (let i = index - 1; i >= 0; i--) if (usable(steps[i])) return { index: i, when: 'before' };
 	return null;
 }
-
-/* --------------------------------------------------------------- testi --- */
 
 export function browserStepLabel(step: BrowserStep): string {
 	switch (step.kind) {

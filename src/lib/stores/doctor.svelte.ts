@@ -1,4 +1,5 @@
 import { invoke } from '#lib/backend/ipc.ts';
+import { getLocale } from '#lib/paraglide/runtime.js';
 
 export type DoctorCategory = 'omp' | 'shell_git' | 'pty' | 'sqlite' | 'providers';
 export type DoctorStatus = 'ok' | 'warn' | 'error';
@@ -30,6 +31,8 @@ export interface DoctorReport {
 
 class DoctorStore {
 	report = $state<DoctorReport | null>(null);
+	/** Lingua in cui il backend ha scritto il referto. */
+	reportLocale = '';
 	loading = $state(false);
 	error = $state<string | null>(null);
 	copiedToast = $state(false);
@@ -61,12 +64,14 @@ class DoctorStore {
 	}
 
 	async runDoctor(projectPath?: string): Promise<DoctorReport | null> {
+		const locale = getLocale();
 		this.loading = true;
 		this.error = null;
 		try {
 			const res = await invoke<DoctorReport>('run_studio_doctor', {
 				projectPath: projectPath || null
 			});
+			this.reportLocale = locale;
 			this.report = res;
 			return res;
 		} catch (err) {

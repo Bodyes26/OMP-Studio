@@ -92,7 +92,6 @@ export interface PromptBusStorage {
 }
 
 export interface PromptBusOptions {
-	storageKey?: string;
 	storage?: PromptBusStorage;
 	broadcast?: <T>(event: string, payload: T) => Promise<void>;
 	listen?: <T>(event: string, handler: (payload: T) => void) => Promise<(() => void) | null>;
@@ -225,13 +224,11 @@ export class PromptBus {
 	private pendingAcks = new Map<string, (result: { ok: boolean; error?: string }) => void>();
 	private subscribers = new Set<(pendings: PromptRequest[]) => void>();
 	private unlistenBridge: Array<() => void> = [];
-	private storageKey: string;
 	private storage: PromptBusStorage;
 	private broadcastFn: <T>(event: string, payload: T) => Promise<void>;
 	private listenFn: <T>(event: string, handler: (payload: T) => void) => Promise<(() => void) | null>;
 	private initialized = false;
 	constructor(options?: PromptBusOptions) {
-		this.storageKey = options?.storageKey ?? DEFAULT_STORAGE_KEY;
 		this.storage = options?.storage ?? createDefaultStorage();
 		this.broadcastFn = options?.broadcast ?? broadcastToWindows;
 		this.listenFn = options?.listen ?? listenFromWindows;
@@ -682,9 +679,6 @@ export class PromptBus {
 		}
 	}
 
-	/**
-	 * Restituisce l'elenco di tutte le richieste attualmente pendenti.
-	 */
 	getPendings(): PromptRequest[] {
 		const list: PromptRequest[] = [];
 		for (const req of this.requests.values()) {
@@ -695,9 +689,6 @@ export class PromptBus {
 		return list;
 	}
 
-	/**
-	 * Restituisce le richieste pendenti associate a un determinato progetto.
-	 */
 	getPendingsForProject(projectId: string): PromptRequest[] {
 		const pKey = projectId.trim().toLowerCase();
 		return this.getPendings().filter(
@@ -705,9 +696,6 @@ export class PromptBus {
 		);
 	}
 
-	/**
-	 * Restituisce le richieste pendenti associate a una determinata corsia di un progetto.
-	 */
 	getPendingsForLane(projectId: string, laneId: string): PromptRequest[] {
 		const pKey = projectId.trim().toLowerCase();
 		const lKey = laneId.trim().toLowerCase();
@@ -718,16 +706,10 @@ export class PromptBus {
 		);
 	}
 
-	/**
-	 * Restituisce la richiesta identificata da `requestId`, se presente.
-	 */
 	getRequest(requestId: string): PromptRequest | undefined {
 		return this.requests.get(requestId);
 	}
 
-	/**
-	 * Controlla se una determinata richiesta e' attualmente pendente.
-	 */
 	hasPending(requestId: string): boolean {
 		return this.requests.get(requestId)?.status === 'pending';
 	}
@@ -768,9 +750,6 @@ export class PromptBus {
 		this.notifySubscribers();
 	}
 
-	/**
-	 * Recupera la bozza di compilazione corrente per una richiesta form.
-	 */
 	getFormDraft(requestId: string): AskFormDraft | undefined {
 		if (!requestId) return undefined;
 		// PERF-020: la bozza e' immutabile dopo la consegna; restituirla diretta
@@ -805,9 +784,6 @@ export class PromptBus {
 		this.notifySubscribers();
 	}
 
-	/**
-	 * Annulla e ripulisce le richieste pendenti, facoltativamente per un singolo progetto.
-	 */
 	clearPendings(projectId?: string): void {
 		const targetProject = projectId?.trim().toLowerCase();
 		let changed = false;
@@ -858,15 +834,10 @@ export class PromptBus {
 		};
 	}
 
-	/**
-	 * Diffonde lo snapshot corrente delle richieste pendenti alle altre finestre.
-	 */
 	broadcastSync(): void {
 		const pendings = this.getPendings().map((r) => this.serialize(r));
 		void this.broadcastFn(PROMPT_BUS_EVENTS.SYNC_RESPONSE, pendings);
 	}
-
-	/* ---------------------------------------------------------------- Interni */
 
 	private notifySubscribers(): void {
 		const current = this.getPendings();
@@ -1225,9 +1196,9 @@ export class PromptBus {
 		try {
 			const pendings = this.getPendings().map((r) => this.serialize(r, true));
 			if (pendings.length === 0) {
-				this.storage.removeItem(this.storageKey);
+				this.storage.removeItem(DEFAULT_STORAGE_KEY);
 			} else {
-				this.storage.setItem(this.storageKey, JSON.stringify(pendings));
+				this.storage.setItem(DEFAULT_STORAGE_KEY, JSON.stringify(pendings));
 			}
 			this.draftStorageDirty = false;
 			this.cancelDraftTimerIfIdle();
@@ -1238,7 +1209,7 @@ export class PromptBus {
 
 	private restoreFromStorage(): void {
 		try {
-			const raw = this.storage.getItem(this.storageKey);
+			const raw = this.storage.getItem(DEFAULT_STORAGE_KEY);
 			if (!raw) return;
 			const list = JSON.parse(raw);
 			if (!Array.isArray(list)) return;

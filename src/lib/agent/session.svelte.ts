@@ -194,7 +194,6 @@ import {
 	type ContentBlock,
 	type ContextUsage,
 	type ImageContent,
-	type LoginProviderInfo,
 	type MessageUsage,
 	type ModelInfo,
 	type RpcLoopState,
@@ -555,8 +554,6 @@ type AskAnswerPayload =
 	| { cancelled: true; timedOut?: boolean }
 	| { answers: AskDialogAnswer[] };
 
-export { RENDER_WINDOW, clampVisibleCount, sliceVisibleEntries, hasEarlierEntries } from './transcriptWindow';
-
 /** Tentativi di ricostruzione del transcript prima di arrendersi. */
 const REBUILD_ATTEMPTS = 3;
 
@@ -723,9 +720,7 @@ function headsUpPhrases(): HeadsUpPhrases {
 }
 
 export interface AutomationSessionOptions {
-	id?: string;
 	executionId?: string;
-	runId?: string;
 	readOnly?: boolean;
 	projectPaths?: string[];
 	allowedRoots?: string[];
@@ -741,7 +736,6 @@ export interface AgentSessionConfig {
 	scope?: 'lane' | 'main';
 	laneId?: string | null;
 	projectKey?: string | null;
-	observedRevisionId?: string | null;
 	lab?: { prototypeId: string; projectPath: string | null };
 	client?: OmpRpcClient;
 	automation?: AutomationSessionOptions;
@@ -773,7 +767,6 @@ export class AgentSession {
 	readonly laneId: string | null;
 	readonly labConfig?: { prototypeId: string; projectPath: string | null };
 	readonly projectKey: string;
-	observedRevisionId = $state<string | null>(null);
 
 	readonly automationConfig?: AutomationSessionOptions;
 	private sessionEventListeners = new Set<(event: AgentSessionEvent) => void>();
@@ -1578,10 +1571,6 @@ export class AgentSession {
 	 */
 	onStartupPromptsDropped: (() => void) | null = null;
 
-	get isStarting(): boolean {
-		return !this.isAttached && !this.exited;
-	}
-
 	/** Vero quando la sessione e' in fase di apertura, collegamento o caricamento dello storico. */
 	get isLoading(): boolean {
 		return !this.exited && (!this.isAttached || this.isAttaching || this.isRebuildingTranscript);
@@ -1683,7 +1672,6 @@ export class AgentSession {
 		this.labConfig = config.lab;
 		this.projectKey = config.projectKey ?? config.cwd;
 		this.hostProjectId = project?.hostProjectId ?? this.projectKey;
-		this.observedRevisionId = config.observedRevisionId ?? null;
 		this.unsubscribeEvent = this.client.onEvent((event) => this.reduce(event));
 		this.automationConfig = config.automation;
 		this.receipts = config.receipts ?? chatReceiptStore;
@@ -2141,9 +2129,6 @@ export class AgentSession {
 		const endAttachSpan = perfSpan('session', `attach ${projectName} ${lane}`);
 		let notice: string | null = null;
 		try {
-			// Solo `get_state` e' bloccante: senza di lui la chat non sa cosa
-			// mostrare. Un suo fallimento e' un avviso solo, e la sessione resta
-			// utilizzabile (i prompt partono, lo storico no).
 			const revision = ++this.stateRevision;
 			const state = await this.client.send<RpcSessionState>({ type: 'get_state' });
 			if (generation !== this.attachGeneration) return;
@@ -2190,6 +2175,7 @@ export class AgentSession {
 				this.isAttached = true;
 			}
 			this.pushNotice('error', notice);
+			if (generation === this.attachGeneration) await this.flushStartupPrompts();
 			return;
 		}
 		if (generation !== this.attachGeneration) return;
@@ -3600,7 +3586,6 @@ export class AgentSession {
 		return entries;
 	}
 
-	/* ------------------------------------------------------------ riduttore */
 	private reduce(event: AgentSessionEvent) {
 		// Protezione da eventi per sessioni/prototipi diversi o revisioni superate
 		// ("un evento in ritardo non aggiorna l'oggetto sbagliato")
@@ -3956,7 +3941,7 @@ export class AgentSession {
 				if (!this.isStreaming) {
 					const hasRunning = Array.from(this.toolEntries.values()).some((t) => t.running);
 					if (!hasRunning) {
-						this.agentState = this.pendingUi ? 'attention' : this.backgroundPending ? 'working' : 'idle';
+						this.agentState = this.resolveSettledState();
 					}
 				}
 				return;
@@ -4129,7 +4114,7 @@ export class AgentSession {
 					if (!hasRunningTools && !this.assistantEntry) {
 						this.isStreaming = false;
 						this.turnStartedAt = null;
-						this.agentState = this.pendingUi ? 'attention' : this.backgroundPending ? 'working' : 'idle';
+						this.agentState = this.resolveSettledState();
 					}
 				}
 				return;
@@ -4208,7 +4193,7 @@ export class AgentSession {
 					this.invalidateContextReport();
 				}
 				const last = this.lastOfKind('compaction');
-				if (last) {
+				if (last?.running) {
 					if (failed) {
 						const idx = this.entries.indexOf(last);
 						if (idx !== -1) this.entries.splice(idx, 1);
@@ -4482,6 +4467,7 @@ export class AgentSession {
 				this.flushPendingToolUpdates();
 				this.flushRefreshWaitContexts();
 				this.stopDictationCapture();
+				this.clearStreamAsk();
 				const msg = typeof event.message === 'string' ? event.message : messages.ui_ts_session_errore_del_trasporto_rpc_b9d7();
 				this.endAborting();
 				this.isStreaming = false;
@@ -4519,6 +4505,7 @@ export class AgentSession {
 			case 'agent_error': {
 				this.flushPendingToolUpdates();
 				this.flushRefreshWaitContexts();
+				this.clearStreamAsk();
 				const msg =
 					typeof event.error === 'string'
 						? event.error
@@ -5087,6 +5074,8 @@ export class AgentSession {
 	/** Quiete e voci delle estensioni appartengono al processo omp, non alla chat. */
 	private resetProcessScopedState() {
 		this.clearNativeLoop();
+		this.extensionStatus = {};
+		this.extensionWidgets = {};
 		this.stopSettlePoll();
 		this.stopRunWatch();
 		this.settle = { ...INITIAL_SETTLE };
@@ -5859,8 +5848,6 @@ export class AgentSession {
 		this.agentState = 'working';
 	}
 
-	/* --------------------------------------------------------- risposte UI */
-
 	private wasAnsweredElsewhere(error: unknown, requestId: string): boolean {
 		if (!(error instanceof Error) || !('code' in error) ||
 			(error.code !== 'ui_already_answered' && error.code !== 'ui_request_closed')) return false;
@@ -6166,8 +6153,6 @@ export class AgentSession {
 		return false;
 	}
 
-	/* ------------------------------------------------------------- comandi */
-
 	/**
 	 * Invio di un prompt. Durante lo streaming `streamingBehavior` e'
 	 * obbligatorio: senza, il comando fallisce lato omp. Predefinito a 'steer'.
@@ -6355,8 +6340,6 @@ export class AgentSession {
 		}
 		for (const handler of this.queueRestoreHandlers) handler(withContent);
 	}
-
-	/* ------------------------------------------------------------- /loop */
 
 	/** Il motore del loop (estensione di Studio) e' caricato in questo omp. */
 	get loopAvailable(): boolean {
@@ -6585,11 +6568,13 @@ export class AgentSession {
 	}
 
 	/** «Prova ora»: esegue il comando della condizione una volta. */
-	probeLoopCondition(command: string): Promise<boolean> {
+	async probeLoopCondition(command: string): Promise<boolean> {
 		const cmd = command.trim();
-		if (!cmd) return Promise.resolve(false);
+		if (!cmd) return false;
 		this.loopProbe = { command: cmd, running: true, at: Date.now() };
-		return this.sendLoopLine(controlLine('probe', cmd));
+		const sent = await this.sendLoopLine(controlLine('probe', cmd));
+		if (!sent) this.loopProbe = null;
+		return sent;
 	}
 
 	/** «Chiudi»: toglie il pannello di un loop finito. */
@@ -6917,12 +6902,8 @@ export class AgentSession {
 			if (!guard.allow) {
 				// Il ramo e' stato preso altrove durante l'avvio: i messaggi mai
 				// partiti tornano nel composer, i task tornano in coda.
-				const unsent = queue.slice(queue.indexOf(pending));
-				const unsentIds = new Set(unsent.map((item) => item.optimisticUser.id));
-				this.entries = this.entries.filter((entry) => !unsentIds.has(entry.id));
+				this.restoreUnsentPrompts(queue.slice(queue.indexOf(pending)));
 				if (this.optimisticUser === pending.optimisticUser) this.optimisticUser = null;
-				const drafts = unsent.flatMap((item) => item.draft === null ? [] : [{ text: item.draft, images: item.images }]);
-				if (drafts.length > 0) this.restoreQueueToComposer(drafts);
 				if (guard.notice) this.pushNotice('warning', guard.notice, 'studio');
 				this.onStartupPromptsDropped?.();
 				break;
@@ -6989,7 +6970,9 @@ export class AgentSession {
 					});
 					studioLog.info('receipts', `prompt di avvio ${deliveryId} esito incerto: ${this.reason(error)}`);
 					// Il task non e' stato perso: la consegna resta da verificare,
-					// quindi non si rimette in coda (sarebbe un doppione).
+					// quindi non si rimette in coda (sarebbe un doppione). I
+					// messaggi dopo di lui non sono partiti: tornano nel composer.
+					this.restoreUnsentPrompts(queue.slice(queue.indexOf(pending) + 1));
 					break;
 				}
 				if (deliveryId !== null) void this.receipts.deleteDraft(deliveryId).catch(() => {});
@@ -6997,10 +6980,19 @@ export class AgentSession {
 				const idx = this.entries.findIndex((e) => e.id === pending.optimisticUser.id);
 				if (idx !== -1) this.entries.splice(idx, 1);
 				this.pushNotice('error', messages.l10n_agent_prompt_not_accepted({ error: this.reason(error) }));
+				this.restoreUnsentPrompts(queue.slice(queue.indexOf(pending) + 1));
 				this.onStartupPromptsDropped?.();
 				break;
 			}
 		}
+	}
+
+	/** Prompt di avvio mai partiti: via le bolle, il testo torna nel composer. */
+	private restoreUnsentPrompts(unsent: typeof this.pendingStartupPrompts): void {
+		const ids = new Set(unsent.map((item) => item.optimisticUser.id));
+		this.entries = this.entries.filter((entry) => !ids.has(entry.id));
+		const drafts = unsent.flatMap((item) => item.draft === null ? [] : [{ text: item.draft, images: item.images }]);
+		if (drafts.length > 0) this.restoreQueueToComposer(drafts);
 	}
 
 	/** Toglie il messaggio disegnato in anticipo quando l'invio fallisce. */
@@ -7716,8 +7708,6 @@ export class AgentSession {
 		return this.sessionId;
 	}
 
-	/* ---------------------------------------------------------- diramazioni */
-
 	/**
 	 * Le diramazioni partono solo a sessione ferma: omp rifiuta comunque `fork`
 	 * con `session_busy`, ma `branch` no, e un ramo preso a meta' turno
@@ -8175,6 +8165,8 @@ export class AgentSession {
 				this.returnHeldPrompts();
 				this.entries = [];
 				this.toolEntries.clear();
+				this.clearGuidedGoal();
+				this.clearNativeLoop();
 				this.clearStreamAsk();
 				this.assistantEntry = null;
 				this.activeAssistantId = null;
@@ -8235,42 +8227,6 @@ export class AgentSession {
 	private removeEntry(id: number): void {
 		const idx = this.entries.findIndex((e) => e.id === id);
 		if (idx !== -1) this.entries.splice(idx, 1);
-	}
-
-	/** Provider OAuth disponibili per il login, con stato di autenticazione corrente. */
-	async getLoginProviders(): Promise<LoginProviderInfo[]> {
-		try {
-			return await this.client.getLoginProviders();
-		} catch (error) {
-			this.pushNotice(
-				'error',
-				messages.l10n_agent_login_providers_unavailable({ error: this.reason(error) }),
-				'studio'
-			);
-			return [];
-		}
-	}
-
-	/**
-	 * Avvia il login OAuth per un provider sulla sessione RPC attiva. L'URL di
-	 * autenticazione arriva come `open_url` extension_ui_request, gestita dal
-	 * normale canale di richieste UI (apertura automatica se l'origine e'
-	 * consentita).
-	 */
-	async login(providerId: string): Promise<boolean> {
-		try {
-			await this.client.login(providerId);
-			this.pushNotice('info', messages.ui_ts_session_login_completato_per_il_provider_value1_796e({ value1: providerId }), 'studio');
-			await this.refreshState();
-			return true;
-		} catch (error) {
-			this.pushNotice(
-				'error',
-				messages.l10n_agent_login_failed({ provider: providerId, error: this.reason(error) }),
-				'studio'
-			);
-			return false;
-		}
 	}
 
 	/** Riallinea i chip locali al conteggio autorevole del server. */
@@ -8418,10 +8374,6 @@ export class AgentSession {
 	dropGoal(): Promise<boolean> {
 		return this.setGoalOp('drop');
 	}
-
-	// -----------------------------------------------------------------------
-	// Obiettivo guidato (`/guided-goal`) e tentativi dell'obiettivo
-	// -----------------------------------------------------------------------
 
 	/**
 	 * La sessione e' impegnata dall'obiettivo: attivo (omp prosegue da solo fra

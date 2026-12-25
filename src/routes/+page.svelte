@@ -5675,7 +5675,9 @@
 	async function handleConfirmKeepClose() {
 		const target = closeConfirmModalState.project;
 		if (!target) return;
-		if (target.path) {
+		// La coda di un'altra macchina la tiene lei: attenderla bloccherebbe la chiusura.
+		const closing = projectStore.projects.find((project) => project.id === target.id);
+		if (target.path && !(closing && projectStore.isRemote(closing))) {
 			await taskStore.resetDispatchingTasks(target.path);
 		}
 		projectStore.closeProject(target.id);

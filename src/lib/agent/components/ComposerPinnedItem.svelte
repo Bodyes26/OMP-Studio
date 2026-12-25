@@ -67,7 +67,6 @@
 		class:paused={paused}
 		aria-label={tooltip}
 		aria-pressed={entry.control === 'toggle' ? pressed : undefined}
-		title={disabled && disabledReason ? disabledReason : undefined}
 		{disabled}
 		onclick={handleClick}
 	>

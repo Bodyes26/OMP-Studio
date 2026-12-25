@@ -56,8 +56,6 @@ const FACT_ORDER: Record<HeadsUpFactKind, number> = {
 	'sensitive-file': 3
 };
 
-/* ---------------------------------------------------------------- turno --- */
-
 /**
  * Voci dell'ultimo turno: tutto cio' che segue l'ultimo messaggio dell'utente.
  * Senza messaggi utente (sessione ripresa a meta') vale l'intero transcript.
@@ -76,8 +74,6 @@ export function turnKeyOf(turn: readonly TranscriptEntry[]): string | null {
 	}
 	return null;
 }
-
-/* ----------------------------------------------------------- normalizzazione */
 
 /**
  * Riduce un testo a una frase mostrabile: spazi e a capo compressi, niente
@@ -104,8 +100,6 @@ function rec(value: unknown): Record<string, unknown> | null {
 function canonical(toolName: string): string {
 	return (toolName || '').toLowerCase().trim();
 }
-
-/* ------------------------------------------------------------- comandi --- */
 
 /** Comando shell di una chiamata `bash`, se c'e'. */
 export function commandOf(entry: ToolEntry): string | undefined {
@@ -170,8 +164,8 @@ const DISPOSABLE_TARGET = /^(?:\/tmp\/|\$TMPDIR|%TEMP%|(?:\.\/)?(?:node_modules|
 /** `rm -r` su qualcosa che non sia una cartella usa e getta. */
 function isRiskyRemove(command: string): boolean {
 	for (const segment of command.split(/&&|\|\||;|\|/)) {
-		const match = /^\s*(?:sudo\s+)?rm\s+((?:-[a-zA-Z]+\s+)+)(.*)$/.exec(segment);
-		if (!match || !/r/i.test(match[1])) continue;
+		const match = /^\s*(?:sudo\s+)?rm\s+((?:--?[a-zA-Z][a-zA-Z-]*\s+)+)(.*)$/.exec(segment);
+		if (!match || !/(?:^|\s)(?:-[a-z]*r[a-z]*|--recursive)\s/i.test(match[1])) continue;
 		const targets = match[2].trim().split(/\s+/).filter(Boolean);
 		if (targets.length === 0) continue;
 		if (targets.some((t) => !DISPOSABLE_TARGET.test(t.replace(/^["']|["']$/g, '')))) return true;
@@ -190,8 +184,6 @@ export function shortCommand(command: string): string {
 	const withoutCd = flat.replace(/^cd\s+\S+\s*&&\s*/, '');
 	return withoutCd.length > 60 ? `${withoutCd.slice(0, 59).trimEnd()}…` : withoutCd;
 }
-
-/* ---------------------------------------------------------------- file --- */
 
 const EDIT_TOOLS = new Set(['edit', 'write', 'ast_edit', 'astedit', 'ast-edit']);
 
@@ -261,8 +253,6 @@ export function shortPath(path: string): string {
 	return normalized.slice(normalized.lastIndexOf('/') + 1) || normalized;
 }
 
-/* -------------------------------------------------------------- domande --- */
-
 /** Vero se una chiamata `ask` e' scaduta e omp ha risposto da se' al default. */
 function askTimedOut(entry: ToolEntry): boolean {
 	if (canonical(entry.toolName) !== 'ask' || !entry.result) return false;
@@ -273,8 +263,6 @@ function askTimedOut(entry: ToolEntry): boolean {
 	}
 	return false;
 }
-
-/* ---------------------------------------------------------------- fatti --- */
 
 /**
  * Fatti certi del turno, ordinati per gravita'. Ogni categoria compare al
@@ -327,8 +315,6 @@ export function collectTurnFacts(turn: readonly TranscriptEntry[]): HeadsUpFact[
 		.map(({ fact }) => fact);
 }
 
-/* --------------------------------------------------------------- agente --- */
-
 /** Frase dichiarata dall'agente con `studio_headsup` (l'ultima del turno). */
 export function agentHeadsUp(turn: readonly TranscriptEntry[]): { text: string; entryId: number } | null {
 	for (let i = turn.length - 1; i >= 0; i--) {
@@ -345,8 +331,6 @@ export function agentHeadsUp(turn: readonly TranscriptEntry[]): { text: string; 
 export function isHeadsUpToolEntry(entry: TranscriptEntry): boolean {
 	return entry.kind === 'tool' && canonical(entry.toolName) === HEADS_UP_TOOL;
 }
-
-/* ------------------------------------------------------------ frase fatti */
 
 /** Testi localizzati per comporre la frase dai fatti. */
 export interface HeadsUpPhrases {
@@ -414,8 +398,6 @@ export function factsSentence(facts: readonly HeadsUpFact[], phrases: HeadsUpPhr
 	return clampSentence(`${capitalize(clauses.join('; '))}.`);
 }
 
-/* ------------------------------------------------------------ decisione --- */
-
 /**
  * Sceglie la frase del turno. L'agente vince sempre; smol sostituisce la
  * frase dei fatti perche' la riceve in ingresso e la fonde col racconto;
@@ -444,8 +426,6 @@ export function lastAssistantId(turn: readonly TranscriptEntry[]): number | null
 	}
 	return null;
 }
-
-/* --------------------------------------------------------- ripiego smol --- */
 
 /**
  * Il ripiego smol si chiede solo per turni che possono nascondere qualcosa:
@@ -491,8 +471,6 @@ export function buildTurnDigest(turn: readonly TranscriptEntry[], facts: readonl
 	lines.push(body);
 	return lines.join('\n');
 }
-
-/* ------------------------------------------------------------ visto/chiuso */
 
 /** Hash corto e stabile (djb2) per la chiave «visto» di una frase. */
 export function hashText(text: string): string {

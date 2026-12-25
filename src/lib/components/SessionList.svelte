@@ -270,7 +270,12 @@
 				q.trim()
 					? invoke<SessionEntry[]>('sessions_search', { query: q.trim(), projectPath: path })
 					: fetchSessionsList(path, backend.machine);
-			const readLocal = Promise.all(localPaths.map((path) => readOne(path).catch(() => []))).then(
+			const readLocal = Promise.all(localPaths.map((path, index) => readOne(path).catch((error: unknown) => {
+				// Solo i percorsi di prima possono mancare: un errore su quello
+				// corrente si mostra.
+				if (index === 0) throw error;
+				return [];
+			}))).then(
 				(groups) => {
 					const seen = new Set<string>();
 					const entries: SessionEntry[] = [];
@@ -399,6 +404,7 @@
 		// solo se e' il momento di ridisegnare.
 		const hostRevisions = new Map<string, string>();
 		let unlistenHost: (() => void) | null = null;
+		let disposed = false;
 		void listen<{ machine: string; state: Parameters<typeof hostHistorySignature>[0] }>(
 			'link:host_state',
 			(event) => {
@@ -408,7 +414,10 @@
 				hostRevisions.set(machine, signature);
 				if (changed && machine !== backend.machine) void loadSessions();
 			}
-		).then((off) => { unlistenHost = off; }, () => {});
+		).then((off) => {
+			if (disposed) off();
+			else unlistenHost = off;
+		}, () => {});
 		const refresh = (event: Event) => {
 			const detail = (event as CustomEvent<{ projectPath?: string }>).detail;
 			if (!detail?.projectPath || detail.projectPath.toLowerCase() === projectPath.toLowerCase()) {
@@ -425,6 +434,7 @@
 		window.addEventListener('focus', onFocus);
 		window.addEventListener('studio-sessions-refresh', refresh);
 		return () => {
+			disposed = true;
 			unlistenHost?.();
 			window.removeEventListener('focus', onFocus);
 			window.removeEventListener('studio-sessions-refresh', refresh);

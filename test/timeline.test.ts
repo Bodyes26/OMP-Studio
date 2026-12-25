@@ -7,10 +7,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
 	TimelineIndex,
-	buildTimelineMarks,
 	formatTimelineTime,
 	timelineActiveIndex,
-	timelineIndexAtPointer,
 	timelineKindOf,
 	timelineMarkText,
 	timelinePinnedIndex,
@@ -60,7 +58,7 @@ describe('Segnalibri della conversazione', () => {
 			{ id: nextId++, kind: 'system-chip', customType: 'x', title: 't', body: 'b', internal: true },
 			{ id: nextId++, kind: 'guided-goal', part: 'question', interviewId: 'i', text: 'domanda' }
 		]);
-		const marks = buildTimelineMarks(entries);
+		const marks = new TimelineIndex().marks(entries);
 		assert.deepEqual(marks.map((mark) => mark.kind), ['user', 'assistant', 'ask']);
 		assert.equal(timelineMarkText(marks[0].entry), 'Ciao');
 		assert.equal(timelineMarkText(marks[1].entry), 'Risposta completa');
@@ -122,18 +120,6 @@ describe('Segnalibri della conversazione', () => {
 		assert.equal(timelineMarkText(asEntries([user('Wow', { messageTs: ts })])[0]), 'Wow');
 	});
 
-	it('mappa il puntatore anche con moltissimi tick compressi', () => {
-		assert.equal(timelineIndexAtPointer(100, 100, 200, 10), 0);
-		assert.equal(timelineIndexAtPointer(119, 100, 200, 10), 0);
-		assert.equal(timelineIndexAtPointer(120, 100, 200, 10), 1);
-		assert.equal(timelineIndexAtPointer(299, 100, 200, 10), 9);
-		assert.equal(timelineIndexAtPointer(999, 100, 200, 10), 9);
-		assert.equal(timelineIndexAtPointer(0, 100, 200, 10), 0);
-		assert.equal(timelineIndexAtPointer(101, 100, 200, 1000), 5);
-		assert.equal(timelineIndexAtPointer(150, 100, 200, 1000), 250);
-		assert.equal(timelineIndexAtPointer(150, 100, 0, 1000), 0);
-	});
-
 	it('fissa l\'ultima richiesta uscita sopra e la nasconde finche\' l\'originale e\' visibile', () => {
 		const entries = asEntries([
 			user('prima'),
@@ -141,7 +127,7 @@ describe('Segnalibri della conversazione', () => {
 			user('seconda'),
 			assistant('b')
 		]);
-		const marks = buildTimelineMarks(entries);
+		const marks = new TimelineIndex().marks(entries);
 		const metrics: TimelineMetric[] = [
 			{ index: 0, entryId: marks[0].entryId, top: 0, bottom: 40, height: 40 },
 			{ index: 1, entryId: marks[1].entryId, top: 50, bottom: 200, height: 150 },
@@ -161,7 +147,7 @@ describe('Segnalibri della conversazione', () => {
 			assistant('a'),
 			user('seconda')
 		]);
-		const marks = buildTimelineMarks(entries);
+		const marks = new TimelineIndex().marks(entries);
 		const metrics: TimelineMetric[] = [
 			{ index: 0, entryId: marks[0].entryId, top: 100, bottom: 140, height: 40 },
 			{ index: 1, entryId: marks[1].entryId, top: 150, bottom: 250, height: 100 },

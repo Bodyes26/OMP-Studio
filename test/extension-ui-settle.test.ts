@@ -37,7 +37,7 @@ import {
 	type SettleState
 } from '../src/lib/agent/settle.ts';
 import { isLaneRoutable, resolveAutomationGate, type GuiGateSnapshot } from '../src/lib/agent/automationGate.ts';
-import { turnDiffOf } from '../src/lib/agent/turnDiff.ts';
+import { addToolToTurnDiff, emptyTurnDiff, type TurnDiffToolInput } from '../src/lib/agent/turnDiff.ts';
 import type { AgentSessionEvent } from '../src/lib/agent/wire.ts';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -53,6 +53,13 @@ function ui(state: ExtensionUiState, frame: Record<string, unknown>): ExtensionU
 	const next = reduceExtensionUi(state, { type: 'extension_ui_request', id: 'x', ...frame } as never);
 	assert.ok(next, `frame non gestito: ${JSON.stringify(frame)}`);
 	return next;
+}
+
+function turnDiffOf(entries: readonly TurnDiffToolInput[]) {
+	const stats = emptyTurnDiff();
+	let counted = false;
+	for (const entry of entries) counted = addToolToTurnDiff(stats, entry) || counted;
+	return counted ? stats : null;
 }
 
 describe('estensioni: setStatus', () => {

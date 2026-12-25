@@ -110,6 +110,19 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- **Git: Files changed in a branch no longer vanish** — When you close a branch opened in its own folder, local files copied there and then edited are listed and deleted only if you confirm. The same applies when you reject the work from the review (RAM-015, RAM-016).
+- **Queue: An unreadable file no longer empties the queue** — If `.omp/tasks.json` is damaged, Studio no longer overwrites it with an empty queue.
+- **Machines: Safe alignment with older Git** — With Git 2.38 and 2.39, aligning copies no longer drops changes silently: if a newer version is needed, it says so (R-MI-71).
+- **Agents: The journal does not commit your files** — Updating a project document you picked no longer puts your pending changes in a commit (R-MI-46).
+- **Agents: Sensitive files protected** — In read-only mode an agent can no longer read `.env` and keys by adding a selector to the path, and in the Lab it cannot list folders outside the prototype.
+- **Lab: Dates and previews** — Prototypes created in late February have the right date. If the preview does not start you see the error instead of endless loading.
+- **Chat: Messages written during startup** — If startup fails, messages you already wrote are still sent or return to the composer instead of disappearing. A failed model change is now shown.
+- **Agents: More reliable automations** — Answers and retries are no longer refused, waiting for your answer follows the duration you set, and a command with detached processes no longer hangs. In the wizard, filters are really removed and name and action are required.
+- **Models: Quotas** — GitHub Copilot without usage data no longer counts as available for automations, and after a redemption you see the updated credit right away.
+- **Machines: Correct state for each copy** — Two copies with the same path on different computers no longer show each other's Git state, and offline copies no longer trigger divergence warnings (R-MI-45, R-MI-74).
+- **Machines: Correct device warnings** — "Key missing" appears only when the key is really missing, a disconnected phone no longer shows as online, and "Save" in Advanced also saves the server (R-MI-43, R-MI-56).
+- **Remote: Quotas and questions** — The quota strip no longer breaks with two accounts of the same provider, and a recommended choice does not count as an answer until you have seen the question.
+- **Git: Renamed files and accented names** — Commits and reviews show changed lines for renamed files too, and open files with accented letters.
 - **Composer: Thinking level always readable** — Role, model and thinking stay in view without scrolling the bar, and the level is never cut off. When space runs out, the buttons already in the “Chat” menu give way first, then the context numbers (still in the ring) and the model name; in narrow columns the bar uses two rows (CMP-079).
 - **Chat: Stays at the bottom when switching branches** — When you return to a chat with a working agent you stay on the latest message, instead of finding yourself further up with “New messages” (PERF-020).
 - **Editor: Saving after a branch switch** — After moving to another branch of the same project, “Save” and “Save all” always act on the files of the branch shown (PERF-020).
@@ -194,6 +207,21 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Remote: Work with photos** — “Save as work” with photos also works with two connected computers, lists show every project, and postponed work can be undone. A preview of the QR link no longer uses it up (R-REM-17, R-REM-20, R-REM-35…37).
 - **Updates: Other computers and what's new** — A computer on an old version or another channel can be updated again from the single window. What's new always matches the proposed version, and a past network error no longer lingers (AGG-003, AGG-007).
 - **Models: Free list from GitHub** — The list of free providers updates from Studio's repository; when offline, the one included in the app is used (FREE-030).
+- **Git: End-of-turn commit** — If the folder is busy while another turn starts, the earlier turn's work is no longer left out of the commit (R-MI-73).
+- **Git: Lanes and cleanup** — A failed cleanup tells you why and the lane stays up for review instead of being stuck on “integrating”. “Bring to the main copy” also works on remote projects and skips archived lanes (RAM-015, RAM-020).
+- **Git: Processes still running** — Studio does not delete a lane folder while one of its processes is still closing, not even on a second attempt (RAM-016).
+- **Queue: Tasks saved together** — A task saved from Companion while Studio updates the queue no longer wipes the other window's changes (R-MI-15).
+- **Companion: Replies per lane** — Reply drafts no longer leak between two lanes of the same project.
+- **Chat: Small fixes** — A question preview no longer freezes after an error, headings inside a code block do not become plan sections, and switching session clears entries from the previous extensions.
+- **Machines: Paths and waiting** — When you open a project from another computer the browser shows progress and errors, and “This computer” no longer opens a path from the other machine (COM-013).
+- **Machines: Conflicting work** — If you close the notice without choosing, it comes back when a start is blocked (R-MI-94).
+- **Models: Drafts and selectors** — Unsaved model settings survive when you apply fixes or the file changes elsewhere. A deleted provider disappears from selectors right away.
+- **Models: Connecting providers** — Setup shows the device code and “Reopen the browser” for the other providers too, and “Recommended” also applies the suggested reasoning to the plan role (SET-011).
+- **Editor: Paths with # and parentheses** — Terminal links also open files with `#` in their name and go to the line for `file(42)` and `#L12-L15`.
+- **Editor: File tree** — A refresh error is visible with “Retry”, and results from a cancelled search do not come back.
+- **Agents: Automations** — The first commit of an empty repository triggers the rule, and a check error that has been resolved no longer lingers.
+- **Updates: News in your language** — Switching language updates the news list right away, and `/changelog full` shows the history even with nothing new (AGG-005).
+- **Remote: Sheets and actions** — Esc closes one sheet at a time, history retries machines that did not answer, and a command cut off by the network no longer hangs.
 
 ## [1.11.0] - 2026-12-12
 

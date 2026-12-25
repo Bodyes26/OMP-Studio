@@ -134,7 +134,7 @@
 		const lastColon = raw.lastIndexOf(':');
 		if (lastColon !== -1) {
 			const candidate = raw.slice(lastColon + 1);
-			if (['off', 'low', 'medium', 'high', 'max', 'auto'].includes(candidate)) {
+			if (['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto'].includes(candidate)) {
 				return raw.slice(0, lastColon);
 			}
 		}

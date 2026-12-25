@@ -176,8 +176,6 @@
 		return { tone: stops ? 'good' : 'muted', text: stops ? m.loop_probe_stop() : m.loop_probe_continue() };
 	});
 
-	/* ------------------------------------------------------- pannello */
-
 	const total = $derived(loop?.limit?.kind === 'iterations' ? loop.limit.initial : null);
 	const segments = $derived(loop ? loopSegments(loop) : []);
 	const elapsed = $derived(loop ? formatElapsed((loop.endedAt ?? now) - loop.startedAt) : '');

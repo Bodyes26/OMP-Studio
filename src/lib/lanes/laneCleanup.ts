@@ -189,7 +189,9 @@ export interface ListedWorktree {
 }
 
 function comparableWorktreePath(path: string): string {
-	return path.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+	const slashed = path.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+	// Le maiuscole contano sui percorsi POSIX, come nel backend.
+	return /^(?:[a-zA-Z]:|\/\/)/.test(slashed) ? slashed.toLowerCase() : slashed;
 }
 
 /**

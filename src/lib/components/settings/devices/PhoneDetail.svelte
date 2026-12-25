@@ -19,6 +19,7 @@
 
 	const relayConnected = $derived(remoteStore.status.connection === 'connected');
 	const present = $derived(client !== null);
+	const online = $derived(relayConnected && remoteStore.status.clients.some((item) => item.id === client?.id));
 
 	// R-REM-39: abilitazione preventiva e revocabile della cattura della sola
 	// finestra di Studio, per questo singolo telefono.
@@ -87,8 +88,8 @@
 
 	<div class="status-lines">
 		<span class="status-line">
-			<StatusMark status={present && relayConnected ? 'completed' : 'pending'} />
-			<span>{present && relayConnected ? m.devices_online() : m.devices_offline()}</span>
+			<StatusMark status={online ? 'completed' : 'pending'} />
+			<span>{online ? m.devices_online() : m.devices_offline()}</span>
 		</span>
 		<span class="status-line">
 			<span class="fact">{m.devices_relay_status()}</span>

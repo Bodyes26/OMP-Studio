@@ -32,6 +32,9 @@ import {
 	withoutProvisionalStatus
 } from './peerUpdateOperation.ts';
 
+/** Download fermato da «Annulla»: non e' un guasto. */
+class DownloadCancelled extends Error {}
+
 export {
 	channelOf,
 	compareStudioVersions,
@@ -520,7 +523,8 @@ export async function installWhenIdle(
 			// Un download di un'altra richiesta non completa questa (S11-U1).
 			if (!progressBelongsTo(operationId, event.payload.operation_id)) return;
 			if (status === 'finished') complete();
-			else if (status === 'error' || status === 'cancelled') fail(new Error(error ?? status));
+			else if (status === 'cancelled') fail(new DownloadCancelled());
+			else if (status === 'error') fail(new Error(error ?? status));
 		});
 		try {
 			await ports.invoke('start_studio_update_download', {
@@ -560,7 +564,8 @@ export async function installWhenIdle(
 		else if (outcome === 'declined') onPhase?.(operationId, 'cancelled', [], null);
 	} catch (reason) {
 		if (notice) ports.store.setRemoteNotice(null);
-		onPhase?.(operationId, 'failed', [], ports.errorText(reason));
+		if (reason instanceof DownloadCancelled) onPhase?.(operationId, 'cancelled', [], null);
+		else onPhase?.(operationId, 'failed', [], ports.errorText(reason));
 	} finally {
 		if (origin === 'remote') ports.release(operationId);
 	}

@@ -440,10 +440,10 @@ describe('Store tasks.json: validazione e parsing', () => {
 			assert.equal(parsed[0].projectPath, 'C:\\Projects\\App');
 		});
 
-		it('gestisce stringhe vuote o JSON malformati ritornando array vuoto', () => {
+		it('una stringa vuota e\' una coda vuota, un JSON malformato e\' un errore', () => {
 			assert.deepEqual(parseProjectTasksFile(''), []);
 			assert.deepEqual(parseProjectTasksFile('   '), []);
-			assert.deepEqual(parseProjectTasksFile('{ not json }'), []);
+			assert.throws(() => parseProjectTasksFile('{ not json }'), SyntaxError);
 		});
 
 		it('preserva opzione prewalk solo quando vera nel roundtrip di tasks.json', () => {

@@ -36,10 +36,6 @@ export class RemoteStore {
 	loading = $state(false);
 	actionError = $state<string | null>(null);
 
-	hasRelayFeature(name: string): boolean {
-		return this.status.relayFeatures?.includes(name) ?? false;
-	}
-
 	private unlisten: UnlistenFn | null = null;
 	private initGeneration = 0;
 	private initialized = false;

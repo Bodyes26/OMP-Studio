@@ -505,6 +505,12 @@ fn run_ephemeral_omp_inner(
     {
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Capogruppo: allo scadere si chiude anche cio' che omp ha avviato.
+        cmd.process_group(0);
+    }
 
     if let Some(id) = job_id {
         if take_pre_cancelled_job(id) {
@@ -616,6 +622,10 @@ fn run_ephemeral_omp_inner(
             Ok(None) => {
                 if Instant::now() >= deadline {
                     // Terminazione forzata piu' attesa, per non lasciare processi orfani
+                    #[cfg(target_os = "windows")]
+                    crate::process_tree::kill_process_tree(Some(pid), job.as_deref());
+                    #[cfg(not(target_os = "windows"))]
+                    crate::process_tree::kill_process_tree(Some(pid));
                     if let Ok(mut c) = child.lock() {
                         let _ = c.kill();
                         let _ = c.wait();

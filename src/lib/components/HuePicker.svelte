@@ -71,11 +71,13 @@
 		if (trackEl?.hasPointerCapture(event.pointerId)) trackEl.releasePointerCapture(event.pointerId);
 	}
 
+	const shownHue = $derived(mode === 'auto' ? autoHue : hue);
+
 	function handleKeydown(event: KeyboardEvent) {
 		const step = event.shiftKey ? 15 : 1;
 		let next: number | null = null;
-		if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') next = hue - step;
-		else if (event.key === 'ArrowRight' || event.key === 'ArrowUp') next = hue + step;
+		if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') next = shownHue - step;
+		else if (event.key === 'ArrowRight' || event.key === 'ArrowUp') next = shownHue + step;
 		else if (event.key === 'Home') next = 0;
 		else if (event.key === 'End') next = 359;
 		if (next === null) return;
@@ -115,8 +117,8 @@
 			aria-label={m.l10n_cmp_hue_slider_aria()}
 			aria-valuemin="0"
 			aria-valuemax="359"
-			aria-valuenow={hue}
-			aria-valuetext={m.l10n_cmp_hue_slider_valuetext({ deg: hue })}
+			aria-valuenow={shownHue}
+			aria-valuetext={m.l10n_cmp_hue_slider_valuetext({ deg: shownHue })}
 			style="background: {trackGradient}"
 			onpointerdown={handlePointerDown}
 			onpointermove={handlePointerMove}

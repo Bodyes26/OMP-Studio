@@ -46,6 +46,9 @@ export function nameLaneFromPrompt(projectId: string, laneId: string, prompt: st
 
 	// La corsia principale dei repository Git non viene mai rinominata da smol
 	if (kind === 'git' && laneId === MAIN_LANE_ID) return;
+	// Il registro delle corsie di un progetto remoto e' dell'altra macchina: il
+	// nome scritto qui si perderebbe e si rigenererebbe a ogni messaggio.
+	if (kind === 'git' && project && projectStore.isRemote(project)) return;
 
 	if (!isPlaceholderLaneTitle(lane.title, kind)) return;
 

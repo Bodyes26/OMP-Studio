@@ -17,7 +17,6 @@ import type {
 	LabIndexEntry,
 	LabIndexPatch,
 	LabMeta,
-	LabPaths,
 	LabPreviewStatus,
 	LabRevision,
 	LabServedFile
@@ -26,7 +25,6 @@ import type {
 export interface LabApi {
 	readonly machine: string;
 	readonly backend: ProjectBackend;
-	paths: () => Promise<LabPaths>;
 	createPrototype: (projectPath: string | null, title?: string | null) => Promise<LabIndexEntry>;
 	listIndex: (projectPath: string | null) => Promise<LabIndexEntry[]>;
 	updateIndex: (projectPath: string | null, id: string, patch: LabIndexPatch) => Promise<LabIndexEntry>;
@@ -66,8 +64,6 @@ function contentCalls(
 	) => Promise<T>
 ) {
 	return {
-		paths: () => run<LabPaths>('lab_paths'),
-
 		/**
 		 * Crea workspace dal template, git interno con commit iniziale e voce d'indice.
 		 * Titolo predefinito e testo della pagina vuota arrivano nella lingua

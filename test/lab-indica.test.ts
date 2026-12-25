@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { compileLabPrototype } from '../src/lib/lab/compiler.ts';
-import { LAB_JSX_DEV_SHIM, labLocFromSource } from '../src/lib/lab/inspect/jsxDevShim.ts';
+import { LAB_JSX_DEV_SHIM } from '../src/lib/lab/inspect/jsxDevShim.ts';
 import {
 	computeCaptureRegion,
 	groupAreaElements,
@@ -65,11 +65,6 @@ function target(partial: Partial<LabTarget>): LabTarget {
 }
 
 describe('Lab Indica: mappa sorgente (jsxDev + data-lab-loc)', () => {
-	it('labLocFromSource toglie il namespace del VFS', () => {
-		assert.equal(labLocFromSource('vfs:/src/App.tsx', 12, 5), 'src/App.tsx:12:5');
-		assert.equal(labLocFromSource('/src/a/B.tsx', 1, 0), 'src/a/B.tsx:1:0');
-	});
-
 	it('il bundle marca gli elementi host con file:riga:colonna e registra i punti di chiamata', async () => {
 		const files = [
 			{

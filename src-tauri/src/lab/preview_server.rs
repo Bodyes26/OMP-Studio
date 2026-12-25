@@ -118,8 +118,6 @@ struct PreviewState {
     shared_files: HashMap<String, LabServedFile>,
     /// Mappa chiave -> token per mantenere un URL stabile durante la vita del processo
     key_to_token: HashMap<String, String>,
-    /// Mappa inversa token -> chiave
-    token_to_key: HashMap<String, String>,
     /// Mappa token -> (path relativo normalizzato -> file servito)
     token_to_files: HashMap<String, HashMap<String, LabServedFile>>,
     /// Mappa token -> politica CSP dei documenti HTML della pubblicazione
@@ -130,7 +128,6 @@ static STATE: LazyLock<Mutex<PreviewState>> = LazyLock::new(|| {
     Mutex::new(PreviewState {
         shared_files: HashMap::new(),
         key_to_token: HashMap::new(),
-        token_to_key: HashMap::new(),
         token_to_files: HashMap::new(),
         token_to_policy: HashMap::new(),
     })
@@ -542,7 +539,6 @@ async fn publish(
     } else {
         let new_token = generate_token(&key);
         state.key_to_token.insert(key.clone(), new_token.clone());
-        state.token_to_key.insert(new_token.clone(), key.clone());
         new_token
     };
 
@@ -609,7 +605,6 @@ pub async fn lab_preview_unpublish(key: String) -> Result<(), String> {
         )
     })?;
     if let Some(token) = state.key_to_token.remove(&key) {
-        state.token_to_key.remove(&token);
         state.token_to_files.remove(&token);
         state.token_to_policy.remove(&token);
     }

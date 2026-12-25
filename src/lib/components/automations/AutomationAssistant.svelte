@@ -44,7 +44,6 @@
 		onDraftUpdated?.(controller.draft);
 	}
 
-	// Auto-scroll all'aggiunta di nuovi messaggi
 	$effect(() => {
 		if (controller.conversation.length > 0 && scrollContainer) {
 			queueMicrotask(() => {
@@ -96,7 +95,6 @@
 </script>
 
 <div class="assistant-container">
-	<!-- Intestazione assistente -->
 	<header class="assistant-header">
 		<div class="header-left">
 			<div class="title-row">
@@ -133,7 +131,6 @@
 		{/if}
 	</header>
 
-	<!-- Cronologia conversazione e proposte -->
 	<div class="conversation-scroll" bind:this={scrollContainer}>
 		{#if !controller.isScopeConfigured}
 			<!-- Picker Ambito Esplicito (AUT-024, AUT-059) -->
@@ -243,7 +240,6 @@
 			</div>
 		{/if}
 
-		<!-- Domanda interattiva da omp (AskCard reale) -->
 		{#if controller.session && controller.session.pendingUi}
 			<div class="ask-card-wrapper">
 				<AskCard
@@ -332,6 +328,10 @@
 				<p class="script-desc">{t('assistant_file_proposal_desc')}</p>
 				<pre class="script-preview"><code>{controller.currentScriptProposal.content}</code></pre>
 
+				{#if controller.currentScriptProposal.error}
+					<div class="error-banner" role="alert">{controller.currentScriptProposal.error}</div>
+				{/if}
+
 				{#if controller.currentScriptProposal.written}
 					<div class="script-success">
 						<IconCheck size={16} />
@@ -350,7 +350,6 @@
 			</div>
 		{/if}
 
-		<!-- Notifica differenze applicate -->
 		{#if controller.lastDiffSummary}
 			<div class="diff-summary-alert">
 				<span>{t('assistant_diff_applied', { keys: controller.lastDiffSummary.appliedKeys.join(', ') || t('assistant_diff_none') })}</span>
@@ -363,7 +362,6 @@
 		{/if}
 	</div>
 
-	<!-- Barra input utente -->
 	<footer class="assistant-footer">
 		<div class="input-row">
 			<textarea

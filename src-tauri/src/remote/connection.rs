@@ -39,7 +39,6 @@ pub const BACKOFF_SCHEDULE_SECS: &[u64] = &[1, 2, 5, 10, 30, 60];
 /// connessione va considerata persa invece di restare appesa.
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Calcola il ritardo base di backoff in secondi per un determinato tentativo.
 pub fn backoff_base_secs(attempt: usize) -> u64 {
     if attempt < BACKOFF_SCHEDULE_SECS.len() {
         BACKOFF_SCHEDULE_SECS[attempt]
@@ -64,7 +63,6 @@ pub fn pseudo_random_fraction() -> f64 {
     (state as f64) / (u64::MAX as f64)
 }
 
-/// Calcola il ritardo in millisecondi per un tentativo dato con una specifica frazione di jitter (0.0 ..= 0.20).
 pub fn backoff_delay_ms_with_jitter(attempt: usize, jitter_fraction: f64) -> u64 {
     let base_secs = backoff_base_secs(attempt);
     let base_ms = base_secs * 1000;
@@ -73,7 +71,6 @@ pub fn backoff_delay_ms_with_jitter(attempt: usize, jitter_fraction: f64) -> u64
     base_ms + jitter_ms
 }
 
-/// Calcola il ritardo effettivo in millisecondi applicando un jitter fino al 20%.
 pub fn compute_backoff_delay_ms(attempt: usize) -> u64 {
     let jitter_frac = pseudo_random_fraction() * 0.20;
     backoff_delay_ms_with_jitter(attempt, jitter_frac)
@@ -109,7 +106,6 @@ fn snapshot_fits(ctx: &ConnectionContext, json: &str) -> bool {
     false
 }
 
-/// Azione risultante dalla chiusura o caduta della connessione.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CloseOutcome {
     Revoked(String),
@@ -118,7 +114,6 @@ pub enum CloseOutcome {
     Backoff(String),
 }
 
-/// Mappa il codice di chiusura ricevuto nell'azione appropriata.
 pub fn map_close_code(code: Option<u16>, reason: Option<&str>) -> CloseOutcome {
     match code {
         Some(close_code::UNAUTHORIZED) | Some(close_code::REVOKED) => {
@@ -163,7 +158,6 @@ pub fn map_close_code(code: Option<u16>, reason: Option<&str>) -> CloseOutcome {
     }
 }
 
-/// Elemento per la coda dei risultati dei comandi.
 #[derive(Clone, Debug)]
 pub struct PendingCommandResult {
     pub command_id: String,
@@ -172,7 +166,6 @@ pub struct PendingCommandResult {
     pub data: Option<serde_json::Value>,
 }
 
-/// Evento di chat da inoltrare al relay.
 #[derive(Clone, Debug)]
 pub struct PendingChatEvent {
     pub project_id: String,
@@ -189,7 +182,6 @@ pub type CommandHook = Arc<dyn Fn(RemoteCommandEvent) + Send + Sync>;
 pub type StatusHook = Arc<dyn Fn(RemoteStatus) + Send + Sync>;
 pub type ChatWatchHook = Arc<dyn Fn(Vec<RemoteLaneRef>) + Send + Sync>;
 
-/// Stato condiviso del gestore della connessione.
 pub struct ConnectionContext {
     pub app: Option<AppHandle>,
     pub status: Mutex<RemoteStatus>,
@@ -320,7 +312,6 @@ impl ConnectionContext {
         self.http_client.get_async().await
     }
 
-    /// Verifica se la sessione indicata corrisponde a quella attualmente attiva.
     pub fn is_session_current(&self, session_id: u64) -> bool {
         self.session_id.load(Ordering::SeqCst) == session_id
     }
@@ -330,12 +321,10 @@ impl ConnectionContext {
         self.operation_epoch.fetch_add(1, Ordering::SeqCst) + 1
     }
 
-    /// Restituisce l'epoca operativa corrente.
     pub fn current_epoch(&self) -> u64 {
         self.operation_epoch.load(Ordering::SeqCst)
     }
 
-    /// Aggiorna lo stato ed emette `remote://status` verso la finestra principale.
     pub fn emit_status_update(&self) {
         let current = self.status.lock().clone();
         if let Some(app) = &self.app {
@@ -400,7 +389,6 @@ impl ConnectionContext {
         self.frontend_ready.store(true, Ordering::SeqCst);
     }
 
-    /// Emette l'evento `remote://chat_watch` verso la finestra principale.
     pub fn emit_chat_watch_event(&self, lanes: Vec<RemoteLaneRef>) {
         let event = RemoteChatWatchEvent {
             lanes: lanes.clone(),
@@ -472,7 +460,6 @@ impl ConnectionContext {
     }
 }
 
-/// Interrompe la connessione in corso, abortisce il task ed incrementa l'identificatore di sessione.
 pub fn stop_connection_task(ctx: &ConnectionContext) {
     ctx.session_id.fetch_add(1, Ordering::SeqCst);
     ctx.chat_events.lock().clear();
@@ -486,7 +473,6 @@ pub fn stop_connection_task(ctx: &ConnectionContext) {
 
 /// Avvia il loop asincrono di connessione (un solo task alla volta).
 pub fn start_connection_task(ctx: Arc<ConnectionContext>) -> tauri::async_runtime::JoinHandle<()> {
-    // Interrompiamo ed abortiamo qualsiasi sessione o task precedente
     stop_connection_task(&ctx);
 
     let session_id = ctx.session_id.fetch_add(1, Ordering::SeqCst) + 1;
@@ -501,7 +487,6 @@ pub fn start_connection_task(ctx: Arc<ConnectionContext>) -> tauri::async_runtim
     handle
 }
 
-/// Loop principale di gestione della connessione con tentativi e backoff.
 async fn connection_loop(
     ctx: Arc<ConnectionContext>,
     mut shutdown_rx: watch::Receiver<bool>,
@@ -514,7 +499,6 @@ async fn connection_loop(
             break;
         }
 
-        // Verifica se abilitato e configurato
         let (enabled, relay_url_opt, credential_opt, machine_name) = {
             let cfg = ctx.config.lock();
             (
@@ -570,7 +554,6 @@ async fn connection_loop(
             }
         };
 
-        // Segnala stato di connessione in corso
         if ctx.is_session_current(session_id) {
             let mut st = ctx.status.lock();
             st.connection = RemoteConnection::Connecting;
@@ -582,7 +565,6 @@ async fn connection_loop(
             ctx.emit_status_update();
         }
 
-        // Tentativo di connessione WebSocket
         let session_started = std::time::Instant::now();
         let session_result = run_single_session(
             &ctx,
@@ -594,15 +576,12 @@ async fn connection_loop(
         )
         .await;
 
-        // Se lo shutdown e' stato richiesto o la sessione e' superata, esci pulito
         if *shutdown_rx.borrow() || !ctx.is_session_current(session_id) {
             break;
         }
 
-        // Valuta l'esito della sessione
         match session_result {
             Ok(()) => {
-                // Uscita normale pulita
                 break;
             }
             Err(outcome) => match outcome {
@@ -906,7 +885,6 @@ pub(crate) async fn run_single_session(
         return Ok(());
     }
 
-    // Benvenuto ricevuto con successo: stato connesso
     {
         let mut st = ctx.status.lock();
         st.connection = RemoteConnection::Connected;
@@ -965,7 +943,6 @@ pub(crate) async fn run_single_session(
         tokio::select! {
             biased;
 
-            // Segnale di chiusura/arresto
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() {
                     let _ = write_half.send(Message::Close(Some(CloseFrame {
@@ -998,7 +975,6 @@ pub(crate) async fn run_single_session(
                 .to_string()));
             }
 
-            // Frame in arrivo dal relay
             msg_res = read_half.next() => {
                 match msg_res {
                     None => {
@@ -1108,7 +1084,6 @@ pub(crate) async fn run_single_session(
                 }
             }
 
-            // Notifica di risultati di comandi da inviare
             _ = ctx.command_result_notify.notified() => {
                 let pending_items: Vec<PendingCommandResult> = {
                     let mut queue = ctx.command_results.lock();
@@ -1151,7 +1126,6 @@ pub(crate) async fn run_single_session(
                 }
             }
 
-            // Notifica di eventi di chat da inviare al relay
             _ = ctx.chat_event_notify.notified() => {
                 let pending_items: Vec<PendingChatEvent> = {
                     let mut queue = ctx.chat_events.lock();
@@ -1173,6 +1147,9 @@ pub(crate) async fn run_single_session(
                             // ragionamento finisce nel messaggio (S2-16).
                             let block = event_val.get("block").cloned().unwrap_or(serde_json::Value::Null);
                             let index = event_val.get("index").cloned().unwrap_or(serde_json::Value::Null);
+                            // `offset` (UTF-16, come in JS) avanza con i pezzi: serve
+                            // alla PWA per non riaccodare testo gia' visto.
+                            let mut offset = event_val.get("offset").and_then(|offset| offset.as_u64());
                             let mut remainder = text;
                             while !remainder.is_empty() {
                                 let mut cut = remainder.len().min(CHUNK_CHAR_LIMIT);
@@ -1184,16 +1161,21 @@ pub(crate) async fn run_single_session(
                                 }
                                 let (chunk, rest) = remainder.split_at(cut);
                                 remainder = rest;
+                                let mut event = serde_json::json!({
+                                    "kind": "delta",
+                                    "messageId": message_id,
+                                    "text": chunk,
+                                    "block": block,
+                                    "index": index,
+                                });
+                                if let Some(at) = offset {
+                                    event["offset"] = at.into();
+                                    offset = Some(at + chunk.encode_utf16().count() as u64);
+                                }
                                 let chunk_frame = HostFrame::ChatEvent {
                                     project_id: pending.project_id.clone(),
                                     lane_id: pending.lane_id.clone(),
-                                    event: serde_json::json!({
-                                        "kind": "delta",
-                                        "messageId": message_id,
-                                        "text": chunk,
-                                        "block": block,
-                                        "index": index,
-                                    }),
+                                    event,
                                 };
                                 if let Ok(chunk_json) = serde_json::to_string(&chunk_frame) {
                                     if chunk_json.len() <= MAX_FRAME_BYTES {

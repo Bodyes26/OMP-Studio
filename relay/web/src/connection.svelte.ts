@@ -68,7 +68,6 @@ export class RemoteConnectionManager {
 	hostStates = $state<Record<string, { seq: number; receivedAt: number; state: HostState }>>({});
 	failedAttempts = $state<number>(0);
 	lastError = $state<string | null>(null);
-	pendingCommands = $state<Record<string, { hostId: string; command: RemoteCommand }>>({});
 
 	get isOffline(): boolean {
 		return (
@@ -299,6 +298,9 @@ export class RemoteConnectionManager {
 					}
 					this.lastError = t('errProtocolIncompatible');
 					this.status = 'disconnected';
+					// Il banner compare e si riprova: il server puo' aggiornarsi.
+					this.failedAttempts = OFFLINE_BANNER_THRESHOLD;
+					this.scheduleReconnect();
 					return;
 				}
 
@@ -337,6 +339,7 @@ export class RemoteConnectionManager {
 		if (this.ws !== socket) return;
 		this.ws = null;
 		this.clearHandshakeTimers();
+		this.rejectPendingCommandsOnDisconnect();
 		try {
 			socket.close();
 		} catch {
@@ -403,7 +406,6 @@ export class RemoteConnectionManager {
 				const pending = this.pendingMap.get(frame.commandId);
 				if (pending) {
 					this.pendingMap.delete(frame.commandId);
-					delete this.pendingCommands[frame.commandId];
 					if (frame.ok) {
 						// Un lavoro conservato dal relay non ha `data`: chi chiama
 						// deve poter distinguere «in coda» da «partito» (RV-R2).
@@ -516,7 +518,6 @@ export class RemoteConnectionManager {
 			cancel.reject(err);
 			this.cancelMap.delete(id);
 		}
-		this.pendingCommands = {};
 	}
 
 	/**
@@ -548,7 +549,6 @@ export class RemoteConnectionManager {
 		const { promise, resolve, reject } = Promise.withResolvers<unknown>();
 		const timeoutTimer = setTimeout(() => {
 			this.pendingMap.delete(commandId);
-			delete this.pendingCommands[commandId];
 			reject({ code: 'timeout', message: t('errNoResponse') } as CommandError);
 		}, COMMAND_TIMEOUT_MS);
 
@@ -567,7 +567,6 @@ export class RemoteConnectionManager {
 			}
 		};
 		this.pendingMap.set(commandId, pending);
-		this.pendingCommands[commandId] = { hostId, command };
 
 		const frame: ClientFrame = {
 			type: 'command',
@@ -583,7 +582,6 @@ export class RemoteConnectionManager {
 			// Se l'invio fallisce la richiesta non e' mai partita: si toglie
 			// subito dalla mappa invece di lasciarla 30 s in attesa.
 			this.pendingMap.delete(commandId);
-			delete this.pendingCommands[commandId];
 			pending.reject({ code: 'host_offline', message: t('errRelayConnectionLost') } as CommandError);
 		}
 		return promise;

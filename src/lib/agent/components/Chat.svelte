@@ -191,10 +191,6 @@
 			: m.tm_arrivals_opening_remote({ machine: machineName(session.machineId) })
 	);
 
-	/** Inserisce testo nel composer della sessione attiva */
-	export function insertText(text: string): void {
-		session.insertComposerText(text);
-	}
 	setContext<() => string>('git-diff-project-path', () => session.cwd);
 	provideChatPreview(() => ({ machine: session.machineId, project: session.hostProjectId, owner: session.projectKey }));
 	// C4/S14-04: la sessione sa se la chat e' a schermo. Con la chat nascosta i
@@ -733,7 +729,7 @@
 		if (mark.codeIndex !== undefined) {
 			let blocks = codeBlocks?.get(row);
 			if (!blocks) {
-				blocks = row.querySelectorAll<HTMLElement>('.markdown-wrap .code-block, .markdown-wrap .file-chips-block');
+				blocks = row.querySelectorAll<HTMLElement>('.markdown-wrap .code-block, .markdown-wrap .mermaid-card, .markdown-wrap .file-chips-block');
 				codeBlocks?.set(row, blocks);
 			}
 			return blocks[mark.codeIndex] ?? null;
@@ -1373,7 +1369,7 @@
 	});
 
 	function handleWheel(e: WheelEvent) {
-		if (e.deltaY < 0) {
+		if (e.deltaY < 0 && scrollEl && scrollEl.scrollTop > 0) {
 			pinned = false;
 			userScrolledUp = true;
 			if (rafId) {
@@ -2196,7 +2192,6 @@
 			<div
 				class:composer-under-ask={session.plan.approvalOpen || session.plan.handingOff || guidedAsking || moveDecision !== null}
 			>
-				{#if !readOnly}
 					<ChatReceiptStrip {session} />
 					<MachineWorkStrip projectId={session.projectKey} machineId={session.machineId} />
 					<CopyDivergenceStrip
@@ -2210,7 +2205,6 @@
 							if (visible && document.hasFocus()) void svelteTick().then(() => composerRef?.focus());
 						}}
 					/>
-				{/if}
 				<Composer
 					bind:this={composerRef}
 					{session}

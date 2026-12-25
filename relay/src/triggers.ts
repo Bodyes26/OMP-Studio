@@ -82,7 +82,6 @@ export class HostSnapshotTriggerDetector {
 			return;
 		}
 
-		// Confronto transizioni tra prevState e newState
 		this.checkAttentionRequests(hostId, hostName, prevState, newState);
 		for (const project of newState.projects) {
 			if (!Array.isArray(project.actionNotices)) continue;
@@ -103,7 +102,6 @@ export class HostSnapshotTriggerDetector {
 		this.checkQuotaBlocks(hostId, hostName, prevState, newState);
 		this.checkLaneIdleTransitions(hostId, hostName, prevState, newState);
 
-		// Aggiorna stato corrente in memoria
 		this.hostStates.set(hostId, newState);
 	}
 
@@ -307,7 +305,6 @@ export class HostSnapshotTriggerDetector {
 		prevState: HostState,
 		newState: HostState
 	): void {
-		// Mappa delle corsie precedenti
 		const prevLanes = new Map<string, { lane: RemoteLane; projectName: string }>();
 		for (const p of prevState.projects) {
 			for (const lane of p.lanes) {
@@ -326,12 +323,9 @@ export class HostSnapshotTriggerDetector {
 				const prevState = prevEntry.lane.agent.state;
 				const currentState = currentLane.agent.state;
 
-				// Transizione da working o background a idle
 				if ((prevState === 'working' || prevState === 'background') && currentState === 'idle') {
-					// Cancella eventuale timer pendente
 					clearTimeout(this.idleDebounceTimers.get(key));
 
-					// Avvia il debounce
 					const timer = setTimeout(() => {
 						this.idleDebounceTimers.delete(key);
 
@@ -358,8 +352,9 @@ export class HostSnapshotTriggerDetector {
 
 					timer.unref?.();
 					this.idleDebounceTimers.set(key, timer);
-				} else if (currentState === 'working' || currentState === 'background') {
-					// Se l'agente e' tornato al lavoro prima della scadenza del debounce, annulla la notifica
+				} else if (currentState !== 'idle' && currentState !== 'offline') {
+					// Tornato al lavoro, oppure ferma su una domanda o un errore: «ha finito»
+					// non vale piu'. Offline si': il turno era gia' chiuso
 					clearTimeout(this.idleDebounceTimers.get(key));
 					this.idleDebounceTimers.delete(key);
 				}

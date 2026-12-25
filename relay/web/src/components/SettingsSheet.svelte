@@ -88,18 +88,30 @@
 	}
 </script>
 
+<svelte:window
+	onkeydown={(e) => {
+		// Il codice di abbinamento ha il proprio Esc; una conferma si chiude prima del foglio.
+		if (e.key !== 'Escape' || e.defaultPrevented || activeCode) return;
+		e.preventDefault();
+		if (hostToRevoke || deviceToRevoke) {
+			if (isRevoking) return;
+			hostToRevoke = null;
+			deviceToRevoke = null;
+		} else onClose();
+	}}
+/>
+
 <div
 	class="sheet-backdrop"
 	transition:scrim
 	onclick={onClose}
-	onkeydown={(e) => { if (e.key === 'Escape') onClose(); }}
 	role="presentation"
 >
 	<div
 		class="sheet-surface"
 		transition:responsiveDialog
 		onclick={(e) => e.stopPropagation()}
-		onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } else { e.stopPropagation(); } }}
+		onkeydown={(e) => e.stopPropagation()}
 		role="dialog"
 		aria-modal="true"
 		tabindex="-1"
@@ -118,7 +130,6 @@
 		</div>
 
 		<div class="sheet-body safe-bottom">
-			<!-- Questo dispositivo -->
 			<section class="settings-section">
 				<h3 class="section-title">{t('thisDevice')}</h3>
 				<div class="device-card">
@@ -142,7 +153,6 @@
 				{/if}
 			</section>
 
-			<!-- Notifiche push -->
 			<section class="settings-section">
 				<PushNotificationToggle />
 			</section>
@@ -159,7 +169,6 @@
 				</button>
 			</section>
 
-			<!-- Azioni di abbinamento -->
 			<section class="settings-section">
 				<div class="actions-grid">
 					<button
@@ -181,7 +190,6 @@
 				</div>
 			</section>
 
-			<!-- Macchine abbinate -->
 			<section class="settings-section">
 				<div class="section-title-row">
 					<h3 class="section-title">{t('machinesList')}</h3>
@@ -225,7 +233,6 @@
 				</div>
 			</section>
 
-			<!-- Dispositivi autorizzati -->
 			<section class="settings-section">
 				<div class="section-title-row">
 					<h3 class="section-title">{t('devicesList')}</h3>
@@ -264,7 +271,6 @@
 	</div>
 </div>
 
-<!-- Modal conferma revoca macchina -->
 {#if hostToRevoke}
 	<div class="sheet-backdrop confirm-backdrop" transition:scrim role="presentation">
 		<div class="confirm-surface" transition:responsiveDialog role="dialog" aria-modal="true">
@@ -292,7 +298,6 @@
 	</div>
 {/if}
 
-<!-- Modal conferma revoca dispositivo -->
 {#if deviceToRevoke}
 	<div class="sheet-backdrop confirm-backdrop" transition:scrim role="presentation">
 		<div class="confirm-surface" transition:responsiveDialog role="dialog" aria-modal="true">
@@ -320,7 +325,6 @@
 	</div>
 {/if}
 
-<!-- Modal visualizzazione codice abbinamento -->
 {#if activeCode}
 	<CodeModal codeData={activeCode} onClose={() => (activeCode = null)} />
 {/if}

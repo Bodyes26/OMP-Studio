@@ -136,16 +136,6 @@ export function splitTrayItems(items: readonly TrayItem[], now: number): SplitTr
 	};
 }
 
-/** Prossima scadenza fra le voci attive: serve ad aggiornare il vassoio da solo. */
-export function nextTrayExpiry(items: readonly TrayItem[], now: number): number | null {
-	let next: number | null = null;
-	for (const item of items) {
-		if (item.expiresAt <= now) continue;
-		if (next === null || item.expiresAt < next) next = item.expiresAt;
-	}
-	return next;
-}
-
 /** Codice stabile di un errore del vassoio, senza dettagli variabili. */
 export function trayErrorCode(error: unknown): string {
 	const raw = error instanceof Error ? error.message : String(error ?? '');

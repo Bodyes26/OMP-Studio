@@ -272,9 +272,9 @@ impl Runtime {
         // WebView. Cosi' due richieste simultanee non possono leggere lo
         // stesso stato e superarsi a vicenda.
         if kind == "execution_guard" {
-            let result = self.guard_action(peer.as_deref(), &command).map_err(Value::String)?;
-            trace.done("ok");
-            return Ok(result);
+            let result = self.guard_action(peer.as_deref(), &command);
+            trace.done(super::trace_outcome(result.as_ref().err().map(String::as_str)));
+            return result.map_err(Value::String);
         }
         let command_id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -360,13 +360,6 @@ pub(crate) async fn link_publish_state(app: tauri::AppHandle, webview: tauri::We
     }
     runtime.snapshot.send_replace(Some(Arc::new(state)));
     Ok(())
-}
-
-#[tauri::command]
-pub(crate) async fn link_host_snapshot(app: tauri::AppHandle, manager: tauri::State<'_, LinkManager>) -> Result<Response, String> {
-    let runtime = manager.runtime(&app).await?;
-    let state = runtime.snapshot.borrow().clone().ok_or("Host window is still initializing")?;
-    Ok(Response::new(InvokeResponseBody::Json(state.as_ref().clone())))
 }
 
 pub(super) fn validate_json(text: &str) -> Result<(), String> {
@@ -556,7 +549,9 @@ impl Runtime {
                     // PF-L3: dopo una ripresa non si sa cosa si e' perso, quindi
                     // le cime di quella macchina si rileggono tutte una volta
                     // (senza radice: la finestra le prende tutte).
-                    let _ = self.app.emit_to("main", "link:git-heads", json!({ "machine": peer }));
+                    if !crate::perf_flags::legacy(crate::perf_flags::Legacy::LinkPush) {
+                        let _ = self.app.emit_to("main", "link:git-heads", json!({ "machine": peer }));
+                    }
                     continue;
                 },
                 Reply::Json { len } => len,

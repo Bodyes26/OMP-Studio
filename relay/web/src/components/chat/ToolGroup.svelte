@@ -4,6 +4,7 @@
   Fedele a src/lib/agent/tools/ToolGroup.svelte di Studio.
 -->
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { t, getLanguage } from '../../i18n.ts';
 	import { formatDurationSecs } from '../../chat/merge.ts';
 	import type { RemoteChatMessage, RemoteToolCategory, Feature } from '../../../../src/protocol.ts';
@@ -65,8 +66,11 @@
 		isFullListOpen = !isFullListOpen;
 	}
 
+	// Un impulso, non uno stato: un gruppo nato dopo il tocco resta chiuso.
+	let seenSignal = untrack(() => openSignal);
 	$effect(() => {
-		if (openSignal > 0) isFullListOpen = true;
+		if (openSignal > seenSignal) isFullListOpen = true;
+		seenSignal = openSignal;
 	});
 
 	function toggleRow(id: string): void {

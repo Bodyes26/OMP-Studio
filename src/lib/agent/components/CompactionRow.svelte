@@ -34,8 +34,7 @@
 			const diff = entry.tokensBefore - entry.tokensAfter;
 			return diff > 0 ? diff : null;
 		}
-		const match = entry.message?.match(/-([0-9.,]+[kM]?)/);
-		return match ? match[1] : null;
+		return null;
 	});
 
 	const compactedLabel = $derived.by(() => {

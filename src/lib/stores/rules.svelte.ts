@@ -67,7 +67,7 @@ class RulesStore {
 
 	suggestionsFor(projectPath: string): RuleSuggestion[] {
 		const all = this.suggestions[projectPath.toLowerCase()] ?? [];
-		return all.filter((suggestion) => !this.dismissed.includes(suggestion.id));
+		return all.filter((suggestion) => !this.dismissed.includes(this.dismissKey(projectPath, suggestion.id)));
 	}
 
 	isLoading(projectPath: string): boolean {
@@ -118,8 +118,14 @@ class RulesStore {
 		}
 	}
 
-	dismissSuggestion(id: string) {
-		if (!this.dismissed.includes(id)) this.dismissed.push(id);
+	/** Gli id sono uguali in ogni progetto: conta la coppia. */
+	private dismissKey(projectPath: string, id: string): string {
+		return `${projectPath.toLowerCase()}|${id}`;
+	}
+
+	dismissSuggestion(projectPath: string, id: string) {
+		const key = this.dismissKey(projectPath, id);
+		if (!this.dismissed.includes(key)) this.dismissed.push(key);
 	}
 
 	async applySuggestion(projectPath: string, suggestion: RuleSuggestion): Promise<string | null> {
@@ -132,7 +138,7 @@ class RulesStore {
 		} catch (error) {
 			return String(error);
 		}
-		this.dismissSuggestion(suggestion.id);
+		this.dismissSuggestion(projectPath, suggestion.id);
 		await this.loadContext(projectPath, true);
 		return null;
 	}

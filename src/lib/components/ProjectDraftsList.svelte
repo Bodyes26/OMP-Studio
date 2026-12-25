@@ -14,7 +14,6 @@
 	let {
 		projectIds,
 		onRestore,
-		onRestored
 	}: {
 		projectIds: readonly string[];
 		/**
@@ -22,8 +21,6 @@
 		 * progetto prima di consegnare la bozza al composer.
 		 */
 		onRestore?: (draft: ProjectDraft) => void;
-		/** Avvisa dopo il ripristino (il cassetto si chiude per mostrare il composer). */
-		onRestored?: () => void;
 	} = $props();
 
 	onMount(() => {
@@ -53,7 +50,6 @@
 	function handleRestore(draft: ProjectDraft) {
 		if (onRestore) onRestore(draft);
 		else restoreProjectDraft(draft);
-		onRestored?.();
 	}
 
 	function openDelete(draft: ProjectDraft, anchor: HTMLElement) {

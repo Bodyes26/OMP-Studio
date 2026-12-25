@@ -151,6 +151,7 @@
 		filterVision = false;
 		filterReasoning = false;
 		filterFree = false;
+		modelSettingsStore.setCatalogFilter(null);
 	}
 
 	function handleAssignToRole(roleId: string, model: ModelDto) {
@@ -161,7 +162,7 @@
 	}
 
 	function handleAddAsFallback(roleId: string, model: ModelDto) {
-		if (modelSettingsStore.isRoleLocked(roleId)) return;
+		if (!modelSettingsStore.canEditRoles || modelSettingsStore.isRoleLocked(roleId)) return;
 		modelSettingsStore.addFallback(roleId, model.selector);
 		openAssignMenuFor = null;
 		modelSettingsStore.showToast(m.catalog_tab_added_as_fallback({ role: roleId }));
@@ -169,7 +170,6 @@
 </script>
 
 <div class="catalog-tab">
-	<!-- Sidebar sinistra: filtro per ambito/provider -->
 	<aside class="catalog-sidebar" aria-label={m.models_catalog_scope_sidebar()}>
 		<div class="sidebar-title">{m.catalog_tab_scope_title()}</div>
 		<nav class="scope-list">
@@ -205,7 +205,6 @@
 		</nav>
 	</aside>
 
-	<!-- Pannello destro: ricerca, filtri rapidi e lista modelli -->
 	<div class="catalog-main">
 		<div class="filter-header">
 			<div class="search-input-wrapper">
@@ -411,6 +410,7 @@
 												type="button"
 												class="assign-opt fallback"
 												class:assigned={isFallback}
+												disabled={!modelSettingsStore.canEditRoles}
 												onclick={() => handleAddAsFallback(r.id, mDto)}
 											>
 												<span class="opt-badge">{r.abbr}</span>
@@ -442,7 +442,6 @@
 		min-height: 0;
 	}
 
-	/* Sidebar sinistra: ambito/provider */
 	.catalog-sidebar {
 		width: 190px;
 		flex-shrink: 0;
@@ -529,7 +528,6 @@
 		line-height: 1.4;
 	}
 
-	/* Pannello destro */
 	.catalog-main {
 		flex: 1;
 		min-width: 0;

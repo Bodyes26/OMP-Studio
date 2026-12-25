@@ -300,11 +300,17 @@ class CopySyncStore {
 			machine: pair.remote.machineId ?? '',
 			advanced: moved.reduce((count, branch) => count + branch.behind, 0),
 			merged: merged.length > 0,
-			journalOnly: merged.some((branch) => branch.reason === 'journal'),
+			journalOnly: merged.length > 0 && merged.every((branch) => branch.reason === 'journal'),
 			blocked: report.branches
 				.filter((branch) => branch.state === 'pending' && branch.reason)
 				.map((branch) => ({ branch: branch.name, reason: branch.reason ?? '', behind: branch.behind })),
-			head: report.branches.find((branch) => branch.local)?.local ?? null
+			// Tutte le cime: con la sola prima branch, un'altra che avanza due
+			// volte dello stesso numero di commit darebbe la stessa firma.
+			head: report.branches
+				.filter((branch) => branch.local)
+				.map((branch) => `${branch.name}@${branch.local}`)
+				.sort()
+				.join('|') || null
 		};
 		this.lastSyncAt[pair.key] = Date.now();
 		if (moved.length > 0 && pair.local.canonicalProjectPath) {

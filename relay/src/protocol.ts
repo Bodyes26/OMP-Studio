@@ -1072,7 +1072,6 @@ export type ClientFrame =
 	 * che usa `commandId` per entrambi (RV-R7).
 	 */
 	| { type: 'cancel_deferred'; hostId: string; commandId: string; cancelId?: string }
-	| { type: 'resync'; hostId: string }
 	/** Inizia o smette di seguire la chat di una corsia (`laneId` `main` per la Principale). */
 	| { type: 'chat_subscribe'; hostId: string; projectId: string; laneId: string }
 	| { type: 'chat_unsubscribe'; hostId: string; projectId: string; laneId: string }

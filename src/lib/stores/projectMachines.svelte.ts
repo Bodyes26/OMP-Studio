@@ -9,7 +9,7 @@
 import { m } from '#lib/paraglide/messages.js';
 import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
-import { projectStore, normalizeProjectPath, type Project } from './projects.svelte';
+import { projectStore, type Project } from './projects.svelte';
 import { projectOrder } from './projectOrder.svelte';
 import { githubStore, type GitUpstreamStatus } from './github.svelte';
 import { conflictFiles } from '#lib/agent/machineSwitch.ts';
@@ -92,9 +92,7 @@ export function provenance(project: Project): Provenance {
 }
 
 function gitOf(project: Project): GitUpstreamStatus | null {
-	const path = project.canonicalProjectPath;
-	if (!path) return null;
-	const status = githubStore.upstreamByPath[normalizeProjectPath(path).toLowerCase()];
+	const status = githubStore.upstreamFor(project.machineId, project.canonicalProjectPath);
 	return status?.isGit ? status : null;
 }
 
@@ -126,7 +124,7 @@ export function copyDivergence(project: Project): CopyDivergence | null {
 	if (view.kind !== 'copies') return null;
 	const known = [view.inUse, ...view.others]
 		.map((copy) => ({ copy, git: gitOf(copy.project) }))
-		.filter((entry): entry is { copy: MachineCopy; git: GitUpstreamStatus } => entry.git !== null);
+		.filter((entry): entry is { copy: MachineCopy; git: GitUpstreamStatus } => entry.git !== null && entry.copy.online);
 	const local = view.copies.find((copy) => copy.local);
 	const details = local ? copySyncStore.divergedDetails(local.project) : [];
 	const branches = details.map((detail) => detail.branch.name);
@@ -161,7 +159,7 @@ export function copyPending(project: Project): BranchSync[] {
 export function refreshCopiesGit(project: Project, force = false): void {
 	for (const copy of projectGroup(project)) {
 		const path = copy.canonicalProjectPath;
-		if (path && machineOnline(copy.machineId)) void githubStore.loadUpstreamStatus(path, force);
+		if (path && machineOnline(copy.machineId)) void githubStore.loadUpstreamStatus(path, force, copy.machineId ?? LOCAL_MACHINE);
 	}
 }
 
@@ -174,7 +172,7 @@ export function refreshCopiesGit(project: Project, force = false): void {
 export function dirtyCopiesElsewhere(project: Project): Array<{ name: string; count: number }> {
 	const result: Array<{ name: string; count: number }> = [];
 	for (const copy of provenance(project).copies) {
-		if (copy.local) continue;
+		if (copy.local || !copy.online) continue;
 		const git = gitOf(copy.project);
 		if (git === null) continue;
 		const count = git.changedFiles ?? (git.hasUncommitted ? 1 : 0);

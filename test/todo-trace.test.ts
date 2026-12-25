@@ -1,7 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-	deriveTodoTraces,
 	TodoTraceTracker,
 	extractPhasesFromCall,
 	type TodoCallInput
@@ -288,7 +287,7 @@ describe('todoTrace — estrazione e tracciamento eventi todo (Gate R32 - C12)',
 		}
 	});
 
-	it('funzione pura deriveTodoTraces elabora sequenza completa correttamente', () => {
+	it('elabora una sequenza completa correttamente', () => {
 		const calls: TodoCallInput[] = [
 			{
 				phases: [
@@ -325,7 +324,8 @@ describe('todoTrace — estrazione e tracciamento eventi todo (Gate R32 - C12)',
 			}
 		];
 
-		const traces = deriveTodoTraces(calls);
+		const tracker = new TodoTraceTracker();
+		const traces = calls.flatMap((call) => tracker.process(call));
 		// 1: creation + step(1/2 A)
 		// 2: step(2/2 B)
 		// 3: completion(2 di 2)

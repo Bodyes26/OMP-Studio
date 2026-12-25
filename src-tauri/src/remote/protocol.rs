@@ -11,9 +11,6 @@ pub const PROTOCOL_NAME: &str = "omp-studio-remote";
 /// Versione supportata da questa istanza di Studio (`PROTOCOL.version` in `relay/src/protocol.ts`).
 pub const PROTOCOL_VERSION: u32 = 1;
 
-/// Minima versione accettata (`MIN_HOST_PROTOCOL_VERSION` in `relay/src/protocol.ts`).
-pub const MIN_HOST_PROTOCOL_VERSION: u32 = 1;
-
 /// Funzioni offerte da Studio: specchio di `FEATURES` in `protocol.ts`.
 pub const FEATURES: &[&str] = &[
     "respond_ui",
@@ -45,7 +42,6 @@ pub const HELLO_TIMEOUT_MS: u64 = 5_000;
 
 /// Codici di chiusura WebSocket definiti in `protocol.ts`.
 pub mod close_code {
-    pub const NORMAL: u16 = 1000;
     pub const PROTOCOL_ERROR: u16 = 4400;
     pub const UNAUTHORIZED: u16 = 4401;
     pub const REVOKED: u16 = 4403;

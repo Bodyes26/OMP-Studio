@@ -98,16 +98,6 @@ export function nextClock(hour: number, minute: number, nowMs: number): number {
 	return at.getTime();
 }
 
-export function dueAtFor(when: ScheduleWhen, nowMs: number, resetAt?: number): number | ScheduleWhenError {
-	if (when.kind === 'duration') {
-		if (when.ms <= 0) return 'zero';
-		return nowMs + when.ms;
-	}
-	if (when.kind === 'clock') return nextClock(when.hour, when.minute, nowMs);
-	if (resetAt === undefined || resetAt <= nowMs) return 'unknown-reset';
-	return resetAt + RESET_GRACE_MS;
-}
-
 export interface UsageWindow {
 	/** Almeno un limite applicabile e' finito. Senza limiti noti resta false. */
 	exhausted: boolean;

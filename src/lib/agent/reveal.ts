@@ -4,6 +4,7 @@
 // Calcola la completezza dell'ultima unita' in base a fine stream o ritorno a capo
 // fuori da un blocco di codice aperto.
 
+import { CodeFence } from './codeFence.ts';
 import { lexMarkdown, type Token, type Tokens } from './markdown.ts';
 
 export type BlockKind = 'p' | 'h' | 'li' | 'oli' | 'code' | 'table' | 'blockquote' | 'other';
@@ -64,18 +65,12 @@ export function codeOrBoldScanner(text: string): (index: number) => boolean {
 
 /**
  * Rileva se il testo termina all'interno di un blocco di codice aperto
- * (recinzione ``` senza recinzione di chiusura corrispondente).
+ * (recinzione ``` o ~~~ senza la chiusura corrispondente).
  */
 export function isOpenCodeFence(text: string): boolean {
-	const lines = text.split('\n');
-	let inFence = false;
-	for (const line of lines) {
-		const trimmed = line.trimStart();
-		if (trimmed.startsWith('```')) {
-			inFence = !inFence;
-		}
-	}
-	return inFence;
+	const fence = new CodeFence();
+	for (const line of text.split('\n')) fence.take(line);
+	return fence.open;
 }
 
 /**

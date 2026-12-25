@@ -11,6 +11,7 @@ import {
 	hostHistorySignature
 } from '#lib/agent/sessionCopies.ts';
 import { projectStore } from '#lib/stores/projects.svelte.ts';
+import { dropQuotaStoresExcept } from '#lib/stores/quota.svelte.ts';
 import {
 	NO_ACTIVITY,
 	laneBusyRemotely as laneBusyIn,
@@ -107,6 +108,7 @@ function mergePeer(previous: LinkedMachine, next: LinkedMachine): void {
 	if (previous.route !== next.route) previous.route = next.route;
 	if (previous.latencyMs !== next.latencyMs) previous.latencyMs = next.latencyMs;
 	if (previous.lastSeen !== next.lastSeen) previous.lastSeen = next.lastSeen;
+	if (previous.capabilities?.join('|') !== next.capabilities?.join('|')) previous.capabilities = next.capabilities;
 	if (previous.permissions.agents !== next.permissions.agents) previous.permissions.agents = next.permissions.agents;
 	if (previous.permissions.files !== next.permissions.files) previous.permissions.files = next.permissions.files;
 	if (previous.permissions.terminal !== next.permissions.terminal) previous.permissions.terminal = next.permissions.terminal;
@@ -217,6 +219,7 @@ class LinkStore {
 			capabilities: peer.capabilities ?? []
 		})));
 		const known = new Set(status.peers.map((peer) => peer.id));
+		dropQuotaStoresExcept(known);
 		let hosts = this.hosts;
 		for (const machine of Object.keys(hosts)) {
 			if (known.has(machine)) continue;
@@ -225,6 +228,10 @@ class LinkStore {
 			projectStore.removeRemoteMachine(machine);
 		}
 		if (hosts !== this.hosts) this.hosts = hosts;
+		// Tolta e riabbinata, una macchina riparte da «in attesa di risposta».
+		if (Object.keys(this.responded).some((machine) => !known.has(machine))) {
+			this.responded = Object.fromEntries(Object.entries(this.responded).filter(([machine]) => known.has(machine)));
+		}
 		for (const peer of status.peers) {
 			if (!peer.online) {
 				projectStore.markRemoteMachineOffline(peer.id);
@@ -423,13 +430,13 @@ class LinkStore {
 			// R-MI-90: dopo un risveglio o un cambio di rete il collegamento si
 			// ritenta subito, senza aspettare il giro periodico.
 			this.startReconnectNudges();
-			// Riepilogo corrente all'avvio: una sessione può essere già aperta da
-			// un'altra macchina mentre questa finestra si carica.
-			this.applyActivity(await invoke<LaneActivitySnapshot>('link_activity'));
 			// Prima lo stato del collegamento, poi la cache: con la cache davanti
 			// `ipc.ts` non conosceva ancora le macchine in linea e ogni apertura
 			// partiva con `machine_unreachable` (S3-link-front-03).
 			await this.refresh();
+			// Dopo lo stato: senza la chiave questa lettura fallisce, e l'avviso
+			// «chiave sparita» deve essere già arrivato (R-MI-43).
+			this.applyActivity(await invoke<LaneActivitySnapshot>('link_activity'));
 			const cached = await invoke<Record<string, DesktopHostSnapshot>>('link_host_states');
 			for (const [machine, state] of Object.entries(cached)) {
 				if (!received.has(machine)) this.applyHost(machine, state);
@@ -602,10 +609,6 @@ class LinkStore {
 }
 
 export const linkStore = new LinkStore();
-
-export function offlineReason(machineId: string): 'relay' | 'machine' | null {
-	return linkStore.offlineReason(machineId);
-}
 
 /**
  * Nome unico di questo computer (R-MI-52): lo stesso valore vale per le

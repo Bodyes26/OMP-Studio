@@ -263,21 +263,6 @@ export function markConversationStateRead(
 		: repliedMessageId;
 }
 
-export function markConversationRead(
-	state: CompanionPresentationState,
-	projectId: string,
-	laneId = 'main',
-	repliedMessageId?: string | null,
-	repliedSessionId?: string
-): void {
-	const active = getOrCreateConversation(state, projectId, laneId);
-	const conv = repliedSessionId && active.snapshot?.sessionId !== repliedSessionId
-		? state.archivedConversations[sessionConversationKey(projectId, laneId, repliedSessionId)]
-		: active;
-	if (!conv) return;
-	markConversationStateRead(conv, repliedMessageId);
-}
-
 export function setSendReplyError(
 	state: CompanionPresentationState,
 	projectId: string,

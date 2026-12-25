@@ -111,13 +111,11 @@
 		if (optimisticName !== null && name !== optimisticFrom) optimisticName = null;
 	});
 
-	// Stato per creazione inline (nuovo file / cartella)
 	let creatingType = $state<'file' | 'dir' | null>(null);
 	let creationName = $state('');
 	let creationError = $state<string | null>(null);
 	let creationInputRef = $state<HTMLInputElement | null>(null);
 
-	// Stato per rinomina inline
 	let isRenaming = $state(false);
 	let renameValue = $state('');
 	let renameError = $state<string | null>(null);
@@ -143,7 +141,7 @@
 	let searchRequestToken = 0;
 
 	const NOISY_DIRS = ['bin', 'obj', '.vs', 'packages', 'node_modules'];
-	let isNoisy = $derived(NOISY_DIRS.includes(name));
+	let isNoisy = $derived(level > 0 && NOISY_DIRS.includes(name));
 
 	// Percorsi esclusi da .gitignore: le cartelle ignorate per intero arrivano
 	// come voce unica, quindi un nodo e' ignorato se lo e' lui o un antenato.
@@ -244,6 +242,7 @@
 		} catch (e) {
 			// Conserviamo l'errore reale per mostrare il messaggio all'utente con pulsante di riprova
 			loadError = String(e);
+			loaded = false;
 		}
 	}
 	// Contesto per aggiornare solo il ramo genitore interessato da rinomina/eliminazione
@@ -664,10 +663,9 @@
 
 	async function refreshRoot() {
 		await loadEntries(true);
-		await loadGitStatus();
+		await loadGitStatus(true);
 	}
 
-	// Creazione inline
 	async function startCreation(type: 'file' | 'dir') {
 		trashError = null;
 		if (!expanded) {
@@ -758,7 +756,6 @@
 		}
 	}
 
-	// Rinomina inline
 	async function startRename() {
 		if (isDirty) return;
 		trashError = null;
@@ -863,7 +860,6 @@
 		};
 	}
 
-	// Cestino
 	async function trashItem() {
 		if (isDirty || trashing) return;
 		trashError = null;
@@ -885,7 +881,6 @@
 		}
 	}
 
-	// Costruzione dei menu contestuali
 	function openFileMenu(event: MouseEvent) {
 		const fullPath = joinProjectPath(projectPath, relPath);
 		const revealLabel = REVEAL_LABEL;
@@ -1260,10 +1255,8 @@
 		searchQuery = val;
 		if (searchTimer !== null) window.clearTimeout(searchTimer);
 		if (!val.trim()) {
-			searchResults = [];
-			searchLoading = false;
-			searchError = null;
-			selectedSearchIndex = 0;
+			resetSearch();
+			searchQuery = val;
 			return;
 		}
 		searchTimer = window.setTimeout(() => {
@@ -1273,6 +1266,8 @@
 	}
 
 	function resetSearch() {
+		// La risposta in volo non deve riempire un elenco appena svuotato.
+		searchRequestToken++;
 		searchQuery = '';
 		if (searchTimer !== null) {
 			window.clearTimeout(searchTimer);
@@ -1392,16 +1387,17 @@
 		const revealLabel = REVEAL_LABEL;
 		const resStatus = statusForResult(res.path, res.is_dir);
 
-		const items: ContextMenuEntry[] = [
-			{
+		const items: ContextMenuEntry[] = [];
+		if (!res.is_dir) {
+			items.push({
 				kind: 'item',
 				label: m.file_tree_menu_open(),
 				icon: IconFile,
 				run: () => onFileSelect?.(res.path)
-			}
-		];
+			});
+		}
 
-		if (resStatus && onFileDiff) {
+		if (!res.is_dir && resStatus && onFileDiff) {
 			items.push({
 				kind: 'item',
 				label: m.file_tree_menu_git_diff(),
@@ -1552,7 +1548,6 @@
 	{/if}
 
 	{#if level === 0 && searchQuery.trim()}
-		<!-- Vista Lista Risultati Ricerca -->
 		<div class="search-results" id="file-search-results" role="listbox" aria-label={m.file_tree_results_aria()} aria-busy={searchLoading}>
 			{#if searchLoading && searchResults.length === 0}
 				<div class="search-state loading">
@@ -2066,7 +2061,6 @@
 		color: var(--ink);
 	}
 
-	/* Barra di ricerca file */
 	.tree-search-bar {
 		padding: var(--space-2) var(--space-2) var(--space-1);
 		display: flex;
@@ -2177,7 +2171,6 @@
 		color: var(--danger);
 	}
 
-	/* Lista Risultati Ricerca */
 	.search-results {
 		display: flex;
 		flex-direction: column;

@@ -33,8 +33,6 @@ export interface ToolRenderer {
 	groupInExecution?: boolean;
 }
 
-/* ------------------------------------------------- letture difensive ---- */
-
 export function asRecord(value: unknown): Record<string, unknown> | null {
 	return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
@@ -202,7 +200,6 @@ export function extractToolErrorReason(tool: {
 	const result = tool.result;
 	const details = asRecord(result?.details);
 
-	// 1. Cerca prima messaggi strutturati in details
 	if (typeof result?.details === 'string' && result.details.trim().length > 0) {
 		return cleanErrorLine(result.details);
 	}
@@ -218,7 +215,6 @@ export function extractToolErrorReason(tool: {
 		}
 	}
 
-	// 2. Cerca in args (ad es. yield o report_issue con errore esplicito)
 	if (tool.args) {
 		const argErr = str(tool.args.error) ?? str(tool.args.reason);
 		if (argErr) {
@@ -226,7 +222,6 @@ export function extractToolErrorReason(tool: {
 		}
 	}
 
-	// 3. Cerca nel testo dei blocchi di risultato
 	const text = resultText(result);
 	if (text.trim().length > 0) {
 		const lines = text
@@ -243,7 +238,6 @@ export function extractToolErrorReason(tool: {
 		}
 	}
 
-	// 4. Ripiego generico
 	return m.l10n_tools_error_generic();
 }
 

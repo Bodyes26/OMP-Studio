@@ -89,13 +89,11 @@ fn read_preview(path: &std::path::Path) -> Option<PreviewPayload> {
         .to_string();
     let lane_id = value
         .get("lane_id")
-        .or_else(|| value.get("laneId"))
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let project_id = value
         .get("project_id")
-        .or_else(|| value.get("projectId"))
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
@@ -614,27 +612,6 @@ mod tests {
         assert_eq!(payload.session_id, "sess-456");
         assert_eq!(payload.lane_id, Some("lane-worktree-1".to_string()));
         assert_eq!(payload.project_id, Some("proj-1".to_string()));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_read_preview_supports_camel_case_identifiers() {
-        let dir = std::env::temp_dir().join(format!("omp-test-prev-2-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("test_preview_camel.json");
-        let content = serde_json::json!({
-            "id": "prev-camel",
-            "title": "Card Camel",
-            "file_path": "proto/camel.html",
-            "cwd": "C:/repos/.omp-wt-portalino-lane",
-            "session_id": "sess-789",
-            "laneId": "wt-ui",
-            "projectId": "proj-ui"
-        });
-        std::fs::write(&path, content.to_string()).unwrap();
-        let payload = read_preview(&path).expect("lettura preview fallita");
-        assert_eq!(payload.lane_id, Some("wt-ui".to_string()));
-        assert_eq!(payload.project_id, Some("proj-ui".to_string()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

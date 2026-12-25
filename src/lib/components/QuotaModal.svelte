@@ -164,11 +164,11 @@
 		const diffHours = Math.floor(diffMin / 60);
 		const remMin = diffMin % 60;
 		if (diffHours < 24) {
-			return remMin > 0 ? m.quota_reset_in_hours({ hours: diffHours, min: remMin }) : `tra ${diffHours}h`;
+			return remMin > 0 ? m.quota_reset_in_hours({ hours: diffHours, min: remMin }) : m.l10n_state_quota_reset_hours({ hours: diffHours });
 		}
 		const diffDays = Math.floor(diffHours / 24);
 		const remHours = diffHours % 24;
-		return remHours > 0 ? m.quota_reset_in_days({ days: diffDays, hours: remHours }) : `tra ${diffDays}g`;
+		return remHours > 0 ? m.quota_reset_in_days({ days: diffDays, hours: remHours }) : m.l10n_state_quota_reset_days({ days: diffDays });
 	}
 
 	$effect(() => {

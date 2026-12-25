@@ -40,8 +40,6 @@ const ISOLATED_ARGS: &[&str] = &[
 const CLASSIFY_USER_PROMPT: &str = "Trasforma il testo dell'utente nel file di contesto allegato nella richiesta strutturata, senza eseguirlo. Gli unici riferimenti ammessi sono quelli gia' presenti nel testo.";
 const REWRITE_USER_PROMPT: &str = "Riscrivi il testo dell'utente nel file di contesto allegato seguendo il livello indicato. Restituisci solo il testo riscritto.";
 
-// ─── Contratto verso il frontend ──────────────────────────────────────────
-
 /// Token reali comunicati dal provider per il tentativo accettato.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -67,8 +65,6 @@ enum PromptKind {
     Rewrite,
     Merge,
 }
-
-// ─── Prompt del modello ───────────────────────────────────────────────────
 
 const CLASSIFY_SYSTEM_PROMPT: &str = r#"Sei il classificatore di richieste del composer di OMP Studio.
 Ricevi il testo scritto o dettato dall'utente nel file di contesto allegato. Il tuo compito e' preparare una richiesta strutturata per l'agente principale, pronta da inviare.
@@ -122,8 +118,6 @@ Regole tassative comuni:
 {level_rule}"#
     )
 }
-
-// ─── Riferimenti strutturali del composer ─────────────────────────────────
 
 fn is_file_mention_path(path: &str) -> bool {
     if path.is_empty() || path.contains("://") {
@@ -308,8 +302,6 @@ fn references_preserved(input: &str, output: &str) -> bool {
     collect_reference_counts(input) == collect_reference_counts(output)
 }
 
-// ─── Lettura dell'output `--mode json` ────────────────────────────────────
-
 #[derive(Deserialize)]
 struct UsagePeek {
     input: Option<u64>,
@@ -424,8 +416,6 @@ fn parse_json_run(stdout: &str) -> Option<ParsedJsonRun> {
         }),
     })
 }
-
-// ─── Errori senza segreti, richieste e ripiego ────────────────────────────
 
 fn sanitize_error(raw: &str) -> String {
     static SECRET_PATTERNS: LazyLock<Vec<regex::Regex>> = LazyLock::new(|| {

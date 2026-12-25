@@ -9,7 +9,6 @@ import type { RelayStore } from './store.ts';
 
 export interface VapidKeyPair {
 	publicKey: string; // Base64url chiave pubblica P-256 non compressa (65 byte)
-	privateKeyJwk: JsonWebKey;
 	signKey: CryptoKey;
 }
 
@@ -34,7 +33,6 @@ export async function getOrCreateVapidKeys(store: RelayStore): Promise<VapidKeyP
 			);
 			return {
 				publicKey: existing.publicKey,
-				privateKeyJwk: jwk,
 				signKey
 			};
 		} catch {
@@ -56,7 +54,6 @@ export async function getOrCreateVapidKeys(store: RelayStore): Promise<VapidKeyP
 
 	return {
 		publicKey,
-		privateKeyJwk,
 		signKey: keyPair.privateKey
 	};
 }

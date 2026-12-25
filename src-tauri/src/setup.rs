@@ -50,10 +50,6 @@ const NERD_FONT_FILE: &str = "FiraCodeNerdFontMono-Regular.ttf";
 /// collisione con lo stack del canvas.
 const NERD_FONT_NAME: &str = "FiraCode Nerd Font Mono";
 
-// -----------------------------------------------------------------------------
-// Stato del contratto
-// -----------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DatabaseStatus {
@@ -540,10 +536,6 @@ fn status_for(agent: Option<PathBuf>) -> SetupStatus {
     }
 }
 
-// -----------------------------------------------------------------------------
-// Installazione di omp
-// -----------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallProgress {
@@ -966,7 +958,9 @@ fn ensure_profile_exports(profile: &Path, dir: &Path) -> Result<bool, String> {
             )
         })?;
     }
-    crate::fs_atomic::atomic_write(profile, next.as_bytes())?;
+    // Un profilo gestito con dotfiles e' spesso un link: si scrive il file vero.
+    let target = std::fs::canonicalize(profile).unwrap_or_else(|_| profile.to_path_buf());
+    crate::fs_atomic::atomic_write(&target, next.as_bytes())?;
     Ok(true)
 }
 
@@ -1186,23 +1180,11 @@ fn replace_verified_binary(temp_path: &Path, target: &Path) -> Result<(), String
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InstallOutcome {
-    pub version: String,
-    pub path: String,
-    pub tag: String,
-    pub path_updated: bool,
-    pub shell_path: Option<String>,
-    /// La sostituzione avviene solo dopo una verifica SHA-256 riuscita.
-    pub checksum_verified: bool,
-}
-
 /// Scarica e installa `omp` replicando il ramo `-Binary` di
 /// `scripts/install.ps1`, con progresso, verifica dell'hash e nessuno script
 /// remoto eseguito.
 #[command]
-pub async fn install_omp(app: AppHandle) -> Result<InstallOutcome, String> {
+pub async fn install_omp(app: AppHandle) -> Result<(), String> {
     let result = install_omp_inner(&app).await;
     if let Err(error) = &result {
         let diagnostic = crate::tr!(
@@ -1227,7 +1209,7 @@ pub async fn install_omp(app: AppHandle) -> Result<InstallOutcome, String> {
     result
 }
 
-async fn install_omp_inner(app: &AppHandle) -> Result<InstallOutcome, String> {
+async fn install_omp_inner(app: &AppHandle) -> Result<(), String> {
     let asset_name = release_asset_name().ok_or_else(|| {
         crate::tr!(
             format!(
@@ -1272,7 +1254,7 @@ async fn install_omp_inner(app: &AppHandle) -> Result<InstallOutcome, String> {
     );
 
     let client = github_client()?;
-    let (download_url, tag_name, expected_hash) = match fetch_release_info(&client, asset_name)
+    let (download_url, _, expected_hash) = match fetch_release_info(&client, asset_name)
         .await
     {
         Ok(info) => info,
@@ -1487,18 +1469,10 @@ async fn install_omp_inner(app: &AppHandle) -> Result<InstallOutcome, String> {
 
     // PATH e impostazioni vengono aggiornati soltanto dopo che il binario
     // sostituito ha risposto correttamente.
-    let path_updated = ensure_user_path_contains(&dir).unwrap_or(false);
-    let shell_path = crate::omp_ops::agent_dir()
-        .and_then(|agent| ensure_shell_path_in(&agent, find_bash()).ok().flatten());
-
-    let outcome = InstallOutcome {
-        version,
-        path: target.to_string_lossy().to_string(),
-        tag: tag_name,
-        path_updated,
-        shell_path,
-        checksum_verified: true,
-    };
+    let _ = ensure_user_path_contains(&dir);
+    if let Some(agent) = crate::omp_ops::agent_dir() {
+        let _ = ensure_shell_path_in(&agent, find_bash());
+    }
 
     let _ = app.emit(
         INSTALL_EVENT,
@@ -1508,15 +1482,15 @@ async fn install_omp_inner(app: &AppHandle) -> Result<InstallOutcome, String> {
             total_bytes,
             percentage: 100.0,
             message: Some(crate::tr!(
-                format!("omp {} installato con successo", outcome.version),
-                format!("omp {} installed successfully", outcome.version)
+                format!("omp {} installato con successo", version),
+                format!("omp {} installed successfully", version)
             )),
             error: None,
             diagnostic: None,
             retryable: false,
         },
     );
-    Ok(outcome)
+    Ok(())
 }
 
 async fn fetch_release_info(
@@ -1667,10 +1641,6 @@ async fn fetch_expected_hash(
         })?;
     fetch_hash_from_url(client, &sums.browser_download_url, asset_name).await
 }
-
-// -----------------------------------------------------------------------------
-// Font Nerd per-utente
-// -----------------------------------------------------------------------------
 
 /// Cartella dei font dell'utente, per piattaforma:
 /// - Windows: `%LOCALAPPDATA%\Microsoft\Windows\Fonts`, per-utente e senza
@@ -1845,10 +1815,6 @@ fn register_font(_path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-// -----------------------------------------------------------------------------
-// Cartella dei progetti
-// -----------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectRootCandidate {
@@ -1929,10 +1895,6 @@ pub async fn detect_project_roots() -> Result<Vec<ProjectRootCandidate>, String>
         )
     })?
 }
-
-// -----------------------------------------------------------------------------
-// Scritture di configurazione dei passi del setup grafico
-// -----------------------------------------------------------------------------
 
 /// Le sole chiavi di `config.yml` che il setup grafico scrive. Tutte opzionali:
 /// il guscio manda solo i passi che l'utente ha davvero confermato.
@@ -2371,8 +2333,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    // --- Rilevamento dell'installazione danneggiata -------------------------
-
     /// Nome di cartella unico per test: piu' test in parallelo nella stessa
     /// `TMPDIR` non devono vedersi i file a vicenda.
     fn unique_dir(label: &str) -> PathBuf {
@@ -2474,8 +2434,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // --- `setup_apply_config` -----------------------------------------------
-
     #[test]
     fn apply_config_preserva_le_chiavi_esistenti_e_scrive_solo_la_patch() {
         let base = unique_dir("apply-merge");
@@ -2528,7 +2486,6 @@ update:
             "setupVersion: 3\ntheme:\n  dark: titanium\ncolorBlindMode: false\n",
         )
         .unwrap();
-        let before = std::fs::read_to_string(base.join("config.yml")).unwrap();
 
         // Patch vuota: nessuna chiave passata, nessuna scritta.
         apply_config_in(&base, &SetupConfigPatch::default()).unwrap();
@@ -2537,7 +2494,6 @@ update:
         assert_eq!(after["theme"]["dark"], "titanium");
         assert_eq!(after["colorBlindMode"], false);
         assert_eq!(after["setupVersion"].as_u64(), Some(3));
-        assert!(!before.is_empty());
 
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -2735,8 +2691,6 @@ update:
         assert_eq!(doc["theme"]["light"], "light");
     }
 
-    // --- Rilevamento degli strumenti ---------------------------------------
-
     #[test]
     fn detect_tools_legge_le_cartelle_note_e_il_path() {
         let home = unique_dir("tools");
@@ -2772,8 +2726,6 @@ update:
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&empty);
     }
-
-    // --- Avanzamento del setup ---------------------------------------------
 
     #[test]
     fn progress_roundtrip_nella_cartella_dati() {

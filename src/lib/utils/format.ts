@@ -3,7 +3,8 @@
  */
 export function formatTokens(count?: number): string {
 	if (typeof count !== 'number') return '0';
-	if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
+	// Da 999.950 in su un decimale arrotonda a «1000.0k».
+	if (count >= 999_950) return `${(count / 1_000_000).toFixed(1)}M`;
 	if (count >= 1_000) return `${(count / 1_000).toFixed(1)}k`;
 	return String(count);
 }

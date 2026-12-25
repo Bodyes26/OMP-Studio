@@ -2,7 +2,6 @@
 	/**
 	 * ToolFileHeader.svelte
 	 *
-	 * Intestazione standard unica per i percorsi file nei tool (Edit, Write, Read, AstEdit, Debug, InspectImage).
 	 * Incapsula PathChip con etichetta opzionale e metadati tabulari a destra.
 	 */
 	import PathChip from './PathChip.svelte';

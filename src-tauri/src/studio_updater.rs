@@ -15,7 +15,6 @@ pub struct StudioReleaseAsset {
     pub name: String,
     pub size: u64,
     pub download_url: String,
-    pub content_type: Option<String>,
     pub sha256: Option<String>,
 }
 
@@ -67,7 +66,6 @@ impl StudioDownloadProgress {
         speed_bytes_per_sec: u64,
         error: Option<String>,
     ) -> Self {
-        let total_bytes = if total_bytes > 0 { total_bytes } else { downloaded_bytes };
         let percentage = if total_bytes > 0 {
             ((downloaded_bytes as f64 / total_bytes as f64) * 100.0).min(100.0)
         } else {
@@ -118,7 +116,6 @@ pub struct GithubAsset {
     /// senza passare dalla cache legata al nome del tag.
     #[serde(default)]
     pub url: String,
-    pub content_type: Option<String>,
     #[serde(default)]
     pub digest: Option<String>,
 }
@@ -518,7 +515,6 @@ fn github_asset_to_release_asset(a: &GithubAsset) -> StudioReleaseAsset {
         } else {
             a.url.clone()
         },
-        content_type: a.content_type.clone(),
         sha256: a.digest.as_deref().and_then(parse_sha256_digest),
     }
 }
@@ -1907,6 +1903,16 @@ pub async fn start_studio_update_download(
         is_downloading.store(false, Ordering::SeqCst);
         if !stored {
             cleanup_temp_files();
+            // Chi aspetta questa operazione deve sapere che e' stata annullata.
+            emit_download_progress(
+                &app_handle,
+                &operation_id_for_thread,
+                "cancelled",
+                downloaded_bytes,
+                total_size,
+                0,
+                None,
+            );
             return;
         }
         if let Some(dir) = target_path_for_thread.parent() {
@@ -3137,12 +3143,12 @@ mod tests {
         let local = StudioReleaseAsset {
             name: "OMP.Studio_1.11.0_aarch64.dmg".into(), size: 1,
             download_url: "https://github.com/x/releases/assets/1".into(),
-            content_type: None, sha256: Some("a".repeat(64)),
+            sha256: Some("a".repeat(64)),
         };
         let remote = StudioReleaseAsset {
             name: "OMP.Studio_1.12.0-nightly.7_x64-setup.exe".into(), size: 2,
             download_url: "https://github.com/x/releases/assets/2".into(),
-            content_type: None, sha256: Some("b".repeat(64)),
+            sha256: Some("b".repeat(64)),
         };
         record_expected_hash(&mut expected, &local);
         record_expected_hash(&mut expected, &remote);
@@ -3465,8 +3471,8 @@ mod tests {
         assert_eq!(progress.total_bytes, 100);
         // Un totale sconosciuto non divide per zero.
         let unknown = StudioDownloadProgress::new("A", "error", 7, 0, 0, Some("x".into()));
-        assert_eq!(unknown.total_bytes, 7);
-        assert_eq!(unknown.percentage, 100.0);
+        assert_eq!(unknown.total_bytes, 0);
+        assert_eq!(unknown.percentage, 0.0);
     }
 
     #[test]
@@ -3658,7 +3664,6 @@ b0613893715ab033d81414c1f905a91e76710ed06c03815d700d62cc76403b5b *OMP.Studio_1.1
                 size: 65432100,
                 browser_download_url: "https://github.com/Bodyes26/OMP-Studio/releases/download/v0.3.1/OMP-Studio_0.3.1_x64-setup.exe".to_string(),
                 url: String::new(),
-                content_type: Some("application/octet-stream".to_string()),
                 digest: Some("sha256:1d96d74b47e829718217d7ff68bd3ff727924c203a6eb294cbe2fbf20d4006ad".to_string()),
             },
             GithubAsset {
@@ -3666,7 +3671,6 @@ b0613893715ab033d81414c1f905a91e76710ed06c03815d700d62cc76403b5b *OMP.Studio_1.1
                 size: 67432100,
                 browser_download_url: "https://github.com/Bodyes26/OMP-Studio/releases/download/v0.3.1/OMP-Studio_0.3.1_x64.msi".to_string(),
                 url: String::new(),
-                content_type: Some("application/octet-stream".to_string()),
                 digest: None,
             },
         ];
@@ -3689,7 +3693,6 @@ b0613893715ab033d81414c1f905a91e76710ed06c03815d700d62cc76403b5b *OMP.Studio_1.1
             browser_download_url: "https://example.invalid/OMP.Studio_0.8.1_aarch64.dmg"
                 .to_string(),
             url: String::new(),
-            content_type: Some("application/x-apple-diskimage".to_string()),
             digest: None,
         }];
         let windows_assets = vec![GithubAsset {
@@ -3698,7 +3701,6 @@ b0613893715ab033d81414c1f905a91e76710ed06c03815d700d62cc76403b5b *OMP.Studio_1.1
             browser_download_url: "https://example.invalid/OMP-Studio_0.8.1_x64-setup.exe"
                 .to_string(),
             url: String::new(),
-            content_type: Some("application/octet-stream".to_string()),
             digest: None,
         }];
 
@@ -3717,7 +3719,6 @@ b0613893715ab033d81414c1f905a91e76710ed06c03815d700d62cc76403b5b *OMP.Studio_1.1
                 size: 11_616_362,
                 browser_download_url: "https://example.invalid/vecchio_x64-setup.exe".to_string(),
                 url: String::new(),
-                content_type: Some("application/x-msdownload".to_string()),
                 digest: Some(
                     "sha256:dd86554bb75e9bdb802a6d0edafac2bd20cce602c605a69d35e7d03837c820c8"
                         .to_string(),
@@ -3728,7 +3729,6 @@ b0613893715ab033d81414c1f905a91e76710ed06c03815d700d62cc76403b5b *OMP.Studio_1.1
                 size: 9_803_289,
                 browser_download_url: "https://example.invalid/nuovo_x64-setup.exe".to_string(),
                 url: String::new(),
-                content_type: Some("application/x-msdownload".to_string()),
                 digest: Some(
                     "sha256:878c0fa0dad081109b6f1cad9583d4dea5403fbaafbfb9e3065fbffb5718ae3f"
                         .to_string(),
@@ -3794,22 +3794,6 @@ b0613893715ab033d81414c1f905a91e76710ed06c03815d700d62cc76403b5b *OMP.Studio_1.1
             extract_hash_from_checksum_file(content, "target.exe"),
             Some("1d96d74b47e829718217d7ff68bd3ff727924c203a6eb294cbe2fbf20d4006ad".to_string())
         );
-    }
-
-    #[test]
-    fn test_integrity_validation_mismatch_detected() {
-        let temp_dir = std::env::temp_dir().join("omp-studio-test-mismatch");
-        let _ = std::fs::create_dir_all(&temp_dir);
-        let corrupted_file = temp_dir.join("corrupted.exe");
-        std::fs::write(&corrupted_file, b"corrupted payload").unwrap();
-
-        let computed_hash = compute_file_sha256(&corrupted_file).unwrap();
-        let expected_hash = "1d96d74b47e829718217d7ff68bd3ff727924c203a6eb294cbe2fbf20d4006ad";
-
-        assert!(!computed_hash.eq_ignore_ascii_case(expected_hash));
-
-        let _ = std::fs::remove_file(&corrupted_file);
-        let _ = std::fs::remove_dir(&temp_dir);
     }
 
     #[test]

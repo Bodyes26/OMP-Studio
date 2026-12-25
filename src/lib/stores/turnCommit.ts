@@ -363,17 +363,18 @@ export function createTurnTracker(deps: TurnCommitDeps): TurnTracker {
 			pending.delete(context.sessionKey);
 			carried.set(context.sessionKey, running);
 		}
-		const paused = carried.get(context.sessionKey) ?? null;
 		try {
 			const entries = await deps.snapshot(context);
 			// Nel frattempo il turno puo' essere finito o riaperto: in entrambi
 			// i casi questa istantanea non descrive il turno in corso.
 			if (openTurn.get(context.sessionKey) !== turn) return;
-			baselines.set(context.sessionKey, paused?.baseline ?? entries);
+			// Letto ora: un commit in volo puo' essere tornato `busy` nell'attesa.
+			baselines.set(context.sessionKey, carried.get(context.sessionKey)?.baseline ?? entries);
 		} catch (error) {
 			deps.log('warn', `istantanea del turno non letta: ${String(error)}`);
 			// Senza istantanea resta valida la base del turno rimasto `busy`:
 			// i suoi file erano gia' cambiati prima di questo turno.
+			const paused = carried.get(context.sessionKey);
 			if (paused && openTurn.get(context.sessionKey) === turn) {
 				baselines.set(context.sessionKey, paused.baseline);
 			}
@@ -419,7 +420,13 @@ export function createTurnTracker(deps: TurnCommitDeps): TurnTracker {
 				// successivi, cosi' un file salvato a mano dopo il turno non
 				// finisce nel commit con il messaggio del turno.
 				const end = await endSnapshot(context);
-				if (end) scheduleRetry(context.sessionKey, { baseline, end, context, message });
+				const rejected = end ? { baseline, end, context, message } : null;
+				if (rejected && openTurn.has(context.sessionKey)) {
+					// Il turno seguente e' gia' partito: porta con se' questo lavoro,
+					// altrimenti lo prenderebbe per file sporchi da prima.
+					carried.set(context.sessionKey, rejected);
+					if (baselines.has(context.sessionKey)) baselines.set(context.sessionKey, baseline);
+				} else if (rejected) scheduleRetry(context.sessionKey, rejected);
 				else deps.log('warn', 'commit di fine turno non riproposto: istantanea di fine turno non letta');
 			} else if (result.skipped) {
 				deps.log('info', `commit di fine turno saltato: ${result.skipped}`);

@@ -155,20 +155,6 @@ export function timelineMarkText(entry: TranscriptEntry, maxChars = PREVIEW_MAX_
 }
 
 /**
- * Costruzione completa, senza stato: usata dai test e dai casi in cui serve
- * una fotografia immutabile dell'elenco.
- */
-export function buildTimelineMarks(entries: readonly TranscriptEntry[]): TimelineMark[] {
-	const marks: TimelineMark[] = [];
-	for (let index = 0; index < entries.length; index++) {
-		const entry = entries[index];
-		const kind = timelineKindOf(entry);
-		if (kind) marks.push({ entryId: entry.id, entryIndex: index, kind, entry });
-	}
-	return marks;
-}
-
-/**
  * Indice incrementale dei segnalibri. Una risposta in streaming nasce senza
  * contenuto e qualifica al primo testo: si riguarda solo l'ultima entry, che
  * e' l'unica che cambia sul posto. Il resto delle entry gia' visitate non si
@@ -245,18 +231,6 @@ export class TimelineIndex {
 		if (changed) this.#snapshot = this.#marks.slice();
 		return this.#snapshot;
 	}
-}
-
-/** Indice del tick sotto il puntatore, con rotaia limitata ma molti messaggi. */
-export function timelineIndexAtPointer(
-	clientY: number,
-	rectTop: number,
-	rectHeight: number,
-	count: number
-): number {
-	if (count <= 0 || rectHeight <= 0) return 0;
-	const ratio = (clientY - rectTop) / rectHeight;
-	return Math.max(0, Math.min(count - 1, Math.floor(ratio * count)));
 }
 
 /** Posizione dell'ultima misura con `top` non oltre `y` (metrics ordinate). */

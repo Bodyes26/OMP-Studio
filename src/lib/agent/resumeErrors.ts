@@ -39,9 +39,7 @@ export function isMissingSessionError(stderrLines: readonly string[], sessionId:
  */
 export function parseUnavailableResumeModel(stderrLines: readonly string[]): string | null {
 	for (const rawLine of stderrLines) {
-		// Rimuove sequenze di escape ANSI e normalizza gli spazi
 		const line = rawLine.replace(/\u001b\[[0-9;]*[a-zA-Z]/g, '').trim();
-		// Cerca il pattern "could not restore model <modello>"
 		const match = /(?:could not restore model)\s+["']?([^\s"'\r\n]+)/i.exec(line);
 		if (match && match[1]) {
 			let model = match[1].trim();

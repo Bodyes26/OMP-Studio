@@ -204,7 +204,6 @@ impl ExecutionGuard {
                     .map_err(|error| format!("Invalid guard claims: {error}"))?;
                 let mut claims = sanitize_claims(claims)?;
                 let publisher: String = publisher.trim().chars().take(MAX_TEXT).collect();
-                if publisher.is_empty() { return Err("Missing publisher".into()); }
                 for claim in &mut claims { claim.publisher = Some(publisher.clone()); }
                 let incoming_choices: Vec<ExecutionChoice> = action
                     .get("choices")

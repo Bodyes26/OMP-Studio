@@ -21,7 +21,6 @@
 	import type { ComposerAttachment } from '#lib/agent/components/AttachmentThumb.svelte';
 	import CompanionImageView from './CompanionImageView.svelte';
 	import type { AvailableCommand, ImageContent } from '#lib/agent/wire.ts';
-	import type { ComposerSegment } from '#lib/agent/composerDoc.ts';
 	import type ComposerEditor from '#lib/agent/components/ComposerEditor.svelte';
 	import { ROLE_HUES } from '#lib/agent/roleHues.ts';
 	import { FAST_EXIT_MS, motionReduced } from '#lib/agent/motionState.svelte.ts';
@@ -36,10 +35,10 @@
 	} from './CompanionComposer.svelte';
 	import CompanionCenterReader from './CompanionCenterReader.svelte';
 	import { REVEAL_EASE_CURVE, trayFold } from '#lib/agent/motion.ts';
-	import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 	import { STUDIO_SLASH_COMMANDS, mergeCommands } from '#lib/agent/commands.ts';
 	import CompanionRightRail, { type RailProjectItem } from './CompanionRightRail.svelte';
 	import type { CompanionAskHandlers } from './companionAsk';
+	import { askKey } from './companionAsk';
 	import type { AskFormDraft, AskFormSubmission } from '#lib/agent/askForm.ts';
 	import { promptBus } from '#lib/agent/promptBus.ts';
 	import {
@@ -64,7 +63,6 @@
 	let editor = $state<ComposerEditor | null>(null);
 	let fileInputEl = $state<HTMLInputElement | null>(null);
 	let workspaceEl = $state<HTMLElement | null>(null);
-
 	/** Testo wire dell'editor: i badge diventano `#progetto`, `/direttiva`, `!ruolo`, `@file`. */
 	let taskInput = $state('');
 	let aiParsed = $state<QuickTaskAiParsed | null>(null);
@@ -72,7 +70,7 @@
 	let successNotice = $state<string | null>(null);
 	let actionNotices = $state<{ title: string; body: string }[]>([]);
 	let replyDrafts = $state<Record<string, string>>({});
-	let customReplyProjects = $state<Record<string, boolean>>({});
+	let customReplies = $state<Record<string, boolean>>({});
 	let usageOpen = $state(false);
 	let justOpened = $state(false);
 	let leaving = $state(false);
@@ -115,7 +113,6 @@
 	}
 	const presentation = $state<CompanionPresentationState>(createInitialPresentationState());
 	const conversationLoads = new Map<string, number>();
-	const laneTitles = $state<Record<string, string>>({});
 
 	function cancelAutoHide() {
 		if (autoHideTimer) {
@@ -389,14 +386,6 @@
 		presentation.selectedProjectId = null;
 		presentation.selectedRequestId = null;
 	});
-
-	const currentLaneLabel = $derived(
-		presentation.selectedLaneId === 'main'
-			? m.companion_lane_main()
-			: laneTitles[conversationKey(presentation.selectedProjectId ?? '', presentation.selectedLaneId)] ||
-				currentAttention?.laneTitle ||
-				(selectedProject?.lane.laneId === presentation.selectedLaneId ? selectedProject.lane.title : presentation.selectedLaneId)
-	);
 
 	const queuedForSelected = $derived.by<number>(() => {
 		if (!selectedProject?.canonicalProjectPath) return 0;
@@ -755,21 +744,25 @@
 		companionStore.parseError = null;
 	}
 
-	async function prepareImages(files: FileList | File[]): Promise<{ name: string; image: ImageContent }[]> {
+	/** `onError` separa l'esito della risposta da quello del task. */
+	async function prepareImages(
+		files: FileList | File[],
+		onError: (message: string | null) => void = (message) => (attachmentError = message)
+	): Promise<{ name: string; image: ImageContent }[]> {
 		const candidates = Array.from(files);
 		const prepared: { name: string; image: ImageContent }[] = [];
 		if (candidates.length === 0) return prepared;
 		imageProcessingCount += 1;
-		attachmentError = null;
+		onError(null);
 		try {
 			for (const file of candidates) {
 				if (!isImageFile(file)) {
-					attachmentError = m.ui_companionview_sono_supportati_solo_file_immagine_f024();
+					onError(m.ui_companionview_sono_supportati_solo_file_immagine_f024());
 					continue;
 				}
 				const result = await prepareImage(file);
 				if ('error' in result) {
-					attachmentError = result.error;
+					onError(result.error);
 				} else {
 					prepared.push({ name: file.name, image: result });
 				}
@@ -804,7 +797,7 @@
 		// La conversazione si fissa prima dell'attesa: cambiando progetto
 		// l'immagine resta nella risposta per cui era stata incollata.
 		const conv = getOrCreateConversation(presentation, projectId, presentation.selectedLaneId);
-		const added = await prepareImages(files);
+		const added = await prepareImages(files, (message) => (conv.sendError = message));
 		conv.images = [...conv.images, ...added.map(({ image }) => image)];
 	}
 
@@ -908,9 +901,6 @@
 		const scroll = workspaceEl?.scrollTop ?? 0;
 		selectProject(presentation, projectId, laneId, mode, scroll);
 		presentation.selectedRequestId = requestId ?? null;
-		const request = attentionList.find((a) => a.pendingUi.requestId === requestId && a.projectId.toLowerCase() === projectId.toLowerCase());
-		const title = request?.laneTitle || (project.lane.laneId === laneId ? project.lane.title : null);
-		if (title) laneTitles[conversationKey(projectId, laneId)] = title;
 		if (mode === 'answer') void loadConversationForSelected(projectId, laneId, true);
 		void tick().then(() => {
 			const targetConv = getOrCreateConversation(presentation, projectId, laneId);
@@ -1041,8 +1031,8 @@
 		requestId?: string | null,
 		note?: string
 	) {
-		delete replyDrafts[projectId];
-		delete customReplyProjects[projectId];
+		delete replyDrafts[askKey(projectId, laneId)];
+		delete customReplies[askKey(projectId, laneId)];
 		const targetReq = companionStore.attentionRequests.find(
 			(r) => r.projectId === projectId && (!laneId || (r.laneId ?? 'main') === laneId)
 		);
@@ -1097,7 +1087,7 @@
 	) {
 		presentation.selectedProjectId = null;
 		presentation.selectedRequestId = null;
-		delete customReplyProjects[projectId];
+		delete customReplies[askKey(projectId, laneId)];
 		const targetReqId =
 			requestId ??
 			companionStore.attentionRequests.find(
@@ -1117,7 +1107,7 @@
 	) {
 		presentation.selectedProjectId = null;
 		presentation.selectedRequestId = null;
-		delete customReplyProjects[projectId];
+		delete customReplies[askKey(projectId, laneId)];
 		const targetReqId =
 			requestId ??
 			companionStore.attentionRequests.find(
@@ -1140,14 +1130,14 @@
 		const request = companionStore.attentionRequests.find(
 			(req) => req.projectId === projectId && (!laneId || (req.laneId ?? 'main') === laneId)
 		);
-		let value = (replyDrafts[projectId] ?? request?.pendingUi.prefill ?? '').trim();
+		let value = (replyDrafts[askKey(projectId, laneId)] ?? request?.pendingUi.prefill ?? '').trim();
 		if (note?.trim()) {
 			const suffix = m.l10n_cmp_companion_note_suffix({ note: note.trim() });
 			value = value ? `${value} ${suffix}` : suffix;
 		}
 		if (!value) return;
-		delete replyDrafts[projectId];
-		delete customReplyProjects[projectId];
+		delete replyDrafts[askKey(projectId, laneId)];
+		delete customReplies[askKey(projectId, laneId)];
 		const targetReqId = requestId ?? request?.pendingUi?.requestId;
 
 		presentation.selectedProjectId = null;
@@ -1176,7 +1166,7 @@
 	}
 
 	function draftFor(req: AttentionRequest): string {
-		return replyDrafts[req.projectId] ?? req.pendingUi.prefill ?? '';
+		return replyDrafts[askKey(req.projectId, req.laneId)] ?? req.pendingUi.prefill ?? '';
 	}
 
 	function wantsText(pending: AttentionRequest['pendingUi']): boolean {
@@ -1184,24 +1174,13 @@
 		return pending.method === 'input' || pending.method === 'editor';
 	}
 
-	function prefillProject(project: Project) {
-		selectedProjectMeta = {
-			name: project.name,
-			label: project.label?.trim() || project.name,
-			hue: projectHues.get(project.id) ?? project.hue,
-			path: project.canonicalProjectPath ?? undefined
-		};
-		editor?.focusEnd();
-		handleInput();
-	}
-
 	const askHandlers = $derived<CompanionAskHandlers>({
-		customReplyProjects,
-		onReplyDraftChange: (projectId: string, value: string) => {
-			replyDrafts[projectId] = value;
+		customReplies,
+		onReplyDraftChange: (key: string, value: string) => {
+			replyDrafts[key] = value;
 		},
-		onCustomReplyToggle: (projectId: string, open: boolean) => {
-			customReplyProjects[projectId] = open;
+		onCustomReplyToggle: (key: string, open: boolean) => {
+			customReplies[key] = open;
 		},
 		onQuickReplySelect: handleQuickReplySelect,
 		onQuickReplyConfirm: handleQuickReplyConfirm,
@@ -1320,11 +1299,9 @@
 									convState={currentConvState}
 									attention={currentAttention}
 									queuedCount={queuedForSelected}
-									laneLabel={currentLaneLabel}
 									{previousProjectName}
 									ask={askHandlers}
 									onFocusProject={(projectId) => void companionStore.focusProject(projectId)}
-									onNewTask={prefillProject}
 									onCloseCard={() => {
 										presentation.selectedProjectId = null;
 										presentation.selectedRequestId = null;

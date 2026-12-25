@@ -102,6 +102,7 @@ export function pickTheme(
 }
 
 let applied = '';
+let appliedProperties: string[] = [];
 
 /** Scrive le ancore su `:root`; `null` torna al tema del sistema. */
 export function applyTheme(theme: RemoteTheme | null): void {
@@ -111,7 +112,9 @@ export function applyTheme(theme: RemoteTheme | null): void {
 	if (css === applied) return;
 	applied = css;
 
-	root.removeAttribute('style');
+	// Solo le proprieta' del tema: su `:root` scrive anche `viewport.ts`.
+	for (const property of appliedProperties) root.style.removeProperty(property);
+	appliedProperties = declarations.map(([property]) => property);
 	for (const [property, value] of declarations) root.style.setProperty(property, value);
 	if (theme) root.dataset.theme = theme.isLight ? 'light' : 'dark';
 	else delete root.dataset.theme;

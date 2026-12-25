@@ -13,9 +13,6 @@ export interface PromptSuggestionsResult {
 	/** Frase heads-up del ripiego smol (Gate R40), solo se richiesta. */
 	headsUp?: string | null;
 }
-/**
- * Esegue una promise con un limite massimo di tempo sul frontend.
- */
 async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 	let timer: number | undefined;
 	const timeoutPromise = new Promise<never>((_, reject) => {
@@ -30,9 +27,6 @@ async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 	}
 }
 
-/**
- * Estrae il testo dell'ultimo messaggio assistant e del corrispondente messaggio user.
- */
 function extractLastTurnContext(entries: TranscriptEntry[]): {
 	lastAssistant: string;
 	lastUser: string;
@@ -50,10 +44,11 @@ function extractLastTurnContext(entries: TranscriptEntry[]): {
 				.filter((b): b is { type: 'text'; text: string } => b.type === 'text')
 				.map((b) => b.text);
 			lastAssistant = textBlocks.join('\n').trim();
-		} else if (lastAssistant && !lastUser && entry.kind === 'user') {
-			lastUser = (entry.content || '').trim();
+		} else if (entry.kind === 'user') {
+			// Mai oltre l'ultimo turno: senza risposta non c'e' niente da suggerire.
+			if (lastAssistant) lastUser = (entry.content || '').trim();
+			if (!lastAssistant || lastUser) break;
 		}
-		if (lastAssistant && lastUser) break;
 	}
 
 	return { lastAssistant, lastUser, assistantEntryId };
@@ -69,10 +64,6 @@ function extractLastTurnContext(entries: TranscriptEntry[]): {
 export class SessionSuggestions {
 	/** Lista reattiva dei testi di suggerimento dinamico correnti */
 	items = $state<string[]>([]);
-	/** Indica se l'agente e' fermo in attesa di risposta o conferma dell'utente */
-	awaitsUserInput = $state<boolean>(false);
-	/** Domanda o richiesta sintetica posta dall'agente */
-	questionSummary = $state<string | null>(null);
 	/** Analisi post-turno in corso: l'auto-dispatch aspetta il verdetto. */
 	isAnalyzing = $state(false);
 	private session: AgentSession;
@@ -96,9 +87,6 @@ export class SessionSuggestions {
 		}
 	}
 
-	/**
-	 * Notifica la conclusione terminale di un turno dell'agente.
-	 */
 	notifyTurnEnd() {
 		const { lastAssistant, assistantEntryId } = extractLastTurnContext(this.session.entries);
 		if (assistantEntryId === null || !lastAssistant) {
@@ -112,8 +100,6 @@ export class SessionSuggestions {
 		// Se i dinamici sono disabilitati nelle impostazioni, non generare
 		if (!settingsStore.suggestions.dynamicEnabled) {
 			this.items = [];
-			this.awaitsUserInput = false;
-			this.questionSummary = null;
 			this.pendingTurnKey = null;
 			this.isAnalyzing = false;
 			this.session.clearInferredAttention();
@@ -126,23 +112,15 @@ export class SessionSuggestions {
 		void this.generate(turnKey);
 	}
 
-	/**
-	 * Invalida e azzera i suggerimenti dinamici correnti e cancella le richieste in volo.
-	 */
 	invalidate() {
 		this.requestToken++;
 		this.items = [];
-		this.awaitsUserInput = false;
-		this.questionSummary = null;
 		this.currentTurnKey = null;
 		this.pendingTurnKey = null;
 		this.isAnalyzing = false;
 		this.session.clearInferredAttention();
 	}
 
-	/**
-	 * Esegue la chiamata al backend per generare i suggerimenti prompt.
-	 */
 	private async generate(turnKey: string) {
 		// Idempotenza: non generare due volte per lo stesso turno
 		if (this.generatedTurnKey === turnKey) {
@@ -208,8 +186,6 @@ export class SessionSuggestions {
 			}
 
 			this.items = structured.suggestions;
-			this.awaitsUserInput = structured.awaitsUserInput;
-			this.questionSummary = structured.questionSummary;
 
 			if (structured.awaitsUserInput) {
 				this.session.setInferredAttention(
@@ -223,8 +199,6 @@ export class SessionSuggestions {
 			// Fallimento silenzioso: nessun log rumoroso in produzione, nessun errore alla UI
 			if (token === this.requestToken) {
 				this.items = [];
-				this.awaitsUserInput = false;
-				this.questionSummary = null;
 				this.session.clearInferredAttention();
 			}
 		} finally {
@@ -237,5 +211,3 @@ export class SessionSuggestions {
 		}
 	}
 }
-
-export { extractLastTurnContext };

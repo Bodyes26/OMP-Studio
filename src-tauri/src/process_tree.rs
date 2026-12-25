@@ -319,6 +319,9 @@ struct LaneProcessEntry {
     label: String,
     started_at_ms: u64,
     control: Arc<dyn LaneProcessControl>,
+    /// Fermato, ma con discendenti ancora vivi: resta in elenco finche' l'albero
+    /// non e' vuoto, o un secondo tentativo cancellerebbe la cartella sotto di loro.
+    draining: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -447,6 +450,7 @@ pub fn register_lane_process(registration: LaneProcessRegistration) {
         label: registration.label,
         started_at_ms: now_ms(),
         control: registration.control,
+        draining: false,
     };
     LANE_PROCESSES
         .lock()
@@ -463,7 +467,7 @@ pub fn unregister_lane_process(kind: LaneProcessKind, owner_id: u64) {
 /// il suo PID puo' essere riusato, e le sessioni non lo segnalano piu'.
 fn snapshot(filter: impl Fn(&LaneProcessEntry) -> bool) -> Vec<LaneProcessInfo> {
     let mut registry = LANE_PROCESSES.lock();
-    registry.retain(|_, entry| entry.control.is_alive());
+    registry.retain(|_, entry| entry.control.is_alive() || (entry.draining && !entry.control.tree_drained()));
     let mut list: Vec<LaneProcessInfo> = registry
         .iter()
         .filter(|(_, entry)| filter(entry))
@@ -477,12 +481,13 @@ fn snapshot(filter: impl Fn(&LaneProcessEntry) -> bool) -> Vec<LaneProcessInfo> 
     list
 }
 
-pub fn lane_processes() -> Vec<LaneProcessInfo> {
-    snapshot(|_| true)
-}
-
+#[cfg(test)]
 pub fn lane_processes_for(project_id: &str, lane_id: &str) -> Vec<LaneProcessInfo> {
     snapshot(|entry| entry.project_id == project_id && entry.lane_id == lane_id)
+}
+
+pub fn lane_processes() -> Vec<LaneProcessInfo> {
+    snapshot(|_| true)
 }
 
 /// Processi vivi radicati dentro `root`: e' il controllo pre-cleanup del
@@ -510,21 +515,21 @@ fn stop_matching(
     };
 
     let mut report = LaneProcessStopReport::default();
-    let mut draining: Vec<(Arc<dyn LaneProcessControl>, LaneProcessInfo)> = Vec::new();
+    let mut draining: Vec<(RegistryKey, Arc<dyn LaneProcessControl>, LaneProcessInfo)> = Vec::new();
     for (key, control, info) in targets {
         control.stop_and_wait();
         if control.is_alive() {
             report.remaining.push(info);
         } else {
             LANE_PROCESSES.lock().remove(&key);
-            draining.push((control, info));
+            draining.push((key, control, info));
         }
     }
 
     let Some(timeout) = drain_timeout else {
         report
             .stopped
-            .extend(draining.into_iter().map(|(_, info)| info));
+            .extend(draining.into_iter().map(|(_, _, info)| info));
         return report;
     };
     // La radice e' uscita, ma un nipote puo' essere ancora in chiusura: chi deve
@@ -533,7 +538,7 @@ fn stop_matching(
     // di lasciare una cartella cancellata a meta'.
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        draining.retain(|(control, info)| {
+        draining.retain(|(_, control, info)| {
             if control.tree_drained() {
                 report.stopped.push(info.clone());
                 false
@@ -546,9 +551,20 @@ fn stop_matching(
         }
         std::thread::sleep(DRAIN_POLL);
     }
-    report
-        .remaining
-        .extend(draining.into_iter().map(|(_, info)| info));
+    let mut registry = LANE_PROCESSES.lock();
+    for (key, control, info) in draining {
+        registry.insert(key, LaneProcessEntry {
+            project_id: info.project_id.clone(),
+            lane_id: info.lane_id.clone(),
+            workspace_root: PathBuf::from(&info.workspace_root),
+            pid: info.pid,
+            label: info.label.clone(),
+            started_at_ms: info.started_at_ms,
+            control,
+            draining: true,
+        });
+        report.remaining.push(info);
+    }
     report
 }
 
@@ -782,6 +798,7 @@ mod tests {
                 label: "Terminale".to_string(),
                 started_at_ms: now_ms(),
                 control,
+                draining: false,
             },
         );
     }

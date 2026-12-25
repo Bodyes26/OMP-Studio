@@ -17,7 +17,6 @@
 	import QuotaSheet from './QuotaSheet.svelte';
 	import ProjectHistorySheet from './ProjectHistorySheet.svelte';
 	import ProjectSheet from './ProjectSheet.svelte';
-	import MachineGlyph from './MachineGlyph.svelte';
 	import { groupGlyph } from '../multiMachine.ts';
 	import { IconMachine } from '../icons.ts';
 	import { listReorder } from '../motion.ts';
@@ -33,11 +32,12 @@
 	// Fogli modali aperti
 	let showMachinesSheet = $state(false);
 	let showQuotaSheet = $state(false);
-	let historyGroup = $state<ProjectGroup | null>(null);
+	let historyKey = $state<string | null>(null);
 	let projectSheetHostId = $state<string | null>(null);
 
 	// Un elenco solo, ordine di Studio (R-REM-02) sull'unione delle copie.
 	const groups = $derived(groupProjects(connection.hosts, connection.hostStates));
+	const historyGroup = $derived(groups.find((group) => group.key === historyKey) ?? null);
 
 	// La striscia delle quote elenca le macchine con i loro provider in uso
 	// (R-REM-23): i colori restano quelli della prima macchina in linea, cosi'
@@ -123,7 +123,7 @@
 					onOpenBranch={(hostId, projectId, laneId) => handleOpenBranch(hostId, projectId, laneId)}
 					onNewWork={() => openNewWork(group)}
 					onOpenHistory={() => {
-						historyGroup = group;
+						historyKey = group.key;
 					}}
 				/>
 				</li>
@@ -150,7 +150,7 @@
 {/if}
 
 {#if historyGroup}
-	<ProjectHistorySheet group={historyGroup} onClose={() => (historyGroup = null)} />
+	<ProjectHistorySheet group={historyGroup} onClose={() => (historyKey = null)} />
 {/if}
 
 {#if projectSheetHostId}

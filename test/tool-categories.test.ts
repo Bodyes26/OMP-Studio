@@ -3,8 +3,7 @@ import assert from 'node:assert/strict';
 import {
 	categorizeTool,
 	categoryForTool,
-	parseDiffStats,
-	formatDurationSecs
+	parseDiffStats
 } from '../src/lib/agent/tools/categories.ts';
 import { useLocale } from './locale.ts';
 
@@ -139,18 +138,4 @@ describe('Categorie e sintesi dei tool (Gate R32 - C09)', () => {
 		assert.equal(categoryForTool('ask'), 'ask');
 	});
 
-	it('formatta correttamente i secondi conformemente al prototipo', () => {
-		useLocale('it');
-		assert.equal(formatDurationSecs(0), '0,1 s');
-		assert.equal(formatDurationSecs(500), '0,5 s');
-		assert.equal(formatDurationSecs(1449), '1,4 s');
-		assert.equal(formatDurationSecs(12800), '12,8 s');
-	});
-
-	it('usa il separatore decimale della lingua dell\'interfaccia', () => {
-		useLocale('en');
-		assert.equal(formatDurationSecs(1449), '1.4 s');
-		assert.equal(formatDurationSecs(12800), '12.8 s');
-		useLocale('it');
-	});
 });

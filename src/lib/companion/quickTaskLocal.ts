@@ -187,15 +187,10 @@ export function parseQuickTaskLocal(text: string, input: LocalParseInput): Local
 	const rawText = text ?? '';
 	const spansToRemove: ConsumedSpan[] = [];
 
-	// --------------------------------------------------------------------------
-	// 1. Estrazione e matching delle direttive (/tag)
-	// --------------------------------------------------------------------------
-	// Ammettiamo token che iniziano con '/' preceduti da inizio riga o spazio
 	const directiveRegex = /(?:^|\s)(\/([\w.\-]+))/g;
 	const matchedDirectiveIds: string[] = [];
 	const seenDirectiveIds = new Set<string>();
 
-	// Filtriamo preventivamente le direttive nascoste (hidden)
 	const activeDirectives = (input.directives ?? []).filter((d) => !d.hidden);
 
 	let dirMatch: RegExpExecArray | null;
@@ -227,9 +222,6 @@ export function parseQuickTaskLocal(text: string, input: LocalParseInput): Local
 		}
 	}
 
-	// --------------------------------------------------------------------------
-	// 2. Estrazione e matching della configurazione (!ruolo o !provider/modello)
-	// --------------------------------------------------------------------------
 	const roleRegex = /(?:^|\s)(!([\w.\-/:]+))/g;
 	let parsedRole: string | null = null;
 	let parsedModelSelector: string | null = null;
@@ -263,16 +255,12 @@ export function parseQuickTaskLocal(text: string, input: LocalParseInput): Local
 		// Un token sconosciuto resta nel prompt: non nascondiamo possibili istruzioni.
 	}
 
-	// --------------------------------------------------------------------------
-	// 3. Estrazione e matching del progetto (#progetto o riconoscimento prudente)
-	// --------------------------------------------------------------------------
 	const projects = input.projects ?? [];
 	const projectTokens = findProjectTokens(rawText, projects);
 	let resolvedProject: LocalProjectRef | null = null;
 	let projectResolutionFailed = false;
 
 	if (projectTokens.length > 0) {
-		// Abbiamo uno o piu' token espliciti con '#'
 		for (const pt of projectTokens) {
 			if (!pt.project) {
 				// Zero match o match multiplo ambiguo allo stesso livello
@@ -283,10 +271,8 @@ export function parseQuickTaskLocal(text: string, input: LocalParseInput): Local
 				resolvedProject = pt.project;
 				spansToRemove.push({ start: pt.start, end: pt.end });
 			} else if (resolvedProject.id === pt.project.id) {
-				// Token ripetuto o coincidente, rimuoviamo anch'esso
 				spansToRemove.push({ start: pt.start, end: pt.end });
 			} else {
-				// Piu' token che puntano a progetti differenti: conflitto/ambiguita'
 				projectResolutionFailed = true;
 			}
 		}
@@ -329,13 +315,9 @@ export function parseQuickTaskLocal(text: string, input: LocalParseInput): Local
 	const hasValidPath = Boolean(resolvedProject?.path && resolvedProject.path.trim().length > 0);
 	const finalProject = hasValidPath ? resolvedProject : null;
 
-	// --------------------------------------------------------------------------
-	// 4. Pulizia del taskPrompt rimuovendo solo gli span riconosciuti
-	// --------------------------------------------------------------------------
 	// Ordiniamo gli intervalli dal fondo per preservare gli indici
 	const sortedSpans = [...spansToRemove].sort((a, b) => b.start - a.start);
 
-	// Filtriamo eventuali overlap difensivi
 	const nonOverlappingSpans: ConsumedSpan[] = [];
 	let lastStart = Infinity;
 	for (const span of sortedSpans) {

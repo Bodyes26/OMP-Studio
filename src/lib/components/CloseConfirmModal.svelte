@@ -11,7 +11,6 @@
 		path: string;
 		queuedCount: number;
 		isWorking: boolean;
-		runningTaskPrompt?: string;
 	}
 
 	let {

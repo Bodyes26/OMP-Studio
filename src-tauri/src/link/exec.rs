@@ -96,6 +96,12 @@ impl LogBuffer {
         let from = (start - self.base) as usize;
         let mut to = (from + max).min(self.bytes.len());
         while to > from && to < self.bytes.len() && (self.bytes[to] & 0xC0) == 0x80 { to -= 1; }
+        // In coda un carattere puo' essere arrivato a meta': resta per il giro dopo.
+        if to == self.bytes.len() {
+            if let Err(error) = std::str::from_utf8(&self.bytes[from..to]) {
+                if error.error_len().is_none() { to = from + error.valid_up_to(); }
+            }
+        }
         (start, String::from_utf8_lossy(&self.bytes[from..to]).into_owned(), self.base + to as u64)
     }
 }
@@ -803,6 +809,8 @@ async fn follow(app: &tauri::AppHandle, job: &Arc<LocalJob>) {
             Ok(PeerBody::Raw(_)) => {}
             Err(error) => {
                 if last_contact.elapsed() > UNREACHABLE_AFTER {
+                    // Finito: manca solo l'ultima coda del log, l'esito resta.
+                    if job.state.lock().finished() { break; }
                     *job.state.lock() = JobState::Failed { error: format!("{} unreachable: {error}", job.machine_name) };
                     break;
                 }

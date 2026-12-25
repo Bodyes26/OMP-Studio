@@ -263,7 +263,7 @@ Markup rules:
 			const node = file.doc.nodes[params.nodeId];
 			if (!node) {
 				return errorResult(
-					`Node not found: "${params.nodeId}". The node may have been deleted, the ID is incorrect, or it exists in a different file. Use get_tree_summary or get_children to discover valid node IDs.`,
+					`Node not found: "${params.nodeId}". The node may have been deleted, the ID is incorrect, or it exists in a different file. Use get_basic_info or get_tree_summary to discover valid node IDs.`,
 					file
 				);
 			}

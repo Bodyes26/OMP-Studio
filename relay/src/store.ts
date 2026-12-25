@@ -670,13 +670,6 @@ export class RelayStore {
 		}
 	}
 
-	/** Svuota l'outbox di una macchina: alla revoca i lavori non hanno piu' destinatario. */
-	deleteDeferredForHost(hostId: string): number {
-		if (this.closed) return 0;
-		const res = this.db.query('DELETE FROM deferred_commands WHERE host_id = ?;').run(hostId);
-		return res.changes;
-	}
-
 	// -------------------------------------------------------------------------
 	// QR monouso per il punto della chat (R-REM-37)
 	// -------------------------------------------------------------------------

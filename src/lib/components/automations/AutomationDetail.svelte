@@ -7,19 +7,15 @@
 	import {
 		IconPlay,
 		IconPencil,
-		IconStop,
 		IconPause,
 		IconTrash,
-		IconRefresh,
 		IconSchedule,
 		IconTerminal,
 		IconFileCode,
 		IconKey,
 		IconRule,
-		IconPlus,
 		IconLock,
 		IconCheck,
-		IconWarning
 	} from '#lib/icons.ts';
 
 	interface Props {
@@ -65,7 +61,6 @@
 	let showDeleteDialog = $state(false);
 	let deleteHistory = $state(false);
 
-	// Secret management state
 	let newSecretKey = $state('');
 	let newSecretValue = $state('');
 	let secretSaving = $state(false);
@@ -144,7 +139,6 @@
 </script>
 
 <div class="automation-detail-container">
-	<!-- Testata dettaglio con azioni -->
 	<div class="detail-header">
 		<div class="title-and-status">
 			<div class="status-badge-row">
@@ -174,7 +168,6 @@
 			</div>
 		</div>
 
-		<!-- Azioni principali sulla regola -->
 		<div class="header-action-buttons">
 			<button
 				type="button"
@@ -242,7 +235,6 @@
 		</div>
 	</div>
 
-	<!-- Schede di navigazione interna -->
 	<div class="tabs-nav" role="tablist">
 		<button
 			type="button"
@@ -293,11 +285,9 @@
 		{/if}
 	</div>
 
-	<!-- Contenuto tab -->
 	<div class="tab-content" id="detail-panel" role="tabpanel" aria-labelledby={`detail-tab-${activeDetailTab}`}>
 		{#if activeDetailTab === 'config'}
 			<div class="config-sections rv-blur tab-pane">
-				<!-- Azione -->
 				<section class="info-card">
 					<h4 class="card-title">{t('detail_section_action')}</h4>
 					{#if definition.action.kind === 'prompt'}
@@ -353,7 +343,6 @@
 					{/if}
 				</section>
 
-				<!-- Destinatari -->
 				<section class="info-card">
 					<h4 class="card-title">{t('detail_section_targets')}</h4>
 					<div class="field-grid text-xs">
@@ -382,7 +371,6 @@
 					{/if}
 				</section>
 
-				<!-- Trigger e pianificazioni -->
 				<section class="info-card">
 					<h4 class="card-title">{t('detail_section_triggers', { count: definition.triggers.length })}</h4>
 					<div class="triggers-list">
@@ -413,7 +401,6 @@
 					</div>
 				</section>
 
-				<!-- Politiche operative (Policy) -->
 				<section class="info-card">
 					<h4 class="card-title">{t('detail_section_policy')}</h4>
 					<div class="field-grid text-xs">
@@ -482,7 +469,6 @@
 					</div>
 				{/if}
 
-				<!-- Aggiungi / Aggiorna valore nel vault -->
 				<div class="add-secret-box">
 					<h5 class="vault-heading text-xs">{t('detail_secrets_add_heading')}</h5>
 					<div class="secret-inputs">
@@ -522,7 +508,6 @@
 	</div>
 </div>
 
-<!-- Modal di conferma eliminazione -->
 {#if showDeleteDialog}
 	<ConfirmDialog
 		title={t('detail_delete_confirm_title')}

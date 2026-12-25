@@ -16,13 +16,6 @@ export interface IntegrationGateInput {
 	isTargetCheckedOut: boolean;
 	processCheckFailed: boolean;
 	hasUnresolvedConflicts: boolean;
-	// Campi opzionali gestiti dalla pipeline Rust, non bloccano il gate:
-	isLaneDirty?: boolean;
-	laneDirtyFilesCount?: number;
-	isTargetDirty?: boolean;
-	targetDirtyFilesCount?: number;
-	driftAhead?: number;
-	liveProcessesCount?: number;
 }
 
 export interface IntegrationGateResult {

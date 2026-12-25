@@ -57,7 +57,7 @@ fn save_unlocked(path: &Path, allowed: &[String]) -> Result<(), String> {
             format!("Serializing capture permissions failed: {e}")
         )
     })?;
-    fs::write(path, json).map_err(|e| {
+    crate::fs_atomic::atomic_write(path, json.as_ref()).map_err(|e| {
         crate::tr!(
             format!("Scrittura permessi cattura fallita: {e}"),
             format!("Writing capture permissions failed: {e}")

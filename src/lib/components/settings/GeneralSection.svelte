@@ -79,7 +79,6 @@
 </script>
 
 <div class="settings-section">
-	<!-- Intestazione standard di sezione con ripristino ai valori predefiniti -->
 	<div class="section-header">
 		<h4>{m.settings_nav_general()}</h4>
 		<button type="button" class="ui-button ui-button-secondary" onclick={() => settingsStore.reset('general')}>{m.settings_section_reset()}</button>
@@ -313,7 +312,6 @@
 			</div>
 			<div class="form-row-control">
 				<Segmented
-					name="settings-update-channel"
 					mode="radiogroup"
 					disabled={studioUpdaterStore.channelChangeDisabled}
 					value={studioUpdaterStore.channel}

@@ -782,17 +782,10 @@ export class LaneOrchestrator {
 			};
 			return false;
 		}
-		const lane = laneStore
-			.lanesFor(project.id as ProjectId)
-			.find(
-				(candidate) =>
-					candidate.kind === 'git' &&
-					candidate.laneId !== MAIN_LANE_ID &&
-					candidate.branch === branch
-			);
+		const lane = laneStore.laneForBranch(project.id as ProjectId, branch, 'local');
 		let archived = false;
 		if (lane) {
-			const outcome = await laneStore.archiveLane(project.id as ProjectId, lane.laneId, 'rejected', {});
+			const outcome = await this.archiveLane(project.id as ProjectId, lane.laneId, 'rejected');
 			if (outcome.kind !== 'archived') {
 				this.branchNotice = {
 					projectId: String(project.id),

@@ -30,7 +30,7 @@
 		type DetectedTools,
 		type SetupProviderDef
 	} from './setupProviders.ts';
-	import { SetupLoginStore } from './setupLogin.svelte.ts';
+	import { SetupLoginStore, MIN_CODE_LENGTH, copyToClipboard } from './setupLogin.svelte.ts';
 
 	let {
 		onConnectedChange
@@ -350,14 +350,32 @@
 									{:else}
 										<div class="prov-other-line">
 											<StatusMark status="running" />
-											<span class="prov-other-note">{m.setup2_prov_waiting()}</span>
+											<span class="prov-other-note">
+												{state.status === 'linking' ? m.setup2_prov_linking() : m.setup2_prov_waiting()}
+											</span>
+											{#if state.deviceCode}
+												<span class="prov-other-note">{m.setup2_prov_device_code()}</span>
+												<code class="prov-other-code">{state.deviceCode}</code>
+												<button
+													type="button"
+													class="ui-button ui-button-ghost ui-button-sm"
+													onclick={() => void copyToClipboard(state.deviceCode ?? '')}
+												>
+													{m.setup2_prov_copy()}
+												</button>
+											{/if}
+											{#if state.url}
+												<button type="button" class="prov-other-link" onclick={() => void login.reopen(provider.id)}>
+													{m.setup2_prov_reopen()}
+												</button>
+											{/if}
 											{#if state.promptTitle}
 												<form
 													class="prov-other-form"
 													onsubmit={(event) => {
 														event.preventDefault();
 														const input = event.currentTarget.elements.namedItem('code');
-														if (input instanceof HTMLInputElement) {
+														if (input instanceof HTMLInputElement && input.value.trim().length >= MIN_CODE_LENGTH) {
 															void login.submitCode(provider.id, input.value);
 															input.value = '';
 														}
@@ -573,6 +591,11 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
+	}
+
+	.prov-other-code {
+		font-family: var(--font-mono);
+		user-select: text;
 	}
 
 	.prov-other-link {

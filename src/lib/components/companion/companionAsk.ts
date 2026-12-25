@@ -9,11 +9,16 @@
 import type { AttentionRequest } from '#lib/stores/companion.svelte.ts';
 import type { AskFormDraft, AskFormSubmission } from '#lib/agent/askForm.ts';
 
+/** Bozze e risposte aperte sono della corsia: due corsie dello stesso progetto non le condividono. */
+export function askKey(projectId: string, laneId?: string | null): string {
+	return `${projectId}\0${(laneId ?? 'main').toLowerCase()}`;
+}
+
 export interface CompanionAskHandlers {
-	/** Risposta libera aperta al posto delle opzioni, per progetto. */
-	customReplyProjects: Record<string, boolean>;
-	onCustomReplyToggle: (projectId: string, open: boolean) => void;
-	onReplyDraftChange: (projectId: string, value: string) => void;
+	/** Risposta libera aperta al posto delle opzioni, per `askKey`. */
+	customReplies: Record<string, boolean>;
+	onCustomReplyToggle: (key: string, open: boolean) => void;
+	onReplyDraftChange: (key: string, value: string) => void;
 	onQuickReplySelect: (projectId: string, value: string, laneId?: string | null, requestId?: string | null, note?: string) => void | Promise<void>;
 	onQuickReplyConfirm: (projectId: string, confirmed: boolean, laneId?: string | null, requestId?: string | null) => void | Promise<void>;
 	onQuickReplyCancel: (projectId: string, laneId?: string | null, requestId?: string | null) => void | Promise<void>;

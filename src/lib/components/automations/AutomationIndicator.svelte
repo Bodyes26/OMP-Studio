@@ -35,7 +35,6 @@
 	let popoverEl = $state<HTMLDivElement | null>(null);
 	let now = $state(Date.now());
 
-	// Update timer for elapsed calculation while open
 	$effect(() => {
 		if (open) {
 			now = Date.now();
@@ -46,7 +45,6 @@
 		}
 	});
 
-	// Ensure store is initialized
 	$effect(() => {
 		if (!automationsStore.snapshotFor(LOCAL_MACHINE) && !automationsStore.loading && !automationsStore.error) {
 			void automationsStore.init();
@@ -87,7 +85,6 @@
 	const titlesPending = $derived(taskTitlesPending + sessionTitlesPending);
 	const totalWaiting = $derived(waitingRuns.length + titlesPending);
 
-	// Title quota floor pause check
 	const titlesQuotaPaused = $derived(
 		backgroundJobs.views.some(
 			(v) => (v.id === 'taskTitles' || v.id === 'sessionTitles') && v.paused === 'quotaFloor'
@@ -158,12 +155,27 @@
 		}
 	}
 
-	function handlePopoverKeyDown(e: KeyboardEvent) {
-		if (e.key === 'Escape') {
+	// Il fuoco resta sul pulsante quando il popover si apre: Esc e il clic
+	// fuori si ascoltano sul documento.
+	$effect(() => {
+		if (!open) return;
+		const onPointerDown = (e: PointerEvent) => {
+			const target = e.target as Node | null;
+			if (target && (popoverEl?.contains(target) || triggerBtnEl?.contains(target))) return;
+			open = false;
+		};
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key !== 'Escape' || e.defaultPrevented) return;
 			e.preventDefault();
 			closePopover();
-		}
-	}
+		};
+		document.addEventListener('pointerdown', onPointerDown, true);
+		window.addEventListener('keydown', onKeyDown);
+		return () => {
+			document.removeEventListener('pointerdown', onPointerDown, true);
+			window.removeEventListener('keydown', onKeyDown);
+		};
+	});
 
 	function handleFocusOut(e: FocusEvent) {
 		const next = e.relatedTarget as Node | null;
@@ -225,7 +237,6 @@
 		</button>
 	</Tooltip>
 
-	<!-- Popover riepilogo operativo (senza editor completo) -->
 	{#if open}
 		<div
 			bind:this={popoverEl}
@@ -242,10 +253,8 @@
 				motion: true
 			}}
 			transition:rvLift={{ blur: 3 }}
-			onkeydown={handlePopoverKeyDown}
 			onfocusout={handleFocusOut}
 		>
-			<!-- Intestazione popover -->
 			<div class="popover-header">
 				<div class="header-left">
 					<IconAutomation size={18} />
@@ -273,7 +282,6 @@
 			</div>
 
 			<div class="popover-body">
-				<!-- Sezione 1: Richiedono attenzione -->
 				{#if attentionRuns.length > 0}
 					<div class="popover-section attention-section">
 						<div class="section-header-line">
@@ -355,7 +363,6 @@
 					</div>
 				{/if}
 
-				<!-- Sezione 2: In esecuzione -->
 				{#if runningRuns.length > 0 || isTitleRunning}
 					<div class="popover-section running-section">
 						<div class="section-header-line">
@@ -408,7 +415,6 @@
 					</div>
 				{/if}
 
-				<!-- Avviso Quota Floor per Titoli AI -->
 				{#if titlesQuotaPaused}
 					<div class="quota-warning-banner">
 						<IconWarning />
@@ -416,7 +422,6 @@
 					</div>
 				{/if}
 
-				<!-- Sezione 3: In attesa o Prossime scadenze -->
 				{#if waitingRuns.length > 0}
 					<div class="popover-section waiting-section">
 						<div class="section-header-line">
@@ -441,7 +446,6 @@
 				{/if}
 			</div>
 
-			<!-- Footer popover -->
 			<div class="popover-footer">
 				<button
 					type="button"

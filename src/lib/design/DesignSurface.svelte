@@ -100,6 +100,8 @@
 					versions = [];
 					leftDoc = null;
 					rightDoc = null;
+					compareLeft = null;
+					compareRight = null;
 					await loadSelected();
 				}
 				return;
@@ -128,6 +130,7 @@
 			versions = history;
 			doc = document;
 			error = null;
+			if (history.length < 2) mode = 'canvas';
 			if (mode === 'compare') await loadCompare();
 		} catch (err) {
 			if (id !== selected || request !== docRequest) return;
@@ -240,9 +243,11 @@
 		const up = () => {
 			target.removeEventListener('pointermove', move);
 			target.removeEventListener('pointerup', up);
+			target.removeEventListener('pointercancel', up);
 		};
 		target.addEventListener('pointermove', move);
 		target.addEventListener('pointerup', up);
+		target.addEventListener('pointercancel', up);
 	}
 
 	function splitKey(event: KeyboardEvent) {

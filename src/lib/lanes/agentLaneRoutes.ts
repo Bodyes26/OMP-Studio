@@ -159,7 +159,7 @@ export function isValidBranchName(name: string): boolean {
 	if (branch.includes('..') || branch.includes('//') || branch.includes('@{') || branch.includes('@}')) return false;
 	// Spazi, caratteri di controllo e i metacaratteri che Git rifiuta.
 	if (/[\u0000-\u0020\u007f~^:?*[\\]/.test(branch)) return false;
-	return branch.split('/').every((part) => part.length > 0 && !part.startsWith('.'));
+	return branch.split('/').every((part) => part.length > 0 && !part.startsWith('.') && !part.endsWith('.lock'));
 }
 
 /** Nome locale di un ramo remoto (`origin/feature/x` -> `feature/x`). */

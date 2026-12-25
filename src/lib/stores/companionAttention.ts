@@ -91,6 +91,7 @@ export function sameAttentionRequest(a: AttentionRequest, b: AttentionRequest): 
 		(a.laneId ?? 'main').toLowerCase() === (b.laneId ?? 'main').toLowerCase() &&
 		a.projectName === b.projectName &&
 		a.projectHue === b.projectHue &&
+		(a.laneTitle ?? null) === (b.laneTitle ?? null) &&
 		a.modelName === b.modelName &&
 		left.kind === right.kind &&
 		left.requestId === right.requestId &&

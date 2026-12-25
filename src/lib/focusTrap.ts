@@ -52,22 +52,18 @@ export function isElementFocusable(el: HTMLElement): boolean {
 	if (el.closest('[inert]')) return false;
 	if (el.closest('[aria-hidden="true"]')) return false;
 
-	// Filtro disabilitati
 	if (el.matches(':disabled') || el.hasAttribute('disabled')) {
 		return false;
 	}
 
-	// Filtro input hidden
 	if (el instanceof HTMLInputElement && el.type === 'hidden') {
 		return false;
 	}
 
-	// Filtro tabindex negativo
 	const tabAttr = el.getAttribute('tabindex');
 	if (tabAttr !== null && parseInt(tabAttr, 10) < 0) return false;
 	if (el.tabIndex < 0) return false;
 
-	// Filtro visibilità reale
 	const style = window.getComputedStyle(el);
 	if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
 		return false;

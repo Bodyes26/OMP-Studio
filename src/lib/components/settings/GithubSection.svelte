@@ -1,7 +1,4 @@
 <script lang="ts">
-	// Sezione GitHub (collegamento account, preferenze sincronizzazione e repository locali, Design v2).
-	// Conforme alle regole di sistema: token semantici, Switch per le preferenze,
-	// bottoni .ui-button, select .ui-select, input .ui-input e StatusMark per gli stati.
 	import { onMount } from 'svelte';
 	import { openUrl } from '@tauri-apps/plugin-opener';
 	import { m } from '#lib/paraglide/messages.js';
@@ -94,7 +91,6 @@
 </script>
 
 <div class="settings-section github-settings">
-	<!-- 1. Stato Account & Connessione -->
 	<div class="section-block">
 		<div class="block-head-row">
 			<div class="block-titles">
@@ -179,7 +175,6 @@
 				</div>
 
 				<div class="auth-methods-grid">
-					<!-- Metodo 1: GitHub CLI -->
 					<div class="method-box">
 						<div class="method-box-header">
 							<h6>{m.settings_github_method1_title()}</h6>
@@ -236,7 +231,6 @@
 						{/if}
 					</div>
 
-					<!-- Metodo 2: Personal Access Token -->
 					<div class="method-box">
 						<div class="method-box-header">
 							<h6>{m.settings_github_method2_title()}</h6>
@@ -287,7 +281,6 @@
 		{/if}
 	</div>
 
-	<!-- 2. Preferenze di sincronizzazione -->
 	<div class="section-block">
 		<div class="block-head-row">
 			<div class="block-titles">
@@ -349,7 +342,6 @@
 		</div>
 	</div>
 
-	<!-- 3. Repository locali collegati a GitHub -->
 	{#if githubStore.localRemotes.length > 0}
 		<div class="section-block">
 			<div class="block-head-row">

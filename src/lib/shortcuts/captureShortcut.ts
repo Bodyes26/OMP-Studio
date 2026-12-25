@@ -102,7 +102,8 @@ function canonicalKey(raw: string): string | null {
 	if (/^DIGIT[0-9]$/.test(upper)) return `Digit${upper.slice(5)}`;
 	if (/^[0-9]$/.test(upper)) return `Digit${upper}`;
 	if (/^F([1-9]|1[0-9]|2[0-4])$/.test(upper)) return upper;
-	return NAMED_KEYS[token.toLowerCase()] ?? null;
+	const name = token.toLowerCase();
+	return Object.hasOwn(NAMED_KEYS, name) ? NAMED_KEYS[name] : null;
 }
 
 /** Vero per le modalita' di cattura gestite dal backend. */
@@ -127,7 +128,8 @@ export function parseCaptureAccelerator(input: string): string | null {
 	let key: string | null = null;
 	for (const token of tokens) {
 		if (key !== null) return null;
-		const modifier = MODIFIER_ALIASES[token.toLowerCase()];
+		const name = token.toLowerCase();
+		const modifier = Object.hasOwn(MODIFIER_ALIASES, name) ? MODIFIER_ALIASES[name] : undefined;
 		if (modifier) {
 			modifiers.add(modifier);
 			continue;

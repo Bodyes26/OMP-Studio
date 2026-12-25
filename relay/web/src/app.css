@@ -78,7 +78,6 @@ button {
 @media (pointer: coarse), (max-width: 480px) {
   .ui-button,
   .ui-input,
-  .ui-select,
   .ui-chip,
   .ask-opt {
     height: auto;
@@ -86,10 +85,6 @@ button {
   }
   .ui-button-sm {
     min-height: 44px;
-  }
-  .composer-icon-btn {
-    width: 44px;
-    height: 44px;
   }
 }
 
@@ -109,22 +104,6 @@ button {
 }
 .safe-bottom {
   padding-bottom: env(safe-area-inset-bottom);
-}
-
-/* Evidenziazione elemento da notifica push */
-@keyframes notification-highlight {
-	0% {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
-	}
-	100% {
-		outline: 2px solid transparent;
-		outline-offset: -2px;
-	}
-}
-
-.highlight-focus {
-	animation: notification-highlight 1.8s ease-out;
 }
 
 /*
@@ -280,10 +259,4 @@ html, body {
 
 body:has(.chat-pane) .remote-toast {
   bottom: calc(76px + var(--safe-bottom, 0px));
-}
-
-/* Aree sicure laterali in orizzontale (notch a sinistra o a destra). */
-.safe-x {
-  padding-left: env(safe-area-inset-left, 0px);
-  padding-right: env(safe-area-inset-right, 0px);
 }

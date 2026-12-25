@@ -15,8 +15,8 @@ import { createToken, OpError, updateToken, type Transaction, type TokenRecord }
 type TokenType = TokenRecord['type'];
 
 const STYLE_ELEMENT = /(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi;
-/** Blocco `:root {}` o `html {}` di primo livello: preceduto da inizio foglio o da `}`, mai da `{` (@media). */
-const ROOT_BLOCK = /(^|\})(\s*)(:root|html)(\s*)\{([^{}]*)\}/g;
+/** Blocco `:root {}` o `html {}` di primo livello: preceduto da inizio foglio, `}`, `;` (@import) o commenti, mai da `{` (@media). */
+const ROOT_BLOCK = /(^|[};])((?:\s|\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/)*)(:root|html)(\s*)\{([^{}]*)\}/g;
 const DECLARATION = /(--[A-Za-z0-9_-]+)\s*:\s*([^;]+);?/g;
 const PX = /^-?\d*\.?\d+px$/;
 

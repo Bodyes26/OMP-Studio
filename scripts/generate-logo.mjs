@@ -26,10 +26,6 @@ import { fileURLToPath } from 'node:url';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TAURI_CLI = join(ROOT, 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
 
-// ---------------------------------------------------------------------------
-// Disegno
-// ---------------------------------------------------------------------------
-
 // Glifo 6t x 5t. Il vuoto ai lati del tetto e fra le gambe e' sempre 1.5t / 1t,
 // la gamba sinistra finisce con un quadrato t x t grigio.
 const GLYPH = {
@@ -244,10 +240,6 @@ function monoSvg() {
 	);
 }
 
-// ---------------------------------------------------------------------------
-// Rasterizzazione e contenitori
-// ---------------------------------------------------------------------------
-
 const work = mkdtempSync(join(tmpdir(), 'omp-logo-'));
 let seq = 0;
 
@@ -311,10 +303,6 @@ const out = (rel, data) => {
 	writeFileSync(p, data);
 	console.log(`  ${rel} (${data.length} B)`);
 };
-
-// ---------------------------------------------------------------------------
-// Uscite
-// ---------------------------------------------------------------------------
 
 try {
 	console.log('Sorgenti vettoriali');

@@ -89,7 +89,6 @@ export function gitFetchDuePaths(
 	return targetPaths.filter((path) => now - (lastFetchAt.get(normalizeProjectPath(path).toLowerCase()) ?? 0) >= minInterval);
 }
 
-// === Stato dei taskTitles ===
 type TimerHandle = ReturnType<typeof setTimeout>;
 const settling = new Map<string, TimerHandle>();
 const taskTitlesQueue: string[] = [];
@@ -120,7 +119,6 @@ function titlePromptSource(prompt: string): string {
 	return stripEditorContext(prompt).trim();
 }
 
-// === Stato delle sessionTitles ===
 interface SessionTitleJobItem {
 	sessionId: string;
 	prompt: string;
@@ -135,11 +133,9 @@ const failedSessionFor = new Map<string, string>();
 const cancelledSessionFor = new Map<string, string>();
 let runningSession = $state<{ sessionId: string; prompt: string } | null>(null);
 
-// === Stato di sessionIndex ===
 let sessionIndexPending = $state(false);
 let lastSessionIndexAt = 0;
 
-// === Stato di gitFetch ===
 interface QueuedGitFetch {
 	path: string;
 	force: boolean;
@@ -150,7 +146,6 @@ const gitFetchQueued = new Set<string>();
 const lastProjectFetchAt = new Map<string, number>();
 let runningGitFetchPath = $state<string | null>(null);
 
-// === Stato di updateCheck ===
 let updateCheckPending = $state(false);
 let lastUpdateCheckAt = 0;
 let modelConfigGetter: (() => {
@@ -160,7 +155,6 @@ let modelConfigGetter: (() => {
 }) | null = null;
 
 
-// === Stato globale di esecuzione e pausa sessione ===
 let allPaused = $state(false);
 const userPaused = $state(new Set<BackgroundJobId>());
 
@@ -185,7 +179,6 @@ let effectRootCleanup: (() => void) | null = null;
 let teardownListeners: (() => void) | null = null;
 let isInitialized = false;
 
-// === Sincronizzazione ID generazione task per Companion ===
 function syncGeneratingState(): void {
 	const current = Array.from(
 		new Set([
@@ -221,11 +214,6 @@ export function isTaskTitleGenerating(taskId: string): boolean {
 	return generatingIds.includes(taskId);
 }
 
-export function getGeneratingTaskTitleIds(): readonly string[] {
-	return generatingIds;
-}
-
-// === Regole e trigger per taskTitles ===
 function findTaskForTitle(taskId: string, projectPath?: string) {
 	return projectPath ? taskStore.taskInProject(projectPath, taskId) : taskStore.taskById(taskId);
 }
@@ -313,8 +301,6 @@ function sweepUntitledTasks(): void {
 		if (wantsTaskTitle(task.id, task.projectPath)) requestTaskTitle(task.id, task.projectPath);
 	}
 }
-
-// === Regole e trigger per sessionTitles ===
 
 export function requestSessionTitle(
 	sessionId: string,
@@ -429,11 +415,6 @@ export async function startSessionTitlesBackfill(): Promise<{ queued: number }> 
 	}
 }
 
-async function scanUntitledSessions(): Promise<void> {
-	void startSessionTitlesBackfill();
-}
-
-// === Regole e trigger per gitFetch ===
 function getOpenCanonicalPaths(): string[] {
 	const paths: string[] = [];
 	const seen = new Set<string>();
@@ -470,7 +451,6 @@ function enqueueGitFetch(trigger: GitFetchTrigger = 'timer'): void {
 	if (gitFetchQueue.length > 0) void drain();
 }
 
-// === Regole e trigger per sessionIndex e updateCheck ===
 function enqueueSessionIndex(force = false): void {
 	if (windowLabel !== 'main') return;
 	const now = Date.now();
@@ -512,7 +492,6 @@ function scheduleStartupUpdateCheck(): void {
 	window.addEventListener('studio-active-session-ready', fire, { once: true });
 }
 
-// === Calcolo quota gate per i job AI ===
 function getQuotaGate(jobId: BackgroundJobId): QuotaGateResult {
 	if (jobId !== 'taskTitles' && jobId !== 'sessionTitles') {
 		return { paused: false, quota: null };
@@ -533,7 +512,6 @@ function getQuotaGate(jobId: BackgroundJobId): QuotaGateResult {
 	});
 }
 
-// === Esecutore dei singoli job ===
 async function executeTaskTitles(): Promise<boolean> {
 	const key = taskTitlesQueue[0];
 	if (!key) return true;
@@ -818,7 +796,6 @@ async function executeUpdateCheck(): Promise<void> {
 	}
 }
 
-// === Coda seriale ===
 async function drain(): Promise<void> {
 	if (isDraining || windowLabel !== 'main') return;
 	isDraining = true;
@@ -903,7 +880,6 @@ async function drain(): Promise<void> {
 	}
 }
 
-// === Vista e contratti esportati ===
 function computeView(id: BackgroundJobId): BackgroundJobView {
 	const usesAi = id === 'taskTitles' || id === 'sessionTitles';
 	const enabled = settingsStore.backgroundJobs.jobs[id]?.enabled ?? true;

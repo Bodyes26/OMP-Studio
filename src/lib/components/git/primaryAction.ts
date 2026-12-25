@@ -73,8 +73,6 @@ export interface PrimaryState {
 	pr: PrInfo | null;
 	/** Esiste un percorso PR: API o pagina di confronto. */
 	prFlow: boolean;
-	/** Il provider ha le API complete (GitHub con gh o token). */
-	prApi: boolean;
 	/** Un'altra azione della colonna e' in corso. */
 	running: boolean;
 }

@@ -171,7 +171,6 @@ export class AutomationAssistantController {
 		this.session = agent;
 		registerAssistantSession(agent);
 
-		// Apertura reale del processo RPC omp
 		if (!agent.client.isOpen) {
 			await agent.open();
 		}
@@ -229,7 +228,6 @@ export class AutomationAssistantController {
 				throw new Error(t('assistant_error_empty_reply'));
 			}
 
-			// Analizza la risposta per estrarre eventuali blocchi proposta
 			const { cleanText, proposal, scriptProposal } = this.parseAssistantOutput(assistantReplyText);
 
 			const replyMsg: AssistantMessage = {
@@ -358,7 +356,6 @@ ${userText}`;
 
 		const def = this.draft.definition;
 
-		// 1. Nome e Descrizione
 		if (proposal.name !== undefined) {
 			if (this.isFieldOrNestedManual('name')) {
 				preserved.push('name');
@@ -382,8 +379,11 @@ ${userText}`;
 			const propAction = proposal.action;
 			const targetKind = propAction.kind || def.action.kind;
 
-			if (this.isFieldOrNestedManual('action') || this.isFieldOrNestedManual('action.kind')) {
+			if (this.manualFields.has('action') || this.manualFields.has('action.kind')) {
 				// Il tipo o l'intero gruppo azione è stato modificato manualmente: preserva
+				preserved.push('action');
+			} else if (targetKind !== def.action.kind && this.isFieldOrNestedManual('action')) {
+				// Cambiare tipo butterebbe via i campi scritti a mano.
 				preserved.push('action');
 			} else if (targetKind !== def.action.kind) {
 				// Cambio di tipo azione consentito (nessuna edit manuale bloccante)
@@ -409,53 +409,54 @@ ${userText}`;
 				applied.push('action.kind');
 			} else {
 				// Stesso tipo di azione: merge selettivo per-proprietà
-				if (def.action.kind === 'command' && propAction.kind === 'command') {
-					if (propAction.command !== undefined) {
+				if (def.action.kind === 'command') {
+					const cmd = propAction as Partial<CommandAction>;
+					if (cmd.command !== undefined) {
 						if (this.isFieldOrNestedManual('action.command')) preserved.push('action.command');
-						else { def.action.command = propAction.command; applied.push('action.command'); }
+						else { def.action.command = cmd.command; applied.push('action.command'); }
 					}
-					if (propAction.mode !== undefined) {
+					if (cmd.mode !== undefined) {
 						if (this.isFieldOrNestedManual('action.mode')) preserved.push('action.mode');
-						else { def.action.mode = propAction.mode; applied.push('action.mode'); }
+						else { def.action.mode = cmd.mode; applied.push('action.mode'); }
 					}
-					if (propAction.args !== undefined) {
+					if (cmd.args !== undefined) {
 						if (this.isFieldOrNestedManual('action.args')) preserved.push('action.args');
-						else { def.action.args = [...propAction.args]; applied.push('action.args'); }
+						else { def.action.args = [...cmd.args]; applied.push('action.args'); }
 					}
-					if (propAction.interpreter !== undefined) {
+					if (cmd.interpreter !== undefined) {
 						if (this.isFieldOrNestedManual('action.interpreter')) preserved.push('action.interpreter');
-						else { def.action.interpreter = propAction.interpreter; applied.push('action.interpreter'); }
+						else { def.action.interpreter = cmd.interpreter; applied.push('action.interpreter'); }
 					}
-					if (propAction.scriptPolicy !== undefined) {
+					if (cmd.scriptPolicy !== undefined) {
 						if (this.isFieldOrNestedManual('action.scriptPolicy')) preserved.push('action.scriptPolicy');
-						else { def.action.scriptPolicy = propAction.scriptPolicy; applied.push('action.scriptPolicy'); }
+						else { def.action.scriptPolicy = cmd.scriptPolicy; applied.push('action.scriptPolicy'); }
 					}
-					if (propAction.environment !== undefined) {
+					if (cmd.environment !== undefined) {
 						if (this.isFieldOrNestedManual('action.environment')) preserved.push('action.environment');
-						else { def.action.environment = { ...def.action.environment, ...propAction.environment }; applied.push('action.environment'); }
+						else { def.action.environment = { ...def.action.environment, ...cmd.environment }; applied.push('action.environment'); }
 					}
-				} else if (def.action.kind === 'prompt' && propAction.kind === 'prompt') {
-					if (propAction.prompt !== undefined) {
+				} else if (def.action.kind === 'prompt') {
+					const next = propAction as Partial<PromptAction>;
+					if (next.prompt !== undefined) {
 						if (this.isFieldOrNestedManual('action.prompt')) preserved.push('action.prompt');
-						else { def.action.prompt = propAction.prompt; applied.push('action.prompt'); }
+						else { def.action.prompt = next.prompt; applied.push('action.prompt'); }
 					}
-					if (propAction.model !== undefined) {
+					if (next.model !== undefined) {
 						if (this.isFieldOrNestedManual('action.model')) preserved.push('action.model');
-						else { def.action.model = propAction.model; applied.push('action.model'); }
+						else { def.action.model = next.model; applied.push('action.model'); }
 					}
-					if (propAction.modelMode !== undefined) {
+					if (next.modelMode !== undefined) {
 						if (this.isFieldOrNestedManual('action.modelMode')) preserved.push('action.modelMode');
-						else { def.action.modelMode = propAction.modelMode; applied.push('action.modelMode'); }
+						else { def.action.modelMode = next.modelMode; applied.push('action.modelMode'); }
 					}
-					if (propAction.maxCostUsd !== undefined) {
+					if (next.maxCostUsd !== undefined) {
 						if (this.isFieldOrNestedManual('action.maxCostUsd')) preserved.push('action.maxCostUsd');
-						else { def.action.maxCostUsd = propAction.maxCostUsd; applied.push('action.maxCostUsd'); }
+						else { def.action.maxCostUsd = next.maxCostUsd; applied.push('action.maxCostUsd'); }
 					}
 				}
 			}
 		}
 
-		// 3. Targets (merge selettivo dei singoli campi)
 		if (proposal.targets !== undefined) {
 			const propTargets = proposal.targets;
 			if (propTargets.source !== undefined) {
@@ -478,9 +479,16 @@ ${userText}`;
 				if (this.isFieldOrNestedManual('targets.filters')) preserved.push('targets.filters');
 				else { def.targets.filters = [...propTargets.filters]; applied.push('targets.filters'); }
 			}
+			if (propTargets.excludePaths !== undefined) {
+				if (this.isFieldOrNestedManual('targets.excludePaths')) preserved.push('targets.excludePaths');
+				else { def.targets.excludePaths = [...propTargets.excludePaths]; applied.push('targets.excludePaths'); }
+			}
+			if (propTargets.includeStudio !== undefined) {
+				if (this.isFieldOrNestedManual('targets.includeStudio')) preserved.push('targets.includeStudio');
+				else { def.targets.includeStudio = propTargets.includeStudio; applied.push('targets.includeStudio'); }
+			}
 		}
 
-		// 4. Triggers
 		if (proposal.triggers !== undefined) {
 			if (this.isFieldOrNestedManual('triggers')) {
 				preserved.push('triggers');
@@ -490,7 +498,6 @@ ${userText}`;
 			}
 		}
 
-		// 5. Policy
 		if (proposal.policy !== undefined) {
 			const propPolicy = proposal.policy;
 			for (const [k, v] of Object.entries(propPolicy)) {
@@ -543,7 +550,6 @@ ${userText}`;
 
 		const { path: scriptPath, content } = this.currentScriptProposal;
 
-		// Determina il projectPath autorizzato (CWD o primo projectPath)
 		const projectPath =
 			this.draft.definition.targets.cwd?.trim() ||
 			this.draft.definition.targets.projectPaths[0]?.trim();
@@ -554,10 +560,9 @@ ${userText}`;
 			throw new Error(err);
 		}
 
-		// Normalizza il percorso relativo entro la radice del progetto autorizzato
 		let rel = scriptPath.trim().replace(/\\/g, '/');
-		const normProj = projectPath.replace(/\\/g, '/');
-		if (rel.startsWith(normProj)) {
+		const normProj = projectPath.replace(/\\/g, '/').replace(/\/+$/, '');
+		if (rel.startsWith(`${normProj}/`)) {
 			rel = rel.slice(normProj.length).replace(/^\/+/, '');
 		}
 		if (rel.startsWith('/') || rel.startsWith('../') || rel.includes('/../')) {
@@ -567,7 +572,6 @@ ${userText}`;
 		}
 
 		try {
-			// Chiamata IPC reale 'file_write' con firma { projectPath, rel, content }
 			await invoke('file_write', {
 				projectPath,
 				rel,

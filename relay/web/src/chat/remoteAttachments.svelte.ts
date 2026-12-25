@@ -19,9 +19,6 @@ export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 /** Tetto per singola immagine base64 inline. */
 export const MAX_IMAGE_BASE64_LENGTH = 320_000;
 
-/** Budget massimo aggregato di immagini inline in un singolo frame WebSocket (400 KiB). */
-export const MAX_AGGREGATE_INLINE_IMAGE_BYTES = 400_000;
-
 /** Dimensione massima di ogni chunk binario per lo staging: 192 KiB (~256 KiB in base64). */
 const CHUNK_SIZE_BYTES = 192 * 1024;
 

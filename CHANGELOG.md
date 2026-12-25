@@ -110,6 +110,19 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- **Git: I file modificati in un ramo non spariscono** — Chiudendo un ramo aperto in una cartella a parte, i file locali copiati lì e poi modificati vengono elencati e si eliminano solo se confermi. Lo stesso vale rifiutando il lavoro dalla revisione (RAM-015, RAM-016).
+- **Coda: Un file illeggibile non svuota la coda** — Se `.omp/tasks.json` è danneggiato, Studio non lo sovrascrive più con una coda vuota.
+- **Macchine: Allineamento sicuro con Git vecchi** — Con Git 2.38 e 2.39 l'allineamento delle copie non perde più modifiche in silenzio: se serve una versione più recente, lo dice (R-MI-71).
+- **Agenti: Il diario non committa file tuoi** — L'aggiornamento di un documento del progetto scelto da te non mette più in un commit le modifiche che avevi in sospeso (R-MI-46).
+- **Agenti: File riservati protetti** — In sola lettura un agente non può più leggere `.env` e chiavi aggiungendo un selettore al percorso, e nel Laboratorio non può elencare cartelle fuori dal prototipo.
+- **Laboratorio: Date e anteprime** — I prototipi creati a fine febbraio hanno la data giusta. Se l'anteprima non parte vedi l'errore invece di un caricamento infinito.
+- **Chat: Messaggi scritti durante l'avvio** — Se l'avvio fallisce, i messaggi già scritti partono lo stesso o tornano nel composer invece di sparire. Un cambio di modello non riuscito ora si vede.
+- **Agenti: Automazioni più affidabili** — Risposte e nuovi tentativi non vengono più rifiutati, l'attesa della tua risposta segue la durata impostata e un comando con processi staccati non resta appeso. Nella procedura guidata i filtri si tolgono davvero e nome e azione sono obbligatori.
+- **Modelli: Quote** — GitHub Copilot senza dati di consumo non risulta più disponibile per le automazioni, e dopo un riscatto vedi subito il credito aggiornato.
+- **Macchine: Stato giusto per ogni copia** — Due copie con lo stesso percorso su computer diversi non mostrano più lo stato Git una dell'altra, e le copie spente non fanno più scattare avvisi di divergenza (R-MI-45, R-MI-74).
+- **Macchine: Avvisi corretti nei dispositivi** — «Chiave sparita» compare solo quando la chiave manca davvero, un telefono scollegato non risulta più in linea e «Salva» in Avanzate salva anche il server (R-MI-43, R-MI-56).
+- **Remote: Quote e domande** — La striscia delle quote non si blocca più con due account dello stesso provider, e una scelta consigliata non vale come risposta finché non hai visto la domanda.
+- **Git: File rinominati e nomi accentati** — Commit e revisioni mostrano le righe cambiate anche per i file rinominati e aprono i file con lettere accentate.
 - **Composer: Livello di thinking sempre leggibile** — Ruolo, modello e thinking restano sempre in vista senza scorrere la barra, e il livello si legge per intero. Quando lo spazio manca, cedono prima i pulsanti già presenti nel menu «Chat», poi i numeri del contesto (restano nel cerchio) e il nome del modello; nelle colonne strette la barra va su due righe (CMP-079).
 - **Chat: Resta in fondo cambiando ramo** — Tornando a una chat con l'agente al lavoro resti sull'ultimo messaggio, senza ritrovarti più in alto con «Nuovi messaggi» (PERF-020).
 - **Editor: Salvataggio dopo un cambio di ramo** — Dopo il passaggio a un altro ramo dello stesso progetto, «Salva» e «Salva tutto» agiscono sempre sui file del ramo mostrato (PERF-020).
@@ -194,6 +207,21 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Remote: Lavori con foto** — «Salva come lavoro» con foto funziona anche con due computer collegati, gli elenchi mostrano tutti i progetti e un lavoro messo in attesa si può annullare. Un'anteprima del link QR non lo consuma più (R-REM-17, R-REM-20, R-REM-35…37).
 - **Aggiornamenti: Altri computer e novità** — Un computer con una versione vecchia o su un altro canale si aggiorna di nuovo dalla finestra unica. Le novità sono sempre quelle della versione proposta e un errore di rete passato non resta in vista (AGG-003, AGG-007).
 - **Modelli: Elenco dei gratuiti da GitHub** — L'elenco dei provider gratuiti si aggiorna dal repository di Studio; senza rete resta quello incluso nell'app (FREE-030).
+- **Git: Commit di fine turno** — Se la cartella è occupata mentre parte un altro turno, il lavoro del turno prima non resta più fuori dal commit (R-MI-73).
+- **Git: Corsie e pulizia** — Una pulizia non riuscita dice il motivo e la corsia resta da rivedere, invece di restare «in integrazione». «Porta nella copia principale» funziona anche sui progetti remoti e ignora le corsie già archiviate (RAM-015, RAM-020).
+- **Git: Processi ancora aperti** — Studio non elimina la cartella di una corsia finché un suo processo è ancora in chiusura, nemmeno al secondo tentativo (RAM-016).
+- **Coda: Task salvati insieme** — Un task salvato dal Companion mentre Studio aggiorna la coda non cancella più le modifiche dell'altra finestra (R-MI-15).
+- **Companion: Risposte per corsia** — Le bozze di risposta non passano più tra due corsie dello stesso progetto.
+- **Chat: Piccole correzioni** — L'anteprima di una domanda non resta bloccata dopo un errore, i titoli dentro un blocco di codice non diventano sezioni del piano e il cambio di sessione toglie le voci delle estensioni precedenti.
+- **Macchine: Percorsi e attese** — Aprendo un progetto da un altro computer vedi attesa ed errori nello sfogliatore, e «Questo computer» non apre più un percorso dell'altra macchina (COM-013).
+- **Macchine: Conflitto fra lavori** — Se chiudi l'avviso senza scegliere, ricompare quando un avvio viene fermato (R-MI-94).
+- **Modelli: Bozze e selettori** — Le modifiche non salvate alle impostazioni dei modelli restano quando applichi le correzioni o il file cambia altrove. Un provider eliminato sparisce subito dai selettori.
+- **Modelli: Collegamento dei provider** — Il setup mostra il codice del dispositivo e «Riapri il browser» anche per gli altri provider, e «Consigliato» applica al ruolo piano anche il ragionamento proposto (SET-011).
+- **Editor: Percorsi con # e parentesi** — I collegamenti dal terminale aprono anche file con `#` nel nome e vanno alla riga nei formati `file(42)` e `#L12-L15`.
+- **Editor: Albero dei file** — Un errore di aggiornamento è visibile con «Riprova», e i risultati di una ricerca annullata non ricompaiono.
+- **Agenti: Automazioni** — Il primo commit di un repository vuoto attiva la regola, e un errore di controllo già risolto non resta in vista.
+- **Aggiornamenti: Novità nella lingua scelta** — Cambiando lingua l'elenco delle novità cambia subito, e `/changelog full` mostra lo storico anche senza novità (AGG-005).
+- **Remote: Fogli e azioni** — Esc chiude un foglio alla volta, lo storico riprova le macchine che non hanno risposto e un comando interrotto dalla rete non resta in attesa.
 
 ## [1.11.0] - 2026-12-12
 

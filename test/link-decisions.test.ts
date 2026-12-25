@@ -6,7 +6,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { decide, isConfirmed, isRefused, mergeDecisions, pairId, toLocal, toPortable } from '../src/lib/stores/linkDecisions.ts';
+import { decide, isConfirmed, isRefused, mergeDecisions, pairId, toPortable } from '../src/lib/stores/linkDecisions.ts';
 
 const MAC = 'mac-id';
 const PC = 'pc-id';
@@ -16,8 +16,6 @@ describe('Decisioni condivise su fork e copie (R-MI-44)', () => {
 		const onMac = toPortable('local::/users/m/sito', MAC);
 		assert.equal(onMac, 'mac-id::/users/m/sito');
 		assert.equal(toPortable('pc-id::c:/sito', MAC), 'pc-id::c:/sito', 'le copie altrui restano come sono');
-		assert.equal(toLocal(onMac, MAC), 'local::/users/m/sito');
-		assert.equal(toLocal(onMac, PC), onMac, 'sul PC la copia del Mac resta del Mac');
 	});
 
 	it('«non unire» sul Mac arriva al PC e non si chiede di nuovo', () => {

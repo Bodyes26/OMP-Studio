@@ -168,7 +168,8 @@ export async function queryOmpAvailableCommands(ompBin, timeoutMs = 20000) {
 					proc.kill('SIGTERM');
 					setTimeout(() => {
 						try {
-							if (!proc.killed) proc.kill('SIGKILL');
+							// `killed` dice solo che il segnale e' partito.
+							if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
 						} catch {}
 					}, 1000).unref();
 				} catch {}

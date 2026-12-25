@@ -10,7 +10,6 @@
  * 3. Selezione rigorosa degli artifact test harness:
  *    - `msg.profile?.test === true`
  *    - `msg.target?.harness !== false`
- *    - eseguibile situato nella cartella `deps/`.
  *    MAI avviare l'eseguibile desktop dell'app.
  * 4. Runtime (`runRustTests`) separato: esegue gli harness e i doctest con `cwd: src-tauri` e
  *    `CARGO_MANIFEST_DIR: src-tauri`, garantendo piena fedeltà al contesto nativo di cargo test.
@@ -322,32 +321,4 @@ export async function runRustClippy(root, options = {}) {
 		}
 	);
 	return { durationMs: performance.now() - start };
-}
-
-/**
- * Helper unificato che compila ed esegue il gate Rust completo.
- *
- * @param {string} root
- * @param {object} [options]
- * @returns {Promise<{
- *   ok: boolean,
- *   compileDurationMs: number,
- *   runtimeDurationMs: number,
- *   totalDurationMs: number,
- *   harnessCount: number,
- *   doctestsExecuted: boolean
- * }>}
- */
-export async function runRustGate(root, options = {}) {
-	const compiled = await compileRustTests(root, options);
-	const runtimeRes = await runRustTests(root, compiled, options);
-
-	return {
-		ok: true,
-		compileDurationMs: compiled.compileDurationMs,
-		runtimeDurationMs: runtimeRes.runtimeDurationMs,
-		totalDurationMs: compiled.compileDurationMs + runtimeRes.runtimeDurationMs,
-		harnessCount: runtimeRes.harnessCount,
-		doctestsExecuted: runtimeRes.doctestsExecuted
-	};
 }

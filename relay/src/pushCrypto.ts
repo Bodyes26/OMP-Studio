@@ -193,7 +193,6 @@ export async function decryptPushPayload(
 	}
 
 	const salt = bodyBuf.subarray(0, 16);
-	const rs = bodyBuf.readUInt32BE(16);
 	const idlen = bodyBuf.readUInt8(20);
 	if (idlen !== 65) {
 		throw new Error(`idlen atteso 65, trovato ${idlen}`);

@@ -128,22 +128,7 @@
 		if (!currentDraft) return;
 		isPreviewLoading = true;
 		try {
-			if (typeof automationsStore.preview === 'function') {
 				previewData = await automationsStore.preview(currentDraft.definition);
-			} else {
-				previewData = {
-					targets: currentDraft.definition.targets.projectPaths.map((p: string) => ({
-						key: p,
-						projectId: null,
-						path: p,
-						name: p.split(/[\\/]/).pop() || p,
-						kind: 'project'
-					})),
-					nextRuns: [Date.now() + 86400000],
-					issues: [],
-					fileHashes: {}
-				};
-			}
 		} catch (err) {
 			console.warn('Errore calcolo preview:', err);
 		} finally {
@@ -158,7 +143,7 @@
 	}
 
 	function handleNext() {
-		if (!validateCurrentStep()) return;
+		if (!validateStep(currentStep)) return;
 		if (currentStep < STEPS.length - 1) {
 			goToStep(currentStep + 1);
 		}
@@ -170,11 +155,11 @@
 		}
 	}
 
-	function validateCurrentStep(): boolean {
+	function validateStep(step: number): boolean {
 		if (!currentDraft) return false;
 		const def = currentDraft.definition;
 
-		if (currentStep === 0) {
+		if (step === 0) {
 			if (!def.name.trim()) {
 				errorMessage = t('val_name_required');
 				return false;
@@ -186,7 +171,7 @@
 				errorMessage = t('val_targets_required');
 				return false;
 			}
-		} else if (currentStep === 1) {
+		} else if (step === 1) {
 			if (def.action.kind === 'command' && !def.action.command.trim()) {
 				errorMessage = t('val_command_required');
 				return false;
@@ -224,7 +209,14 @@
 
 	async function handleActivate() {
 		if (!currentDraft) return;
-		if (!validateCurrentStep()) return;
+		// All'ultimo passo si arriva anche senza aver compilato i primi.
+		for (const step of [0, 1]) {
+			if (validateStep(step)) continue;
+			const reason = errorMessage;
+			goToStep(step);
+			errorMessage = reason;
+			return;
+		}
 
 		isActivating = true;
 		errorMessage = null;
@@ -283,7 +275,9 @@
 	function removeTargetFilter(index: number) {
 		if (!currentDraft) return;
 		markManual('targets.filters');
-			currentDraft.definition.targets.filters.filter((_: TargetFilter, i: number) => i !== index);
+		currentDraft.definition.targets.filters = currentDraft.definition.targets.filters.filter(
+			(_: TargetFilter, i: number) => i !== index
+		);
 	}
 
 	// Helper per manipolazione trigger del passo 3

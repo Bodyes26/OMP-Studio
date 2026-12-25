@@ -1186,6 +1186,7 @@ class ProjectStore {
 		if (!p.lane.openFiles.includes(keepFile)) return;
 		p.lane.openFiles = [keepFile];
 		p.lane.activeFile = keepFile;
+		if (p.external) this.save();
 	}
 
 	closeAllFiles(id: string) {

@@ -11,7 +11,6 @@ import {
 	isGiroClosed,
 	isLoopActive,
 	isLoopPromptEcho,
-	isLoopRunning,
 	loopSegments,
 	parseLoopArgs,
 	parseLoopSnapshot,
@@ -116,9 +115,8 @@ describe('loopMode: stato dal setStatus', () => {
 		assert.deepEqual(parseLoopSnapshot(JSON.stringify({ v: 1, loop: null, probe: null })), { v: 1, loop: null, probe: null });
 	});
 
-	it('attivo anche in pausa, in corsa solo quando gira', () => {
+	it('attivo anche in pausa, non quando ha finito', () => {
 		assert.equal(isLoopActive(state({ status: 'paused' })), true);
-		assert.equal(isLoopRunning(state({ status: 'paused' })), false);
 		assert.equal(isLoopActive(state({ status: 'done' })), false);
 		assert.equal(isLoopActive(null), false);
 	});

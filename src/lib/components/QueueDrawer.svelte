@@ -278,7 +278,7 @@
 				<div class="empty-row">{m.queue_drawer_empty_state()}</div>
 			{:else}
 				{#each groups as group (group.project.id)}
-					{@const first = group.rows[0] ?? null}
+					{@const first = group.rows.find((row) => row.task.status === 'queued') ?? null}
 					{@const gateProjectId = first?.project.id ?? group.project.id}
 					{@const gate = gateFor(gateProjectId)}
 					{@const blocked = !isLaneRoutable(gate)}

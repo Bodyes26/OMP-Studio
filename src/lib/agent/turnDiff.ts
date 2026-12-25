@@ -69,11 +69,3 @@ export function addToolToTurnDiff(stats: TurnDiffStats, entry: TurnDiffToolInput
 	if (diff.path && !stats.files.includes(diff.path)) stats.files.push(diff.path);
 	return true;
 }
-
-/** Bilancio di un elenco di chiamate; `null` se nessuna ha cambiato righe. */
-export function turnDiffOf(entries: readonly TurnDiffToolInput[]): TurnDiffStats | null {
-	const stats = emptyTurnDiff();
-	let counted = false;
-	for (const entry of entries) counted = addToolToTurnDiff(stats, entry) || counted;
-	return counted ? stats : null;
-}

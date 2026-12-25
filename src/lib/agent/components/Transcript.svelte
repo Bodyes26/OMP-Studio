@@ -6,7 +6,6 @@
 	//
 	// Rendering a finestre: se ci sono piu' di 300 entry mostra le ultime 300
 	// e un bottone «Carica precedenti» in cima che ne scopre altre 300 preservando la viewport.
-	import { projectStore } from '../../stores/projects.svelte';
 	import type {
 		AgentSession,
 		AssistantEntry,
@@ -103,9 +102,6 @@
 		session.entries.slice(historyStart, historyStart + RENDER_WINDOW));
 	const earlierCount = $derived(historyStart ?? Math.max(0, session.entries.length - session.visibleCount));
 
-	const projectName = $derived(
-		projectStore.activeProject?.name ?? session.sessionName ?? 'Progetto'
-	);
 	const activeAssistant = $derived(
 		visibleEntries.find(
 			(entry: TranscriptEntry) => entry.kind === 'assistant' && entry.id === session.activeAssistantId
@@ -748,7 +744,9 @@
 			const isUser = item.kind === 'single' && item.entry.kind === 'user';
 
 			if (isUser) {
-				if (currentTurnStartIndex >= 0 && (currentTurnAssistantTexts.length > 0 || currentTurnToolCalls > 0)) {
+				// A pagine il primo turno puo' essere tagliato: senza la sua domanda i totali sarebbero parziali.
+				const whole = historyStart === null || currentUserEntryId !== -1;
+				if (whole && currentTurnStartIndex >= 0 && (currentTurnAssistantTexts.length > 0 || currentTurnToolCalls > 0)) {
 					const data = cachedFooter(currentUserEntryId) ?? storeFooter(currentUserEntryId, {
 						assistantText: currentTurnAssistantTexts.join('\n\n'),
 						toolCallsCount: currentTurnToolCalls,

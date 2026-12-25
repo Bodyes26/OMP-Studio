@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { routeComposerSubmit } from '../src/lib/agent/composerSubmit.ts';
 import {
 	RESET_GRACE_MS,
-	dueAtFor,
 	nextClock,
 	routeScheduleSlash,
 	stepParked,
@@ -70,13 +69,10 @@ describe('route /schedule', () => {
 
 describe('orari', () => {
 	it('durata e orario successivo, un numero nudo no', () => {
-		assert.equal(dueAtFor({ kind: 'duration', ms: 45 * 60_000 }, NOW), NOW + 45 * 60_000);
 		const later = nextClock(14, 5, NOW);
 		assert.ok(later > NOW);
 		assert.equal(new Date(later).getHours(), 14);
 		assert.equal(new Date(later).getMinutes(), 5);
-		assert.equal(dueAtFor({ kind: 'reset' }, NOW, undefined), 'unknown-reset');
-		assert.equal(dueAtFor({ kind: 'reset' }, NOW, NOW + 3_600_000), NOW + 3_600_000 + RESET_GRACE_MS);
 	});
 });
 

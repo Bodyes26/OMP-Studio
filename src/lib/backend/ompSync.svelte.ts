@@ -46,7 +46,11 @@ class OmpSync {
 
 	start(): () => void {
 		if (!isTauri()) return () => {};
-		const tick = () => { void this.sync().catch((error) => { this.errors = { ...this.errors, local: String(error) }; }); };
+		const tick = () => { void this.sync().then(() => {
+			if (!('local' in this.errors)) return;
+			const { local: _solved, ...rest } = this.errors;
+			this.errors = rest;
+		}).catch((error) => { this.errors = { ...this.errors, local: String(error) }; }); };
 		tick();
 		// Il giro legge e scrive preferenze, anche su un'altra macchina: a
 		// finestra nascosta si salta, e il primo giro al ritorno rimette in

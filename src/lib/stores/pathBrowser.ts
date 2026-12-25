@@ -125,16 +125,12 @@ export function browseCompletions(
 	const rest = typed.slice(prefix.length);
 	if (rest.includes('/')) return [];
 	const needle = rest.toLowerCase();
-	const seen = new Set<string>();
 	const out: string[] = [];
 	for (const entry of entries) {
 		if (!entry.isDir) continue;
 		const name = entry.name.toLowerCase();
 		if (needle && !name.startsWith(needle)) continue;
 		if (name === needle) continue;
-		const key = entry.path.toLowerCase();
-		if (seen.has(key)) continue;
-		seen.add(key);
 		out.push(entry.path);
 		if (out.length >= limit) break;
 	}

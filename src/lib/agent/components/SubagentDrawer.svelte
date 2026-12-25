@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { isImeComposing } from '#lib/agent/askFocus.ts';
 	import { m } from '#lib/paraglide/messages.js';
 	// Cassetto del transcript di un subagent.
 	//
@@ -102,7 +103,7 @@
 	}
 
 	function handleSteerKeydown(event: KeyboardEvent) {
-		if (event.key === 'Enter') {
+		if (event.key === 'Enter' && !isImeComposing(event)) {
 			event.preventDefault();
 			void handleSteer();
 		}

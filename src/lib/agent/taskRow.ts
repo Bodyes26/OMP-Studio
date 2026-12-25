@@ -39,8 +39,6 @@ export interface TaskRowDetails {
 	lastIntent?: string;
 	recentTools?: TaskRowToolCall[];
 	sessionFile?: string;
-	terminalHint?: string;
-	custom?: Record<string, unknown>;
 }
 
 export interface TaskRowModel {
@@ -64,9 +62,6 @@ export interface AsyncJobData {
 	outputSnippet?: string;
 }
 
-/**
- * Mappa uno stato TodoItem a TaskRowStatus.
- */
 export function mapTodoStatus(status?: TodoStatus | string): TaskRowStatus {
 	switch (status) {
 		case 'in_progress':
@@ -81,9 +76,6 @@ export function mapTodoStatus(status?: TodoStatus | string): TaskRowStatus {
 	}
 }
 
-/**
- * Mappa uno stato AgentProgress a TaskRowStatus.
- */
 export function mapAgentStatus(
 	status?: 'pending' | 'running' | 'completed' | 'failed' | 'aborted' | string
 ): TaskRowStatus {
@@ -135,9 +127,6 @@ export function countPhaseCompleted(
 	return { completed, total: tasks.length };
 }
 
-/**
- * Formatta la metrica completed/total.
- */
 export function formatPhaseMetric(completed: number, total: number): string {
 	return `${completed}/${total}`;
 }
@@ -183,9 +172,6 @@ export function isPillStatus(status: TaskRowStatus): boolean {
 	);
 }
 
-/**
- * Adattatore puro per TodoPhase -> TaskRowModel.
- */
 export function todoPhaseToTaskRow(phase: TodoPhase, index?: number): TaskRowModel {
 	const tasks = phase.tasks ?? [];
 	const status = resolvePhaseStatus(tasks);
@@ -211,9 +197,6 @@ export function todoPhaseToTaskRow(phase: TodoPhase, index?: number): TaskRowMod
 	};
 }
 
-/**
- * Adattatore puro per AgentProgress -> TaskRowModel.
- */
 export function agentProgressToTaskRow(progress: AgentProgress, index?: number): TaskRowModel {
 	const status = mapAgentStatus(progress.status);
 	const key =
@@ -268,9 +251,6 @@ export function agentProgressToTaskRow(progress: AgentProgress, index?: number):
 	};
 }
 
-/**
- * Adattatore per job asincroni di background.
- */
 export function asyncJobToTaskRow(job: AsyncJobData, index?: number): TaskRowModel {
 	let status: TaskRowStatus = 'pending';
 	if (job.status === 'running') status = 'running';

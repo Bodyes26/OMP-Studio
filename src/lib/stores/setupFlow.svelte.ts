@@ -341,10 +341,12 @@ class SetupFlow {
 			}
 			// `readStatus` non tocca il motore finché `job` è valorizzato: lo stato
 			// finale lo applica questo ramo, una volta sola.
-			const status = await this.readStatus();
+			// Illeggibile due volte: e' un errore con «Riprova», non un «100%» fermo.
+			const status = (await this.readStatus()) ?? (await invoke<SetupStatus>('setup_status'));
 			this.job = null;
 			this.engine = {
-				...(status ? { ...EMPTY_ENGINE, phase: enginePhaseFor(status) } : this.engine),
+				...EMPTY_ENGINE,
+				phase: enginePhaseFor(status),
 				job: kind,
 				percentage: 100,
 				error: null,
@@ -404,9 +406,8 @@ class SetupFlow {
 			console.error('detect_project_roots', e);
 			this.projectRoots = [];
 		}
-		const best = this.projectRoots[0]?.path ?? projectStore.projectRoot;
-		if (best) this.projectFolder = best;
-		return this.projectRoots;
+		if (this.projectFolder) return;
+		this.projectFolder = this.projectRoots[0]?.path ?? projectStore.projectRoot;
 	}
 
 	/**

@@ -31,19 +31,26 @@
 	});
 	const visible = $derived(project ? entries.filter((entry) => entry.projectId === project) : entries);
 
+	let loadToken = 0;
+
 	async function load(): Promise<void> {
+		// Vale solo l'ultima richiesta: l'altro lato puo' rispondere dopo.
+		const token = ++loadToken;
 		loading = true;
 		error = '';
 		try {
-			entries = side === 'here'
+			const next = side === 'here'
 				? await invoke<AuditEntry[]>('link_audit', { machineId: peer.id }, { machine: LOCAL_MACHINE })
 				: await invoke<AuditEntry[]>('link_audit', {}, { machine: peer.id });
+			if (token !== loadToken) return;
+			entries = next;
 			if (project && !entries.some((entry) => entry.projectId === project)) project = '';
 		} catch (reason) {
+			if (token !== loadToken) return;
 			entries = [];
 			error = reason instanceof Error ? reason.message : String(reason);
 		} finally {
-			loading = false;
+			if (token === loadToken) loading = false;
 		}
 	}
 

@@ -85,6 +85,12 @@
 			? m.setup2_roles_recommended_model({ model: proposal.modelName })
 			: m.setup2_roles_recommended()
 	);
+
+	/** La proposta vale con il suo thinking: `selector[:thinking]`, come i picks. */
+	function applyProposal() {
+		if (!proposal?.selector) return;
+		onSelect(proposal.thinking ? `${proposal.selector}:${proposal.thinking}` : proposal.selector);
+	}
 </script>
 
 <div class="role-card" class:is-wide={role === 'default'}>
@@ -104,7 +110,7 @@
 			<span class="role-badge">{m.setup2_roles_recommended()}</span>
 		{:else if suggestsOther}
 			<Tooltip text={proposal ? reasonText(proposal) : ''}>
-				<button type="button" class="role-suggest" onclick={() => proposal?.selector && onSelect(proposal.selector)}>
+				<button type="button" class="role-suggest" onclick={applyProposal}>
 					<IconSparkles />
 					{recommendedLabel}
 				</button>

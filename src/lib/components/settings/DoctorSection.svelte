@@ -1,10 +1,7 @@
 <script lang="ts">
-	// Sezione Doctor (autodiagnostica di sistema e runtime OMP, Design v2).
-	// Allineata alle convenzioni grafiche e di layout del centro impostazioni:
-	// usa `.settings-section` per il padding esterno, `.section-header` per l'intestazione,
-	// `.section-block` e `.section-group` per i raggruppamenti, e `.form-row` per ogni verifica.
 	import { onMount } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
+	import { getLocale } from '#lib/paraglide/runtime.js';
 	import { doctorStore, type DoctorCategory, type DoctorItem } from '#lib/stores/doctor.svelte.ts';
 	import { projectStore } from '#lib/stores/projects.svelte.ts';
 	import { IconWarning, IconRefresh, IconCopy, IconArrowRight, IconFolderOpen } from '#lib/icons.ts';
@@ -26,7 +23,8 @@
 
 	// Esegue la diagnostica al primo ingresso se il referto non e' ancora presente
 	onMount(() => {
-		if (!doctorStore.report && !doctorStore.loading) {
+		// I testi del referto nascono nella lingua di allora: cambiata, si rifa'.
+		if ((!doctorStore.report || doctorStore.reportLocale !== getLocale()) && !doctorStore.loading) {
 			void doctorStore.runDoctor(activePath);
 		}
 	});
@@ -78,7 +76,6 @@
 </script>
 
 <div class="settings-section">
-	<!-- Intestazione standard di sezione con sommario diagnostico e azioni rapide -->
 	<div class="section-header">
 		<div class="section-title-wrap">
 			<div class="title-with-badge">
@@ -151,7 +148,6 @@
 		</div>
 	</div>
 
-	<!-- Barra filtri e informazioni ambientali del sistema -->
 	{#if doctorStore.report}
 		<div class="filter-bar">
 			<Segmented
@@ -181,7 +177,6 @@
 		</div>
 	{/if}
 
-	<!-- Corpo principale: stato caricamento, errore, lista vuota o gruppi di verifiche -->
 	{#if doctorStore.loading && !doctorStore.report}
 		<div class="loading-state">
 			<StatusMark status="running" label={m.settings_doctor_loading_label()} />
@@ -210,7 +205,6 @@
 						<span class="block-count">{group.items.length}</span>
 					</div>
 
-					<!-- Scheda con le righe di verifica nel formato standard del settings center -->
 					<div class="section-group">
 						{#each group.items as item (item.id)}
 							<div class="form-row doctor-row" class:row-warn={item.status === 'warn'} class:row-error={item.status === 'error'}>

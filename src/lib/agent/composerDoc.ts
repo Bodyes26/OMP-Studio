@@ -110,6 +110,7 @@ function setThumbVisual(thumb: HTMLElement, attachment: InlineAttachment | undef
 			thumb.appendChild(img);
 		}
 		if (img.getAttribute('src') !== src) img.setAttribute('src', src);
+		delete thumb.dataset.icon;
 		return;
 	}
 	const html = plus ? PLUS_ICON : attachment?.kind === 'image' ? IMAGE_ICON : attachment ? FILE_ICON : plus ? PLUS_ICON : FILE_ICON;

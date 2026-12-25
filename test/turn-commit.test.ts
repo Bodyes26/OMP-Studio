@@ -481,6 +481,31 @@ describe('Commit di fine turno (R-MI-73)', () => {
 		assert.equal(recorded.after.length, 1);
 	});
 
+	it('un busy tornato a turno nuovo gia partito non perde i file del turno prima', async () => {
+		const first = Promise.withResolvers<void>();
+		const before: SnapshotEntry[] = [];
+		const dirty: SnapshotEntry[] = [{ path: 'a.ts', hash: 'vecchio' }];
+		const baselines: SnapshotEntry[][] = [];
+		let snapshots = 0;
+		let commits = 0;
+		const { tracker: turns } = tracker({
+			snapshot: async () => (snapshots++ === 0 ? before : dirty),
+			commit: async (_ctx, baseline) => {
+				baselines.push(baseline);
+				if (commits++ > 0) return { committed: ['a.ts'], commit: 'abc1234', skipped: null };
+				await first.promise;
+				return { committed: [], commit: null, skipped: 'busy' };
+			}
+		});
+		await turns.onTurnStart(context());
+		const ending = turns.onTurnEnd(context(), 'normal');
+		await turns.onTurnStart(context());
+		first.resolve();
+		await ending;
+		await turns.onTurnEnd(context(), 'normal');
+		assert.deepEqual(baselines, [before, before]);
+	});
+
 	it('il tentativo rimandato non prende i file salvati a mano dopo la fine del turno', async () => {
 		// R-MI-73: la base del turno dice «questi file erano puliti prima», ma
 		// non dice piu' com'erano alla fine del turno. La fotografia presa sul

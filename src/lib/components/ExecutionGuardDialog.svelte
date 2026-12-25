@@ -22,6 +22,10 @@
 		conflict ? `${conflict.key}|${conflict.executions.map((claim) => claim.id).join(',')}` : ''
 	);
 
+	$effect(() => {
+		if (executionGuardStore.conflictBlocks > 0) dismissed = null;
+	});
+
 	function machineOf(claim: ExecutionClaim): string {
 		return executionGuardStore.machineName(claim.machineId, claim);
 	}

@@ -5,7 +5,6 @@ import {
 	attachmentReference,
 	branchReference,
 	commitReference,
-	fileReference,
 	folderReference,
 	formatReference,
 	findMalformedReferences,
@@ -18,7 +17,6 @@ import {
 	previewReference,
 	projectReference,
 	symbolLocator,
-	symbolReference,
 	taskReference,
 	toolReference
 } from '../src/lib/agent/referenceSyntax.ts';
@@ -26,9 +24,9 @@ import {
 describe('riferimenti condivisi: sintassi canonica @ref', () => {
 	it('formatta e riconosce ogni tipo con locator semplice o tra virgolette', () => {
 		const targets = [
-			fileReference('src/lib/a.ts'),
+			{ kind: 'file' as const, locator: 'src/lib/a.ts' },
 			folderReference('src/lib'),
-			symbolReference('src/lib/a.ts', 'compose', 12),
+			{ kind: 'symbol' as const, locator: symbolLocator('src/lib/a.ts', 'compose', 12) },
 			taskReference('task-1'),
 			messageReference('sess-1', 4),
 			toolReference('sess-1', 'call-9'),
@@ -44,7 +42,7 @@ describe('riferimenti condivisi: sintassi canonica @ref', () => {
 			assert.deepEqual(parseReference(wire), target, wire);
 		}
 
-		const spaced = fileReference('src/My File.ts');
+		const spaced = { kind: 'file' as const, locator: 'src/My File.ts' };
 		const wire = formatReference(spaced);
 		assert.equal(wire, '@ref:file:"src/My File.ts"');
 		assert.deepEqual(parseReference(wire), spaced);

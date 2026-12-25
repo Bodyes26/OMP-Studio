@@ -32,6 +32,16 @@ pub(crate) fn mutation_lock() -> Result<std::sync::MutexGuard<'static, ()>, Stri
         })
 }
 
+/// Base per un `config.yml` ancora assente: le chiavi di `settings.json`
+/// legacy, la stessa che `omp` userebbe per migrarlo. Crearne uno da un
+/// dizionario vuoto renderebbe inerti `theme.dark`, `shellPath` e il resto
+/// (RV-X1-2).
+fn new_config_mapping(path: &Path) -> serde_yaml::Mapping {
+    path.parent()
+        .and_then(crate::setup::legacy_settings_mapping)
+        .unwrap_or_default()
+}
+
 pub(crate) fn read_yaml_mapping(path: &Path) -> Result<Option<serde_yaml::Mapping>, String> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
@@ -181,10 +191,6 @@ fn catalog_age_hours() -> Option<f64> {
     let age_secs = (now_secs - updated_secs).max(0.0);
     Some(age_secs / 3600.0)
 }
-
-// -----------------------------------------------------------------------------
-// DTOs
-// -----------------------------------------------------------------------------
 
 /// One named model preset (`modelPresets.<name>`), mirroring omp's schema:
 /// `modelRoles` values may be `null` to unset a role over the configured roles.
@@ -619,10 +625,6 @@ pub struct ModelFixItem {
     pub action: String,
     pub new_selector: Option<String>,
 }
-
-// -----------------------------------------------------------------------------
-// Commands: Configurazione Ruoli e Modelli
-// -----------------------------------------------------------------------------
 
 fn default_model_config() -> ModelConfigDto {
     ModelConfigDto {
@@ -1164,14 +1166,7 @@ fn save_model_config_locked(path: &Path, config: &ModelConfigDto) -> Result<(), 
             model_config_from_mapping(&mapping, path)?;
             mapping
         }
-        // File ancora assente: si parte dalle chiavi di `settings.json` legacy,
-        // la stessa base che `omp` userebbe per migrarlo. Crearne uno da un
-        // dizionario vuoto renderebbe inerti `theme.dark`, `shellPath` e il
-        // resto (RV-X1-2).
-        None => path
-            .parent()
-            .and_then(crate::setup::legacy_settings_mapping)
-            .unwrap_or_default(),
+        None => new_config_mapping(path),
     };
 
     // Conserva la rappresentazione originale (stringa o lista YAML) dei ruoli
@@ -1395,7 +1390,7 @@ pub async fn set_cache_warming_setting(mode: String) -> Result<(), String> {
         let agent = require_agent_dir()?;
         let path = crate::setup::config_write_path(&agent);
         let _guard = mutation_lock()?;
-        let mut mapping = read_yaml_mapping(&path)?.unwrap_or_default();
+        let mut mapping = read_yaml_mapping(&path)?.unwrap_or_else(|| new_config_mapping(&path));
         let providers_key = yaml_key("providers");
         let mut providers_map = match mapping.get(&providers_key) {
             Some(value) => value.as_mapping().cloned().unwrap_or_default(),
@@ -1463,10 +1458,6 @@ pub(crate) fn insert_config_string_if_absent(
     atomic_write(path, serialized.as_bytes())?;
     Ok(true)
 }
-
-// -----------------------------------------------------------------------------
-// Prewalk Settings (prewalk.into / prewalk.from)
-// -----------------------------------------------------------------------------
 
 pub fn get_prewalk_settings_path(path: &Path) -> Result<PrewalkSettingsDto, String> {
     let mapping = match read_yaml_mapping(path)? {
@@ -1543,7 +1534,7 @@ pub fn set_prewalk_settings_path(path: &Path, settings: PrewalkSettingsDto) -> R
     }
 
     let _guard = mutation_lock()?;
-    let mut mapping = read_yaml_mapping(path)?.unwrap_or_default();
+    let mut mapping = read_yaml_mapping(path)?.unwrap_or_else(|| new_config_mapping(path));
 
     let prewalk_key = yaml_key("prewalk");
     let mut prewalk_map = match mapping.get(&prewalk_key) {
@@ -1597,10 +1588,6 @@ pub async fn set_prewalk_settings(settings: PrewalkSettingsDto) -> Result<(), St
     .await
     .map_err(|e| task_error("set_prewalk_settings", e))?
 }
-
-// -----------------------------------------------------------------------------
-// Subagent Model Settings (task.perCallModel / perCallModelAllow / maxEffort / capEffortAtParent)
-// -----------------------------------------------------------------------------
 
 pub fn get_subagent_model_settings_path(path: &Path) -> Result<SubagentModelSettingsDto, String> {
     let mapping = match read_yaml_mapping(path)? {
@@ -1757,7 +1744,7 @@ pub fn set_subagent_model_settings_path(
     }
 
     let _guard = mutation_lock()?;
-    let mut mapping = read_yaml_mapping(path)?.unwrap_or_default();
+    let mut mapping = read_yaml_mapping(path)?.unwrap_or_else(|| new_config_mapping(path));
 
     let task_key = yaml_key("task");
     let mut task_map = match mapping.get(&task_key) {
@@ -1951,10 +1938,6 @@ pub async fn remove_agent_model_override(agent: String) -> Result<(), String> {
     .map_err(|e| task_error("remove_agent_model_override", e))?
 }
 
-// -----------------------------------------------------------------------------
-// Catalogo Modelli (da models.db + models.json)
-// -----------------------------------------------------------------------------
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FileFingerprint {
     path: PathBuf,
@@ -2146,7 +2129,6 @@ fn read_cached_models_catalog_blocking() -> Result<Vec<ModelDto>, String> {
     let mut seen_selectors: std::collections::HashSet<String> =
         catalog.iter().map(|m| m.selector.clone()).collect();
 
-    // 2. Leggi provider e modelli custom da models.json
     let agent = require_agent_dir()?;
     let custom_defs =
         read_custom_providers_paths(&agent.join("models.json"), &agent.join("models.yml"))?;
@@ -2385,10 +2367,6 @@ pub async fn refresh_model_provider(provider_id: Option<String>) -> Result<Vec<M
         None => Ok(catalog),
     }
 }
-
-// -----------------------------------------------------------------------------
-// Custom Providers (models.json / models.yml)
-// -----------------------------------------------------------------------------
 
 fn custom_providers_from_yaml(
     mapping: &serde_yaml::Mapping,
@@ -2766,10 +2744,6 @@ pub async fn remove_custom_provider(provider: String) -> Result<(), String> {
     result
 }
 
-// -----------------------------------------------------------------------------
-// Autenticazione Provider (agent.db)
-// -----------------------------------------------------------------------------
-
 /// Credenziali **attive** in `agent.db`: `disabled_cause` valorizzato indica
 /// una credenziale spenta (disconnessa dall'utente o marcata non valida da
 /// `omp`), che non puo' autenticare nulla e non deve far risultare attivo il
@@ -3040,10 +3014,6 @@ pub async fn remove_auth_account(provider: String, credential_id: i64) -> Result
     result
 }
 
-// -----------------------------------------------------------------------------
-// Provider Aggregati (builtin + plugin + custom)
-// -----------------------------------------------------------------------------
-
 /// Nome leggibile dei provider curati da Studio, allineato a
 /// `KNOWN_BUILTIN_PROVIDERS` in `ProvidersTab.svelte`. Chi non compare qui ma
 /// esiste nel catalogo o nel database credenziali e' un plugin scoperto a
@@ -3148,6 +3118,7 @@ fn provider_account_aggregates(conn: &Connection) -> HashMap<String, ProviderAcc
         if provider.contains(':') {
             continue;
         }
+        let provider = canonical_provider_id(&provider).to_string();
         let entry = aggregates.entry(provider).or_default();
         entry.total += 1;
         if credential_type == "oauth" {
@@ -3281,10 +3252,6 @@ pub async fn get_model_providers() -> Result<Vec<ProviderSummaryDto>, String> {
     build_providers_summary_with_catalog(&catalog).await
 }
 
-// -----------------------------------------------------------------------------
-// Rilevamento Intelligente Aggiornamenti Versioni Modelli
-// -----------------------------------------------------------------------------
-
 /// Estrae il template della famiglia e i numeri di versione/data da un model_id
 fn parse_model_signature(model_id: &str) -> (String, Vec<f64>, Option<u64>) {
     let mut clean_id = model_id.trim().to_string();
@@ -3319,7 +3286,6 @@ fn parse_model_signature(model_id: &str) -> (String, Vec<f64>, Option<u64>) {
         clean_id = clean_id[..pos].to_string();
     }
 
-    // Tokenizza per '-' o '_'
     let mut template_parts = Vec::new();
     let mut versions = Vec::new();
 
@@ -3351,7 +3317,6 @@ fn parse_model_signature(model_id: &str) -> (String, Vec<f64>, Option<u64>) {
             candidate = &candidate[1..];
         }
 
-        // Verifica se candidate contiene solo numeri e punti (es. "5.6", "4", "2.7")
         let is_version = !candidate.is_empty()
             && candidate
                 .split('.')
@@ -4095,16 +4060,7 @@ struct RawLlmSuggestions {
     pub fallback: Option<Vec<RawLlmSuggestedItem>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IntelligenceTier {
-    Tier1Plus, // Top Quality (Claude Opus 5, GPT-5.6 Sol/Terra, Claude Fable 5) ~1565+ ELO
-    Tier1, // High Intelligence (Gemini 3.7 Flash, Gemini 3.1 Pro, DeepSeek V4 Pro, Claude Opus 4.8) ~1550+ ELO
-    Tier2, // Workhorse (Claude Sonnet 5, Claude Sonnet 4.6, Gemini 3.6 Flash, GPT-5.4, GLM-5.3) ~1505+ ELO
-    Tier3, // Fast / Daily (DeepSeek V4 Flash, GPT-5.6 Luna, GPT-5.4 Mini, Gemini 3.5 Flash) ~1450+ ELO
-    Tier4, // Ultra-light / Atomic (Gemini 3.1 Flash Lite, GPT-5-nano, Gemma 4, Hy3) ~1380-1420 ELO
-}
-
-fn get_model_benchmark_profile(model_id: &str, model_name: &str) -> (IntelligenceTier, u32) {
+fn get_model_benchmark_profile(model_id: &str, model_name: &str) -> u32 {
     let lower = format!("{} {}", model_id, model_name).to_lowercase();
 
     // Tier 1+: Leaderboard top (Coding ELO ~1565+)
@@ -4114,10 +4070,10 @@ fn get_model_benchmark_profile(model_id: &str, model_name: &str) -> (Intelligenc
         || lower.contains("gpt-5.6-terra")
         || lower.contains("claude-mythos-5")
     {
-        return (IntelligenceTier::Tier1Plus, 1566);
+        return 1566;
     }
     if lower.contains("gpt-5.5-pro") || lower.contains("gpt-5.4-pro") {
-        return (IntelligenceTier::Tier1Plus, 1560);
+        return 1560;
     }
 
     // Tier 1: Deep reasoning & high ELO (~1550-1558)
@@ -4132,7 +4088,7 @@ fn get_model_benchmark_profile(model_id: &str, model_name: &str) -> (Intelligenc
         || lower.contains("kimi-k3")
         || lower.contains("qwen3.8-max")
     {
-        return (IntelligenceTier::Tier1, 1555);
+        return 1555;
     }
 
     // Tier 2: Workhorses (~1505-1540)
@@ -4147,7 +4103,7 @@ fn get_model_benchmark_profile(model_id: &str, model_name: &str) -> (Intelligenc
         || lower.contains("claude-opus-4-5")
         || lower.contains("claude-sonnet-4-5")
     {
-        return (IntelligenceTier::Tier2, 1520);
+        return 1520;
     }
 
     // Tier 3: Fast utility / Daily (~1450-1470)
@@ -4165,7 +4121,7 @@ fn get_model_benchmark_profile(model_id: &str, model_name: &str) -> (Intelligenc
         || lower.contains("gpt-5.1")
         || lower.contains("gpt-5")
     {
-        return (IntelligenceTier::Tier3, 1465);
+        return 1465;
     }
 
     // Tier 4: Lightweight / atomic (~1380-1420)
@@ -4177,10 +4133,10 @@ fn get_model_benchmark_profile(model_id: &str, model_name: &str) -> (Intelligenc
         || lower.contains("deepseek-chat")
         || lower.contains("hy3")
     {
-        return (IntelligenceTier::Tier4, 1410);
+        return 1410;
     }
 
-    (IntelligenceTier::Tier3, 1440)
+    1440
 }
 
 #[derive(Debug, Clone)]
@@ -4263,8 +4219,8 @@ const ROLE_SUGGESTIONS_TIMEOUT: Duration = Duration::from_secs(90);
 /// per la lista in abbonamento e per quella gratuita.
 fn sort_by_elo(models: &mut [ModelDto]) {
     models.sort_by(|a, b| {
-        let (_, elo_a) = get_model_benchmark_profile(&a.id, &a.name);
-        let (_, elo_b) = get_model_benchmark_profile(&b.id, &b.name);
+        let elo_a = get_model_benchmark_profile(&a.id, &a.name);
+        let elo_b = get_model_benchmark_profile(&b.id, &b.name);
         elo_b.cmp(&elo_a)
     });
 }
@@ -4280,7 +4236,7 @@ fn append_models_summary(
 ) {
     summary.push_str(heading);
     for m in models {
-        let (_tier, elo) = get_model_benchmark_profile(&m.id, &m.name);
+        let elo = get_model_benchmark_profile(&m.id, &m.name);
         let perf_stat = perf_map.get(&m.selector).or_else(|| perf_map.get(&m.id));
         let speed_tag = match perf_stat {
             Some(p) if p.tokens_per_sec > 0.0 => {
@@ -4611,7 +4567,7 @@ Rispondi ESCLUSIVAMENTE con un JSON valido con questa struttura esatta:\n\
                         .iter()
                         .any(|p| p.selector == matched_model.selector)
                     {
-                        let (_, elo) =
+                        let elo =
                             get_model_benchmark_profile(&matched_model.id, &matched_model.name);
                         let perf_stat = perf_map
                             .get(&matched_model.selector)
@@ -4666,7 +4622,7 @@ Rispondi ESCLUSIVAMENTE con un JSON valido con questa struttura esatta:\n\
                         .iter()
                         .any(|f| f.selector == matched_model.selector)
                     {
-                        let (_, elo) =
+                        let elo =
                             get_model_benchmark_profile(&matched_model.id, &matched_model.name);
                         let perf_stat = perf_map
                             .get(&matched_model.selector)
@@ -4764,10 +4720,6 @@ fn build_deterministic_suggestions(
     let mut primary = Vec::new();
     let mut fallback = Vec::new();
 
-    let primary_provider = current_primary
-        .and_then(|p| p.split('/').next())
-        .unwrap_or("");
-
     // Primari: se ruolo atomico (smol/commit), ordina per velocità, altrimenti per ELO
     let mut primary_candidates = sub_models.to_vec();
     if role_id == "smol" || role_id == "commit" {
@@ -4793,7 +4745,7 @@ fn build_deterministic_suggestions(
     }
 
     for m in primary_candidates.iter().take(3) {
-        let (_, elo) = get_model_benchmark_profile(&m.id, &m.name);
+        let elo = get_model_benchmark_profile(&m.id, &m.name);
         let perf_stat = perf_map.get(&m.selector).or_else(|| perf_map.get(&m.id));
         let is_sub = subscription_providers.contains(&m.provider);
         let is_free = !is_sub
@@ -4821,10 +4773,17 @@ fn build_deterministic_suggestions(
         });
     }
 
+    // Senza un primario scelto vale il primo proposto: la riserva e' di un altro provider.
+    let primary_provider = current_primary
+        .or(primary.first().map(|item| item.selector.as_str()))
+        .and_then(|p| p.split('/').next())
+        .unwrap_or("")
+        .to_string();
+
     // Fallback: 1) miglior modello da altro provider in abbonamento
     for m in sub_models {
         if m.provider != primary_provider && !primary.iter().any(|p| p.selector == m.selector) {
-            let (_, elo) = get_model_benchmark_profile(&m.id, &m.name);
+            let elo = get_model_benchmark_profile(&m.id, &m.name);
             let perf_stat = perf_map.get(&m.selector).or_else(|| perf_map.get(&m.id));
             fallback.push(SuggestedModelItem {
                 selector: m.selector.clone(),
@@ -4852,7 +4811,7 @@ fn build_deterministic_suggestions(
             && !fallback.iter().any(|f| f.selector == m.selector)
             && !primary.iter().any(|p| p.selector == m.selector)
         {
-            let (_, elo) = get_model_benchmark_profile(&m.id, &m.name);
+            let elo = get_model_benchmark_profile(&m.id, &m.name);
             let perf_stat = perf_map.get(&m.selector).or_else(|| perf_map.get(&m.id));
             fallback.push(SuggestedModelItem {
                 selector: m.selector.clone(),
@@ -5358,7 +5317,6 @@ mod tests {
                     "unconfigured".to_string()
                 },
                 checked_at: None,
-                detail: None,
             },
         }
     }
@@ -5383,7 +5341,6 @@ mod tests {
             authentication: crate::provider_auth::ProviderAuthenticationDto {
                 status: auth_status.to_string(),
                 checked_at: None,
-                detail: None,
             },
         }
     }
@@ -5617,25 +5574,20 @@ mod tests {
 
     #[test]
     fn test_benchmark_profile_ratings() {
-        let (tier1, elo1) = get_model_benchmark_profile("claude-opus-5", "Claude Opus 5");
-        assert_eq!(tier1, IntelligenceTier::Tier1Plus);
+        let elo1 = get_model_benchmark_profile("claude-opus-5", "Claude Opus 5");
         assert!(elo1 >= 1560);
 
-        let (tier2, elo2) = get_model_benchmark_profile("gemini-3.7-flash", "Gemini 3.7 Flash");
-        assert_eq!(tier2, IntelligenceTier::Tier1);
+        let elo2 = get_model_benchmark_profile("gemini-3.7-flash", "Gemini 3.7 Flash");
         assert_eq!(elo2, 1555);
 
-        let (tier3, elo3) = get_model_benchmark_profile("claude-sonnet-5", "Claude Sonnet 5");
-        assert_eq!(tier3, IntelligenceTier::Tier2);
+        let elo3 = get_model_benchmark_profile("claude-sonnet-5", "Claude Sonnet 5");
         assert_eq!(elo3, 1520);
 
-        let (tier4, elo4) = get_model_benchmark_profile("deepseek-v4-flash", "DeepSeek V4 Flash");
-        assert_eq!(tier4, IntelligenceTier::Tier3);
+        let elo4 = get_model_benchmark_profile("deepseek-v4-flash", "DeepSeek V4 Flash");
         assert_eq!(elo4, 1465);
 
-        let (tier5, elo5) =
+        let elo5 =
             get_model_benchmark_profile("gemini-3.1-flash-lite", "Gemini 3.1 Flash Lite");
-        assert_eq!(tier5, IntelligenceTier::Tier4);
         assert_eq!(elo5, 1410);
     }
 

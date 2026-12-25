@@ -134,7 +134,9 @@
 
 	/** Dalla macchina la si sceglie dove ha senso partire, non dalla home locale. */
 	function startPathFor(id: MachineId): string {
-		if (id === LOCAL_MACHINE) return startPath;
+		// `startPath` e' un percorso della macchina di partenza, non di un'altra.
+		if (id === machine && startPath) return startPath;
+		if (id === LOCAL_MACHINE) return '';
 		const host = linkStore.hosts[id];
 		if (!host) return '';
 		const project = host.projects.find((entry) => entry.canonicalProjectPath);

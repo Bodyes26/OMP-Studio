@@ -33,7 +33,6 @@ use super::model::{AutomationAction, CommandAction, CommandVariant};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandRequest {
-    pub execution_id: String,
     pub cwd: PathBuf,
     pub action: serde_json::Value,
     pub environment: HashMap<String, String>,
@@ -152,7 +151,6 @@ fn resolve_windows_executable(command_str: &str, cwd: &Path) -> (String, bool) {
     let trimmed = command_str.trim();
     let lower = trimmed.to_ascii_lowercase();
 
-    // 1. Estensione esplicita batch
     if lower.ends_with(".bat") || lower.ends_with(".cmd") {
         return (trimmed.to_string(), true);
     }
@@ -160,7 +158,6 @@ fn resolve_windows_executable(command_str: &str, cwd: &Path) -> (String, bool) {
         return (trimmed.to_string(), false);
     }
 
-    // 2. Comandi noti del tooling Node che su Windows sono wrapper .cmd
     let known_batch_tools = [
         "npm", "npx", "pnpm", "yarn", "corepack", "ng", "tsc", "vite", "turbo", "lerna",
     ];
@@ -168,7 +165,6 @@ fn resolve_windows_executable(command_str: &str, cwd: &Path) -> (String, bool) {
         return (format!("{}.cmd", trimmed), true);
     }
 
-    // 3. Controllo nel percorso CWD
     let in_cwd = cwd.join(trimmed);
     if in_cwd.is_file() {
         let ext = in_cwd.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -188,7 +184,6 @@ fn resolve_windows_executable(command_str: &str, cwd: &Path) -> (String, bool) {
         return (exe_in_cwd.to_string_lossy().to_string(), false);
     }
 
-    // 4. Risoluzione tramite variabile PATH di sistema
     if let Some(path_os) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_os) {
             let candidate_bat = dir.join(format!("{}.bat", trimmed));
@@ -283,10 +278,8 @@ pub fn execute(
     cancel: &AtomicBool,
     on_output: &(dyn Fn(&str, bool) + Send + Sync),
 ) -> Result<CommandOutcome, String> {
-    // 1. Parsing dell'azione
     let action = parse_action(&request.action)?;
 
-    // 2. Identificazione piattaforma OS corrente
     let current_os = if cfg!(target_os = "windows") {
         "windows"
     } else if cfg!(target_os = "macos") {
@@ -295,7 +288,6 @@ pub fn execute(
         "linux"
     };
 
-    // 3. Controllo piattaforme ammesse
     if !action.platforms.is_empty()
         && !action
             .platforms
@@ -314,10 +306,8 @@ pub fn execute(
         ));
     }
 
-    // 4. Risoluzione della variante effettiva per l'OS corrente
     let variant = action.effective_variant(current_os);
 
-    // 5. Divieto di sicurezza assoluto su PowerShell
     if is_powershell(&variant.command) || is_powershell(&variant.interpreter) {
         return Err(crate::tr!(
             "Esecuzione di PowerShell / pwsh / script .ps1 non consentita dalle policy di sicurezza di Studio (AUT-035/ACC-16)",
@@ -326,7 +316,11 @@ pub fn execute(
         .to_string());
     }
     for arg in &variant.args {
-        if arg.ends_with(".ps1") {
+        // Solo il nome del programma: un argomento puo' parlare di PowerShell.
+        let name = arg.rsplit(['/', '\\']).next().unwrap_or(arg).to_ascii_lowercase();
+        if name.ends_with(".ps1")
+            || matches!(name.as_str(), "powershell" | "powershell.exe" | "pwsh" | "pwsh.exe")
+        {
             return Err(crate::tr!(
                 "Argomento script .ps1 non consentito dalle policy di sicurezza di Studio (AUT-035/ACC-16)",
                 "A .ps1 script argument is not allowed by Studio security policies (AUT-035/ACC-16)"
@@ -335,7 +329,6 @@ pub fn execute(
         }
     }
 
-    // 6. Validazione della working directory esplicita
     if !request.cwd.exists() || !request.cwd.is_dir() {
         return Err(crate::tr!(
             format!(
@@ -349,7 +342,6 @@ pub fn execute(
         ));
     }
 
-    // 7. Risoluzione ambiente: ereditato + override + vault refs (fail-closed)
     let mut env_map: HashMap<String, String> = std::env::vars().collect();
     for (k, v) in &action.environment {
         env_map.insert(k.clone(), v.clone());
@@ -401,7 +393,6 @@ pub fn execute(
         }
     }
 
-    // 8. Costruzione del comando di processo in base alla modalita'
     let mut cmd: Command;
     let mode_clean = variant.mode.trim().to_ascii_lowercase();
 
@@ -622,7 +613,6 @@ pub fn execute(
         }
     }
 
-    // 9. Configurazione I/O e parametri di processo
     cmd.current_dir(&request.cwd);
     cmd.envs(&env_map);
     cmd.stdin(Stdio::null());
@@ -642,7 +632,6 @@ pub fn execute(
         cmd.process_group(0);
     }
 
-    // 10. Avvio del processo
     let mut child = cmd.spawn().map_err(|e| {
         crate::tr!(
             format!(
@@ -661,7 +650,6 @@ pub fn execute(
     })?;
     let pid = child.id();
 
-    // 11. Associazione al Windows Job Object (su Windows)
     #[cfg(target_os = "windows")]
     let job = match crate::process_tree::WindowsJob::create_for_process(pid) {
         Ok(j) => Some(j),
@@ -674,7 +662,6 @@ pub fn execute(
         }
     };
 
-    // 12. Drenaggio simultaneo di stdout e stderr su thread separati
     let stdout = child.stdout.take().ok_or_else(|| {
         crate::tr!(
             "Impossibile acquisire stdout del processo",
@@ -691,10 +678,9 @@ pub fn execute(
     })?;
 
     let (tx, rx) = mpsc::channel::<(String, bool)>();
-    let stdout_handle = drain_stream(stdout, false, secrets_to_mask.clone(), tx.clone());
-    let stderr_handle = drain_stream(stderr, true, secrets_to_mask, tx);
+    drain_stream(stdout, false, secrets_to_mask.clone(), tx.clone());
+    drain_stream(stderr, true, secrets_to_mask, tx);
 
-    // 13. Ciclo di attesa con timeout, cancellazione e inoltro progressivo dell'output
     let start = Instant::now();
     let poll_interval = Duration::from_millis(50);
     let (outcome_state, outcome_detail, exit_code) = loop {
@@ -775,7 +761,6 @@ pub fn execute(
         }
     };
 
-    // 14. Gestione conclusione albero processi (interruzione forzata o pulizia figli orfani)
     if outcome_state == "interrupted" || outcome_state == "timeout" {
         // Chiusura ricorsiva dell'intero gruppo di processi
         #[cfg(target_os = "windows")]
@@ -819,11 +804,15 @@ pub fn execute(
         }
     }
 
-    // 15. Attesa conclusione dei lettori di output e drenaggio residuo
-    let _ = stdout_handle.join();
-    let _ = stderr_handle.join();
-    while let Ok((line, is_stderr)) = rx.try_recv() {
-        on_output(&line, is_stderr);
+    // Un figlio staccato in un'altra sessione puo' tenere aperta la pipe: i
+    // lettori non si aspettano senza limite, o l'esecuzione resterebbe appesa
+    // con il progetto bloccato oltre il timeout (AUT-043).
+    let drain_deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < drain_deadline {
+        match rx.recv_timeout(Duration::from_secs(2)) {
+            Ok((line, is_stderr)) => on_output(&line, is_stderr),
+            Err(_) => break,
+        }
     }
 
     Ok(CommandOutcome {

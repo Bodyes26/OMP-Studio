@@ -23,12 +23,19 @@ export function setCopyAutoDispatch(copy: AutoDispatchCopy, enabled: boolean): P
 		projectStore.setAutoDispatch(copy.id, enabled);
 		return Promise.resolve();
 	}
-	projectStore.markRemoteAutoDispatch(copy.id, enabled);
 	const machine = copy.machineId?.trim();
 	if (!machine) return Promise.resolve();
+	const previous = projectStore.projects.find((project) => project.id === copy.id)?.autoDispatch ?? false;
+	projectStore.markRemoteAutoDispatch(copy.id, enabled);
 	return linkStore
 		.command(machine, { kind: 'set_auto_dispatch', projectId: copy.hostProjectId ?? '', enabled })
-		.then(() => undefined);
+		.then(
+			() => undefined,
+			(error: unknown) => {
+				projectStore.markRemoteAutoDispatch(copy.id, previous);
+				throw error;
+			}
+		);
 }
 
 /**

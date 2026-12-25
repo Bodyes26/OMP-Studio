@@ -31,8 +31,6 @@ const GH_PR_FIELDS: &str = "number,url,title,state,isDraft,baseRefName,headRefNa
 /// prime pagine e si filtra per proprietario, non solo la prima restituita.
 const GH_PR_LIST_LIMIT: &str = "50";
 
-// ─── Errori ──────────────────────────────────────────────────────────────
-
 // `GitOpError` e `GitOpErrorCode` vivono in `git_branches::error`: un solo tipo
 // per tutti i comandi Git, cosi' la UI confronta i codici senza stringhe.
 
@@ -51,8 +49,6 @@ where
         )
     })
 }
-
-// ─── Provider e parsing dell'URL del remote ──────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provider {
@@ -343,8 +339,6 @@ pub fn compare_url(remote: &RemoteRepo, base: &str, head: &str) -> Option<String
         Provider::Other => None,
     }
 }
-
-// ─── Processi git/gh ─────────────────────────────────────────────────────
 
 fn run_git(dir: &Path, args: &[&str], timeout: Duration) -> Option<Output> {
     let mut cmd = crate::git_env::command(dir);
@@ -657,8 +651,6 @@ fn git_error(dir: &Path, args: &[&str], timeout: Duration) -> Result<Output, Git
     }
 }
 
-// ─── Tipi del contratto ──────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrCapability {
@@ -709,8 +701,6 @@ pub struct PrMergeResult {
     pub queued: bool,
     pub message: Option<String>,
 }
-
-// ─── Mapping gh / REST -> PrInfo ─────────────────────────────────────────
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -983,8 +973,6 @@ struct RestCombinedStatus {
     statuses: Vec<RestStatus>,
 }
 
-// ─── Contesto GitHub ─────────────────────────────────────────────────────
-
 #[derive(Debug, Clone)]
 struct GithubTarget {
     dir: PathBuf,
@@ -1043,8 +1031,6 @@ fn head_owner(repo: &RemoteRepo) -> Option<String> {
     repo.segments.first().cloned().filter(|owner| !owner.is_empty())
 }
 
-// ─── pr_capability ───────────────────────────────────────────────────────
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrCapabilityArgs {
@@ -1083,8 +1069,6 @@ fn not_found_path(path: &str) -> GitOpError {
         crate::tr!(format!("Percorso '{path}' non trovato"), format!("Path '{path}' not found")),
     )
 }
-
-// ─── pr_status ───────────────────────────────────────────────────────────
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1315,8 +1299,6 @@ fn api_error(status: reqwest::StatusCode, body: &str) -> GitOpError {
         body.lines().next().unwrap_or("").trim().to_string(),
     )
 }
-
-// ─── pr_create ───────────────────────────────────────────────────────────
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1640,8 +1622,6 @@ async fn rest_create(plan: &CreatePlan, token: &str) -> Result<PrInfo, GitOpErro
     Ok(pr.into_info(checks_summary(Vec::new())))
 }
 
-// ─── pr_merge ────────────────────────────────────────────────────────────
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrMergeArgs {
@@ -1871,8 +1851,6 @@ async fn rest_merge(
         message,
     ))
 }
-
-// ─── Test ────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -2279,7 +2257,5 @@ mod tests {
         let checks = rest_checks_for(&client, &base, "acme/widgets", "token", Some("abc")).await;
         server.join().unwrap();
         assert_eq!(checks.state, "unknown", "un 403 sui check non deve risultare verde o assente");
-        assert_ne!(checks.state, "none");
-        assert_ne!(checks.state, "success");
     }
 }

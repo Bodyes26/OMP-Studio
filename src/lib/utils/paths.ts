@@ -78,10 +78,11 @@ export function joinProjectPath(projectPath: string, rel: string, win?: boolean)
 	if (win) {
 		const base = normalizeProjectPath(projectPath, true);
 		const cleanRel = rel.replace(/\//g, '\\').replace(/^\\+/, '');
-		return `${base}\\${cleanRel}`;
+		// La radice di un disco porta gia' il suo separatore.
+		return base.endsWith('\\') ? `${base}${cleanRel}` : `${base}\\${cleanRel}`;
 	} else {
 		const base = normalizeProjectPath(projectPath, false);
 		const child = rel.startsWith('/') ? rel.slice(1) : rel;
-		return `${base}/${child.replace(/\\/g, '/')}`;
+		return `${base === '/' ? '' : base}/${child.replace(/\\/g, '/')}`;
 	}
 }

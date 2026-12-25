@@ -143,18 +143,6 @@ pub fn route_sync(path: &str, roots: &[String]) -> Result<ExternalRoute, String>
     })
 }
 
-#[command]
-pub async fn external_route(path: String, roots: Vec<String>) -> Result<ExternalRoute, String> {
-    tokio::task::spawn_blocking(move || route_sync(&path, &roots))
-        .await
-        .map_err(|e| {
-            crate::tr!(
-                format!("Task external_route: {e}"),
-                format!("external_route task: {e}")
-            )
-        })?
-}
-
 /// PF-Q7: piu' percorsi in un solo giro.
 ///
 /// All'avvio ogni scheda esterna rileggeva i propri file con un `invoke`

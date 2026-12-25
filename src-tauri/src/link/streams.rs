@@ -357,7 +357,7 @@ impl Runtime {
                 // frontend riapre o rilegge invece di restare muta.
                 let mut delay = Duration::from_secs(1);
                 let mut logged = false;
-                let by_identity = true;
+                let mut by_identity = true;
                 loop {
                     tokio::select! {
                         _ = subscription.cancelled.notified() => { subscription.close(); },
@@ -370,7 +370,7 @@ impl Runtime {
                             // L'host e' ripartito: l'id numerico non e' piu'
                             // quello giusto, si riapre per argomenti e con la
                             // posizione di ripresa azzerata (S1-rpc-03).
-                            let opened = if opened.instance_changed {
+                            if opened.instance_changed {
                                 if target.is_some() {
                                     if let Some(frame) = exit_frame(&subscription.command, opened.id) {
                                         let _ = surface.deliver(frame);
@@ -378,12 +378,13 @@ impl Runtime {
                                     subscription.close();
                                     break;
                                 }
+                                // Se la riapertura fallisce si riprova qui,
+                                // senza tornare al vecchio id.
                                 after = None;
-                                match runtime.start_subscription(&subscription, &args, None, false).await {
-                                    Ok(fresh) => fresh,
-                                    Err(_) => { break; }
-                                }
-                            } else { opened };
+                                by_identity = false;
+                                delay = Duration::ZERO;
+                                continue;
+                            }
                             connection = opened.connection; recv = opened.recv;
                             subscription.id.store(opened.id, Ordering::SeqCst);
                             if !opened.continued && subscription.command != "pty_open" {
@@ -406,7 +407,7 @@ impl Runtime {
                                 crate::studio_log::info("link", format!("Superficie {} sospesa: {reason}", subscription.command));
                                 logged = true;
                             }
-                            delay = (delay * 2).min(UNREACHABLE_MAX_DELAY);
+                            delay = (delay * 2).clamp(Duration::from_secs(1), UNREACHABLE_MAX_DELAY);
                         }
                     }
                 }

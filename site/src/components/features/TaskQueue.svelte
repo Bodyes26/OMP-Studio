@@ -2,7 +2,6 @@
   import { tick } from 'svelte';
   import { createAsciiReveal, type AsciiRevealController } from 'ascii-reveal/core';
 
-  // Tipi per i task e per il task in corso
   interface QueueTask {
     id: number;
     title: string;
@@ -31,7 +30,6 @@
     return w.slice(0, 5).join(' ');
   }
 
-  // Stato reattivo del componente con le rune di Svelte 5
   let queue = $state<QueueTask[]>([
     {
       id: 1,
@@ -57,19 +55,16 @@
   let frame = $state(0);
   let picked = $state<string[]>([]);
   let askFor = $state<number | null>(null);
-  let lanes = $state(0);
   let promptText = $state('');
   let dragId = $state<number | null>(null);
   let dragOverId = $state<number | null>(null);
 
-  // Riferimenti agli elementi DOM per le animazioni e il focus
   let rootEl: HTMLDivElement | null = null;
   let queueEl: HTMLOListElement | null = null;
   let agentEl: HTMLSpanElement | null = null;
   let doneEl: HTMLDivElement | null = null;
   let promptEl: HTMLTextAreaElement | null = null;
 
-  // Istanza di ascii-reveal
   let reveal: AsciiRevealController | null = null;
 
   // Registro dei timer attivi per evitare leak alla distruzione del componente
@@ -83,20 +78,17 @@
     return timer;
   }
 
-  // Reset dei campi di input del task
   function resetEditor() {
     promptText = '';
     picked = [];
     editing = null;
   }
 
-  // Tasto suggerimento: popola il prompt e mette a fuoco l'area di testo
   function applySuggestion(s: string) {
     promptText = s;
     promptEl?.focus();
   }
 
-  // Toggle di una direttiva nella creazione del task
   function toggleDir(d: string) {
     if (picked.includes(d)) {
       picked = picked.filter((x) => x !== d);
@@ -105,7 +97,6 @@
     }
   }
 
-  // Modifica di un task esistente: carica il prompt e le direttive nell'editor
   function editTask(q: QueueTask) {
     editing = q.id;
     promptText = q.prompt;
@@ -113,7 +104,6 @@
     promptEl?.focus();
   }
 
-  // Invio del task (aggiunta nuova o salvataggio di una modifica)
   async function submitTask() {
     const t = promptText.trim();
     if (!t) return;
@@ -122,6 +112,7 @@
       const editId = editing;
       const q = queue.find((x) => x.id === editId);
       if (q) {
+        if (q.prompt !== t) q.title = shortTitle(t);
         q.prompt = t;
         q.d = [...picked];
         queue = [...queue];
@@ -166,7 +157,6 @@
     }, 1200);
   }
 
-  // Avvia un task sul main oppure in una nuova corsia isolata
   async function start(id: number, lane: boolean) {
     const i = queue.findIndex((q) => q.id === id);
     if (i < 0) return;
@@ -180,7 +170,6 @@
 
     const title = q.title || shortTitle(q.prompt);
     if (lane) {
-      lanes++;
       done = [...done, `${title}  started in a new lane`];
     } else {
       current = { t: title, left: 18 + (q.prompt.length % 7) };
@@ -196,7 +185,6 @@
     }
   }
 
-  // Click su Run: se il main e occupato chiede dove eseguirlo, altrimenti parte subito
   async function handleRun(id: number) {
     if (current) {
       askFor = id;
@@ -210,7 +198,6 @@
     }
   }
 
-  // Attivazione o disattivazione dell'avvio automatico
   function toggleAuto() {
     auto = !auto;
     if (auto && !current && queue.length > 0) {
@@ -218,7 +205,6 @@
     }
   }
 
-  // Scorciatoie tastiera dentro la textarea: Ctrl/Cmd+Enter invia, Escape annulla modifica
   function handleTextareaKeyDown(e: KeyboardEvent) {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
@@ -231,7 +217,6 @@
     }
   }
 
-  // Riordino con le frecce su/giu dalla maniglia del task
   async function handleGripKeyDown(e: KeyboardEvent, i: number) {
     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
     e.preventDefault();
@@ -247,7 +232,6 @@
     targetGrip?.focus();
   }
 
-  // Drag and drop per il riordino delle righe
   function handleDragStart(e: DragEvent, id: number) {
     dragId = id;
     if (e.dataTransfer) {
@@ -284,14 +268,12 @@
     dragOverId = null;
   }
 
-  // Effetto Svelte 5 per inizializzare il loop di animazione, l'IntersectionObserver e ascii-reveal
   $effect(() => {
     let destroyed = false;
     let animId = 0;
     let last = 0;
     let isVisible = true;
 
-    // Rileva preferenza movimento ridotto
     const mediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
     let reduced = mediaQuery.matches;
 
@@ -306,7 +288,6 @@
     };
     mediaQuery.addEventListener('change', onMediaChange);
 
-    // IntersectionObserver per mettere in pausa il loop quando fuori schermo
     const observer = new IntersectionObserver((entries) => {
       for (const entry of entries) {
         isVisible = entry.isIntersecting;
@@ -323,7 +304,6 @@
       observer.observe(rootEl);
     }
 
-    // Inizializza ascii-reveal dopo che i font sono pronti
     (async () => {
       if (typeof document !== 'undefined' && 'fonts' in document) {
         await document.fonts.ready;
@@ -337,7 +317,6 @@
       reveal.reveal({ origin: 'top-left' });
     })();
 
-    // Loop unico di animazione a 140ms
     function loop(now: number) {
       animId = requestAnimationFrame(loop);
       if (!isVisible || reduced || now - last < 140) return;
@@ -347,7 +326,6 @@
       if (!current || frame % 8 !== 0) return;
       if (--current.left > 0) return;
 
-      // Task completato
       const finished = current.t;
       current = null;
       done = [...done, finished];
@@ -368,7 +346,6 @@
       animId = requestAnimationFrame(loop);
     }
 
-    // Pulizia completa di animazioni, timer e observer
     return () => {
       destroyed = true;
       mediaQuery.removeEventListener('change', onMediaChange);
@@ -387,7 +364,6 @@
 </script>
 
 <div class="qc" bind:this={rootEl}>
-  <!-- Barra superiore con progetto, stato agente e interruttore auto-start -->
   <div class="top">
     <span class="name">billing-api</span>
     <span
@@ -419,7 +395,6 @@
   </div>
 
   <div class="grid">
-    <!-- Colonna sinistra: task in coda e storico completati -->
     <div class="pane">
       <div class="head">
         <span>Queued tasks</span>
@@ -546,7 +521,6 @@
       </div>
     </div>
 
-    <!-- Colonna destra: creazione o modifica di un task -->
     <div class="pane">
       <div class="head"><span>New task</span></div>
       <label for="task-prompt" class="sr-only">Task prompt</label>

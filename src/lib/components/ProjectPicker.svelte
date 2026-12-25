@@ -56,6 +56,8 @@
 	 */
 	let pendingOpen = $state<{ machineId: string; path: string; key: string } | null>(null);
 	let openErrors = $state<Record<string, string>>({});
+	/** Cartella remota scelta nello sfogliatore: attesa ed errore si vedono li'. */
+	let browsedKey = $state<string | null>(null);
 	let openTimer: number | null = null;
 
 	function openKey(machineId: string, path: string): string {
@@ -104,12 +106,10 @@
 		)
 	);
 
-	// Cartelle locali non ancora aperte nella barra dei progetti
 	const unopenedCandidates = $derived(
 		candidates.filter((c) => !openKeys.has(c.path.toLowerCase()))
 	);
 
-	// Repo remoti GitHub dell'utente che NON sono già presenti tra le cartelle locali
 	const availableRemoteRepos = $derived.by(() => {
 		if (!githubStore.status.authenticated) return [];
 
@@ -230,7 +230,7 @@
 				.map((folder): PickerSource => ({
 					key: pickerKey(folder.repo, folder.name),
 					name: folder.name,
-					copy: { machineId: machine.id, machineName: machine.name, local: false, online: true, state: 'closed', path: folder.path }
+					copy: { machineId: machine.id, machineName: machine.name, local: false, online: linkStore.machineFor(machine.id)?.online ?? false, state: 'closed', path: folder.path }
 				}))
 		);
 		return [...local, ...remote];
@@ -263,7 +263,6 @@
 				: m.project_picker_group_closed();
 	}
 
-	// Lista unificata di tutti gli elementi selezionabili con tastiera
 	type SelectableItem =
 		| { type: 'new' }
 		| { type: 'entry'; entry: PickerEntry }
@@ -568,6 +567,7 @@
 
 	function openBrowser() {
 		error = null;
+		browsedKey = null;
 		view = 'browse';
 	}
 
@@ -584,6 +584,7 @@
 			onClose?.();
 			return;
 		}
+		browsedKey = openKey(selection.machine, path);
 		await openRemoteFolder(selection.machine, path);
 	}
 
@@ -591,7 +592,6 @@
 		// Durante la composizione di un IME frecce e Invio appartengono al testo.
 		if (e.isComposing) return;
 		const total = allItems.length;
-		if (total === 0) return;
 
 		if (e.key === 'ArrowDown') {
 			e.preventDefault();
@@ -756,6 +756,13 @@
 				</div>
 				{#if error}
 					<div class="error" role="alert">{error}</div>
+				{/if}
+				{#if browsedKey && pendingOpen?.key === browsedKey}
+					<span class="machine-tag pending" role="status">
+						<span class="spinner-small" aria-hidden="true"></span>{m.tm_picker_open_pending()}
+					</span>
+				{:else if browsedKey && openErrors[browsedKey]}
+					<div class="error" role="alert">{openErrors[browsedKey]}</div>
 				{/if}
 				<PathBrowser
 					mode="folders"
@@ -963,7 +970,6 @@
 				{/each}
 			{/if}
 
-			<!-- OPZIONE: SFOGLIA FUORI DA PROJECT ROOT -->
 			<div class="section-divider"></div>
 			<button
 				type="button"

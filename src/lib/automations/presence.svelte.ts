@@ -108,10 +108,6 @@ export class DesktopPresenceStore {
 		}
 
 		try {
-			const unlistenNativeClose = await listen('desktop-presence://native-close-requested', async () => {
-				await this.handleCloseRequest();
-			});
-			this.unlistenFns.push(unlistenNativeClose);
 
 			const unlistenCloseReq = await listen<{
 				trayAvailable: boolean;

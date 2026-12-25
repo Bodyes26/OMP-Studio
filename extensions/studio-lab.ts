@@ -82,8 +82,6 @@ import { randomUUID } from "node:crypto";
 import { editInputDialect, editInputPaths, isLabBriefApprovedOnDisk, normalizePathForBinding } from "./studio-plan.ts";
 export { isLabBriefApprovedOnDisk, normalizePathForBinding };
 
-/* ------------------------------------------------------------- interfacce */
-
 export interface LabHookEnvironment {
 	workspaceDir?: string;
 	projectDir?: string | null;
@@ -257,11 +255,6 @@ function errorResult(text: string, details?: Record<string, unknown>): ToolResul
 		: { content: [{ type: "text", text }], isError: true };
 }
 
-/* -------------------------------------------------- costanti allowlist */
-
-export const LAB_BRIEF_FILE = ".lab/brief.md";
-export const LAB_BRIEF_APPROVED_MARKER = ".lab/.brief-approved.json";
-
 const STATE_SYMBOL = Symbol.for("omp-studio.plan-state");
 
 export interface StudioPlanState {
@@ -307,8 +300,6 @@ const ALLOWED_READ_SCHEMES: Record<string, true> = {
 	http: true,
 	https: true
 };
-
-/* ---------------------------------------------------- risoluzione percorsi */
 
 /**
  * Risolve il percorso reale su disco anche per file o sottocartelle non ancora create,
@@ -618,8 +609,6 @@ export function getLatestSourceMtime(workspaceDir: string): number {
 	return maxMtime;
 }
 
-/* ---------------------------------------------------- hook tool_call gate */
-
 /**
  * Crea la funzione hook `tool_call` per l'estensione Laboratorio con politica fail-closed.
  */
@@ -635,7 +624,6 @@ export function createLabToolCallHook(env?: LabHookEnvironment) {
 			const cwd = env?.getCwd ? env.getCwd() : process.cwd();
 			const workspaceDir = env?.workspaceDir || process.env.OMP_LAB_WORKSPACE || cwd;
 
-			// 1. Tool liberi consentiti senza vincoli di percorso
 			if (FREE_TOOLS[toolName] === true) {
 				if (toolName === "corsia_fatto" && !isLabBriefApproved(workspaceDir)) {
 					return {
@@ -654,7 +642,6 @@ export function createLabToolCallHook(env?: LabHookEnvironment) {
 			const realWorkspace = resolveNearestRealPath(workspaceDir);
 			const realProject = projectDir ? resolveNearestRealPath(projectDir) : null;
 
-			// 2. Tool di lettura: `read`
 			if (toolName === "read") {
 				const rawPath = typeof input.path === "string" ? input.path.trim() : "";
 				if (!rawPath) {
@@ -711,7 +698,6 @@ export function createLabToolCallHook(env?: LabHookEnvironment) {
 				return undefined;
 			}
 
-			// 3. Tool di ricerca testuale: `grep`
 			if (toolName === "grep") {
 				const rawPath = typeof input.path === "string" && input.path.trim() ? input.path.trim() : ".";
 				const parts = rawPath.split(";").map((p) => p.trim()).filter(Boolean);
@@ -767,7 +753,6 @@ export function createLabToolCallHook(env?: LabHookEnvironment) {
 				return undefined;
 			}
 
-			// 4. Tool di esplorazione file: `glob`
 			if (toolName === "glob") {
 				const rawPath = typeof input.path === "string" && input.path.trim() ? input.path.trim() : ".";
 				const parts = rawPath.split(";").map((p) => p.trim()).filter(Boolean);
@@ -776,6 +761,14 @@ export function createLabToolCallHook(env?: LabHookEnvironment) {
 				}
 
 				for (const part of parts) {
+					const scheme = part.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//)?.[1].toLowerCase();
+					if (scheme !== undefined) {
+						if (ALLOWED_READ_SCHEMES[scheme] === true) continue;
+						return {
+							block: true,
+							reason: `Glob negato: lo schema URL '${scheme}://' non e' autorizzato nel Laboratorio.`
+						};
+					}
 					const sens = isDeniedSensitivePath(part);
 					if (sens.denied) {
 						return {
@@ -810,7 +803,6 @@ export function createLabToolCallHook(env?: LabHookEnvironment) {
 				return undefined;
 			}
 
-			// 5. Tool di scrittura diretta: `write`
 			if (toolName === "write") {
 				const rawPath = typeof input.path === "string" ? input.path.trim() : "";
 				if (!rawPath) {
@@ -881,7 +873,6 @@ export function createLabToolCallHook(env?: LabHookEnvironment) {
 				return undefined;
 			}
 
-			// 6. Tool di modifica a blocchi hashline: `edit`
 			if (toolName === "edit") {
 				if (!isLabBriefApproved(workspaceDir)) {
 					return {
@@ -937,7 +928,6 @@ export function createLabToolCallHook(env?: LabHookEnvironment) {
 				return undefined;
 			}
 
-			// 7. Tool di modifica strutturale: `ast_edit`
 			if (toolName === "ast_edit") {
 				if (!isLabBriefApproved(workspaceDir)) {
 					return {
@@ -998,7 +988,6 @@ export function createLabToolCallHook(env?: LabHookEnvironment) {
 				return undefined;
 			}
 
-			// 8. Tool di ispezione visuale: `browser`
 			if (toolName === "browser") {
 				let previewUrl: string | null = null;
 				const previewStatusFile = join(workspaceDir, ".lab", "preview-status.json");
@@ -1023,7 +1012,6 @@ export function createLabToolCallHook(env?: LabHookEnvironment) {
 				return undefined;
 			}
 
-			// 9. Tool esplicitamente negati con messaggio motivato
 			if (toolName === "bash" || toolName === "exec") {
 				return {
 					block: true,
@@ -1052,7 +1040,6 @@ export function createLabToolCallHook(env?: LabHookEnvironment) {
 				};
 			}
 
-			// 10. Politica fail-closed per qualsiasi tool sconosciuto o non autorizzato
 			return {
 				block: true,
 				reason: `Tool '${toolName}' non autorizzato nel Laboratorio (politica fail-closed: sono consentiti solo i tool autorizzati).`
@@ -1066,8 +1053,6 @@ export function createLabToolCallHook(env?: LabHookEnvironment) {
 		}
 	};
 }
-
-/* ---------------------------------------------------- entry point estensione */
 
 /**
  * Entrypoint dell'estensione OMP per il Laboratorio.
@@ -1083,7 +1068,6 @@ export default function studioLabExtension(pi: ExtensionApi): void {
 		getCwd: () => process.cwd()
 	};
 
-	// 1. Registrazione dell'hook `tool_call`
 	if (typeof pi.on === "function") {
 		const hook = createLabToolCallHook(env);
 		pi.on("tool_call", async (event) => {
@@ -1093,7 +1077,6 @@ export default function studioLabExtension(pi: ExtensionApi): void {
 
 	const z = pi.zod;
 
-	// 2. Registrazione tool `lab_preview_status`
 	const previewParams = z ? z.object({}) : undefined;
 	pi.registerTool({
 		name: "lab_preview_status",
@@ -1183,7 +1166,6 @@ export default function studioLabExtension(pi: ExtensionApi): void {
 		}
 	});
 
-	// 3. Registrazione tool `lab_set_summary`
 	const summaryParams = z
 		? z.object({
 				summary: z

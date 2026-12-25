@@ -137,7 +137,11 @@ function parseCookies(header: string | null): Record<string, string> {
 	for (const part of header.split(';')) {
 		const [k, v] = part.trim().split('=');
 		if (k && v) {
-			cookies[k] = decodeURIComponent(v);
+			try {
+				cookies[k] = decodeURIComponent(v);
+			} catch {
+				// Cookie di un'altra app sullo stesso host: non deve fermare la richiesta.
+			}
 		}
 	}
 	return cookies;

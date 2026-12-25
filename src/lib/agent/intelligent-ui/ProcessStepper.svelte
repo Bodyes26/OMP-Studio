@@ -50,7 +50,11 @@
 						role="button"
 						tabindex="0"
 						onclick={() => step.description && toggleStep(idx)}
-						onkeydown={(e) => e.key === 'Enter' && step.description && toggleStep(idx)}
+						onkeydown={(e) => {
+							if ((e.key !== 'Enter' && e.key !== ' ') || !step.description) return;
+							e.preventDefault();
+							toggleStep(idx);
+						}}
 					>
 						<span class="step-title">{step.title || m.l10n_intui_step_default_title({ n: idx + 1 })}</span>
 						{#if step.description}
@@ -127,7 +131,6 @@
 		transition: var(--transition-control);
 	}
 
-	/* Stati */
 	.step-done .step-indicator {
 		background: var(--success);
 		border-color: var(--success);

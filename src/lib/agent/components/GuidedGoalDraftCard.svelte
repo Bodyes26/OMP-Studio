@@ -54,7 +54,7 @@
 		criteriaText = draft.criteria.join('\n');
 		verificationText = draft.verification.join('\n');
 		attemptsText = draft.attempts === null ? '' : String(draft.attempts);
-		budgetText = draft.tokenBudget === null ? '' : String(Math.round(draft.tokenBudget / 1000));
+		budgetText = draft.tokenBudget === null ? '' : String(draft.tokenBudget / 1000);
 		boundsText = [
 			...draft.allowed.map((item: string) => `${m.guided_goal_edit_allowed_prefix()} ${item}`),
 			...draft.forbidden.map((item: string) => `${m.guided_goal_edit_forbidden_prefix()} ${item}`)

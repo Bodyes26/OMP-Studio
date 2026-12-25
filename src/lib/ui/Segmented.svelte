@@ -22,7 +22,6 @@
 		options: SegmentedOption<P>[];
 		value?: P;
 		disabled?: boolean;
-		name?: string;
 		ariaLabel?: string;
 		ariaLabelledBy?: string;
 		ariaDescribedBy?: string;
@@ -40,7 +39,6 @@
 		options,
 		value,
 		disabled = false,
-		name,
 		ariaLabel,
 		ariaLabelledBy,
 		ariaDescribedBy,

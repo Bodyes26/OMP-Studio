@@ -87,6 +87,9 @@
 			for (const branch of report.branches) {
 				if (branch.state === 'pending') lines.push(`${name} — ${pendingReasonText(branch)}`);
 			}
+			for (const branch of report.branches) {
+				if (branch.state === 'caseConflict') lines.push(`${name} — ${m.copies_diverged_case({ branch: branch.name, other: branch.reason ?? '' })}`);
+			}
 			// Il motivo (branch e file in conflitto), non solo «copie divergenti»
 			// (S3-link-front-28, R-MI-49).
 			const diverged = report.branches.filter((branch) => branch.state === 'diverged');

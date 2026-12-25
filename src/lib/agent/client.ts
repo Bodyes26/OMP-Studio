@@ -21,7 +21,8 @@ import {
 	newTally,
 	noteReceived,
 	type BackendDiagnostics,
-	type ClientTally
+	type ClientTally,
+	type ClientTallySnapshot
 } from './hangReport';
 import { m as msg } from '#lib/paraglide/messages.js';
 import { studioLog } from '#lib/diagnostics/studioLog.ts';
@@ -175,7 +176,6 @@ export class OmpRpcClient {
 	private readonly pending = new Map<string, Pending>();
 	private eventHandler: ((event: AgentSessionEvent) => void) | null = null;
 	private closed = false;
-	private abortEpoch = 0;
 	/** Frame consegnati dal Channel dell'apertura corrente: confrontati con
 	 *  quelli spediti dal sink Rust della stessa finestra dicono se il Channel
 	 *  si e' fermato. Con una sessione ospitata altrove quei contatori sono di
@@ -447,7 +447,6 @@ export class OmpRpcClient {
 	 */
 	async abort(): Promise<void> {
 		if (this.rpcId === null || this.closed) return;
-		this.abortEpoch++;
 		this.abortPendingRequests(msg.l10n_agent_tool_interrupted_by_user());
 		const rpcId = this.rpcId;
 		const abortId = `${this.requestPrefix}${++this.seq}`;
@@ -469,7 +468,6 @@ export class OmpRpcClient {
 	 */
 	async forceKill(): Promise<void> {
 		if (this.rpcId === null || this.closed) return;
-		this.abortEpoch++;
 		this.abortPendingRequests(msg.l10n_agent_tool_forced_stop());
 		const rpcId = this.rpcId;
 		try {
@@ -509,7 +507,6 @@ export class OmpRpcClient {
 	 */
 	async abortAndRestoreQueue(): Promise<AbortAndRestoreQueueResult | null> {
 		if (this.rpcId === null || this.closed) return null;
-		this.abortEpoch++;
 		this.abortPendingRequests(msg.l10n_agent_tool_interrupted_by_user());
 		const rpcId = this.rpcId;
 		// `abort_and_restore_queue` fa l'abort del turno, `abort_bash` ferma il
@@ -580,11 +577,10 @@ export class OmpRpcClient {
 		if (rpcId === null || started - this.lastHangReportAt < HANG_REPORT_MIN_INTERVAL_MS) return null;
 		this.lastHangReportAt = started;
 		// Copia ora: mentre si attende il backend possono arrivare altri frame.
-		const client: ClientTally = {
+		const client: ClientTallySnapshot = {
 			count: this.tally.count,
 			lastAt: this.tally.lastAt,
-			recent: getRecentFrames(this.tally),
-			recentHead: 0
+			recent: getRecentFrames(this.tally)
 		};
 		const pending = [...this.pending.values()].map((entry) => ({ id: entry.id, command: entry.command, sentAt: entry.sentAt }));
 		let backend: BackendDiagnostics | null = null;
@@ -655,7 +651,6 @@ export class OmpRpcClient {
 			this.failAllPending(msg.l10n_agent_rpc_closed());
 			this.rpcId = event.rpcId;
 			this.processEpoch++;
-			this.abortEpoch++;
 		}
 
 		if (event.type === 'response') {

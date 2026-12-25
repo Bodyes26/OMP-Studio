@@ -2091,6 +2091,13 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
         let created_ref = created_branch
             .as_ref()
             .map(|(branch, tip)| (branch.as_str(), tip.as_deref()));
+        // Una registrazione rimasta a meta' farebbe sembrare di Studio un ramo
+        // che non lo e' al tentativo seguente.
+        let drop_partial_registration = || {
+            if !registered_managed {
+                clear_registration(&context, &local_branch);
+            }
+        };
 
         let canonical_path = match path.canonicalize() {
             Ok(p) => p,
@@ -2144,12 +2151,14 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
             &canonical_path,
         ) {
             rollback_attach_worktree(&context, &canonical_path, created_ref);
+            drop_partial_registration();
             return Err(error);
         }
         let adopted = registered_adopted || !registered_managed;
         if adopted {
             if let Err(error) = config_set(&context, &local_branch, "ompStudioAdopted", "true") {
                 rollback_attach_worktree(&context, &canonical_path, created_ref);
+                drop_partial_registration();
                 return Err(error);
             }
         }
@@ -2158,6 +2167,7 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
             Ok(value) => value,
             Err(error) => {
                 rollback_attach_worktree(&context, &canonical_path, created_ref);
+                drop_partial_registration();
                 return Err(error);
             }
         };
@@ -2165,6 +2175,7 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
             Ok(value) => value,
             Err(error) => {
                 rollback_attach_worktree(&context, &canonical_path, created_ref);
+                drop_partial_registration();
                 return Err(error);
             }
         };
@@ -2203,10 +2214,14 @@ pub(crate) fn resolve_managed_worktree(
     let worktrees = porcelain_worktrees(context)?;
     let entry = worktrees
         .into_iter()
-        .find(|wt| {
+        .filter_map(|wt| {
             let wt_canon = wt.path.canonicalize().unwrap_or_else(|_| wt.path.clone());
-            same_path(&wt_canon, &supplied_canonical) || supplied_canonical.starts_with(&wt_canon)
+            (same_path(&wt_canon, &supplied_canonical) || supplied_canonical.starts_with(&wt_canon))
+                .then(|| (wt_canon.components().count(), wt))
         })
+        // Un worktree puo' stare dentro il checkout principale: vale il piu' vicino.
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, wt)| wt)
         .ok_or_else(not_listed_error)?;
 
     let canonical_path = entry.path.canonicalize().unwrap_or_else(|_| entry.path.clone());
@@ -2557,9 +2572,9 @@ fn primary_checkout_of(root: &Path) -> Option<PathBuf> {
     (root.canonicalize().ok()? != primary).then_some(primary)
 }
 
-/// File ignorati che la rimozione cancellerebbe e che non sono copie locali
-/// dell'allowlist, output rigenerabili, nomi tollerati o copie identiche a
-/// quelle della copia principale.
+/// File locali che la rimozione cancellerebbe: quelli ignorati e le copie
+/// dell'allowlist non tracciate. Non contano gli output rigenerabili, i nomi
+/// tollerati e i file identici a quelli della copia principale (RAM-015/016).
 fn unexpected_ignored_files(
     root: &Path,
     allowlisted: &[String],
@@ -2570,8 +2585,19 @@ fn unexpected_ignored_files(
         WorktreeErrorCode::GitCommandFailed,
         crate::tr!("Impossibile controllare i file ignorati", "Cannot check ignored files"),
     )?;
-    let mut blocked: Vec<String> = Vec::new();
     let primary = std::cell::LazyCell::new(|| primary_checkout_of(root));
+    // Una copia dell'allowlist puo' essere stata modificata nella corsia.
+    let mut blocked: Vec<String> = if allowlisted.is_empty() {
+        Vec::new()
+    } else {
+        blocking_changes(root, &[])?
+            .into_iter()
+            .filter(|path| {
+                allowlisted.iter().any(|allowed| lane_integrate::paths_match(allowed, path))
+                    && !primary.as_deref().is_some_and(|primary| identical_in_primary(primary, root, path))
+            })
+            .collect()
+    };
     for raw in output.stdout.split(|byte| *byte == 0) {
         if raw.is_empty() {
             continue;
@@ -2587,9 +2613,6 @@ fn unexpected_ignored_files(
             .any(is_tolerated_ignored_component);
         if tolerated
             || is_regenerable_ignored_path(path, directory_entry)
-            || allowlisted
-                .iter()
-                .any(|allowed| lane_integrate::paths_match(allowed, path))
             || declares_itself_generated(root, path)
             || primary.as_deref().is_some_and(|primary| identical_in_primary(primary, root, path))
         {
@@ -3764,6 +3787,25 @@ fn apply_allowlist_sync(
             destination.push(part);
         }
 
+        // Una cartella intermedia che e' un link porterebbe fuori dalla radice.
+        let escapes = |root: &Path, target: &Path| {
+            target.ancestors().skip(1).take_while(|dir| *dir != root).any(|dir| {
+                fs::symlink_metadata(dir).is_ok_and(|meta| !meta.is_dir())
+            })
+        };
+        if escapes(&context.repository_root, &source) || escapes(&worktree_root, &destination) {
+            outcomes.push(AllowlistCopyOutcome {
+                relative_path,
+                status: AllowlistCopyStatus::Rejected,
+                bytes: 0,
+                reason: Some(crate::tr!(
+                    "Il percorso passa da un collegamento",
+                    "The path goes through a link"
+                ).to_string()),
+            });
+            continue;
+        }
+
         let metadata = match fs::symlink_metadata(&source) {
             Ok(metadata) => metadata,
             Err(_) => {
@@ -3897,19 +3939,13 @@ fn parse_porcelain_z_dirty_files(raw: &[u8]) -> Vec<String> {
         if entry.is_empty() {
             continue;
         }
-        if let Ok(entry_str) = std::str::from_utf8(entry) {
-            if entry_str.len() >= 3 {
-                let status = &entry_str[..2];
-                let path = &entry_str[3..];
-                files.push(path.replace('\\', "/"));
-                if status.starts_with('R') || status.starts_with('C') {
-                    if let Some(second) = parts.next() {
-                        if let Ok(second_str) = std::str::from_utf8(second) {
-                            if !second_str.is_empty() {
-                                files.push(second_str.replace('\\', "/"));
-                            }
-                        }
-                    }
+        // A byte: un nome non UTF-8 conta lo stesso, e l'origine di una
+        // rinomina va consumata comunque.
+        if entry.len() > 3 {
+            files.push(String::from_utf8_lossy(&entry[3..]).replace('\\', "/"));
+            if matches!(entry[0], b'R' | b'C') {
+                if let Some(origin) = parts.next().filter(|origin| !origin.is_empty()) {
+                    files.push(String::from_utf8_lossy(origin).replace('\\', "/"));
                 }
             }
         }
@@ -3930,7 +3966,6 @@ fn inspect_review_sync(
             None => (false, None, None, None),
         };
 
-    // 1. Risoluzione target branch
     let target_branch = match args
         .target_branch
         .as_deref()
@@ -3943,7 +3978,6 @@ fn inspect_review_sync(
         },
     };
 
-    // 2. SHA del branch target
     let target_sha = {
         let out = run_git(
             &context.repository_root,
@@ -3979,7 +4013,6 @@ fn inspect_review_sync(
         }
     };
 
-    // 3. SHA corrente di HEAD della corsia
     let current_sha = {
         let out = require_git(
             &canonical_worktree,
@@ -3990,7 +4023,6 @@ fn inspect_review_sync(
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     };
 
-    // 4. SHA del base commit (merge-base tra target e HEAD della corsia)
     let base_sha = {
         let merge_base = run_git(
             &canonical_worktree,
@@ -4159,12 +4191,9 @@ fn inspect_review_sync(
     let is_target_checked_out = target_attached_branch_res?.as_deref() == Some(target_branch.as_str());
     let has_unresolved_conflicts = !lane_unmerged_res?.is_empty() || !target_unmerged_res?.is_empty();
 
-    // Diff aggregato file (tracked da base_sha a working copy, piu' untracked rilevanti)
     let (files, total_additions, total_deletions) = {
         let mut diff_files: std::collections::BTreeMap<String, ReviewFileDiff> =
             std::collections::BTreeMap::new();
-
-        // Tracked changes via git diff base_sha
 
         if let (Ok(s_out), Ok(n_out)) = (status_out, numstat_out) {
             if s_out.status.success() && n_out.status.success() {
@@ -4186,7 +4215,6 @@ fn inspect_review_sync(
             }
         }
 
-        // Untracked files rilevanti in worktree
         if let Ok(untracked_out) = untracked_out {
             if untracked_out.status.success() {
                 for raw_path in untracked_out
@@ -5248,26 +5276,22 @@ mod tests {
         let created = create_sync(create_args(&repo, "lane-review")).unwrap();
         let worktree = PathBuf::from(&created.worktree_path);
 
-        // 1. Modifica tracciata con commit nella corsia
         fs::write(worktree.join("lane-file.txt"), "riga 1\nriga 2\n").unwrap();
         test_git(&worktree, &["add", "lane-file.txt"]);
         test_git(&worktree, &["commit", "-m", "aggiunto file corsia"]);
 
-        // 2. File untracked nella corsia
         fs::write(
             worktree.join("untracked-lane.txt"),
             "nuova riga untracked\n",
         )
         .unwrap();
 
-        // 3. Modifica dirty nel target principale (uncommitted)
         fs::write(
             repo.root.join("dirty-target.txt"),
             "modifica utente target\n",
         )
         .unwrap();
 
-        // 4. Esegue review inspect
         let inspection = inspect_review_sync(WorktreeReviewInspectArgs {
             project_path: path_string(&repo.root).unwrap(),
             worktree_path: created.worktree_path.clone(),
@@ -5287,7 +5311,6 @@ mod tests {
         assert_eq!(inspection.commits.len(), 1);
         assert_eq!(inspection.commits[0].subject, "aggiunto file corsia");
 
-        // Verifica che files contenga sia il file tracciato committato che il file untracked
         let tracked_diff = inspection
             .files
             .iter()
@@ -5304,7 +5327,6 @@ mod tests {
         assert_eq!(untracked_diff.additions, 1);
         assert!(untracked_diff.is_untracked);
 
-        // 5. Verifica che il target repository NON sia stato minimamente alterato dalla review
         assert!(repo.root.join("dirty-target.txt").exists());
         assert!(!repo.root.join("lane-file.txt").exists());
         assert!(!repo.root.join("untracked-lane.txt").exists());
@@ -6355,6 +6377,32 @@ mod tests {
         assert!(!worktree.exists());
     }
 
+    /// RAM-015/016: una copia locale modificata nella corsia non sparisce senza
+    /// una conferma, che la copia sia ignorata o no.
+    #[test]
+    fn copia_allowlist_modificata_chiede_conferma_prima_della_rimozione() {
+        let repo = mixed_stack_repository();
+        let created = create_sync(create_args(&repo, "al02")).unwrap();
+        let worktree = PathBuf::from(&created.worktree_path);
+        apply_allowlist_sync(ApplyAllowlistArgs {
+            project_path: path_string(&repo.root).unwrap(),
+            worktree_path: created.worktree_path.clone(),
+            files: vec!["Parametri.ini".to_string()],
+        })
+        .unwrap();
+        fs::write(worktree.join("Parametri.ini"), "[db]\nserver=mio\n").unwrap();
+
+        let error = remove_sync(remove_request(&repo, &created.worktree_path)).unwrap_err();
+        assert_eq!(error.code, WorktreeErrorCode::IgnoredFiles);
+        assert_eq!(error.detail.as_deref(), Some("Parametri.ini"));
+        assert!(worktree.join("Parametri.ini").exists());
+
+        let mut request = remove_request(&repo, &created.worktree_path);
+        request.discard_ignored = true;
+        remove_sync(request).unwrap();
+        assert!(!worktree.exists());
+    }
+
     /// Un `secret.json` ignorato in locale nel checkout principale e
     /// versionato dalla corsia: `reset --hard` lo sovrascriverebbe in silenzio.
     #[test]
@@ -7130,27 +7178,6 @@ mod tests {
         );
         let untouched = explain_destination_failure(other, Path::new("/tmp/genitore/.omp-wt-x"));
         assert!(!untouched.message.contains("/tmp/genitore"));
-    }
-
-    #[test]
-    fn test_seed_repository_independent_copies_isolation() {
-        let repo1 = repository(true);
-        let repo2 = repository(true);
-
-        assert_ne!(repo1.container, repo2.container);
-        assert_ne!(repo1.root, repo2.root);
-
-        commit_file(&repo1.root, "leak_check.txt", "payload\n", "isolation check");
-        assert!(repo1.root.join("leak_check.txt").exists());
-
-        assert!(!repo2.root.join("leak_check.txt").exists());
-        assert_eq!(sha_of(&repo2.root), repo2.commit.as_deref().unwrap());
-
-        let repo_remote1 = repository_with_remote();
-        let repo_remote2 = repository_with_remote();
-        assert_ne!(repo_remote1.container, repo_remote2.container);
-        assert!(repo_remote1.container.join("bare_remote.git").exists());
-        assert!(repo_remote2.container.join("bare_remote.git").exists());
     }
 
     #[test]

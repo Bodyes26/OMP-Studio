@@ -75,7 +75,8 @@ const ORDINAL_WORDS = [
 ] as const;
 
 const ORDINAL_RE = ORDINAL_WORDS.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-const ORDINAL_NUMBER_RE = /\b(prima|seconda|terza|quarta|quinta|sesta|settima|ottava|nona|decima|undicesima|dodicesima|tredicesima|quattordicesima|quindicesima|sedicesima|diciassettesima|diciottesima|diciannovesima|ventesima|\d+[ªa°]?)\b/iu;
+// `\b` non vede il confine dopo `ª` o `°`: si guarda il carattere seguente.
+const ORDINAL_NUMBER_RE = new RegExp(`\\b(${ORDINAL_RE}|\\d+[ªa°]?)(?![\\p{L}\\p{N}_])`, 'iu');
 
 const IMAGE_NOUNS = 'immagine|foto|schermata|allegato';
 const ARTICLE = "(?:la|lo|l['’]|il)";
@@ -452,9 +453,4 @@ export function quoteToWireText(text: string, block: boolean): string {
 		.split('\n')
 		.map((line) => `> ${line}`)
 		.join('\n');
-}
-
-/** True se la label di una citazione supera le due righe visibili. */
-export function preferCollapsedQuote(text: string): boolean {
-	return text.length > INLINE_QUOTE_MAX_LENGTH || text.includes('\n');
 }

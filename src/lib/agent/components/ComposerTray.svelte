@@ -91,7 +91,6 @@
 
 	const dockId = $props.id();
 
-	// --- Statistiche Todo ---
 	const allTasks = $derived(phases.flatMap((p: TodoPhase) => p.tasks ?? []));
 	const completedCount = $derived(allTasks.filter((t: TodoItem) => t.status === 'completed').length);
 	const totalCount = $derived(allTasks.length);
@@ -111,7 +110,6 @@
 		})
 	);
 
-	// --- Statistiche Subagenti ---
 	// Un solo passaggio: il vassoio si aggiorna a ogni progresso dei worker e
 	// cinque derived separate rileggevano la stessa lista altrettante volte.
 	const subagentStats = $derived.by(() => {
@@ -152,7 +150,6 @@
 		return { tool: described.tool, args: described.args, running: described.running };
 	}
 
-	// --- Visibilita' superfici (solo popolate) ---
 	const hasTodo = $derived(phases.length > 0 && totalCount > 0);
 	const hasSubs = $derived(subagents.length > 0);
 	const hasQueue = $derived(queue !== undefined && queueCount > 0);

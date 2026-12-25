@@ -14,18 +14,15 @@
 		ComposerLayout,
 		PinnedCommand,
 		ComposerZone,
-		ComposerForm,
 		CommandManifestEntry
 	} from '#lib/agent/commandCatalog/types.ts';
 	import {
 		itemsInZone,
 		partitionToolbar,
-		suggestedPlacement,
 		type Manifest
 	} from '#lib/agent/commandCatalog/layout.ts';
 	import { resolveCommandText } from '#lib/agent/commandCatalog/text.ts';
 	import CommandIcon from './CommandIcon.svelte';
-	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import { flip } from 'svelte/animate';
 	import { scale } from 'svelte/transition';
 	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
@@ -39,7 +36,6 @@
 		IconPlan,
 		IconAside,
 		IconChevronUp,
-		IconGrip
 	} from '#lib/icons.ts';
 
 	let {

@@ -128,11 +128,6 @@ class ContextMenuState {
 		this.#nonce++;
 		this.#isOpen = true;
 	}
-	updateItems(items: ContextMenuEntry[]): void {
-		if (!this.#isOpen) return;
-		this.#items = items;
-	}
-
 
 	close(): void {
 		if (!this.#isOpen) return;
@@ -225,7 +220,6 @@ function buildTextEntryMenu(target: HTMLElement): ContextMenuEntry[] {
 
 	const items: ContextMenuEntry[] = [];
 
-	// Annulla
 	items.push({
 		kind: 'item',
 		label: m.context_menu_item_undo(),
@@ -242,7 +236,6 @@ function buildTextEntryMenu(target: HTMLElement): ContextMenuEntry[] {
 		}
 	});
 
-	// Ripeti
 	items.push({
 		kind: 'item',
 		label: m.context_menu_item_redo(),
@@ -261,7 +254,6 @@ function buildTextEntryMenu(target: HTMLElement): ContextMenuEntry[] {
 
 	items.push({ kind: 'separator' });
 
-	// Taglia e Copia (omessi per password)
 	if (!isPassword) {
 		items.push({
 			kind: 'item',
@@ -336,7 +328,6 @@ function buildTextEntryMenu(target: HTMLElement): ContextMenuEntry[] {
 		});
 	}
 
-	// Incolla
 	items.push({
 		kind: 'item',
 		label: m.context_menu_item_paste(),
@@ -388,7 +379,6 @@ function buildTextEntryMenu(target: HTMLElement): ContextMenuEntry[] {
 
 	items.push({ kind: 'separator' });
 
-	// Seleziona tutto
 	items.push({
 		kind: 'item',
 		label: m.context_menu_item_select_all(),

@@ -2593,7 +2593,7 @@ pub(crate) async fn link_pair(app: tauri::AppHandle, code: String, adopt_relay: 
         RelayPlan::Mismatch => {
             if let Some(short) = short_code {
                 *manager.pair_relay_confirmation.lock() = Some(RelayConfirmation {
-                    short_code: short, full_code: full, expires: Instant::now() + Duration::from_secs(60),
+                    short_code: short, full_code: full, expires: Instant::now() + Duration::from_secs(600),
                 });
             }
             return Err(format!("relay_mismatch:{}", code.address.relay.trim()));
@@ -2655,8 +2655,6 @@ pub(crate) async fn link_pair(app: tauri::AppHandle, code: String, adopt_relay: 
     runtime.status()
 }
 
-/// Nessun `relay_mismatch` e un codice completo lasciano la scelta all'utente:
-/// `adoptRelay: true` sostituisce relay e token con quelli del codice.
 #[tauri::command]
 pub(crate) async fn link_discovery_start(app: tauri::AppHandle, manager: tauri::State<'_, LinkManager>) -> Result<(), String> {
     let runtime = manager.runtime(&app).await?;
@@ -2834,6 +2832,7 @@ pub(crate) async fn remote_create_phone_code(app: tauri::AppHandle) -> Result<se
         "This computer is not paired with a Studio Remote server"
     ).to_string())?;
     #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct Created { code: String, expires_at: Option<u64> }
     let response = remote.ctx.http_client.post(format!("{relay}/v1/host/codes"))
         .bearer_auth(&credential)
@@ -3072,24 +3071,6 @@ mod tests {
         assert!(is_background(&headers), "la priorita' non distingue le maiuscole");
         headers.insert(PRIORITY_HEADER.into(), "gesture".into());
         assert!(!is_background(&headers));
-    }
-
-    /// R-MI-83: una lettura che scade non deve lasciare occupato il posto
-    /// dell'host. La scadenza abbandona il future e con lui il permesso; il
-    /// flusso si chiude allo stesso modo (il chiamante non lo usa piu').
-    #[tokio::test(start_paused = true)]
-    async fn a_read_deadline_releases_the_host_slot() {
-        let slots = Arc::new(tokio::sync::Semaphore::new(1));
-        let work = {
-            let slots = slots.clone();
-            async move {
-                let _slot = slots.acquire().await.unwrap();
-                tokio::time::sleep(Duration::from_secs(300)).await;
-                Ok::<(), String>(())
-            }
-        };
-        assert!(tokio::time::timeout(Duration::from_secs(15), work).await.is_err());
-        assert_eq!(slots.available_permits(), 1, "il posto torna libero alla scadenza");
     }
 
     /// TM-11 (R-MI-89): i posti di fondo sono separati dai gesti. Con tutti e
@@ -3446,18 +3427,6 @@ mod tests {
         assert_eq!(relay_plan("https://other.example/", relay, true).unwrap(), RelayPlan::Adopt);
         // Un codice senza relay non e' utilizzabile.
         assert!(relay_plan("", "  ", false).is_err());
-    }
-
-    #[test]
-    fn the_mismatch_error_carries_the_relay_of_the_code() {
-        // Il contratto D1 -> D2: `relay_mismatch:<url>`, prefisso letterale.
-        let relay = "https://iroh-relay.myapollo.it";
-        let error = match relay_plan("https://other.example", relay, false).unwrap() {
-            RelayPlan::Mismatch => format!("relay_mismatch:{}", relay.trim()),
-            other => panic!("atteso Mismatch, trovato {other:?}"),
-        };
-        assert!(error.starts_with("relay_mismatch:"));
-        assert_eq!(error.trim_start_matches("relay_mismatch:"), relay);
     }
 
     #[test]

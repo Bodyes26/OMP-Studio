@@ -16338,7 +16338,7 @@ var MAX_TOTAL_BYTES = 100 * 1024 * 1024;
 
 // src/lib/design/tokens.ts
 var STYLE_ELEMENT = /(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi;
-var ROOT_BLOCK = /(^|\})(\s*)(:root|html)(\s*)\{([^{}]*)\}/g;
+var ROOT_BLOCK = /(^|[};])((?:\s|\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/)*)(:root|html)(\s*)\{([^{}]*)\}/g;
 var DECLARATION = /(--[A-Za-z0-9_-]+)\s*:\s*([^;]+);?/g;
 var PX = /^-?\d*\.?\d+px$/;
 function tokenType(name, value) {
@@ -17266,7 +17266,7 @@ Markup rules:
       const node = file.doc.nodes[params.nodeId];
       if (!node) {
         return errorResult(
-          `Node not found: "${params.nodeId}". The node may have been deleted, the ID is incorrect, or it exists in a different file. Use get_tree_summary or get_children to discover valid node IDs.`,
+          `Node not found: "${params.nodeId}". The node may have been deleted, the ID is incorrect, or it exists in a different file. Use get_basic_info or get_tree_summary to discover valid node IDs.`,
           file
         );
       }

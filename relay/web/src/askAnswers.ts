@@ -3,6 +3,8 @@ import type { RemoteAskQuestion, RemoteAnswer } from '../../src/protocol.ts';
 export interface QuestionAnswerState {
 	selectedOptions: string[];
 	customInput?: string;
+	/** La domanda e' stata mostrata: una scelta consigliata non vale prima. */
+	visited?: boolean;
 }
 
 /**
@@ -40,12 +42,12 @@ export function toggleOptionSelection(currentOptions: string[], optionLabel: str
 }
 
 /**
- * Una domanda e' risposta con almeno una scelta o con testo libero non vuoto:
+ * Una domanda vista e' risposta con almeno una scelta o con testo libero non vuoto:
  * la stessa regola di `isQuestionAnswered` in Studio, che non lascia partire
  * l'invio finche' una domanda resta vuota.
  */
 export function isQuestionAnswered(state: QuestionAnswerState | undefined): boolean {
-	if (!state) return false;
+	if (!state?.visited) return false;
 	return state.selectedOptions.length > 0 || Boolean(state.customInput?.trim());
 }
 

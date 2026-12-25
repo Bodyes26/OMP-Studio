@@ -197,7 +197,6 @@
 			<Segmented
 				options={MODE_OPTIONS}
 				value={config.mode}
-				name="assistant-model-mode"
 				ariaLabel={m.settings_assistant_mode_label()}
 				onChange={(mode) => assistantSettings.patchGlobal({ mode })}
 			/>

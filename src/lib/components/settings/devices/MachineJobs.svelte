@@ -21,13 +21,17 @@
 		let offset = 0;
 		let stopped = false;
 		log = '';
+		error = '';
 		const tick = async () => {
 			try {
 				const page = await remoteJobs.log(id, offset);
+				if (stopped) return;
+				error = '';
 				if (page.logStart > offset) log = '';
 				log = (log + page.log).slice(-200_000);
 				offset = page.next;
 			} catch (reason) {
+				if (stopped) return;
 				error = reason instanceof Error ? reason.message : String(reason);
 			}
 			const job = remoteJobs.jobs.find((candidate) => candidate.id === id);

@@ -226,6 +226,5 @@ describe('RemoteConnectionManager', () => {
 		).rejects.toMatchObject({ code: 'host_offline' });
 
 		expect(internals(connection).pendingMap.size).toBe(0);
-		expect(connection.pendingCommands).toEqual({});
 	});
 });

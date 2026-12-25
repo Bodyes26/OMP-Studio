@@ -152,10 +152,6 @@ fn path_str(path: &Path) -> String {
     path.to_string_lossy().to_string()
 }
 
-// ---------------------------------------------------------------------------
-// Overview
-// ---------------------------------------------------------------------------
-
 #[test]
 fn checkout_esterno_sposta_head_ma_non_il_worktree_delegato() {
     let fixture = fixture("agent-switch");
@@ -383,10 +379,6 @@ fn overview_con_300_rami_resta_sotto_due_secondi() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Checkout / creazione / rinomina / eliminazione / base
-// ---------------------------------------------------------------------------
-
 #[test]
 fn checkout_rifiutato_su_albero_sporco_o_ramo_occupato() {
     let fixture = fixture("switch");
@@ -502,10 +494,6 @@ fn eliminazione_protegge_default_e_rami_occupati_e_conta_i_commit_non_integrati(
     assert!(!listing.contains("refs/heads/tmp"));
 }
 
-// ---------------------------------------------------------------------------
-// Diff
-// ---------------------------------------------------------------------------
-
 #[test]
 fn diff_three_dot_con_rinomina_eliminazione_lavoro_e_non_tracciati() {
     let fixture = fixture("diff");
@@ -590,10 +578,6 @@ fn diff_senza_conflitti_restituisce_unavailable_non_un_errore() {
     assert!(diff.files.is_empty());
 }
 
-// ---------------------------------------------------------------------------
-// Commit
-// ---------------------------------------------------------------------------
-
 #[test]
 fn commit_esclude_i_file_scelti_e_rispetta_gli_hook() {
     let fixture = fixture("commit");
@@ -630,10 +614,6 @@ fn commit_esclude_i_file_scelti_e_rispetta_gli_hook() {
     assert_eq!(error.code, GitOpErrorCode::HookFailed);
     assert!(error.detail.unwrap_or_default().contains("hook bloccante"));
 }
-
-// ---------------------------------------------------------------------------
-// Pull / push
-// ---------------------------------------------------------------------------
 
 fn clone_from(bare: &Path, target: &Path) {
     git_in(
@@ -737,10 +717,6 @@ fn push_pubblica_imposta_upstream_e_riconosce_il_rifiuto_non_ff() {
     assert_eq!(result.result, PushOutcome::RejectedNonFf);
     assert!(result.message.to_ascii_lowercase().contains("fetch first"));
 }
-
-// ---------------------------------------------------------------------------
-// Merge
-// ---------------------------------------------------------------------------
 
 #[test]
 fn merge_into_fast_forward_squash_conflitto_e_checkout_allineato() {
@@ -1008,10 +984,6 @@ fn squash_merge_in_place_si_continua_e_si_annulla_conservando_il_lavoro_estraneo
     assert!(status.contains("keep.txt"));
     assert!(!root.join(".git").join("SQUASH_MSG").exists());
 }
-
-// ---------------------------------------------------------------------------
-// Review backend: ricevuta di merge, autostash, continue, esclusioni
-// ---------------------------------------------------------------------------
 
 #[test]
 fn merge_into_squash_scrive_la_ricevuta_e_il_ramo_diventa_eliminabile() {

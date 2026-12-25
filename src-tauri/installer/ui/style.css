@@ -95,8 +95,6 @@ html.solid body {
 	height: 100%;
 }
 
-/* Rovina ------------------------------------------------------------------ */
-
 .hero {
 	position: relative;
 	overflow: hidden;
@@ -127,8 +125,6 @@ html.solid body {
 	mix-blend-mode: overlay;
 	pointer-events: none;
 }
-
-/* Pannello ---------------------------------------------------------------- */
 
 .panel {
 	display: flex;
@@ -309,8 +305,6 @@ h1 {
 	outline-offset: 2px;
 }
 
-/* Opzioni ------------------------------------------------------------------ */
-
 .options {
 	margin-top: 16px;
 	padding: 16px;
@@ -404,8 +398,6 @@ input[type='text']:disabled {
 	outline: 2px solid var(--focus);
 	outline-offset: 2px;
 }
-
-/* Avviso: Studio aperto ---------------------------------------------------- */
 
 .notice {
 	display: flex;

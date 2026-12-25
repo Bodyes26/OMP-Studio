@@ -257,6 +257,8 @@
 					sessionId,
 					completionId: completion.id
 				}).catch((error: unknown) => {
+					// Mai arrivato all'host: al prossimo aggiornamento si riprova.
+					if ((error as { code?: string })?.code === 'host_offline') attemptedCompletions.delete(exactKey);
 					errorMessage = messageOf(error, t('errFailed'));
 				});
 			});
@@ -1123,8 +1125,6 @@
 		padding-right: env(safe-area-inset-right, 0px);
 	}
 
-	/* ------------------------------------------------ Intestazione a una riga */
-
 	/* Testata fusa con la tela, come le testate delle viste di Studio: stesso
 	   pozzo della conversazione e un filo sotto (R-REM-04, una riga). */
 	.chat-bar {
@@ -1308,8 +1308,6 @@
 		--icon-size: 16px;
 	}
 
-	/* ------------------------------------------------ Corpo: chat e anteprima */
-
 	.chat-split {
 		position: relative;
 		flex: 1;
@@ -1476,8 +1474,6 @@
 		background: var(--bg-hover);
 	}
 
-	/* ------------------------------------------------ Piede: composer o esito */
-
 	/* Sopra la barra home resta solo l'area sicura: con la tastiera aperta
 	   `--safe-bottom` vale zero e il composer poggia sulla tastiera. */
 	.chat-footer {
@@ -1553,8 +1549,6 @@
 		opacity: 0.5;
 		cursor: default;
 	}
-
-	/* ------------------------------------------------ Fogli */
 
 	/* Superficie, velo e maniglia: famiglia comune dei pannelli (R-REM-31). */
 	.backdrop {
@@ -1652,8 +1646,6 @@
 		text-overflow: ellipsis;
 	}
 
-
-	/* ------------------------------------------------ Immagine a schermo intero */
 
 	/* Foto a schermo intero sul pozzo del tema; niente 100vw, che sui browser
 	   con la barra di scorrimento visibile allargherebbe la pagina (R-REM-27). */

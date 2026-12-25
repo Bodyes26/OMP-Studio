@@ -87,7 +87,7 @@ function normalizeSlashes(path: string): string {
  */
 export function validateRelativePath(rel: string): string | null {
 	if (typeof rel !== 'string' || rel.includes('\0')) return null;
-	const normalized = normalizeSlashes(rel.trim());
+	const normalized = normalizeSlashes(rel);
 	if (!normalized || normalized.startsWith('/')) return null;
 	const segments = normalized.split('/');
 	for (const segment of segments) {
@@ -141,8 +141,8 @@ export function sideFromServer(
 		};
 	}
 	const state = normalizeServerState(server.state);
-	const resolved = server.resolved?.trim() || null;
-	const variants = [...new Set((server.variants ?? []).map((value) => value.trim()).filter(Boolean))];
+	const resolved = server.resolved || null;
+	const variants = [...new Set((server.variants ?? []).filter(Boolean))];
 	const actualRel = state === 'ok' && resolved ? resolved : requestedRel;
 	return {
 		copy,

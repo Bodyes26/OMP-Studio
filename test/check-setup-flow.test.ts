@@ -264,7 +264,7 @@ describe('setupFlow: motore, progresso e ruoli (F11-U1, U2, U3, U5)', () => {
 			{}
 		);
 		assert.deepEqual(plan.writes, [
-			{ role: 'default', selector: 'anthropic/claude-opus-4-1', fromProposal: true, thinking: null }
+			{ role: 'default', selector: 'anthropic/claude-opus-4-1', thinking: null }
 		]);
 		assert.equal(plan.selection.default, 'anthropic/claude-opus-4-1', 'default scritto da zero');
 	});

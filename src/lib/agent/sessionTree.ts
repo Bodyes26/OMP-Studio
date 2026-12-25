@@ -72,8 +72,6 @@ function errorMessage(error: unknown): string {
 	return String(error);
 }
 
-/* ------------------------------------------------------------ messaggi */
-
 export function isMessageEntry(entry: OmpSessionEntry | undefined): entry is OmpSessionEntry & { message: AgentMessage } {
 	return Boolean(entry && entry.type === 'message' && entry.message && typeof entry.message === 'object');
 }
@@ -96,8 +94,6 @@ export function messageText(content: ContentBlock[] | string | undefined): strin
 function normalizeText(text: string): string {
 	return text.replace(/\s+/g, ' ').trim();
 }
-
-/* ------------------------------------------------- cache di get_entries */
 
 /**
  * Copia locale dell'append-history, aggiornata in coda con `get_entries { since }`.
@@ -185,8 +181,6 @@ export class OmpEntryCache {
 	}
 }
 
-/* ------------------------------------------------------ percorso attivo */
-
 /**
  * Percorso dalla radice alla foglia. Si risale da `leafId` con `parentId`;
  * un ciclo o un genitore mancante chiudono la risalita (omp tratta allo
@@ -221,8 +215,6 @@ export function previousMessageEntryId(
 	}
 	return null;
 }
-
-/* ----------------------------------------- mappatura transcript -> entry */
 
 /** Quel che serve del transcript di Studio: forma minima, nessuna dipendenza dalla sessione. */
 export interface TranscriptRef {
@@ -316,8 +308,6 @@ export function resolveTurnEndEntryId(
 	return null;
 }
 
-/* ------------------------------------------------------ esiti di omp */
-
 export type BranchOutcome =
 	| { kind: 'done'; text?: string }
 	| { kind: 'cancelled' }
@@ -357,8 +347,6 @@ export async function requestBranch(
 		return { kind: 'error', message: errorMessage(error) };
 	}
 }
-
-/* ------------------------------------------------- righe del pannello Rami */
 
 export interface BranchRow {
 	entryId: string;

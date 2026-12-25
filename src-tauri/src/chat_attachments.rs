@@ -90,7 +90,6 @@ pub fn sanitize_attachment_filename(name: &str) -> String {
         })
         .collect();
 
-    // Rimuove punti e spazi iniziali e finali
     let trimmed = cleaned.trim_matches(|c| c == '.' || c == ' ');
     if trimmed.is_empty() {
         return "attachment.bin".to_string();
@@ -103,7 +102,6 @@ pub fn sanitize_attachment_filename(name: &str) -> String {
         _ => (cleaned.as_str(), None),
     };
 
-    // Controlla nomi riservati Windows
     let stem_upper = stem.to_ascii_uppercase();
     let safe_stem = if WINDOWS_RESERVED_NAMES.contains(&stem_upper.as_str()) {
         format!("_{stem}")
@@ -111,7 +109,6 @@ pub fn sanitize_attachment_filename(name: &str) -> String {
         stem.to_string()
     };
 
-    // Limita la lunghezza del nome a 120 caratteri
     let ext_str = ext.unwrap_or("");
     let max_stem_len = 120usize.saturating_sub(ext_str.len()).max(1);
     let final_stem: String = safe_stem.chars().take(max_stem_len).collect();
@@ -247,7 +244,20 @@ pub fn stage_into_dir(
         .to_string());
     }
 
-    fs::write(&target_path, bytes).map_err(|e| {
+    // Due invii insieme possono contare lo stesso numero: vince chi crea.
+    let mut target_path = target_path;
+    let mut next = count;
+    let mut file = loop {
+        match fs::OpenOptions::new().write(true).create_new(true).open(&target_path) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                next += 1;
+                target_path = session_dir.join(format!("{next}-{safe_name}"));
+            }
+            other => break other,
+        }
+    };
+    file.as_mut().map_err(|error| std::io::Error::new(error.kind(), error.to_string()))
+        .and_then(|file| std::io::Write::write_all(file, bytes)).map_err(|e| {
         crate::tr!(
             format!("Impossibile scrivere il file allegato: {e}"),
             format!("Could not write the attachment file: {e}")

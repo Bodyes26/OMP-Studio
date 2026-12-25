@@ -330,6 +330,7 @@
 		if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
 			e.preventDefault();
 			e.stopPropagation();
+			if (e.repeat) return true;
 			currentTrigger = null;
 			onSave();
 			return true;

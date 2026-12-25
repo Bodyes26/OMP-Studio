@@ -307,7 +307,6 @@
 			<AlertBanner variant="info" title={m.free_not_managed_title()} message={m.free_not_managed_note()} />
 		{/if}
 
-		<!-- Pool -->
 		<section class="free-section">
 			<div class="section-heading">
 				<div class="title-row">
@@ -377,12 +376,10 @@
 			{/if}
 		</section>
 
-		<!-- Provider -->
 		<section class="free-section">
 			<FreeProvidersList mode="settings" />
 		</section>
 
-		<!-- Subagenti -->
 		<section class="free-section">
 			<div class="section-heading">
 				<h3 class="section-title">{m.free_subagents_title()}</h3>
@@ -436,7 +433,6 @@
 			{/if}
 		</section>
 
-		<!-- Automazioni e lavori in background -->
 		<section class="free-section">
 			<div class="section-heading">
 				<h3 class="section-title">{m.free_background_title()}</h3>
@@ -471,7 +467,6 @@
 			</div>
 		</section>
 
-		<!-- Progetti esclusi -->
 		<section class="free-section">
 			<div class="section-heading">
 				<h3 class="section-title">{m.free_projects_title()}</h3>
@@ -535,7 +530,6 @@
 			</div>
 		</section>
 
-		<!-- Piede: fonti, data del catalogo, aggiornamenti -->
 		<footer class="free-footer">
 			<div class="footer-meta">
 				<span>

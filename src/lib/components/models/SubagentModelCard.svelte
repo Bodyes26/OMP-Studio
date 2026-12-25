@@ -161,18 +161,19 @@
 	function handleModeChange(event: Event) {
 		const target = event.currentTarget as HTMLSelectElement;
 		const next = target.value as 'off' | 'eval' | 'on';
-		void persist({ perCallModel: next });
+		// Se il salvataggio fallisce il controllo torna al valore vero.
+		void persist({ perCallModel: next }).then(() => (target.value = perCallModel));
 	}
 
 	function handleEffortChange(event: Event) {
 		const target = event.currentTarget as HTMLSelectElement;
 		const next = target.value;
-		void persist({ maxEffort: next });
+		void persist({ maxEffort: next }).then(() => (target.value = maxEffort));
 	}
 
 	function handleCapEffortChange(event: Event) {
 		const target = event.currentTarget as HTMLInputElement;
-		void persist({ capEffortAtParent: target.checked });
+		void persist({ capEffortAtParent: target.checked }).then(() => (target.checked = Boolean(capEffortAtParent)));
 	}
 
 	function toggleModel(selector: string) {

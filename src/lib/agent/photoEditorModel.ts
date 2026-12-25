@@ -6,8 +6,6 @@
 // duplicare il tipo dei riquadri; il layout della futura lavagna Design (S12)
 // resta libero di consumare questi oggetti serializzabili.
 
-import type { LabRect } from '#lib/lab/visualNotes.ts';
-
 export interface NormRect {
 	x: number;
 	y: number;
@@ -15,15 +13,11 @@ export interface NormRect {
 	height: number;
 }
 
-/** Riquadro normalizzato compatibile con il tipo del Laboratorio. */
-export type PhotoRect = LabRect;
-
 export const FULL_RECT: NormRect = { x: 0, y: 0, width: 1, height: 1 };
 export const MIN_SHAPE_SIZE = 0.004;
 export const MIN_CROP_SIZE = 0.02;
 
 export type PhotoTool = 'point' | 'rect' | 'ellipse' | 'arrow' | 'label' | 'note' | 'blackout' | 'crop';
-export type PhotoAnnotationKind = 'point' | 'rect' | 'ellipse' | 'arrow' | 'label' | 'note' | 'blackout';
 
 interface BaseAnnotation {
 	id: string;
@@ -304,14 +298,6 @@ export function orderedLegend(annotations: readonly PhotoAnnotation[]): PhotoAnn
 	return [...numbered, ...others];
 }
 
-export function maxAnnotationNumber(annotations: readonly PhotoAnnotation[]): number {
-	let max = 0;
-	for (const a of annotations) {
-		if (isNumberedAnnotation(a) && a.n > max) max = a.n;
-	}
-	return max;
-}
-
 /** Testo da mandare al composer per un punto o un'area. */
 export function formatPhotoMention(attachmentName: string, n: number): string {
 	const safe = attachmentName.replace(/[\[\]\r\n]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -364,10 +350,6 @@ export function photoMentionNumbersFor(text: string, attachmentName: string): nu
 		if (samePhotoName(span.name, attachmentName)) numbers.add(span.n);
 	}
 	return [...numbers].sort((a, b) => a - b);
-}
-
-export function hasPhotoMention(text: string, attachmentName: string, n: number): boolean {
-	return photoMentionNumbersFor(text, attachmentName).includes(n);
 }
 
 /** Riferimenti pronunciati o scritti in chiaro: «punto 2», «area 1», «ellisse 3». */

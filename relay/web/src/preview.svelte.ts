@@ -16,8 +16,6 @@ import {
 	type RemoteCommand
 } from '../../src/protocol.ts';
 
-export const PROTOTYPE_MAX_BYTES = PREVIEW_MAX_HTML_BYTES; // 1 MiB
-
 interface CommandErrorLike {
 	code?: string;
 	message?: string;
@@ -243,7 +241,6 @@ export class PreviewStore {
 				return;
 			}
 
-			// Controlla cache locale
 			if (messageId && this.contentCache.has(messageId)) {
 				resolvedContent = this.contentCache.get(messageId)!;
 				this.current.content = resolvedContent;

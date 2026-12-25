@@ -220,14 +220,15 @@
 	});
 
 	function handleRefreshSuggestions() {
+		const roleId = selectedRole.id;
 		isFetchingSuggestions = true;
 		void modelSettingsStore
-			.getRoleSuggestions(selectedRole.id, selectedRoleModelRaw, selectedRoleFallbacks, true)
+			.getRoleSuggestions(roleId, selectedRoleModelRaw, selectedRoleFallbacks, true)
 			.then((res) => {
-				currentSuggestions = res;
+				if (selectedRole.id === roleId) currentSuggestions = res;
 			})
 			.finally(() => {
-				isFetchingSuggestions = false;
+				if (selectedRole.id === roleId) isFetchingSuggestions = false;
 			});
 	}
 
@@ -335,7 +336,6 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <div class="master-detail-container" bind:this={rootEl}>
-	<!-- Left Sidebar: Lista Ruoli -->
 	<aside class="roles-sidebar">
 		<div class="sidebar-header">
 			<div class="search-box">
@@ -482,7 +482,6 @@
 		</div>
 	</aside>
 
-	<!-- Center Panel: Dettaglio Ruolo Selezionato -->
 	<main class="role-detail-panel">
 		<header class="detail-header">
 			<div class="role-header-info">
@@ -624,7 +623,6 @@
 					{/if}
 				</section>
 			{:else}
-			<!-- Sezione 1: Modello Primario -->
 			<section class="config-section">
 				<div class="section-heading">
 					<h3 class="section-title">{m.ui_rolestab_modello_primario_793e()}</h3>
@@ -691,7 +689,6 @@
 					{/if}
 				</div>
 
-				<!-- Metadati modello selezionato -->
 				{#if selectedRoleModelDto}
 					<div class="model-meta-row">
 						<span class="meta-badge provider">
@@ -728,7 +725,6 @@
 					</div>
 				{/if}
 
-				<!-- Suggerimenti Intelligenti Primari -->
 				{#if isFetchingSuggestions && (!currentSuggestions || currentSuggestions.roleId !== selectedRole.id)}
 					<div class="suggestions-loading">
 						<span class="sug-spinner"></span>
@@ -786,7 +782,6 @@
 				{/if}
 			</section>
 
-			<!-- Sezione 2: Reasoning Effort -->
 			<section class="config-section">
 				<div class="section-heading">
 					<h3 class="section-title">{m.roles_tab_reasoning_section_title()}</h3>
@@ -803,7 +798,6 @@
 				/>
 			</section>
 
-			<!-- Sezione 3: Catena di Fallback -->
 			<section class="config-section">
 				<div class="section-heading">
 					<div class="section-title-row">
@@ -817,7 +811,6 @@
 					</span>
 				</div>
 
-				<!-- Lista Fallback -->
 				<div class="fallbacks-list">
 					{#each selectedRoleFallbacks as fbSelector, idx (fbSelector + idx)}
 						{@const fbClean = splitModelSelector(fbSelector, modelSettingsStore.knownSelectors).base}
@@ -922,7 +915,6 @@
 					{/if}
 				</div>
 
-				<!-- Aggiungi Fallback -->
 				<div class="add-fallback-container">
 					{#if isAddingFallback}
 						<div class="inline-fallback-picker">
@@ -951,8 +943,7 @@
 					{/if}
 				</div>
 
-				<!-- Fallback Suggestions -->
-				{#if currentSuggestions && currentSuggestions.fallback.length > 0}
+				{#if currentSuggestions?.roleId === selectedRole.id && currentSuggestions.fallback.length > 0}
 					<div class="suggestions-row mt-2">
 						<div class="suggestions-header">
 							<span class="suggestions-label">
@@ -1109,7 +1100,6 @@
 		</div>
 	</main>
 
-	<!-- Right Drawer: Ciclo Rapido Ctrl+P -->
 	<CycleDrawer
 		open={cycleDrawerOpen}
 		returnFocus={toggleCycleBtn}
@@ -1127,7 +1117,6 @@
 		background: var(--bg-sunken);
 	}
 
-	/* --- Sidebar Ruoli (Sinistra) --- */
 	.roles-sidebar {
 		width: 250px;
 		flex-shrink: 0;
@@ -1399,7 +1388,6 @@
 		background: color-mix(in srgb, var(--brand) 10%, var(--bg-raised));
 	}
 
-	/* --- Center Detail Panel --- */
 	.role-detail-panel {
 		flex: 1;
 		min-width: 0;
@@ -1957,7 +1945,6 @@
 		border: 1px dashed var(--line-strong);
 	}
 
-	/* Fallbacks */
 	.fallbacks-list {
 		display: flex;
 		flex-direction: column;

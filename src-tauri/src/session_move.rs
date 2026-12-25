@@ -509,7 +509,7 @@ fn import_into(
 fn mark_export(root: &Path, session: &str, target: &Redirect) -> Result<(), String> {
     let path = marker_in(root, session, "moved");
     match read::<Redirect>(&path)? {
-        Some(existing) if existing.machine != target.machine || existing.project_path != target.project_path => {
+        Some(existing) if existing.machine != target.machine || existing.target_path != target.target_path => {
             return Err("Session already moved to a different workspace".into());
         }
         Some(_) => {}
@@ -588,10 +588,10 @@ pub(crate) async fn session_move_export(
         if clear_marker == Some(true) {
             let path = marker_in(&root, &session, "moved");
             if let Some(existing) = read::<Redirect>(&path)? {
-                if existing.machine == target.machine && existing.project_path == target.project_path {
+                if existing.machine == target.machine && existing.target_path == target.target_path {
                     std::fs::remove_file(&path).map_err(|e| e.to_string())?;
                     let identity = marker_in(&root, &session, "transfer");
-                    if read::<Transfer>(&identity)?.is_some_and(|record| record.machine == target.machine && record.project_path == target.project_path) {
+                    if read::<Transfer>(&identity)?.is_some_and(|record| record.machine == target.machine && record.target_path == target.target_path) {
                         let _ = std::fs::remove_file(&identity);
                     }
                 }

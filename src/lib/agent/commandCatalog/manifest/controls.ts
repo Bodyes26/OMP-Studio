@@ -138,7 +138,7 @@ export const CONTROL_ENTRIES: readonly CommandManifestEntry[] = [
 		text: {
 			it: {
 				title: 'Ruolo modello',
-				summary: 'Seleziona il profilo di ruolo attivo del modello (chat, plan, smol, slow, vision, task, commit, advisor).',
+				summary: 'Seleziona il profilo di ruolo attivo del modello (default, plan, smol, slow, vision, task, commit, advisor).',
 				benefits: [
 					'Applica all’istante la combinazione ottimale di modello, thinking e parametri per il compito desiderato.',
 					'Permette di passare senza sforzo da risposte ultra-rapide a pianificazione o revisione critica.',
@@ -159,7 +159,7 @@ export const CONTROL_ENTRIES: readonly CommandManifestEntry[] = [
 			},
 			en: {
 				title: 'Model role',
-				summary: 'Selects the active model role profile (chat, plan, smol, slow, vision, task, commit, advisor).',
+				summary: 'Selects the active model role profile (default, plan, smol, slow, vision, task, commit, advisor).',
 				benefits: [
 					'Instantly switches to the optimal model, reasoning effort, and parameters for the target task.',
 					'Seamlessly transitions between lightning-fast edits, deep architectural planning, and code review.',
@@ -261,7 +261,7 @@ export const CONTROL_ENTRIES: readonly CommandManifestEntry[] = [
 				examples: [
 					{
 						command: 'Trascina il cursore thinking',
-						note: 'Regola visivamente il livello di reasoning (off, low, medium, high, max)'
+						note: 'Regola visivamente il livello di reasoning (off, minimal, low, medium, high, xhigh, max)'
 					},
 					{
 						command: '/thinking high',
@@ -282,7 +282,7 @@ export const CONTROL_ENTRIES: readonly CommandManifestEntry[] = [
 				examples: [
 					{
 						command: 'Drag thinking slider',
-						note: 'Visually adjusts reasoning level (off, low, medium, high, max)'
+						note: 'Visually adjusts reasoning level (off, minimal, low, medium, high, xhigh, max)'
 					},
 					{
 						command: '/thinking high',
@@ -310,7 +310,7 @@ export const CONTROL_ENTRIES: readonly CommandManifestEntry[] = [
 				title: 'Finestra di contesto',
 				summary: 'Mostra i token consumati rispetto al limite massimo e apre la scomposizione dettagliata del contesto.',
 				benefits: [
-					'Indicatore circolare colorato (verde, giallo, rosso) sullo stato di saturazione della finestra di contesto.',
+					'Indicatore circolare colorato (neutro, giallo, rosso) sullo stato di saturazione della finestra di contesto.',
 					'Mostra i token effettivi della conversazione più la stima in tempo reale della bozza corrente.',
 					'Apre il pannello dettagliato con la ripartizione tra messaggi, output di strumenti e riscaldamento cache.'
 				],
@@ -331,7 +331,7 @@ export const CONTROL_ENTRIES: readonly CommandManifestEntry[] = [
 				title: 'Context window',
 				summary: 'Displays consumed tokens against model capacity and opens detailed context breakdown.',
 				benefits: [
-					'Radial color-coded gauge (green, yellow, red) reflecting context saturation at a glance.',
+					'Radial color-coded gauge (neutral, yellow, red) reflecting context saturation at a glance.',
 					'Shows exact transcript tokens plus real-time estimate of the current draft.',
 					'Opens detailed breakdown dialog itemizing messages, tool outputs, and cache warming.'
 				],

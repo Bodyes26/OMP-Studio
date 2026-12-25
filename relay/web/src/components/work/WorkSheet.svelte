@@ -280,7 +280,7 @@
 						</div>
 
 						{#if directives.length > 0}
-							<button type="button" class="chip" disabled={workSheet.busy} onclick={() => (workSheet.view = 'directives')} data-testid="work-directives">
+							<button type="button" class="chip" disabled={workSheet.busy || workSheet.loading} onclick={() => (workSheet.view = 'directives')} data-testid="work-directives">
 								{workSheet.directiveIds.length > 0
 									? t('workDirectivesCount', { count: workSheet.directiveIds.length })
 									: t('workDirectives')}
@@ -349,7 +349,7 @@
 								modelId={display.modelId}
 								modelLabel={display.modelLabel}
 								thinking={display.thinking}
-								disabled={workSheet.busy}
+								disabled={workSheet.busy || workSheet.loading}
 								onRole={(roleId) => workSheet.setRole(roleId)}
 								onModel={(provider, modelId) => workSheet.setModel(provider, modelId)}
 								onThinking={(level) => workSheet.setThinking(level)}

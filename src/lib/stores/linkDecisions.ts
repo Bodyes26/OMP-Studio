@@ -32,12 +32,6 @@ export function toPortable(key: string, ownId: string): string {
 	return machine === LOCAL && ownId ? `${ownId}::${path}` : key;
 }
 
-/** `<id>::p` → `local::p` quando `<id>` e' questa macchina. */
-export function toLocal(key: string, ownId: string): string {
-	const [machine, path] = split(key);
-	return ownId && machine === ownId ? `${LOCAL}::${path}` : key;
-}
-
 export function pairId(a: string, b: string): string {
 	return [a, b].sort().join('|');
 }

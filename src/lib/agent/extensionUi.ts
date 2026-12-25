@@ -159,8 +159,6 @@ export function widgetsAt(
 		.map((key) => ({ key, lines: widgets[key].lines }));
 }
 
-/* ------------------------------------------------------------ colori ANSI */
-
 /**
  * Colori ridotti ai token semantici di Studio. I sedici colori ANSI veri
  * appartengono al tema di omp e vivono nel terminale (Sacred Terminal Rule):

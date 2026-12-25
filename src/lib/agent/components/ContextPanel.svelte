@@ -253,8 +253,6 @@
 				return m.chat_v2_composer_context_cache_reason_model_changed({
 					observed: observedIdentityLabel || '—'
 				});
-			default:
-				return String(reason);
 		}
 	}
 

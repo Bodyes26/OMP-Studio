@@ -13,8 +13,6 @@ import { extractPhasesFromCall, type TodoCallInput } from './todoTrace';
 import { resultText } from './tools/types';
 import { commandOf, editedPaths, isHeadsUpToolEntry, shortCommand, verifyKey } from './turnHeadsUp';
 
-/* -------------------------------------------------------- lista di lavoro */
-
 export interface TodoGaps {
 	/** Voci non concluse nell'ultima lista del turno. */
 	open: string[];
@@ -26,11 +24,6 @@ export interface TodoGaps {
 export interface TodoTurn {
 	turn: number;
 	calls: readonly TodoCallInput[];
-}
-
-/** Confronta le liste scritte nel turno; null se non c'e' niente da segnalare. */
-export function todoGaps(calls: readonly TodoCallInput[]): TodoGaps | null {
-	return todoGapsByTurns([{ turn: 0, calls }]).get(0) ?? null;
 }
 
 /**
@@ -77,8 +70,6 @@ export function todoGapsByTurns(turns: readonly TodoTurn[]): Map<number, TodoGap
 	}
 	return out;
 }
-
-/* -------------------------------------------------------------- materiale */
 
 const REQUEST_CHARS = 8000;
 const PREVIOUS_CHARS = 3000;
@@ -245,8 +236,6 @@ export function buildReviewMaterial(entries: readonly TranscriptEntry[], userEnt
 		truncated
 	};
 }
-
-/* ------------------------------------------------------------------ esito */
 
 /** Punto come lo restituisce il comando `review_turn`. */
 export interface RawReviewPoint {

@@ -151,7 +151,6 @@
 			<span role="status">{arrivals === 1 ? m.companion_arrivals_one() : m.companion_arrivals_other({ count: arrivals })}</span>
 		</button>
 	{/if}
-	<!-- 1. Domande -->
 	{#if shownQuestions.rows.length > 0}
 		<section class="rail-section rail-questions" transition:trayFold>
 			<h3 class="rail-title">
@@ -182,7 +181,6 @@
 		</section>
 	{/if}
 
-	<!-- 2. Da leggere -->
 	{#if shownUnread.rows.length > 0}
 		<section class="rail-section rail-unread" transition:trayFold>
 			<h3 class="rail-title">
@@ -222,7 +220,6 @@
 		</section>
 	{/if}
 
-	<!-- 3. Lavori in corso -->
 	{#if shownWorking.rows.length > 0}
 		<section class="rail-section progress-section" transition:trayFold>
 			<h3 class="rail-title">
@@ -257,7 +254,6 @@
 		</section>
 	{/if}
 
-	<!-- 4. Coda globale -->
 	<section class="rail-section global-queue" aria-label={m.companion_rail_global_queue()}>
 		<h3 class="rail-title">
 			<span>{m.companion_rail_global_queue()}</span>
@@ -341,7 +337,6 @@
 		</div>
 	</section>
 
-	<!-- 5. Fermi (SEPARATI e ancorati al fondo) -->
 	<section class="rail-section parked-section" aria-label={m.companion_rail_parked_aria()}>
 		<button
 			type="button"

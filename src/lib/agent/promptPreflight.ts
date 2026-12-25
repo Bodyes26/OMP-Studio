@@ -39,8 +39,6 @@ export interface PromptPreflightDeps {
 }
 
 
-/* ------------------------------------------------------------- Stop words e termini generici */
-
 const STOP_WORDS: Record<string, true> = {
 	// Preposizioni, articoli e congiunzioni italiane
 	a: true, ad: true, al: true, allo: true, alla: true, all: true, "all'": true, ai: true, agli: true, alle: true,
@@ -104,8 +102,6 @@ function isFullyGeneric(candidate: string): boolean {
 
 	return false;
 }
-
-/* ------------------------------------------------------------- Estrazione candidati */
 
 /**
  * Estrae solo porzioni tra virgolette (singole, doppie, tipografiche, backtick)
@@ -226,8 +222,6 @@ export function extractSourceCandidates(prompt: string): string[] {
 	return filtered.slice(0, 8);
 }
 
-/* ------------------------------------------------------------- Formattatori puri */
-
 /**
  * Formatta i risultati della ricerca sorgente locale nel blocco markdown [Source Hints].
  * Max 8 KiB, safe untrusted context wording, path+line and excerpt, linea di omissione.
@@ -337,8 +331,6 @@ export function formatGitContext(result: GitStatusResult | null | undefined): st
 	return (header + body + omissionText).trim();
 }
 
-/* ------------------------------------------------------------- Orchestratore asincrono */
-
 async function defaultSearchSource(projectPath: string, candidates: string[], machine?: MachineId): Promise<ProjectContentSearchResult> {
 	try {
 		return await invoke<ProjectContentSearchResult>('project_content_search', { projectPath, candidates }, { machine });
@@ -403,7 +395,6 @@ export async function orchestratePromptPreflight(
 	let searchResult: ProjectContentSearchResult | null = null;
 	let gitResult: GitStatusResult | null = null;
 
-	try {
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const timeoutPromise = new Promise<'timeout'>((resolve) => {
 			timer = setTimeout(() => resolve('timeout'), timeoutMs);
@@ -425,10 +416,6 @@ export async function orchestratePromptPreflight(
 				gitResult = gitSettled.value;
 			}
 		}
-	} catch {
-		// Qualsiasi errore non gestito preserva silenziosamente il prompt
-		return prompt;
-	}
 
 	const sourceBlock = !hasSourceHints && searchResult ? formatSourceHints(searchResult) : null;
 	const gitBlock = !hasGitContext && gitResult ? formatGitContext(gitResult) : null;

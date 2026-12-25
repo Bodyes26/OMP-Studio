@@ -117,7 +117,6 @@
 			: false
 	);
 
-	// Seleziona automaticamente il primo provider quando nessuno e' ancora attivo
 	$effect(() => {
 		if (!modelSettingsStore.selectedProviderId && displayProviders.length > 0) {
 			modelSettingsStore.selectProvider(displayProviders[0].id);
@@ -193,7 +192,6 @@
 		void modelSettingsStore.refreshCatalog(id);
 	}
 
-	// --- Navigazione da tastiera nella lista provider (roving tabindex) ---
 	function focusListItem(delta: number) {
 		if (!listRootEl) return;
 		const items = Array.from(listRootEl.querySelectorAll<HTMLButtonElement>('.provider-item'));
@@ -230,7 +228,6 @@
 		}
 	}
 
-	// --- Menu "+ Aggiungi provider" ---
 	function openAddMenu() {
 		if (addMenuOpen) {
 			closeAddMenu();
@@ -257,10 +254,6 @@
 
 	function handleCreateCustomProvider() {
 		let name = newProviderName.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '-').replace(/^-+|-+$/g, '').replace(/--+/g, '-');
-		if (!name) {
-			modelSettingsStore.showToast(m.ui_providerstab_un_provider_con_questo_identificativo_esiste_gia_5fdf());
-			return;
-		}
 		if (name.length < 2) {
 			modelSettingsStore.showToast(m.l10n_cmp_providers_id_too_short());
 			return;
@@ -288,13 +281,14 @@
 		closeAddMenu();
 	}
 
-	// --- Editing dei provider Custom (bozza) ---
 	function handleAddCustomModel(providerName: string) {
 		const prov = modelSettingsStore.draftCustomProviders[providerName];
 		if (!prov) return;
+		let n = prov.models.length + 1;
+		while (prov.models.some((model) => model.id === `model-${n}`)) n++;
 		modelSettingsStore.addDraftCustomModel(providerName, {
-			id: `model-${prov.models.length + 1}`,
-			name: m.l10n_cmp_providers_custom_model_name({ n: prov.models.length + 1 }),
+			id: `model-${n}`,
+			name: m.l10n_cmp_providers_custom_model_name({ n }),
 			contextWindow: 128000,
 			maxTokens: 8192,
 			reasoning: false,
@@ -318,14 +312,10 @@
 		if (!providerToDelete) return;
 		const name = providerToDelete;
 		modelSettingsStore.deleteDraftCustomProvider(name);
-		if (modelSettingsStore.selectedProviderId === name) {
-			modelSettingsStore.selectedProviderId = null;
-		}
 		providerToDelete = null;
 		modelSettingsStore.showToast(m.providers_tab_provider_removed_toast());
 	}
 
-	// --- Stato credenziale account ---
 	interface AccountStatus {
 		label: string;
 		variant: 'ok' | 'warn' | 'danger' | 'neutral';
@@ -365,7 +355,6 @@
 		}
 	}
 
-	// --- Disconnessione account ---
 	function requestRemoveAccount(a: AuthAccount) {
 		accountToRemove = a;
 	}
@@ -386,7 +375,6 @@
 		}
 	}
 
-	// --- Accesso / nuovo account ---
 	// Il flusso OAuth e' quello nativo di `omp login <provider>`, ospitato in un
 	// terminale come fa il setup guidato: apre il browser, attende il callback e
 	// scrive la credenziale in agent.db. Studio rilegge gli account alla chiusura.
@@ -416,7 +404,6 @@
 </script>
 
 <div class="providers-tab">
-	<!-- Colonna sinistra: elenco provider -->
 	<aside class="providers-sidebar">
 		<div class="sidebar-header">
 			<div class="search-box">
@@ -590,7 +577,6 @@
 		</div>
 	</aside>
 
-	<!-- Colonna destra: dettaglio provider selezionato -->
 	<main class="provider-detail">
 		{#if selectedProvider}
 			{@const enabled = isEnabled(selectedProvider.id)}
@@ -936,7 +922,6 @@
 		{/if}
 	</main>
 
-	<!-- Dialog: rimuovi provider Custom dalla bozza -->
 	<ConfirmDialog
 		open={providerToDelete !== null}
 		title={m.providers_tab_delete_provider_title({ name: providerToDelete ?? '' })}
@@ -948,7 +933,6 @@
 		onCancel={cancelDeleteCustomProvider}
 	/>
 
-	<!-- Dialog: disconnetti account -->
 	<ConfirmDialog
 		open={accountToRemove !== null}
 		title={m.providers_tab_disconnect_account_title({
@@ -963,7 +947,6 @@
 		onCancel={cancelRemoveAccount}
 	/>
 
-	<!-- Dialog: accesso OAuth nel terminale -->
 	<Dialog
 		open={loginTarget !== null}
 		title={loginTarget ? m.ui_providerstab_login_dialog_title({ value1: loginTarget.name }) : ''}
@@ -1003,7 +986,6 @@
 		position: relative;
 	}
 
-	/* --- Sidebar Provider (Sinistra) --- */
 	.providers-sidebar {
 		width: 270px;
 		flex-shrink: 0;
@@ -1311,7 +1293,6 @@
 		margin-top: 2px;
 	}
 
-	/* --- Pannello di destra: dettaglio provider --- */
 	.provider-detail {
 		flex: 1;
 		min-width: 0;
@@ -1406,7 +1387,6 @@
 		gap: var(--space-2);
 	}
 
-	/* --- Configurazione provider Custom --- */
 	.form-grid {
 		display: grid;
 		grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
@@ -1523,7 +1503,6 @@
 		text-align: center;
 	}
 
-	/* --- Autenticazione e Account --- */
 	.empty-accounts {
 		display: flex;
 		flex-direction: column;
@@ -1673,7 +1652,6 @@
 		background: color-mix(in oklab, var(--danger) 10%, transparent);
 	}
 
-	/* --- Terminal dialog hint e terminale --- */
 	.login-dialog-hint {
 		margin: 0;
 		font-size: var(--text-body);

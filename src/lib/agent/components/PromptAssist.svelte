@@ -302,10 +302,6 @@
 		}
 		const model = rewritePrimary(settings);
 		const fallback = settings.rewriter ? settings.rewriterFallback : '';
-		if (!model) {
-			fail();
-			return;
-		}
 		abortAutoRewrite();
 		const controller = new AbortController();
 		autoRewriteController = controller;

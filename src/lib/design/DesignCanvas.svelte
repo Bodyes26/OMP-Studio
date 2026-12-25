@@ -111,6 +111,8 @@
 			publishedKeys.set(frameId, key);
 			frameUrls = { ...frameUrls, [frameId]: url };
 		} catch (error) {
+			// Al prossimo aggiornamento si riprova.
+			publishedSources.delete(frameId);
 			console.error('[DesignCanvas] pubblicazione della tavola fallita:', error);
 		}
 	}

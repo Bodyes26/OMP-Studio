@@ -9,8 +9,6 @@ import {
 	isDoneOption,
 	isOtherOption,
 	isQuestionAnswered,
-	OTHER_LABEL,
-	parseAskQuestions,
 	type AnswerableOption,
 	type AnswerableQuestion
 } from '../src/lib/agent/askAnswers.ts';
@@ -233,7 +231,7 @@ describe('Ask tool: parsing etichette e validazione risposte', () => {
 			assert.deepEqual(answers[0], {
 				id: 'features',
 				selectedOptions: ['PostgreSQL', 'MySQL'],
-				customInput: 'nota: entrambi con replica'
+				customInput: '(nota: entrambi con replica)'
 			});
 		});
 
@@ -259,37 +257,6 @@ describe('Ask tool: parsing etichette e validazione risposte', () => {
 		});
 	});
 
-	describe('Parsing degli argomenti del tool (parseAskQuestions)', () => {
-		it('estrae la lista delle domande con tutte le proprieta', () => {
-			const args = {
-				questions: [
-					{
-						id: 'storage_type',
-						question: 'Quale storage backend?',
-						header: 'Storage',
-						multi: false,
-						recommended: 0,
-						options: [
-							{ label: 'SQLite', description: 'Zero config' },
-							{ label: 'PostgreSQL', description: 'Robusto' }
-						]
-					}
-				]
-			};
-			const parsed = parseAskQuestions(args);
-			assert.ok(parsed);
-			assert.equal(parsed.length, 1);
-			assert.equal(parsed[0].id, 'storage_type');
-			assert.equal(parsed[0].options.length, 2);
-			assert.equal(parsed[0].options[0].description, 'Zero config');
-		});
-
-		it('restituisce undefined per argomenti privi di questions', () => {
-			assert.equal(parseAskQuestions(null), undefined);
-			assert.equal(parseAskQuestions({}), undefined);
-			assert.equal(parseAskQuestions({ questions: [] }), undefined);
-		});
-	});
 
 	describe('Round trip con il renderer delle risposte', () => {
 		it('preserva etichette prive di nota', () => {
@@ -324,7 +291,7 @@ describe('Ask tool: riepilogo delle risposte inviate', () => {
 		const [fruit, toppings] = parseAskToolCall(args, {
 			results: [
 				{ id: 'fruit', question: 'Frutta preferita?', options: ['Apple', 'Banana'], multi: false, selectedOptions: ['Apple (Recommended)'] },
-				{ id: 'toppings', question: 'Guarnizioni?', options: ['Chocolate'], multi: true, selectedOptions: ['Chocolate', OTHER_LABEL], customInput: 'Sprinkles & Nuts' }
+				{ id: 'toppings', question: 'Guarnizioni?', options: ['Chocolate'], multi: true, selectedOptions: ['Chocolate', 'Other (type your own)'], customInput: 'Sprinkles & Nuts' }
 			]
 		});
 		assert.equal(fruit.header, 'Frutta');

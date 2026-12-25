@@ -13,7 +13,6 @@ import {
 	mergedTasks,
 	proposedMachine,
 	reachableCopies,
-	runTaskCopy,
 	runTaskTarget
 } from '../src/multiMachine.ts';
 
@@ -221,15 +220,18 @@ describe('R-REM-19: coda unica con la macchina del lavoro', () => {
 		expect(tasks[0]!.task.machineId).toBe('pc-machine');
 	});
 
-	it('«Avvia» va alla macchina del lavoro, poi all’auto-avvio, poi all’ultima usata', () => {
+	it('«Avvia» senza macchina assegnata va all’auto-avvio, poi all’ultima usata', () => {
 		const shared = groupProjects(hosts, hostStates).find((group) => group.isShared)!;
 		const pcTask = mergedTasks(shared)[0]!.task;
-		expect(runTaskCopy(shared, pcTask).hostId).toBe('h-pc');
+		const runsOn = (group: typeof shared, task: RemoteTask) => {
+			const target = runTaskTarget(group, task);
+			return target.kind === 'copy' ? target.copy.hostId : null;
+		};
 
 		const noMachine: RemoteTask = { ...pcTask, machineId: null };
 		// Nessuna copia ha l'auto-avvio e l'ultima usata (il PC) e' spenta:
 		// D-T1 manda il lavoro non assegnato sulla copia in linea.
-		expect(runTaskCopy(shared, noMachine).hostId).toBe('h-mac');
+		expect(runsOn(shared, noMachine)).toBe('h-mac');
 
 		const withAuto = {
 			...shared,
@@ -237,7 +239,7 @@ describe('R-REM-19: coda unica con la macchina del lavoro', () => {
 				copy.hostId === 'h-mac' ? { ...copy, project: { ...copy.project, autoDispatch: true } } : copy
 			)
 		};
-		expect(runTaskCopy(withAuto, noMachine).hostId).toBe('h-mac');
+		expect(runsOn(withAuto, noMachine)).toBe('h-mac');
 	});
 
 	it('modifiche ed eliminazioni preferiscono la macchina del lavoro raggiungibile', () => {

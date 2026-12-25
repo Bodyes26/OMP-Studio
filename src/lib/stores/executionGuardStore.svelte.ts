@@ -235,6 +235,9 @@ class ExecutionGuardStore {
 		});
 	}
 
+	/** Cresce quando un avvio si ferma per un conflitto: il dialogo chiuso senza scelta riappare. */
+	conflictBlocks = $state(0);
+
 	/** Conflitti aperti da mostrare all'utente per la scelta. */
 	get conflicts(): GuardConflict[] {
 		// Legge version per ridisegnare anche quando cambiano solo i reclami locali.
@@ -436,6 +439,7 @@ class ExecutionGuardStore {
 			};
 		}
 		if (decision.kind === 'conflict' || decision.kind === 'busy') {
+			if (decision.kind === 'conflict') this.conflictBlocks++;
 			return { kind: 'blocked', decision };
 		}
 		if (decision.kind === 'offline') {
@@ -452,6 +456,7 @@ class ExecutionGuardStore {
 			}
 			decision = this.decide(key, request.target ?? null, request.mode, true);
 			if (decision.kind === 'conflict' || decision.kind === 'busy') {
+				if (decision.kind === 'conflict') this.conflictBlocks++;
 				return { kind: 'blocked', decision };
 			}
 			if (decision.kind === 'reuse') {

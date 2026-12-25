@@ -10,7 +10,6 @@ import {
 	setConversationDraft,
 	startSendingReply,
 	markReplySent,
-	markConversationRead,
 	markConversationStateRead,
 	setSendReplyError,
 	isProjectUnread,
@@ -110,7 +109,7 @@ test('isProjectUnread lifecycle: stays pending until replied, then pending on ne
 	assert.equal(isProjectUnread(state, 'pdr', 'main', 'idle', false), true);
 });
 
-test('markConversationRead (presa visione OK): marks unread as read without sending reply, stays read for same message', () => {
+test('markConversationStateRead (presa visione OK): marks unread as read without sending reply, stays read for same message', () => {
 	const state = createInitialPresentationState('pdr');
 	const snapshot: CompanionConversationSnapshot = {
 		projectId: 'pdr',

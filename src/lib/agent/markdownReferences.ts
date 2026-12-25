@@ -110,7 +110,6 @@ const SETTINGS_ALIASES: Record<string, SettingsSectionId> = {
 	otherinstances: 'devices',
 	agentaccess: 'agentAccess',
 	accessoagenti: 'agentAccess',
-	agentaccess_: 'agentAccess',
 	github: 'github'
 };
 

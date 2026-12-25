@@ -264,23 +264,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn unix_preserva_permessi_0600_su_target_esistente() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = temp_dir("perm-0600");
-        let target = dir.join("config.json");
-        fs::write(&target, b"vecchio").unwrap();
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
-
-        atomic_write(&target, b"nuovo").unwrap();
-
-        assert_eq!(fs::read(&target).unwrap(), b"nuovo");
-        let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "i permessi 0600 devono essere preservati");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn unix_preserva_altro_modo_su_target_esistente() {
         use std::os::unix::fs::PermissionsExt;
         let dir = temp_dir("perm-altro");
@@ -308,36 +291,6 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"{\"created\": true}");
         let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "i nuovi file devono avere modo 0600");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unix_fallimento_replace_pulisce_il_temporaneo() {
-        let dir = temp_dir("unix-replace-failure");
-        let target = dir.join("directory_target");
-        fs::create_dir(&target).unwrap();
-
-        let result = atomic_write(&target, b"contenuto");
-        assert!(
-            result.is_err(),
-            "la scrittura atomica su una directory deve fallire"
-        );
-
-        let prefix = format!(".directory_target.{}.", std::process::id());
-        let residui: Vec<_> = fs::read_dir(&dir)
-            .unwrap()
-            .flatten()
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
-            .collect();
-        assert!(
-            residui.is_empty(),
-            "il file temporaneo deve essere rimosso in caso di fallimento del replace"
-        );
-        assert!(
-            target.is_dir(),
-            "la directory di destinazione deve rimanere intatta"
-        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

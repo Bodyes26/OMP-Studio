@@ -142,8 +142,9 @@ export function questionFields(source: QuestionSource): QuestionField[] {
 			kind: question.multi ? 'multi_choice' : 'choice',
 			required: true,
 			options: question.options
-				.filter((option) => !isOtherOption(option.label))
-				.map((option, index) => ({
+				.map((option, index) => ({ option, index }))
+				.filter(({ option }) => !isOtherOption(option.label))
+				.map(({ option, index }) => ({
 					value: option.label,
 					label: cleanOptionLabel(option.label),
 					...(option.description ? { description: option.description } : {}),

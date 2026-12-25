@@ -631,7 +631,6 @@ describe('Ciclo di vita Host e Client WebSocket', () => {
 		});
 
 		client.ws.close();
-		client.ws.close();
 		host.ws.close();
 	});
 

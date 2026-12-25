@@ -57,7 +57,7 @@
 
 	const displaySessions = $derived(sessions.filter((row) => !activeSessionIds.has(row.session.sessionId)));
 	/** Almeno una copia ha ancora pagine indietro. */
-	const hasMore = $derived(Object.values(cursors).some((cursor) => cursor !== null));
+	const hasMore = $derived(copies.some((copy) => cursors[`${copy.hostId}\0${copy.project.id}`] !== null));
 
 	// Non ricaricare lo storico ad ogni token dello snapshot della macchina.
 	const copyKey = $derived(JSON.stringify(copies.map((copy) => [copy.hostId, copy.project.id])));
@@ -108,7 +108,8 @@
 					const key = `${copy.hostId}\0${copy.project.id}`;
 					const before = append ? (cursors[key] ?? null) : null;
 					// Una copia senza altre pagine non viene richiesta di nuovo.
-					if (append && before === null) return { copy, page: undefined };
+					// Una che non ha mai risposto non ha cursore: si riprova.
+					if (append && cursors[key] === null) return { copy, page: undefined };
 					const page = (await connection.sendCommand(copy.hostId, {
 						kind: 'list_sessions',
 						projectId: copy.project.id,

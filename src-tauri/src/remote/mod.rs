@@ -68,12 +68,10 @@ impl RemoteManager {
         start_connection_task(self.ctx.clone());
     }
 
-    /// Interrompe la connessione in corso.
     pub fn stop_connection(&self) {
         stop_connection_task(&self.ctx);
     }
 
-    /// Esegue l'abbinamento della macchina verso il relay.
     pub async fn pair(
         &self,
         relay_url: &str,
@@ -189,7 +187,6 @@ impl RemoteManager {
         Ok(status)
     }
 
-    /// Abilita o disabilita il controllo remoto.
     pub fn set_enabled(&self, enabled: bool) -> Result<RemoteStatus, String> {
         self.ctx.next_epoch();
 
@@ -234,7 +231,6 @@ impl RemoteManager {
         Ok(status)
     }
 
-    /// Rimuove l'abbinamento della macchina.
     pub fn unpair(&self) -> Result<RemoteStatus, String> {
         self.ctx.next_epoch();
 

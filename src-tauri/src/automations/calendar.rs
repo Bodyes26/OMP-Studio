@@ -271,18 +271,6 @@ pub fn next_occurrences(
     }
 }
 
-/// Comodità per ottenere la singola prossima occorrenza.
-pub fn next_occurrence(
-    trigger: &super::model::AutomationTrigger,
-    timezone: &str,
-    after_ms: i64,
-    anchor_ms: i64,
-    last_finished_ms: Option<i64>,
-) -> Result<Option<i64>, String> {
-    let occs = next_occurrences(trigger, timezone, after_ms, 1, anchor_ms, last_finished_ms)?;
-    Ok(occs.into_iter().next())
-}
-
 /// Calcolo occorrenze per trigger una-tantum (`once`).
 fn compute_once_occurrences(
     trigger: &super::model::AutomationTrigger,

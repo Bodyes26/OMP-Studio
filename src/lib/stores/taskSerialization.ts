@@ -239,7 +239,12 @@ export function taskLifecycleAt(task: StudioTask): number {
  */
 export function stampTaskFields(task: StudioTask, groups: readonly TaskFieldGroup[], at: number): void {
 	const previous = task.updatedAt;
-	const versions: TaskFieldVersions = { ...(task.fieldVersions ?? {}) };
+	// Uno Studio vecchio alza solo `updatedAt`: i metadati rimasti indietro non
+	// valgono piu' e si riparte dal suo istante.
+	const meta = task.fieldVersions?.meta;
+	const legacy = typeof meta === 'number' && previous > meta;
+	if (legacy) task.stateAt = previous;
+	const versions: TaskFieldVersions = legacy ? {} : { ...(task.fieldVersions ?? {}) };
 	for (const group of TASK_FIELD_GROUPS) {
 		if (typeof versions[group] === 'number') continue;
 		versions[group] = group === 'state' ? (task.stateAt ?? previous) : previous;
@@ -800,24 +805,22 @@ export function parseProjectTaskFile(
 	defaultProjectPath?: string
 ): { tasks: StudioTask[]; receipts: TaskDeliveryReceipts } {
 	if (!raw || !raw.trim()) return { tasks: [], receipts: {} };
-	try {
-		const parsed = JSON.parse(raw) as unknown;
-		let candidateTasks: unknown[] = [];
-		let receipts: TaskDeliveryReceipts = {};
-		if (Array.isArray(parsed)) {
-			candidateTasks = parsed;
-		} else if (parsed && typeof parsed === 'object') {
-			const record = parsed as Record<string, unknown>;
-			if (Array.isArray(record.tasks)) {
-				candidateTasks = record.tasks;
-			}
-			receipts = parseDeliveryReceipts(record.receipts);
+	// Un JSON illeggibile lancia: trattarlo come coda vuota porterebbe il
+	// prossimo salvataggio a sovrascrivere il file e cancellare i task.
+	const parsed = JSON.parse(raw) as unknown;
+	let candidateTasks: unknown[] = [];
+	let receipts: TaskDeliveryReceipts = {};
+	if (Array.isArray(parsed)) {
+		candidateTasks = parsed;
+	} else if (parsed && typeof parsed === 'object') {
+		const record = parsed as Record<string, unknown>;
+		if (Array.isArray(record.tasks)) {
+			candidateTasks = record.tasks;
 		}
-		const valid = candidateTasks.filter(isStudioTask);
-		return { tasks: sanitizeLoadedTasks(valid, defaultProjectPath), receipts };
-	} catch {
-		return { tasks: [], receipts: {} };
+		receipts = parseDeliveryReceipts(record.receipts);
 	}
+	const valid = candidateTasks.filter(isStudioTask);
+	return { tasks: sanitizeLoadedTasks(valid, defaultProjectPath), receipts };
 }
 
 /** Valida le ricevute: una voce malformata si scarta, le altre restano. */

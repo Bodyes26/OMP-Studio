@@ -30,7 +30,8 @@ export const DEFAULT_PRUNE_LIMITS = Object.freeze({
 });
 
 export const getTargetDir = (root) =>
-	resolve(process.env.CARGO_TARGET_DIR || join(root, 'src-tauri', 'target'));
+	// Cargo gira da `src-tauri`: un percorso relativo parte da li'.
+	resolve(root, 'src-tauri', process.env.CARGO_TARGET_DIR || 'target');
 
 function listDirs(dir) {
 	try {

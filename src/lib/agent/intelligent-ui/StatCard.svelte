@@ -137,7 +137,6 @@
 		margin-top: 2px;
 	}
 
-	/* Tonalità di bordo */
 	.tone-success {
 		border-left: 3px solid var(--success);
 	}

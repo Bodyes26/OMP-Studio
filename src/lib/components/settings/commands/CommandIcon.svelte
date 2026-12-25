@@ -1,7 +1,3 @@
-<!--
-  CommandIcon.svelte — Risolve dinamicamente un'icona del catalogo comandi
-  da quelle esportate in `#lib/icons.ts`.
--->
 <script lang="ts">
 	import * as icons from '#lib/icons.ts';
 	import { IconTerminal } from '#lib/icons.ts';

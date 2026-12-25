@@ -1,4 +1,4 @@
-import { invoke } from '#lib/backend/ipc.ts';
+import { invoke, type MachineId } from '#lib/backend/ipc.ts';
 import { pathKey } from '#lib/utils/paths.ts';
 import { projectStore } from './projects.svelte.ts';
 import { gitStateStore, type GitStatusRefreshDetail } from './gitState.svelte.ts';
@@ -28,13 +28,19 @@ class GitDiffStore {
 	private queuedRefresh = new Set<string>();
 	private refreshTimers = new Map<string, number>();
 
-	forPath(projectPath: string): GitDiffStats {
-		return this.statsByPath[pathKey(projectPath)] ?? EMPTY_STATS;
+	/** Lo stesso percorso puo' esistere su due macchine: la chiave le distingue. */
+	private keyOf(projectPath: string, machine: MachineId = projectStore.machineOfPath(projectPath)): string {
+		const path = pathKey(projectPath);
+		return path ? `${machine}|${path}` : '';
+	}
+
+	forPath(projectPath: string, machine?: MachineId): GitDiffStats {
+		return this.statsByPath[this.keyOf(projectPath, machine)] ?? EMPTY_STATS;
 	}
 
 	/** Indica se le statistiche per il percorso sono state aggiornate di recente. */
-	wasRefreshedRecently(projectPath: string, thresholdMs = CACHE_TTL_MS): boolean {
-		const key = pathKey(projectPath);
+	wasRefreshedRecently(projectPath: string, thresholdMs = CACHE_TTL_MS, machine?: MachineId): boolean {
+		const key = this.keyOf(projectPath, machine);
 		if (!key) return false;
 		return Date.now() - (this.updatedAt.get(key) ?? 0) < thresholdMs;
 	}
@@ -42,8 +48,8 @@ class GitDiffStore {
 	/** Invalida la cache per forzare un ricaricamento alla richiesta successiva. */
 	markStale(projectPath?: string): void {
 		if (projectPath) {
-			const key = pathKey(projectPath);
-			if (key) this.updatedAt.delete(key);
+			const path = pathKey(projectPath);
+			for (const key of this.updatedAt.keys()) if (path && key.endsWith(`|${path}`)) this.updatedAt.delete(key);
 		} else {
 			this.updatedAt.clear();
 		}
@@ -53,13 +59,13 @@ class GitDiffStore {
 	}
 
 	/** Lo stato del repository e' gia' stato riletto: si prende quello. */
-	markSharedFresh(projectPath: string): void {
-		this.updatedAt.delete(pathKey(projectPath));
+	markSharedFresh(projectPath: string, machine?: MachineId): void {
+		this.updatedAt.delete(this.keyOf(projectPath, machine));
 	}
 
 	/** Marca obsoleti tutti i progetti tranne quello indicato. */
-	markOthersStale(exceptProjectPath: string): void {
-		const keepKey = pathKey(exceptProjectPath);
+	markOthersStale(exceptProjectPath: string, machine?: MachineId): void {
+		const keepKey = this.keyOf(exceptProjectPath, machine);
 		for (const key of this.updatedAt.keys()) {
 			if (key !== keepKey) {
 				this.updatedAt.delete(key);
@@ -67,8 +73,13 @@ class GitDiffStore {
 		}
 	}
 
-	load(projectPath: string, force = false, background = false): Promise<void> {
-		const key = pathKey(projectPath);
+	load(
+		projectPath: string,
+		force = false,
+		background = false,
+		machine: MachineId = projectStore.machineOfPath(projectPath)
+	): Promise<void> {
+		const key = this.keyOf(projectPath, machine);
 		if (!key) return Promise.resolve();
 
 		const cachedAt = this.updatedAt.get(key) ?? 0;
@@ -80,7 +91,6 @@ class GitDiffStore {
 			return current;
 		}
 
-		const machine = projectStore.machineOfPath(projectPath);
 		const request = gitStateStore
 			.load(projectPath, { machine, force, background })
 			.then(async (snapshot) => {
@@ -99,11 +109,10 @@ class GitDiffStore {
 			.catch(() => {
 				// Un repository temporaneamente occupato conserva l'ultimo valore
 				// valido: azzerarlo farebbe lampeggiare il badge durante un commit.
-				if (!this.updatedAt.has(key)) this.statsByPath[key] = EMPTY_STATS;
 			})
 			.finally(() => {
 				this.pending.delete(key);
-				if (this.queuedRefresh.delete(key)) void this.load(projectPath, true, background);
+				if (this.queuedRefresh.delete(key)) void this.load(projectPath, true, background, machine);
 			});
 
 		this.pending.set(key, request);
@@ -115,7 +124,7 @@ class GitDiffStore {
 	}
 
 	requestRefresh(projectPath: string, force = false): void {
-		const key = pathKey(projectPath);
+		const key = this.keyOf(projectPath);
 		if (!key) return;
 		const cachedAt = this.updatedAt.get(key) ?? 0;
 		if (!force && Date.now() - cachedAt < CACHE_TTL_MS) return;

@@ -234,7 +234,6 @@ describe('API Sottoscrizioni Push e Autorizzazione', () => {
 
 			// 2. POST subscriptions senza Origin
 			const token = 'session-token-test-1234567890abcdef';
-			const dev = store.createDevice('iPhone', hashSecret(token), Date.now());
 
 			const req2 = new Request(`http://127.0.0.1:8787${API.pushSubscriptions}`, {
 				method: 'POST',

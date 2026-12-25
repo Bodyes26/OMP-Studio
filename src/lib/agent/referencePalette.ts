@@ -279,7 +279,7 @@ function touchedFilesFor(entries: readonly TranscriptEntry[]): string[] {
 }
 
 function slashedPath(path: string): string {
-	return (path ?? '').replace(/\\/g, '/').replace(/^\.?\//, '');
+	return (path ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
 }
 
 function comparablePath(path: string | null | undefined): string {

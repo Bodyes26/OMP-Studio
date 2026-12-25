@@ -61,11 +61,6 @@ export function loadPhotoImage(src: string): Promise<HTMLImageElement> {
 	return promise;
 }
 
-export function dataUrlToBase64(dataUrl: string): string {
-	const comma = dataUrl.indexOf(',');
-	return comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
-}
-
 export function dataUrlByteSize(dataUrl: string): number {
 	const comma = dataUrl.indexOf(',');
 	const header = comma >= 0 ? dataUrl.slice(0, comma) : '';
@@ -358,9 +353,4 @@ export function renderPhotoFlat(
 	annotations: readonly PhotoAnnotation[]
 ): Promise<RenderedPhoto> {
 	return paintPhoto(source, crop, annotations, false);
-}
-
-/** Normalizza il rettangolo trascinato per il ritaglio, mantenendo un minimo utile. */
-export function cropFromDrag(x1: number, y1: number, x2: number, y2: number): NormRect {
-	return normalizeDragRect(x1, y1, x2, y2);
 }

@@ -102,7 +102,6 @@ export function parseAskToolCall(
 			}
 		}
 
-		// Mappatura annotazioni per campo con estrazione immagini da `content`
 		const annotationsByField = new Map<string, { note?: string; images: AskResultImage[] }>();
 		for (const ann of rawAnnotations) {
 			const fieldName = str(ann.field) ?? '';
@@ -145,7 +144,6 @@ export function parseAskToolCall(
 			}
 		}
 
-		// Mappatura domande/etichette da rec.questions o args.html
 		const questionsMap: Record<string, string> = {};
 		if (rec?.questions && typeof rec.questions === 'object') {
 			for (const [k, v] of Object.entries(rec.questions as Record<string, unknown>)) {
@@ -162,7 +160,6 @@ export function parseAskToolCall(
 			}
 		}
 
-		// Risoluzione delle risposte
 		const results: AskResultQuestion[] = [];
 		const rawAnswers = rec?.answers;
 

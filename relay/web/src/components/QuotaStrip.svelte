@@ -26,7 +26,6 @@
 	} = $props();
 
 	interface UsedProviderItem {
-		providerId: string;
 		name: string;
 		pct: string;
 		label: string;
@@ -45,7 +44,6 @@
 				const worst = getWorstQuotaWindow(qp);
 				const frac = worst?.usedFraction ?? 0;
 				list.push({
-					providerId: norm,
 					name: providerDisplayName(qp.provider),
 					pct: `${Math.round(frac * 100)}%`,
 					label: worst?.label ? worst.label.toLowerCase() : '',
@@ -77,7 +75,8 @@
 		data-testid="quota"
 		aria-label={t('quotaStripAria')}
 	>
-		{#each usedProviders as item (item.providerId)}
+		<!-- Senza chiave: piu' account dello stesso provider hanno lo stesso id. -->
+		{#each usedProviders as item}
 			<span class="qitem">
 				<span class="qitem-top">
 					<b class="qname">{item.name}</b>

@@ -44,10 +44,13 @@
 
 	// I candidati arrivano preselezionati: sono file che l'utente ha comunque
 	// gia' sul disco e che servono a far partire il progetto nella corsia.
+	// L'effetto segue l'elenco dei percorsi, non l'array: ogni snapshot
+	// dell'altra macchina lo ricrea e cancellerebbe le scelte.
+	const candidatePaths = $derived(candidates.map((candidate) => candidate.relativePath).join('\0'));
 	$effect(() => {
 		if (!open) return;
 		const next: Record<string, boolean> = {};
-		for (const candidate of candidates) next[candidate.relativePath] = true;
+		for (const path of candidatePaths.split('\0')) if (path) next[path] = true;
 		selected = next;
 	});
 

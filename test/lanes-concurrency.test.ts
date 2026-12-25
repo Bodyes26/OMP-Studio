@@ -10,7 +10,7 @@
  * 5. Isolamento ABORT (gate R27 W04): interrompere corsia B lascia corsia A in generazione.
  * 6. Isolamento CLOSE: chiudere corsia B non tocca né invalida corsia A né Laboratorio.
  * 7. Handoff trasparente via --resume <sessionId> preservando sessionKey e workspace.
- * 8. Compatibilita retroattiva con scope 'main' e mainSessionKey.
+ * 8. Compatibilita retroattiva con scope 'main'.
  */
 
 import { describe, it, beforeEach } from 'node:test';
@@ -20,7 +20,6 @@ import { OmpRpcClient } from '../src/lib/agent/client.ts';
 import {
 	SessionRegistry,
 	laneSessionKey,
-	mainSessionKey,
 	type AgentSessionLike
 } from '../src/lib/agent/sessionRegistry.ts';
 import type { AgentSessionEvent } from '../src/lib/agent/wire.ts';
@@ -158,7 +157,6 @@ describe('W04 — SessionRegistry multi-corsia e isolamento processi', () => {
 	it('1. Genera chiavi strutturate laneSessionKey e preserva retrocompatibilita main', () => {
 		assert.equal(laneSessionKey('Project-A', 'Main'), 'lane:project-a:main');
 		assert.equal(laneSessionKey('Project-A', 'wt-feat-1'), 'lane:project-a:wt-feat-1');
-		assert.equal(mainSessionKey('Project-A'), 'lane:project-a:main');
 	});
 
 	it('2. Due corsie dello stesso progetto istanziano sessioni distinte sui rispettivi workspace', () => {

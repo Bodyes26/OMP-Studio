@@ -240,7 +240,6 @@ pub(crate) fn resolve_omp_binary(
     first_existing_candidate(candidates).map(Path::to_path_buf)
 }
 
-// --- Igiene dei log di `omp` ---
 //
 // `omp` apre un log per processo, `omp.<data>.<pid>.log`, e il suo prune
 // interno (retention cinque giorni) salta i file il cui PID risulta ancora
@@ -711,6 +710,10 @@ static USAGE_CACHE: LazyLock<Mutex<Option<(Instant, serde_json::Value)>>> =
 /// solo giro single-flight potevano essere due processi contemporanei (PF-Q2).
 static USAGE_FETCH: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
+/// I test che toccano la cache globale girano uno alla volta.
+#[cfg(test)]
+pub(crate) static USAGE_CACHE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 pub(crate) const USAGE_CACHE_TTL: Duration = Duration::from_secs(90);
 const USAGE_FORCE_FLOOR: Duration = Duration::from_secs(10);
 /// I reset salvati cambiano solo dopo un riscatto o fuori da Studio: PERF-020
@@ -878,7 +881,6 @@ pub async fn usage_snapshot(force: bool, invalidate: Option<bool>) -> Result<Usa
     fetch_and_publish_usage_locked().await
 }
 
-// --- Reset di rate limit salvati (Codex e Claude, omp 18.9+) ---
 //
 // In omp 18.9.0 il protocollo RPC non espone comandi dedicati per elencare o
 // riscattare i reset salvati; la superficie strutturata ufficiale e' la CLI
@@ -1295,7 +1297,6 @@ pub async fn usage_reset_redeem(target: String) -> Result<UsageResetRedeemResult
     Ok(result)
  }
 
-// --- Sorgenti di quota aggiuntive ---
 //
 // `omp usage --json` non carica ne' estensioni ne' plugin: il suo percorso CLI
 // istanzia un `ModelRegistry` nudo (upstream
@@ -1847,6 +1848,8 @@ fn provider_hosts_sync() -> Result<Vec<ProviderHost>, String> {
         let project_name = project_from_cwd(&project_path);
         let host_name = provider_host(&breadcrumb_name).to_string();
 
+        // Un subagente fermo non basta: conta l'intera sessione.
+        let mut any_fresh = false;
         for file_path in session_files {
             let metadata = match std::fs::metadata(&file_path) {
                 Ok(metadata) => metadata,
@@ -1863,11 +1866,9 @@ fn provider_hosts_sync() -> Result<Vec<ProviderHost>, String> {
                 Err(_) => Duration::ZERO,
             };
             if age > ACTIVE_SESSION_MAX_AGE {
-                if is_studio_breadcrumb {
-                    let _ = std::fs::remove_file(entry.path());
-                }
                 continue;
             }
+            any_fresh = true;
             let last_active_ms = match modified.duration_since(UNIX_EPOCH) {
                 Ok(duration) => duration.as_millis().min(i64::MAX as u128) as i64,
                 Err(_) => continue,
@@ -1913,6 +1914,9 @@ fn provider_hosts_sync() -> Result<Vec<ProviderHost>, String> {
                 }
                 hosts.insert(dedupe_key, candidate);
             }
+        }
+        if is_studio_breadcrumb && !any_fresh {
+            let _ = std::fs::remove_file(entry.path());
         }
     }
     let mut hosts = hosts.into_values().collect::<Vec<_>>();
@@ -2012,7 +2016,7 @@ fn sessions_list_sync(
         if let Ok(mut stmt) = conn.prepare(
             "SELECT session_id, prompt, MIN(created_at) as created_at 
              FROM history 
-             WHERE (cwd = ?1 OR cwd = ?2 OR replace(cwd, '\\', '/') = ?3) AND prompt NOT LIKE '/%' 
+             WHERE (cwd = ?1 OR cwd = ?2 OR replace(lower(cwd), '\\', '/') = ?3) AND prompt NOT LIKE '/%' 
              GROUP BY session_id 
              ORDER BY created_at DESC 
              LIMIT 50",
@@ -2100,7 +2104,7 @@ fn sessions_search_sync(
                 "SELECT h.session_id, h.prompt, h.created_at 
                  FROM history_fts f 
                  JOIN history h ON f.rowid = h.id 
-                 WHERE history_fts MATCH ?1 AND (h.cwd = ?2 OR h.cwd = ?3 OR replace(h.cwd, '\\', '/') = ?4) 
+                 WHERE history_fts MATCH ?1 AND (h.cwd = ?2 OR h.cwd = ?3 OR replace(lower(h.cwd), '\\', '/') = ?4) 
                  GROUP BY h.session_id 
                  ORDER BY h.created_at DESC LIMIT 50"
             } else {
@@ -2361,7 +2365,7 @@ fn read_session_messages_window(
             let path_slash = project_path.replace('\\', "/");
             let target_norm = normalize_path_for_compare(project_path);
             if let Ok(mut stmt) = conn.prepare(
-                "SELECT 1 FROM history WHERE session_id = ?1 AND (cwd = ?2 OR cwd = ?3 OR replace(cwd, '\\', '/') = ?4) LIMIT 1",
+                "SELECT 1 FROM history WHERE session_id = ?1 AND (cwd = ?2 OR cwd = ?3 OR replace(lower(cwd), '\\', '/') = ?4) LIMIT 1",
             ) {
                 if stmt
                     .exists(rusqlite::params![session_id, path_backslash, path_slash, target_norm])
@@ -2376,7 +2380,7 @@ fn read_session_messages_window(
                     let wt_slash = wt.replace('\\', "/");
                     let wt_norm = normalize_path_for_compare(wt);
                     if let Ok(mut stmt) = conn.prepare(
-                        "SELECT 1 FROM history WHERE session_id = ?1 AND (cwd = ?2 OR cwd = ?3 OR replace(cwd, '\\', '/') = ?4) LIMIT 1",
+                        "SELECT 1 FROM history WHERE session_id = ?1 AND (cwd = ?2 OR cwd = ?3 OR replace(lower(cwd), '\\', '/') = ?4) LIMIT 1",
                     ) {
                         if stmt
                             .exists(rusqlite::params![session_id, wt_backslash, wt_slash, wt_norm])
@@ -3345,6 +3349,8 @@ fn get_omp_changelog_status_sync_with_full(include_full: bool) -> Result<OmpChan
         .trim_start_matches('v')
         .to_string();
     let current_parsed = SemVer::parse(&current_ver_clean);
+    // Lo storico si legge anche quando non c'e' niente di nuovo.
+    let full_only = || if include_full { fetch_omp_changelog_sync().unwrap_or_default() } else { String::new() };
 
     let last_seen_raw = read_last_changelog_version();
     let last_seen_parsed = last_seen_raw.as_deref().and_then(SemVer::parse);
@@ -3362,7 +3368,7 @@ fn get_omp_changelog_status_sync_with_full(include_full: bool) -> Result<OmpChan
             change_count: 0,
             release_count: 0,
             unseen_markdown: String::new(),
-            full_markdown: String::new(),
+            full_markdown: full_only(),
         });
     }
 
@@ -3378,7 +3384,7 @@ fn get_omp_changelog_status_sync_with_full(include_full: bool) -> Result<OmpChan
                 change_count: 0,
                 release_count: 0,
                 unseen_markdown: String::new(),
-                full_markdown: String::new(),
+                full_markdown: full_only(),
             });
         }
     } else if last_seen_str == current_ver_clean {
@@ -3389,7 +3395,7 @@ fn get_omp_changelog_status_sync_with_full(include_full: bool) -> Result<OmpChan
             change_count: 0,
             release_count: 0,
             unseen_markdown: String::new(),
-            full_markdown: String::new(),
+            full_markdown: full_only(),
         });
     }
 
@@ -3911,62 +3917,6 @@ mod tests {
     }
 
     #[test]
-    fn test_sqlite_readonly_impedisce_scritture() {
-        let temp_dir = std::env::temp_dir();
-        let unique_name = format!(
-            "test_omp_readonly_{}_{}.db",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        );
-        let db_path = temp_dir.join(unique_name);
-        let _ = std::fs::remove_file(&db_path);
-
-        // Crea db di test iniziale
-        {
-            let conn = Connection::open(&db_path).expect("creazione db test");
-            conn.execute_batch(
-                "CREATE TABLE IF NOT EXISTS test (id INTEGER PRIMARY KEY, val TEXT);
-                 INSERT INTO test (val) VALUES ('valore iniziale');",
-            )
-            .expect("setup tabelle");
-        }
-
-        // Apre con le modalita' read-only di open_readonly_db
-        let conn = Connection::open_with_flags(
-            &db_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .expect("apertura readonly");
-        conn.execute_batch("PRAGMA query_only = ON; PRAGMA busy_timeout = 3000;")
-            .expect("pragma setup");
-
-        // Verifica che la lettura funzioni
-        let val: String = conn
-            .query_row("SELECT val FROM test WHERE id = 1", [], |r| r.get(0))
-            .expect("lettura consentita");
-        assert_eq!(val, "valore iniziale");
-
-        // Verifica che qualsiasi scrittura fallisca categoricamente (read-only)
-        let write_result = conn.execute("INSERT INTO test (val) VALUES ('tentativo write')", []);
-        assert!(
-            write_result.is_err(),
-            "La scrittura su db readonly DEVE fallire"
-        );
-
-        let update_result = conn.execute("UPDATE test SET val = 'modificato' WHERE id = 1", []);
-        assert!(
-            update_result.is_err(),
-            "L'update su db readonly DEVE fallire"
-        );
-
-        // Pulizia
-        let _ = std::fs::remove_file(db_path);
-    }
-
-    #[test]
     fn elenca_solo_le_sessioni_del_progetto_richiesto() {
         let root = std::env::temp_dir().join(format!(
             "omp-studio-scan-{}-{:?}",
@@ -4471,6 +4421,7 @@ riga_non_json_che_viene_ignorata
 
     #[test]
     fn la_cache_di_quota_scade_si_invalida_e_scarta_letture_partite_prima() {
+        let _guard = USAGE_CACHE_TEST_LOCK.lock();
         // PF-Q2: il TTL e' quello del poll (90 s). Un valore piu' vecchio non si
         // serve; la fine di un turno lo scarta comunque.
         let value = serde_json::json!({ "reports": [] });

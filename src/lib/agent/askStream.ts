@@ -5,8 +5,6 @@
  * di mostrare scheletri o elementi man mano che arrivano dal modello.
  */
 
-import type { AskQuestion, AskQuestionOption } from './askAnswers';
-
 export interface StreamOption {
 	label: string;
 	description?: string;
@@ -48,11 +46,9 @@ export function repairPartialJson(raw: string): unknown | null {
 	const trimmed = raw.trim();
 	if (!trimmed) return null;
 
-	// Tentativo rapido con JSON valido
 	try {
 		return JSON.parse(trimmed);
 	} catch {
-		// Prosegue con la riparazione
 	}
 
 	// Rimuove eventuali backslash finali dispari (escape non finito)
@@ -211,7 +207,6 @@ function extractFromHtml(html: string, isComplete: boolean): { questions: Stream
 
 			return { questions, title };
 		} catch {
-			// Fallback sotto
 		}
 	}
 
@@ -377,24 +372,6 @@ export function parsePartialAskStream(input: unknown): StreamAskState {
 	};
 }
 
-/**
- * Converte domande in streaming completate o parziali nel formato `AskQuestion[]`.
- */
-export function streamToAskQuestions(streamQuestions: StreamQuestion[]): AskQuestion[] {
-	return streamQuestions.map((q) => ({
-		id: q.id,
-		question: q.question,
-		header: q.header,
-		multi: q.multi,
-		recommended: q.recommended,
-		options: q.options.map((o): AskQuestionOption => ({
-			label: o.label,
-			description: o.description,
-			preview: o.preview
-		}))
-	}));
-}
-
 /** Chiamata di tool come la descrive omp nei `toolcall_*`, quando la porta. */
 export interface StreamToolCallRef {
 	id?: string;
@@ -473,8 +450,9 @@ export class AskStreamTracker {
 	}
 
 	end(index: number, call: StreamToolCallRef | undefined): boolean {
-		this.#raw = '';
+		// La fine di un'altra chiamata in parallelo non tocca quella seguita.
 		if (call?.name !== 'ask') return false;
+		this.#raw = '';
 		this.#index = index;
 		this.#lastParseAt = -Infinity;
 		this.current = {

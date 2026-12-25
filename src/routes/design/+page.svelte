@@ -44,7 +44,7 @@
 	{#if args}
 		{#key `${args.machine ?? LOCAL_MACHINE}:${args.projectPath}`}
 			<ProjectScope machine={args.machine ?? LOCAL_MACHINE}>
-				<DesignSurface projectPath={args.projectPath} designId={args.designId} {revision} detached />
+				<DesignSurface projectPath={args.projectPath} designId={args.designId} {revision} detached onDesignChange={(id) => { if (args) args.designId = id; }} />
 			</ProjectScope>
 		{/key}
 	{:else if missing}

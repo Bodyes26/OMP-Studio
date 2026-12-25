@@ -172,17 +172,6 @@ export class AgentControlStore {
 		this.persist();
 	}
 
-	/** Il client non puo' piu' condurre: conversazioni e ricevute tornano all'utente. */
-	releaseClient(clientId: string): void {
-		for (const [sessionId, entry] of Object.entries(this.entries)) {
-			if (entry.owner?.clientId === clientId) this.takeByUser(sessionId);
-		}
-		for (const record of agentJobRecords.list()) {
-			if (record.clientId !== clientId || !record.converses) continue;
-			agentJobRecords.put({ ...record, converses: false, confirmationRequester: null, confirmationAttempt: null });
-		}
-	}
-
 	/** Conversazioni condotte da un client, con il progetto per ricontrollarne l'accesso. */
 	ownedEntries(): Array<{ sessionId: string; clientId: string; projectId: string | null }> {
 		return Object.entries(this.entries).flatMap(([sessionId, entry]) =>

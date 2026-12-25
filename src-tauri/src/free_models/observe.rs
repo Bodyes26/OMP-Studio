@@ -45,9 +45,6 @@ struct Observation {
 /// cambia). I guasti visti vengono segnalati qui; `report_failure` ignora i
 /// selettori fuori dal pool e deduplica.
 pub fn observe_frame(kind: &str, frame: &str, active_model: Option<&str>) -> Option<String> {
-    if !observes_kind(kind) {
-        return None;
-    }
     let observation = inspect(kind, frame, active_model);
     for (selector, error) in observation.failures {
         if remember_failure(&selector, &error) {

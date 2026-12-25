@@ -34,10 +34,15 @@
 	$effect(() => {
 		// Una richiesta nuova riparte dal predefinito, non dalla scelta di
 		// quella prima (magari per un'altra macchina).
+		// Il modello puo' arrivare a scheda gia' aperta: una scelta non piu'
+		// valida torna al predefinito.
 		const id = decision.id;
-		if (untrack(() => lastModelId) === id) return;
+		const options = decision.model;
+		const current = untrack(() => model);
+		const valid = !options || current === options.fallback || options.choices.includes(current);
+		if (lastModelId === id && valid) return;
 		lastModelId = id;
-		model = decision.model?.fallback ?? '';
+		model = options?.fallback ?? '';
 	});
 
 	$effect(() => {
@@ -128,6 +133,7 @@
 
 	function stepLabel(key: MoveDecisionStepKey, state: string): string {
 		if (key === 'align') {
+			if (state === 'failed') return m.move_card_step_align_failed();
 			return state === 'done' || state === 'pending' ? m.move_card_step_align() : m.move_card_step_align_active();
 		}
 		if (key === 'transfer') {

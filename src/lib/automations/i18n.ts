@@ -33,7 +33,6 @@ export function formatLocale(): string {
 
 const DICTIONARY = {
 	it: {
-		// Viste e sezioni
 		tab_personal: 'Le tue',
 		tab_titles: 'Titoli AI',
 		tab_manage: 'Gestione',
@@ -45,7 +44,6 @@ const DICTIONARY = {
 		empty_title: 'Nessuna automazione trovata',
 		empty_desc: 'Crea una nuova regola o avvia una conversazione con l’assistente per automatizzare task ricorrenti.',
 
-		// Wizard navigation
 		wizard_title: 'Editor automazione',
 		wizard_step_1: 'Obiettivo e destinatari',
 		wizard_step_2: 'Azione',
@@ -64,7 +62,6 @@ const DICTIONARY = {
 		draft_status_badge: 'Bozza non attiva',
 		editing_revision_badge: 'Modifica su bozza (rev. {rev})',
 
-		// Passo 1: Obiettivo e destinatari
 		goal_heading: 'Obiettivo e destinatari',
 		name_label: 'Nome automazione',
 		name_placeholder: 'es. Test progetti modificati',
@@ -97,7 +94,6 @@ const DICTIONARY = {
 		targets_filter_period_7d: 'Ultimi 7 giorni',
 		targets_filter_authors: 'Autori commit (separati da virgola)',
 
-		// Passo 2: Azione
 		action_heading: 'Come eseguire l’automazione',
 		action_type_label: 'Tipo di azione',
 		action_kind_prompt: 'Prompt AI dedicato',
@@ -149,7 +145,6 @@ const DICTIONARY = {
 		watched_files_desc: 'Elenco dei file di script per cui verificare l’impronta digitale hash prima dell’esecuzione.',
 		watched_file_add: 'Aggiungi percorso file monitorato',
 
-		// Passo 3: Quando (Trigger ed Eventi)
 		triggers_heading: 'Quando eseguire',
 		triggers_intro: 'Imposta una programmazione temporale e/o eventi scatenanti da Git, file di progetto o stato Studio.',
 		timezone_label: 'Fuso orario di riferimento',
@@ -195,7 +190,6 @@ const DICTIONARY = {
 		trigger_change_remove: 'Cancellazione',
 		trigger_branches_label: 'Branch Git monitorati (separati da virgola)',
 
-		// Passo 4: Condizioni e permessi (Policy)
 		policy_heading: 'Condizioni, limiti e notifiche',
 		policy_intro: 'Configura i timeout, la gestione delle sovrapposizioni e le quote di sicurezza.',
 		max_wait_label: 'Attesa massima se destinatario occupato (minuti)',
@@ -222,7 +216,6 @@ const DICTIONARY = {
 		file_quiet_label: 'Secondi di quiete file prima del trigger (debouncing)',
 		file_max_wait_label: 'Attesa massima per raggruppamento file (secondi)',
 
-		// Passo 5: Riepilogo e Diff
 		review_heading: 'Controlla e attiva',
 		review_intro: 'Verifica la configurazione prima di renderla attiva. Nessuna automazione viene eseguita prima della tua conferma.',
 		review_diff_heading: 'Differenze rispetto alla versione attualmente attiva (Rev. {baseRev})',
@@ -236,7 +229,6 @@ const DICTIONARY = {
 		review_warning_banner: 'Attenzione: i comandi e gli agenti operano con i tuoi permessi utente sul filesystem locale.',
 		review_script_hash_heading: 'Impronte hash file script approvate',
 
-		// Assistente Crea con AI
 		assistant_title: 'Crea automazione con AI',
 		assistant_subtitle: 'L’assistente dedicato analizza in sola lettura l’ambito autorizzato, fa domande mirate e compila la bozza strutturata.',
 		assistant_model_badge: 'Modello assistente: {model} ({mode})',
@@ -262,7 +254,6 @@ const DICTIONARY = {
 		scope_picker_desc: 'L’assistente AI in sola lettura richiede un ambito esplicito (progetto o cartella) per poter ispezionare il contesto in sicurezza (AUT-024, AUT-059).',
 		confirm_scope: 'Conferma ambito',
 
-		// Messaggi di stato e validazione
 		val_name_required: 'Il nome dell’automazione è obbligatorio.',
 		val_targets_required: 'Seleziona almeno un progetto o percorso destinatario.',
 		val_command_required: 'Specificare il comando da eseguire.',
@@ -271,14 +262,12 @@ const DICTIONARY = {
 		saved_draft_success: 'Bozza salvata con successo.',
 		activated_success: 'Automazione attivata con successo.',
 
-		// Stati automazione
 		state_draft: 'Bozza',
 		state_enabled: 'Attiva',
 		state_disabled: 'Disattivata',
 		state_suspended: 'Sospesa',
 		state_archived: 'Archiviata',
 
-		// Stati esecuzione
 		exec_waiting: 'In attesa',
 		exec_running: 'In corso',
 		exec_needsInput: 'Chiede risposta',
@@ -290,7 +279,6 @@ const DICTIONARY = {
 		exec_unknown: 'Esito non verificato',
 		exec_superseded: 'Superata',
 
-		// Indicatore e popover
 		indicator_title: 'Automazioni',
 		indicator_running: '{count} in corso',
 		indicator_needs_attention: '{count} da vedere',
@@ -308,7 +296,6 @@ const DICTIONARY = {
 		popover_action_open_session: 'Apri sessione',
 		popover_empty: 'Nessuna esecuzione recente o pianificata.',
 
-		// Vista principale e filtri
 		view_title: 'Automazioni',
 		view_subtitle: 'Regole personali e attività automatizzate di Studio',
 		filter_all_projects: 'Tutti i progetti',
@@ -322,7 +309,6 @@ const DICTIONARY = {
 		btn_import_export: 'Import / Export',
 		btn_new_rule: 'Nuova regola',
 
-		// Dettaglio regola
 		detail_tab_config: 'Configurazione',
 		detail_tab_history: 'Storico e occorrenze',
 		detail_tab_vault: 'Segreti e vault',
@@ -339,7 +325,6 @@ const DICTIONARY = {
 		detail_delete_keep_history: 'Conserva lo storico delle esecuzioni passate',
 		detail_delete_all: 'Elimina anche lo storico',
 
-		// Occorrenze ed esecuzioni
 		occ_title: 'Occorrenza #{id}',
 		occ_scheduled_at: 'Pianificata alle {time}',
 		occ_reasons: 'Motivi di attivazione',
@@ -359,7 +344,6 @@ const DICTIONARY = {
 		occ_output_truncated: 'Output troncato al limite consentito ({bytes})',
 		occ_output_copy: 'Copia output',
 
-		// Titoli AI
 		titles_heading: 'Generazione automatica titoli AI',
 		titles_desc: 'Studio genera automaticamente i titoli descrittivi per i nuovi task e le nuove sessioni per mantenere ordinata la cronologia senza consumare quote eccessive.',
 		titles_model_label: 'Modello assegnato ai titoli',
@@ -374,7 +358,6 @@ const DICTIONARY = {
 		titles_backfill_running: 'Generazione in corso…',
 		titles_realtime_generating: 'Generazione titolo in corso per: {item}',
 
-		// Impostazioni
 		settings_modal_title: 'Impostazioni automazioni',
 		settings_max_ai: 'Numero massimo automazioni AI contemporanee',
 		settings_max_commands: 'Numero massimo comandi contemporanei',
@@ -385,7 +368,6 @@ const DICTIONARY = {
 		settings_assistant_model: 'Modello assistente',
 		settings_save_btn: 'Salva impostazioni',
 
-		// Import / Export
 		io_modal_title: 'Importa o esporta regole',
 		io_export_heading: 'Esporta regole selezionate',
 		io_export_desc: 'Genera un pacchetto JSON portabile delle definizioni. I segreti del portachiavi (Vault) non vengono esportati e richiederanno mappatura sulla macchina di destinazione.',
@@ -396,7 +378,6 @@ const DICTIONARY = {
 		io_import_btn: 'Importa come bozze',
 		io_import_success: '{count} regole importate con successo come bozze disattivate.',
 
-		// Host integration keys (parent)
 		host_locked_label: 'Automazione in corso',
 		host_locked_detail: 'Il progetto è riservato da un’automazione.',
 		host_locked_hint: 'Attendi oppure interrompi l’esecuzione da Automazioni.',
@@ -407,7 +388,6 @@ const DICTIONARY = {
 		host_back: 'Torna alle automazioni',
 		host_session_unavailable: 'La sessione non è disponibile in questa istanza. Consulta il risultato e l’output salvati.',
 
-		// Occurrence detail labels
 		occ_script_review_badge: 'Revisione script',
 		occ_target_label: 'Destinatario:',
 		occ_start_label: 'Inizio:',
@@ -440,11 +420,9 @@ const DICTIONARY = {
 		occ_unknown_retry_confirm_title: 'Riprova esecuzione ignota',
 		occ_unknown_retry_confirm_msg: 'Vuoi riavviare l’esecuzione solo per i destinatari con esito non verificato ({count})?',
 
-		// Nomi predefiniti condivisi
 		automation_untitled: 'Automazione senza nome',
 		automation_default_name: 'Automazione',
 
-		// Presenza desktop (dialoghi di chiusura e uscita)
 		presence_close_title: 'Cosa vuoi fare alla chiusura di Studio?',
 		presence_close_desc_mac: 'Puoi continuare a eseguire in background automazioni e compiti nella barra dei menu oppure chiudere completamente l’applicazione.',
 		presence_close_desc_tray: 'Puoi continuare a eseguire in background automazioni e compiti nell’area di notifica oppure chiudere completamente l’applicazione.',
@@ -482,14 +460,12 @@ const DICTIONARY = {
 		presence_assistant_count: '{count} sessione/i in elaborazione',
 		presence_error_save_before_exit: 'Impossibile completare il salvataggio prima dell’uscita: {message}',
 
-		// Indicatore e popover (testi aggiuntivi)
 		popover_question_pending: 'Richiede risposta',
 		popover_titles_running: 'Titoli AI: {label}',
 		popover_titles_generating: 'Generazione in corso',
 		popover_titles_quota_paused: 'Titoli AI sospesi per riserva quota (soglia 30% raggiunta).',
 		popover_view_all: 'Vedi tutte le {count} automazioni…',
 
-		// Assistente (testi aggiuntivi)
 		assistant_error_prefix: 'Errore assistente:',
 		assistant_role_user: 'Tu',
 		assistant_role_assistant: 'Assistente AI',
@@ -512,7 +488,6 @@ const DICTIONARY = {
 		assistant_error_invalid_script_path: 'Percorso script non valido o fuori dall’ambito del progetto: {path}',
 		assistant_field_unset: '(non impostato)',
 
-		// Dettaglio regola (testi aggiuntivi)
 		detail_title_run_now: 'Avvia un’occorrenza manuale con gli stessi controlli e target',
 		detail_title_edit: 'Apri una bozza di modifica (la versione attiva resta invariata fino a conferma)',
 		detail_title_disable: 'Disattiva programmazioni future senza annullare esecuzioni in corso',
@@ -566,7 +541,6 @@ const DICTIONARY = {
 		detail_secret_save: 'Salva nel Vault',
 		detail_secret_saved: 'Segreto salvato nel portachiavi di sistema.',
 
-		// Storico
 		history_empty: 'Nessuna esecuzione registrata nello storico.',
 		history_col_status: 'Stato',
 		history_col_when: 'Data e ora',
@@ -575,7 +549,6 @@ const DICTIONARY = {
 		history_col_revision: 'Revisione',
 		history_col_actions: 'Azioni',
 
-		// Import / Export (testi aggiuntivi)
 		io_modal_subtitle: 'Condivisione sicura di definizioni senza esportazione di segreti o storico',
 		io_tab_export: 'Esporta',
 		io_tab_import: 'Importa',
@@ -586,12 +559,10 @@ const DICTIONARY = {
 		io_upload_json: 'Carica file JSON',
 		io_or_paste: 'oppure incolla il JSON qui sotto:',
 
-		// Occorrenze (testi aggiuntivi)
 		occ_retry_selective_title: 'Riesegue solo i destinatari falliti o saltati ({count})',
 		occ_revision_short: 'Rev. {rev}',
 		occ_output_loading: 'Caricamento…',
 
-		// Impostazioni (testi aggiuntivi)
 		settings_subtitle: 'Limiti operativi e impostazioni generali per l’esecuzione in background',
 		settings_concurrency_heading: 'Concorrenza massima globale',
 		settings_retention_heading: 'Conservazione e limiti di output',
@@ -599,7 +570,6 @@ const DICTIONARY = {
 		settings_assistant_mode_role: 'Ruolo (es. smol, default)',
 		settings_assistant_mode_model: 'Modello esplicito',
 
-		// Titoli AI (testi aggiuntivi)
 		titles_backfill_started: 'Avviata generazione per {count} sessioni.',
 		titles_quota_desc: 'La generazione dei titoli viene sospesa automaticamente per non consumare la quota necessaria al lavoro interattivo se il residuo scende sotto il 30% nella finestra breve (5h) o settimanale.',
 		titles_job_task_name: 'Titoli automatici dei task',
@@ -613,7 +583,6 @@ const DICTIONARY = {
 		titles_job_run_now: 'Esegui subito',
 		titles_job_run_task_now: 'Esegui subito il controllo della coda task',
 
-		// Wizard (testi aggiuntivi)
 		wizard_diff_name: 'Nome',
 		wizard_diff_description: 'Descrizione',
 		wizard_diff_action_kind: 'Tipo azione',
@@ -632,7 +601,6 @@ const DICTIONARY = {
 		wizard_preview_loading: 'Calcolo anteprima in corso…',
 		wizard_preview_no_next_runs: 'Nessuna programmata',
 
-		// Vista principale (testi aggiuntivi)
 		view_clear_project_filter: 'Rimuovi filtro progetto',
 		view_io_title: 'Importa o esporta definizioni JSON',
 		view_settings_title: 'Configura limiti operativi e modello assistente',
@@ -659,20 +627,17 @@ const DICTIONARY = {
 		runtime_free_unavailable: 'Il ruolo free-auto non è configurato: esecuzione sul ruolo tiny ({model}).',
 		runtime_free_unavailable_no_tiny: 'Il ruolo free-auto non è configurato e manca anche il ruolo tiny: nessun modello su cui eseguire.',
 
-		// Risoluzione modelli / tariffazione a consumo
 		payg_reason_oauth_flat: 'Account OAuth flat non configurato o non valido per {provider}.',
 		payg_reason_anthropic_mixed: 'Il provider Anthropic dispone di chiave API o percorso ambiguo non vincolato a solo OAuth flat.',
 		payg_reason_not_flat: 'Il provider o modello {model} non è un abbonamento flat documentato ed è soggetto a tariffazione a consumo.',
 		payg_model_not_allowed: 'Modello {model} non autorizzato per questa automazione (AUT-026/ACC-15): {reason}',
 		payg_default_reason: 'Soggetto a tariffazione Pay-As-You-Go. Abilitare "Consenti Pay-As-You-Go" per consentire l’esecuzione.',
 
-		// Store, host e notifiche
 		store_error_desktop_required: 'Le automazioni richiedono l’app desktop di Studio.',
 		store_error_draft_unavailable: 'La bozza richiesta non è disponibile.',
 		host_notification_title: 'Automazione {name}'
 	},
 	en: {
-		// Views & sections
 		tab_personal: 'Your rules',
 		tab_titles: 'AI Titles',
 		tab_manage: 'Manage',
@@ -684,7 +649,6 @@ const DICTIONARY = {
 		empty_title: 'No automations found',
 		empty_desc: 'Create a new rule or start a conversation with the assistant to automate recurring tasks.',
 
-		// Wizard navigation
 		wizard_title: 'Automation Editor',
 		wizard_step_1: 'Goal & targets',
 		wizard_step_2: 'Action',
@@ -703,7 +667,6 @@ const DICTIONARY = {
 		draft_status_badge: 'Draft not active',
 		editing_revision_badge: 'Editing draft (rev. {rev})',
 
-		// Step 1: Goal & targets
 		goal_heading: 'Goal and targets',
 		name_label: 'Automation name',
 		name_placeholder: 'e.g. Test modified projects',
@@ -736,7 +699,6 @@ const DICTIONARY = {
 		targets_filter_period_7d: 'Last 7 days',
 		targets_filter_authors: 'Commit authors (comma-separated)',
 
-		// Step 2: Action
 		action_heading: 'How to execute',
 		action_type_label: 'Action type',
 		action_kind_prompt: 'Dedicated AI prompt',
@@ -788,7 +750,6 @@ const DICTIONARY = {
 		watched_files_desc: 'List of script files to verify hash fingerprints before running.',
 		watched_file_add: 'Add monitored file path',
 
-		// Step 3: When (Triggers & Events)
 		triggers_heading: 'When to execute',
 		triggers_intro: 'Configure time schedule and/or trigger events from Git, project files, or Studio status.',
 		timezone_label: 'Reference time zone',
@@ -834,7 +795,6 @@ const DICTIONARY = {
 		trigger_change_remove: 'Deletion',
 		trigger_branches_label: 'Monitored Git branches (comma-separated)',
 
-		// Step 4: Conditions & permissions (Policy)
 		policy_heading: 'Conditions, limits & notifications',
 		policy_intro: 'Configure timeouts, overlap behavior, and safety quotas.',
 		max_wait_label: 'Maximum wait if target is busy (minutes)',
@@ -861,7 +821,6 @@ const DICTIONARY = {
 		file_quiet_label: 'File quiet duration before trigger (debouncing seconds)',
 		file_max_wait_label: 'Maximum wait for file grouping (seconds)',
 
-		// Step 5: Review and Diff
 		review_heading: 'Review and activate',
 		review_intro: 'Verify configuration before making it active. No automation runs before your confirmation.',
 		review_diff_heading: 'Differences from currently active version (Rev. {baseRev})',
@@ -875,7 +834,6 @@ const DICTIONARY = {
 		review_warning_banner: 'Warning: commands and agents run with your user privileges on the local filesystem.',
 		review_script_hash_heading: 'Approved script file hash fingerprints',
 
-		// Create with AI Assistant
 		assistant_title: 'Create automation with AI',
 		assistant_subtitle: 'The dedicated assistant performs read-only analysis of authorized scope, asks targeted questions, and structures the draft.',
 		assistant_model_badge: 'Assistant model: {model} ({mode})',
@@ -898,7 +856,6 @@ const DICTIONARY = {
 		assistant_suggest_lint: 'Check code whenever files in src change',
 		assistant_suggest_report: 'Generate a weekly AI summary of registered project statuses',
 
-		// Validation messages
 		val_name_required: 'Automation name is required.',
 		scope_picker_title: 'Select workspace scope before starting assistant',
 		scope_picker_desc: 'The read-only AI assistant requires an explicit scope (project or directory) to inspect context safely (AUT-024, AUT-059).',
@@ -910,14 +867,12 @@ const DICTIONARY = {
 		saved_draft_success: 'Draft saved successfully.',
 		activated_success: 'Automation activated successfully.',
 
-		// Automation states
 		state_draft: 'Draft',
 		state_enabled: 'Enabled',
 		state_disabled: 'Disabled',
 		state_suspended: 'Suspended',
 		state_archived: 'Archived',
 
-		// Execution states
 		exec_waiting: 'Waiting',
 		exec_running: 'Running',
 		exec_needsInput: 'Needs input',
@@ -929,7 +884,6 @@ const DICTIONARY = {
 		exec_unknown: 'Unverified outcome',
 		exec_superseded: 'Superseded',
 
-		// Indicator & popover
 		indicator_title: 'Automations',
 		indicator_running: '{count} running',
 		indicator_needs_attention: '{count} need attention',
@@ -947,7 +901,6 @@ const DICTIONARY = {
 		popover_action_open_session: 'Open session',
 		popover_empty: 'No recent or scheduled executions.',
 
-		// Main view & filters
 		view_title: 'Automations',
 		view_subtitle: 'Personal rules and automated Studio tasks',
 		filter_all_projects: 'All projects',
@@ -961,7 +914,6 @@ const DICTIONARY = {
 		btn_import_export: 'Import / Export',
 		btn_new_rule: 'New rule',
 
-		// Detail view
 		detail_tab_config: 'Configuration',
 		detail_tab_history: 'History & occurrences',
 		detail_tab_vault: 'Secrets & vault',
@@ -978,7 +930,6 @@ const DICTIONARY = {
 		detail_delete_keep_history: 'Keep history of past executions',
 		detail_delete_all: 'Also delete history',
 
-		// Occurrences & executions
 		occ_title: 'Occurrence #{id}',
 		occ_scheduled_at: 'Scheduled at {time}',
 		occ_reasons: 'Trigger reasons',
@@ -998,7 +949,6 @@ const DICTIONARY = {
 		occ_output_truncated: 'Output truncated at limit ({bytes})',
 		occ_output_copy: 'Copy output',
 
-		// AI Titles
 		titles_heading: 'Automatic AI Titles generation',
 		titles_desc: 'Studio automatically generates descriptive titles for new tasks and sessions to keep history organized without excessive quota usage.',
 		titles_model_label: 'Model assigned to titles',
@@ -1013,7 +963,6 @@ const DICTIONARY = {
 		titles_backfill_running: 'Generating in progress…',
 		titles_realtime_generating: 'Generating title for: {item}',
 
-		// Settings
 		settings_modal_title: 'Automations settings',
 		settings_max_ai: 'Max concurrent AI automations',
 		settings_max_commands: 'Max concurrent commands',
@@ -1024,7 +973,6 @@ const DICTIONARY = {
 		settings_assistant_model: 'Assistant model',
 		settings_save_btn: 'Save settings',
 
-		// Import / Export
 		io_modal_title: 'Import or export rules',
 		io_export_heading: 'Export selected rules',
 		io_export_desc: 'Generate a portable JSON bundle of definitions. Keychain secrets (Vault) are not exported and will require mapping on the target machine.',
@@ -1035,7 +983,6 @@ const DICTIONARY = {
 		io_import_btn: 'Import as drafts',
 		io_import_success: '{count} rules successfully imported as disabled drafts.',
 
-		// Host integration keys (parent)
 		host_locked_label: 'Automation running',
 		host_locked_detail: 'The project is reserved by an automation.',
 		host_locked_hint: 'Wait or stop the run in Automations.',
@@ -1046,7 +993,6 @@ const DICTIONARY = {
 		host_back: 'Back to automations',
 		host_session_unavailable: 'This session is unavailable in this instance. Read its saved result and output.',
 
-		// Occurrence detail labels
 		occ_script_review_badge: 'Script review',
 		occ_target_label: 'Target:',
 		occ_start_label: 'Started:',
@@ -1079,11 +1025,9 @@ const DICTIONARY = {
 		occ_unknown_retry_confirm_title: 'Retry unverified run',
 		occ_unknown_retry_confirm_msg: 'Do you want to retry the execution only for unverified targets ({count})?',
 
-		// Shared default names
 		automation_untitled: 'Untitled automation',
 		automation_default_name: 'Automation',
 
-		// Desktop presence (close and exit dialogs)
 		presence_close_title: 'What should happen when closing Studio?',
 		presence_close_desc_mac: 'You can keep automations and tasks running in the menu bar, or exit the application completely.',
 		presence_close_desc_tray: 'You can keep automations and tasks running in the system tray, or exit the application completely.',
@@ -1121,14 +1065,12 @@ const DICTIONARY = {
 		presence_assistant_count: '{count} active session(s)',
 		presence_error_save_before_exit: 'Could not finish saving before exit: {message}',
 
-		// Indicator and popover (additional strings)
 		popover_question_pending: 'Needs an answer',
 		popover_titles_running: 'AI titles: {label}',
 		popover_titles_generating: 'Generating',
 		popover_titles_quota_paused: 'AI titles paused to preserve quota reserve (30% threshold reached).',
 		popover_view_all: 'See all {count} automations…',
 
-		// Assistant (additional strings)
 		assistant_error_prefix: 'Assistant error:',
 		assistant_role_user: 'You',
 		assistant_role_assistant: 'AI Assistant',
@@ -1151,7 +1093,6 @@ const DICTIONARY = {
 		assistant_error_invalid_script_path: 'Invalid script path or outside the project scope: {path}',
 		assistant_field_unset: '(not set)',
 
-		// Rule detail (additional strings)
 		detail_title_run_now: 'Start a manual occurrence with the same checks and targets',
 		detail_title_edit: 'Open an edit draft (the active version stays unchanged until confirmed)',
 		detail_title_disable: 'Disable future schedules without cancelling running executions',
@@ -1205,7 +1146,6 @@ const DICTIONARY = {
 		detail_secret_save: 'Save to Vault',
 		detail_secret_saved: 'Secret saved in the system keychain.',
 
-		// History
 		history_empty: 'No executions recorded in the history.',
 		history_col_status: 'Status',
 		history_col_when: 'Date and time',
@@ -1214,7 +1154,6 @@ const DICTIONARY = {
 		history_col_revision: 'Revision',
 		history_col_actions: 'Actions',
 
-		// Import / Export (additional strings)
 		io_modal_subtitle: 'Secure sharing of definitions without exporting secrets or history',
 		io_tab_export: 'Export',
 		io_tab_import: 'Import',
@@ -1225,12 +1164,10 @@ const DICTIONARY = {
 		io_upload_json: 'Upload JSON file',
 		io_or_paste: 'or paste the JSON below:',
 
-		// Occurrences (additional strings)
 		occ_retry_selective_title: 'Retries only failed or skipped targets ({count})',
 		occ_revision_short: 'Rev. {rev}',
 		occ_output_loading: 'Loading…',
 
-		// Settings (additional strings)
 		settings_subtitle: 'Operating limits and general settings for background execution',
 		settings_concurrency_heading: 'Global maximum concurrency',
 		settings_retention_heading: 'Retention and output limits',
@@ -1238,7 +1175,6 @@ const DICTIONARY = {
 		settings_assistant_mode_role: 'Role (e.g. smol, default)',
 		settings_assistant_mode_model: 'Explicit model',
 
-		// AI titles (additional strings)
 		titles_backfill_started: 'Generation started for {count} sessions.',
 		titles_quota_desc: 'Title generation is paused automatically so it never consumes the quota interactive work needs when the remainder drops below 30% in the short (5h) or weekly window.',
 		titles_job_task_name: 'Automatic task titles',
@@ -1252,7 +1188,6 @@ const DICTIONARY = {
 		titles_job_run_now: 'Run now',
 		titles_job_run_task_now: 'Run the task queue check now',
 
-		// Wizard (additional strings)
 		wizard_diff_name: 'Name',
 		wizard_diff_description: 'Description',
 		wizard_diff_action_kind: 'Action type',
@@ -1271,7 +1206,6 @@ const DICTIONARY = {
 		wizard_preview_loading: 'Calculating preview…',
 		wizard_preview_no_next_runs: 'None scheduled',
 
-		// Main view (additional strings)
 		view_clear_project_filter: 'Remove project filter',
 		view_io_title: 'Import or export JSON definitions',
 		view_settings_title: 'Configure operating limits and assistant model',
@@ -1298,14 +1232,12 @@ const DICTIONARY = {
 		runtime_free_unavailable: 'The free-auto role is not configured: running on the tiny role ({model}).',
 		runtime_free_unavailable_no_tiny: 'The free-auto role is not configured and the tiny role is missing too: no model to run on.',
 
-		// Model resolution / pay-as-you-go billing
 		payg_reason_oauth_flat: 'Flat OAuth account not configured or not valid for {provider}.',
 		payg_reason_anthropic_mixed: 'The Anthropic provider has an API key or an ambiguous path that is not restricted to flat OAuth only.',
 		payg_reason_not_flat: 'The provider or model {model} is not a documented flat subscription and is billed pay-as-you-go.',
 		payg_model_not_allowed: 'Model {model} is not allowed for this automation (AUT-026/ACC-15): {reason}',
 		payg_default_reason: 'Subject to Pay-As-You-Go billing. Enable "Allow Pay-As-You-Go" to let it run.',
 
-		// Store, host and notifications
 		store_error_desktop_required: 'Automations require the Studio desktop app.',
 		store_error_draft_unavailable: 'The requested draft is unavailable.',
 		host_notification_title: 'Automation {name}'

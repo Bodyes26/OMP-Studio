@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
-	import { getLocale } from '#lib/paraglide/runtime.js';
+	import { i18n } from '#lib/i18n/i18n.svelte.ts';
 	import { providerLabel } from '#lib/components/setup/setupProviders.ts';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import { agentUiHooks } from '../ui-context';
@@ -35,7 +35,7 @@
 	function clock(at: number): string {
 		const date = new Date(at);
 		const today = date.toDateString() === new Date().toDateString();
-		return date.toLocaleString(getLocale(), today ? { timeStyle: 'short' } : { dateStyle: 'medium', timeStyle: 'short' });
+		return i18n.formatDate(date, today ? { timeStyle: 'short' } : { dateStyle: 'medium', timeStyle: 'short' });
 	}
 
 	function causeText(cause: FailureCause): string {

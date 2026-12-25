@@ -219,10 +219,9 @@ export function evaluateQuotaGate(input: QuotaGateInput): QuotaGateResult {
 			pCanonical === 'openai' ||
 			pCanonical === 'openai-codex' ||
 			pCanonical === 'google' ||
-			pCanonical === 'google-antigravity' ||
 			pCanonical === 'antigravity-cli' ||
 			pCanonical === 'google-gemini-cli' ||
-			pCanonical === 'github-copilot' ||
+			pCanonical === 'copilot' ||
 			pCanonical === 'factory-droid';
 		if (isKnownSubscription) {
 			return {

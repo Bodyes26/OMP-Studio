@@ -340,7 +340,11 @@ fn resolve_requested(requested: &str, places: &BrowsePlaces) -> Result<PathBuf, 
             )
             .to_string()
         })?;
-        return Ok(if rest.is_empty() { home.clone() } else { home.join(rest) });
+        let rest = Path::new(rest);
+        if rest.is_absolute() || rest.components().any(|part| matches!(part, std::path::Component::ParentDir)) {
+            return Err(crate::tr!("Percorso non valido", "Invalid path").to_string());
+        }
+        return Ok(if rest.as_os_str().is_empty() { home.clone() } else { home.join(rest) });
     }
     let path = Path::new(&requested);
     if !path.is_absolute() {

@@ -19,7 +19,7 @@ import { m as msg } from '#lib/paraglide/messages.js';
 import { createSubscriber } from 'svelte/reactivity';
 import { invoke } from '#lib/backend/ipc.ts';
 
-export { laneSessionKey, mainSessionKey } from './sessionKeys';
+export { laneSessionKey } from './sessionKeys';
 
 export interface UiResponsePayload {
 	projectId: string;

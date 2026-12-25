@@ -69,7 +69,6 @@
 		role="region"
 		aria-label={m.lanelanding_card_aria()}
 	>
-		<!-- Header -->
 		<div class="card-header">
 			<div class="header-left">
 				<span class="status-icon" aria-hidden="true">
@@ -124,7 +123,6 @@
 			</div>
 		</div>
 
-		<!-- Body per stato -->
 		<div class="card-body">
 			{#if record.kind === 'integrated'}
 				<div class="summary-row">

@@ -197,7 +197,7 @@
 			{#if ramo}
 				<p class="meta">{place ? m.corsia_card_branch_place({ ramo, place }) : m.corsia_card_branch({ ramo })}</p>
 			{/if}
-			{#if !sameChat}
+			{#if !sameChat && outcome !== 'consenso_utente'}
 				<span class="ui-badge state-badge" data-state={outcome ?? 'in_corso'}>
 					{stateLabel(outcome ?? 'in_corso')}
 				</span>

@@ -66,6 +66,7 @@
 		messages = [];
 		beforeCursor = null;
 		isLoading = true;
+		loadingOlder = false;
 		errorMessage = null;
 		loadOlderError = null;
 

@@ -78,7 +78,6 @@ export type RpcCommand =
 	| { type: 'set_ask_dialog'; enabled: boolean }
 	| { type: 'cancel_subagent'; subagentId: string }
 	| { type: 'steer_subagent'; subagentId: string; message: string }
-	| { type: 'get_logout_accounts'; providerId: string }
 	| { type: 'logout'; providerId: string; credentialId: number }
 	| { type: 'get_login_providers' }
 	| { type: 'login'; providerId: string };
@@ -118,7 +117,6 @@ export interface ModelInfo {
 	promptCache?: ModelPromptCache;
 }
 
-/** Verifica se il modello supporta l'elaborazione di immagini. */
 export function modelSupportsImages(model?: ModelInfo | null): boolean {
 	if (!model) return true;
 	if (Array.isArray(model.input)) {
@@ -127,7 +125,6 @@ export function modelSupportsImages(model?: ModelInfo | null): boolean {
 	return true;
 }
 
-/** Verifica se il modello supporta il reasoning/thinking configurabile. */
 export function modelSupportsReasoning(model?: ModelInfo | null): boolean {
 	if (!model) return false;
 	if (model.reasoning === true) return true;
@@ -284,15 +281,6 @@ export interface RpcLoopState {
 export interface GoalResult {
 	goal: Goal | null;
 	state: GoalModeState | null;
-}
-
-export interface LogoutAccount {
-	credentialId: number;
-	provider: string;
-	label: string;
-	detail: string;
-	type: 'api_key' | 'oauth';
-	active: boolean;
 }
 
 export type CacheWarmingPhase = 'streaming' | 'idle';
@@ -612,20 +600,6 @@ export interface AgentSessionEvent {
 
 /* --------------------------------------------------------- UI estensioni */
 
-export type ExtensionUiMethod =
-	| 'select'
-	| 'confirm'
-	| 'input'
-	| 'editor'
-	| 'cancel'
-	| 'notify'
-	| 'setStatus'
-	| 'setWidget'
-	| 'setTitle'
-	| 'set_editor_text'
-	| 'open_url'
-	| 'ask';
-
 /** Una domanda di `ask` (omp 18.4.9+, dopo `set_ask_dialog`). "Altro" non e' tra le opzioni: il testo libero c'e' sempre. */
 export interface AskDialogQuestion {
 	id: string;
@@ -644,37 +618,6 @@ export interface AskDialogAnswer {
 	customInput?: string;
 }
 
-export interface ExtensionUiRequest {
-	type: 'extension_ui_request';
-	id: string;
-	method: ExtensionUiMethod;
-	title?: string;
-	message?: string;
-	options?: string[];
-	optionDetails?: { description?: string }[];
-	placeholder?: string;
-	prefill?: string;
-	timeout?: number;
-	/** `cancel`: chiude la richiesta indicata senza risposta. */
-	targetId?: string;
-	/** `open_url` */
-	url?: string;
-	launchUrl?: string;
-	/** `setStatus` (omp 18.x): `statusText` assente o vuoto toglie la voce. */
-	statusKey?: string;
-	statusText?: string;
-	/** `setWidget`: `widgetLines` assente toglie il widget. */
-	widgetKey?: string;
-	widgetLines?: string[];
-	widgetPlacement?: 'aboveEditor' | 'belowEditor';
-	/** `notify`: livello dell'avviso (`info`, `warning`, `error`). */
-	notifyType?: string;
-	content?: unknown;
-	/** `ask` */
-	questions?: AskDialogQuestion[];
-	level?: string;
-}
-
 export type ExtensionUiResponse =
 	| { type: 'extension_ui_response'; id: string; value: string }
 	| { type: 'extension_ui_response'; id: string; confirmed: boolean }
@@ -689,32 +632,6 @@ export const ANSWERABLE_UI_METHODS: Record<string, true> = {
 	editor: true,
 	ask: true
 };
-
-/* ------------------------------------------------------- frame di Studio */
-
-/**
- * Delta coniato dal trasporto: sostituisce i `message_update` di streaming,
- * che porterebbero il messaggio intero a ogni token.
- */
-export interface StudioDeltaFrame {
-	type: 'studio_delta';
-	kind: 'text' | 'thinking' | 'toolcall';
-	contentIndex: number;
-	delta: string;
-}
-
-/** Morte del processo, con le ultime righe di stderr come causa. */
-export interface StudioExitFrame {
-	type: 'studio_exit';
-	code: number | null;
-	stderr: string[];
-}
-
-/** Errore del trasporto stesso (sequenza di chunk rotta, frame illeggibile). */
-export interface StudioErrorFrame {
-	type: 'studio_error';
-	message: string;
-}
 
 /* ------------------------------------------- micro-batching per streaming */
 
@@ -865,58 +782,5 @@ function frameHost(): FrameHost | null {
 	const scope = globalThis as unknown as { window?: Partial<FrameHost> } & Partial<FrameHost>;
 	const host = scope.window ?? scope;
 	return typeof host.setTimeout === 'function' ? (host as FrameHost) : null;
-}
-
-/* ------------------------------------------- parsing e validazione wire */
-
-/**
- * Verifica se un valore è un frame/evento wire valido con tipo stringa.
- */
-export function isWireEvent(value: unknown): value is AgentSessionEvent {
-	if (!value || typeof value !== 'object') return false;
-	const rec = value as Record<string, unknown>;
-	return typeof rec.type === 'string' && rec.type.trim().length > 0;
-}
-
-/**
- * Verifica se un valore è una risposta RPC conforme al protocollo.
- */
-export function isWireResponse(value: unknown): value is RpcResponse {
-	if (!isWireEvent(value)) return false;
-	const rec = value as Record<string, unknown>;
-	return rec.type === 'response' && typeof rec.command === 'string' && typeof rec.success === 'boolean';
-}
-
-/**
- * Determina se un metodo di estensione UI richiede una risposta da parte dell'utente/client.
- */
-export function isAnswerableUiMethod(method: string): boolean {
-	return ANSWERABLE_UI_METHODS[method] === true;
-}
-
-/**
- * Parsa e valida una riga JSON o un payload ricevuto dal canale wire OMP.
- * Ritorna l'evento tipizzato o null se la riga è malformata o non valida.
- */
-export function parseWireEvent(input: unknown): AgentSessionEvent | null {
-	let payload: unknown = input;
-	if (typeof input === 'string') {
-		try {
-			payload = JSON.parse(input);
-		} catch {
-			return null;
-		}
-	}
-	if (!isWireEvent(payload)) {
-		return null;
-	}
-	return payload;
-}
-
-/**
- * Formatta un comando RPC con id per l'invio su stdin/wire a omp.
- */
-export function formatWireCommand(command: RpcCommand, id: string): string {
-	return JSON.stringify({ id, ...command });
 }
 

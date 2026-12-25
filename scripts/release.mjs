@@ -26,13 +26,6 @@ export const CHANGELOG_FILES = [
 const read = (rel) => readFileSync(join(ROOT, rel), 'utf8');
 const write = (rel, text) => writeFileSync(join(ROOT, rel), text);
 
-export const VERSION_FILES = [
-	'package.json',
-	'src-tauri/tauri.conf.json',
-	'src-tauri/Cargo.toml',
-	'src-tauri/Cargo.lock'
-];
-
 /** Estrae le versioni correnti dichiarate nei quattro file di configurazione. */
 export function getVersions(root = ROOT) {
 	const readFile = (rel) => readFileSync(join(root, rel), 'utf8');

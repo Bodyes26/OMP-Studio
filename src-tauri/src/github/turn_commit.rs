@@ -91,8 +91,6 @@ struct DirtyFile {
     partial: bool,
 }
 
-// ── git ────────────────────────────────────────────────────────────────────
-
 fn git_env(extra: &[(&str, &str)], read: bool) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = vec![
         ("LC_ALL".into(), "C".into()),
@@ -340,8 +338,6 @@ fn git_write(dir: &Path, args: &[&str]) -> Result<String, String> {
     run_git(dir, args, &[], false, None).map(|out| String::from_utf8_lossy(&out).trim().to_string())
 }
 
-// ── stato del working tree ─────────────────────────────────────────────────
-
 /// Divide una riga `--porcelain=v2` nei suoi campi e restituisce il percorso.
 /// I percorsi possono contenere spazi, quindi si taglia dopo un numero fisso
 /// di campi invece di dividere tutta la riga.
@@ -359,7 +355,8 @@ fn path_after(record: &str, fields: usize) -> Option<&str> {
 fn dirty_files(dir: &Path) -> Result<Vec<DirtyFile>, String> {
     let raw = run_git(
         dir,
-        &["status", "--porcelain=v2", "-z", "--untracked-files=all"],
+        // `.`: un progetto in sottocartella non prende le modifiche del resto.
+        &["status", "--porcelain=v2", "-z", "--untracked-files=all", "--", "."],
         &[],
         true,
         None,
@@ -458,7 +455,10 @@ fn content_hashes(dir: &Path, files: &[DirtyFile]) -> Result<Vec<SnapshotEntry>,
     }
     let present: Vec<&str> = state
         .iter()
-        .filter(|(path, deleted)| !**deleted && dir.join(path).is_file())
+        .filter(|(path, deleted)| {
+            // Senza seguire i link: git ne registra la destinazione, non il file.
+            !**deleted && dir.join(path).symlink_metadata().is_ok_and(|meta| meta.is_file())
+        })
         .map(|(path, _)| *path)
         .collect();
     let mut hashes: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
@@ -496,7 +496,11 @@ fn content_hashes(dir: &Path, files: &[DirtyFile]) -> Result<Vec<SnapshotEntry>,
             hash: if deleted {
                 String::new()
             } else {
-                hashes.get(path).cloned().unwrap_or_default()
+                hashes.get(path).cloned().unwrap_or_else(|| {
+                    std::fs::read_link(dir.join(path))
+                        .map(|target| format!("link:{}", target.to_string_lossy()))
+                        .unwrap_or_default()
+                })
             },
             path: path.to_owned(),
         })
@@ -505,10 +509,14 @@ fn content_hashes(dir: &Path, files: &[DirtyFile]) -> Result<Vec<SnapshotEntry>,
 
 fn snapshot(dir: &Path) -> Result<Vec<SnapshotEntry>, String> {
     let files = dirty_files(dir)?;
-    content_hashes(dir, &files)
+    content_hashes(&work_root(dir)?, &files)
 }
 
-// ── condizioni che fermano il commit ───────────────────────────────────────
+/// Radice del worktree. `git status` stampa percorsi relativi a questa anche
+/// da una sottocartella: chi li riusa deve partire da qui.
+fn work_root(dir: &Path) -> Result<PathBuf, String> {
+    git(dir, &["rev-parse", "--show-toplevel"]).map(PathBuf::from)
+}
 
 // `operation_in_progress` vive in `copies.rs` (RV-G3): la serve anche alla
 // pull, e due copie divergerebbero.
@@ -587,7 +595,8 @@ fn take_guard(dir: &Path) -> Result<Option<SyncGuard>, String> {
     SyncGuard::acquire_waiting(&dir.to_string_lossy())
 }
 
-// ── commit ─────────────────────────────────────────────────────────────────
+/// Esito «l'indice e' di qualcun altro»: il frontend riprova piu' tardi.
+const BUSY: &str = "busy";
 
 /// L'errore di git dice che un altro processo tiene l'indice. Succede se la
 /// sincronizzazione delle copie (o un git dell'utente) sta scrivendo adesso:
@@ -632,7 +641,7 @@ fn commit_paths(dir: &Path, wanted: &[String], message: &str) -> Result<Vec<Stri
     for path in wanted.iter().map(String::as_str) {
         if git(dir, &["ls-files", "--error-unmatch", "--", path]).is_ok() {
             paths.push(path);
-        } else if dir.join(path).exists() {
+        } else if dir.join(path).symlink_metadata().is_ok() {
             paths.push(path);
             untracked.push(path);
         } else if in_head(dir, path) {
@@ -645,7 +654,8 @@ fn commit_paths(dir: &Path, wanted: &[String], message: &str) -> Result<Vec<Stri
     if !untracked.is_empty() {
         // Come il commit: i percorsi su stdin, non sulla riga di comando, e
         // `GIT_LITERAL_PATHSPECS=1` dall'ambiente (RV-G12).
-        add_with_lock_retry(dir, &untracked)?;
+        add_with_lock_retry(dir, &untracked)
+            .map_err(|error| if index_locked(&error) { BUSY.to_owned() } else { error })?;
     }
     commit_with_lock_retry(dir, paths.as_slice(), message)
         .map(|_| paths.iter().map(|path| (*path).to_owned()).collect())
@@ -658,7 +668,7 @@ fn commit_paths(dir: &Path, wanted: &[String], message: &str) -> Result<Vec<Stri
                 let _ = git_write(dir, &reset.iter().map(String::as_str).collect::<Vec<_>>());
             }
             if index_locked(&error) {
-                "busy".into()
+                BUSY.into()
             } else {
                 error
             }
@@ -834,8 +844,6 @@ fn split_pending(files: &[DirtyFile]) -> (Vec<String>, Vec<String>) {
     (safe, partial)
 }
 
-// ── comandi ────────────────────────────────────────────────────────────────
-
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
@@ -926,13 +934,14 @@ pub async fn git_turn_commit(
         if wanted.is_empty() {
             return Ok(skipped("nothing"));
         }
-        match commit_paths(&dir, &wanted, &message) {
+        match commit_paths(&work_root(&dir)?, &wanted, &message) {
             Ok(committed) => Ok(TurnCommit {
                 committed,
                 commit: head_commit(&dir),
                 skipped: None,
             }),
             Err(error) if is_nothing_to_commit(&error) => Ok(skipped("nothing")),
+            Err(error) if error == BUSY => Ok(skipped(BUSY)),
             Err(error) => Err(error),
         }
     })
@@ -988,13 +997,14 @@ pub async fn copy_commit_pending(
         if wanted.is_empty() {
             return Ok(skipped(if partial.is_empty() { "nothing" } else { "partial" }, &partial));
         }
-        match commit_paths(&dir, &wanted, &message) {
+        match commit_paths(&work_root(&dir)?, &wanted, &message) {
             Ok(_) => Ok(PendingCommit {
                 commit: head_commit(&dir),
                 skipped: None,
                 partial,
             }),
             Err(error) if is_nothing_to_commit(&error) => Ok(skipped("nothing", &partial)),
+            Err(error) if error == BUSY => Ok(skipped(BUSY, &partial)),
             Err(error) => Err(error),
         }
     })
@@ -1739,44 +1749,6 @@ mod tests {
         assert!(!out.stdout.is_empty());
     }
 
-    /// Lo stesso con il comando vero: il turno finisce, l'esito e' visibile e
-    /// la guardia e' libera subito.
-    #[tokio::test]
-    async fn un_commit_automatico_lascia_la_guardia_libera() {
-        let repo = TempRepo::new();
-        repo.write("a.txt", "a");
-        repo.commit_all("base");
-        let hook = repo.0.join(".git/hooks/pre-commit");
-        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        std::fs::write(&hook, HOOK_CHE_FALLISCE).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let baseline = snapshot(&repo.0).unwrap();
-        repo.write("a.txt", "cambiato");
-        // Il turno finto di un altro test non deve arrivare qui.
-        let _gate = other_turn_gate().await;
-        let result = git_turn_commit(
-            repo.0.to_string_lossy().to_string(),
-            baseline,
-            "Studio · Mac · chat".to_string(),
-            None,
-        )
-        .await
-        .unwrap();
-        // L'hook fallisce sempre e lascia un segno: commit fatto e nessun
-        // segno vogliono dire «saltato», senza cronometri che sotto il carico
-        // della suite su Windows superavano i 20 s.
-        assert!(result.commit.is_some(), "{result:?}");
-        assert!(!repo.0.join(".git/hook-ran").exists(), "l'hook e' stato eseguito");
-        assert!(
-            SyncGuard::try_acquire(&repo.0.to_string_lossy()).unwrap().is_some(),
-            "la guardia e' rimasta presa dopo il comando"
-        );
-    }
-
     /// Un `commit.gpgsign=true` senza chiave farebbe fallire o chiedere una
     /// passphrase: nei commit automatici la firma si spegne.
     #[test]
@@ -2002,25 +1974,5 @@ mod tests {
         let repo = crlf_repo();
         assert_eq!(repo.run(&["status", "--porcelain"]), "");
         assert!(snapshot(&repo.0).unwrap().is_empty());
-    }
-}
-
-#[cfg(test)]
-mod debug_probe {
-    use super::*;
-    #[test]
-    fn probe() {
-        let dir = std::env::temp_dir().join(format!("studio-probe-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let g = |args: &[&str]| { let mut c = Command::new("git"); c.current_dir(&dir).args(args).envs(STUDIO_IDENTITY); crate::git_env::sanitize(&mut c); let o = c.output().unwrap(); String::from_utf8_lossy(&o.stdout).trim().to_string() };
-        g(&["init", "-q", "-b", "main"]);
-        std::fs::write(dir.join("vecchio.txt"), "contenuto").unwrap();
-        g(&["add", "-A"]); g(&["commit", "-q", "-m", "base"]);
-        std::fs::rename(dir.join("vecchio.txt"), dir.join("nuovo.txt")).unwrap();
-        let raw = run_git(&dir, &["status", "--porcelain=v2", "-z", "--untracked-files=all"], &[], true, None).unwrap();
-        eprintln!("RAW={:?}", String::from_utf8_lossy(&raw));
-        eprintln!("FILES={:?}", dirty_files(&dir).unwrap().iter().map(|f| format!("{}{}", f.path, if f.deleted {" (del)"} else {""})).collect::<Vec<_>>());
-        eprintln!("SNAP={:?}", snapshot(&dir).unwrap());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

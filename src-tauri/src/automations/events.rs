@@ -118,6 +118,9 @@ pub struct Observer {
     queued_lifecycle_events: Vec<ObservedAutomationEvent>,
     studio_started_emitted: bool,
     errors: HashSet<String>,
+    /// Errori di uno stato che si ricontrolla: spariscono quando si risolve.
+    root_errors: HashSet<String>,
+    git_errors: HashMap<PathBuf, String>,
     #[cfg(test)]
     git_dispatched: usize,
 }
@@ -179,6 +182,8 @@ impl Observer {
             queued_lifecycle_events: Vec::new(),
             studio_started_emitted: false,
             errors,
+            root_errors: HashSet::new(),
+            git_errors: HashMap::new(),
             #[cfg(test)]
             git_dispatched: 0,
         }
@@ -209,9 +214,13 @@ impl Observer {
         for previously_suppressed in &self.suppressed_paths {
             if !new_suppressed.contains(previously_suppressed) {
                 // Percorso appena uscito dalla soppressione: riallinea il baseline per non generare eventi sui suoi output
-                if let Some(git_state) = self.git_states.get_mut(previously_suppressed) {
-                    git_state.needs_check = true;
-                    git_state.baseline_initialized = false;
+                // Le chiavi dei lock sono normalizzate, quelle di `git_states` no.
+                let released = normalize_path_for_compare(previously_suppressed);
+                for (path, git_state) in &mut self.git_states {
+                    if normalize_path_for_compare(path) == released {
+                        git_state.needs_check = true;
+                        git_state.baseline_initialized = false;
+                    }
                 }
             }
         }
@@ -501,38 +510,22 @@ impl Observer {
 
     /// Restituisce la lista degli errori correnti di monitoraggio (AUT-075).
     pub fn monitoring_errors(&self) -> Vec<String> {
-        let mut errs: Vec<String> = self.errors.iter().cloned().collect();
+        let mut errs: Vec<String> =
+            self.errors
+                .iter()
+                .chain(&self.root_errors)
+                .chain(self.git_errors.iter().filter(|(path, _)| self.git_states.contains_key(*path)).map(|(_, error)| error))
+                .cloned()
+                .collect();
         errs.sort();
         errs
     }
 
-    /// Rimuove la soppressione su un percorso e riallinea il baseline senza generare falsi eventi (AUT-017).
-    pub fn clear_suppression(&mut self, path: &str) {
-        let p = PathBuf::from(path);
-        self.suppressed_paths.remove(&p);
-
-        if let Some(state) = self.git_states.get_mut(&p) {
-            state.baseline_initialized = false;
-            state.in_flight = false;
-            state.needs_check = true;
-            state.last_poll_ms = 0;
-        }
-
-        // Elimina eventuali burst parziali registrati sul percorso soppresso
-        self.pending_file_bursts.retain(|_k, burst| {
-            if let Some(proj) = &burst.project_path {
-                proj != path
-            } else {
-                true
-            }
-        });
-    }
-
-    /// Restituisce il branch attualmente noto per il progetto.
-    pub fn current_branch(&self, project_path: &str) -> Option<String> {
+    #[cfg(test)]
+    pub fn current_commit(&self, project_path: &str) -> Option<String> {
         self.git_states
             .get(Path::new(project_path))
-            .and_then(|s| s.last_branch.clone())
+            .and_then(|s| s.last_commit.clone())
     }
 
     /// Legge il branch al momento dell'ammissione senza dipendere dal polling
@@ -541,15 +534,6 @@ impl Observer {
     pub fn current_branch_now(&self, project_path: &str) -> Option<String> {
         branch_at(project_path)
     }
-
-    /// Restituisce l'hash del commit attualmente noto per il progetto.
-    pub fn current_commit(&self, project_path: &str) -> Option<String> {
-        self.git_states
-            .get(Path::new(project_path))
-            .and_then(|s| s.last_commit.clone())
-    }
-
-    // --- Helper interni ---
 
     /// Sincronizza i percorsi osservati da notify con l'insieme approvato corrente.
     fn synchronize_watched_roots(&mut self, required_roots: HashSet<PathBuf>) {
@@ -567,7 +551,9 @@ impl Observer {
             }
         }
 
-        // Aggiungi nuove radici validate
+        // Aggiungi nuove radici validate. Quelle in errore non sono osservate e si
+        // riprovano a ogni giro.
+        self.root_errors.clear();
         for r in required_roots {
             if self.watched_roots.contains_key(&r) {
                 continue;
@@ -575,7 +561,7 @@ impl Observer {
 
             // Escludi cartelle di rete (AUT-016)
             if is_network_path(&r) {
-                self.errors.insert(crate::tr!(
+                self.root_errors.insert(crate::tr!(
                     format!(
                         "Cartella di rete non supportata come sorgente eventi: {}",
                         r.display()
@@ -589,7 +575,7 @@ impl Observer {
             }
 
             if !r.exists() {
-                self.errors.insert(crate::tr!(
+                self.root_errors.insert(crate::tr!(
                     format!("Percorso approvato non trovato su disco: {}", r.display()),
                     format!("Approved path not found on disk: {}", r.display())
                 ));
@@ -599,7 +585,7 @@ impl Observer {
             let canonical = match std::fs::canonicalize(&r) {
                 Ok(c) => c,
                 Err(e) => {
-                    self.errors.insert(crate::tr!(
+                    self.root_errors.insert(crate::tr!(
                         format!("Risoluzione canonica di {} fallita: {e}", r.display()),
                         format!("Canonical resolution of {} failed: {e}", r.display())
                     ));
@@ -618,7 +604,7 @@ impl Observer {
                     );
                 }
                 Err(e) => {
-                    self.errors.insert(crate::tr!(
+                    self.root_errors.insert(crate::tr!(
                         format!("Avvio monitoraggio su {} fallito: {e}", r.display()),
                         format!("Starting watch on {} failed: {e}", r.display())
                     ));
@@ -780,8 +766,9 @@ impl Observer {
 
             state.in_flight = false;
 
+            self.git_errors.remove(&res.project_path);
             if let Some(err) = res.error {
-                self.errors.insert(crate::tr!(
+                self.git_errors.insert(res.project_path.clone(), crate::tr!(
                     format!("Git check {} fallito: {err}", res.project_path.display()),
                     format!("Git check {} failed: {err}", res.project_path.display())
                 ));
@@ -808,8 +795,9 @@ impl Observer {
             let proj_path_str = res.project_path.to_string_lossy().to_string();
 
             // 1. Nuovo commit locale (AUT-013) - emesso globalmente per il progetto (None)
-            if let (Some(new_c), Some(old_c)) = (&res.commit, &state.last_commit) {
-                if new_c != old_c && !new_c.is_empty() {
+            // Dopo la baseline, «nessun commit» e' un repository vuoto: il primo conta.
+            if let Some(new_c) = &res.commit {
+                if state.last_commit.as_ref() != Some(new_c) && !new_c.is_empty() {
                     self.activity_ledger
                         .insert(res.project_path.clone(), now_ms);
 
@@ -830,8 +818,10 @@ impl Observer {
             }
 
             // 2. Cambio branch (AUT-013) - emesso globalmente per il progetto (None)
-            if let (Some(new_b), Some(old_b)) = (&res.branch, &state.last_branch) {
-                if new_b != old_b && !new_b.is_empty() {
+            // Senza commit prima, il ramo e' solo quello appena nato; con HEAD staccata
+            // tornare su un ramo e' un cambio.
+            if let (Some(new_b), Some(_)) = (&res.branch, &state.last_commit) {
+                if state.last_branch.as_ref() != Some(new_b) && !new_b.is_empty() {
                     self.activity_ledger
                         .insert(res.project_path.clone(), now_ms);
 
@@ -1121,8 +1111,6 @@ fn branch_at(project_path: &str) -> Option<String> {
     }
 }
 
-// --- Funzioni di utilità e controlli di sicurezza ---
-
 /// Determina se un percorso risiede su una condivisione di rete (AUT-016).
 fn is_network_path(p: &Path) -> bool {
     let s = p.to_string_lossy();
@@ -1233,8 +1221,6 @@ fn now_millis() -> i64 {
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
 }
-
-// --- Esecuzione comandi Git sicura e bounded (AUT-013) ---
 
 /// Esegue un comando Git in sola lettura con timeout rigoroso, senza shell o PowerShell.
 fn run_git_bounded(
@@ -1411,8 +1397,6 @@ fn check_git_project(
         generation,
     }
 }
-
-// --- Matching pattern Glob autonomo e robusto (AUT-095) ---
 
 /// Verifica se un percorso soddisfa almeno uno dei pattern forniti.
 fn matches_any_pattern(path: &str, patterns: &[&str]) -> bool {
@@ -1649,7 +1633,6 @@ mod tests {
         }];
         let mut observer = Observer::new();
         observer.update(&projects, &[], &[]);
-        assert_eq!(observer.current_branch(&project_path), None);
         assert_eq!(observer.current_branch_now(&project_path), Some(initial));
         git_in(&dir, &["checkout", "-q", "-b", "alt"]);
         assert_eq!(

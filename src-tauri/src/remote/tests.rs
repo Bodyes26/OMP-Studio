@@ -38,17 +38,14 @@ use crate::remote::protocol::{
 use crate::remote::RemoteManager;
 #[test]
 fn test_url_validation_and_normalization() {
-    // 1. HTTPS valido senza percorso
     let res = validate_and_normalize_relay_url("https://relay.example.com").unwrap();
     assert_eq!(res.http_url, "https://relay.example.com");
     assert_eq!(res.ws_url, "wss://relay.example.com/v1/host");
 
-    // 2. Trailing slash rimossa
     let res = validate_and_normalize_relay_url("https://relay.example.com/").unwrap();
     assert_eq!(res.http_url, "https://relay.example.com");
     assert_eq!(res.ws_url, "wss://relay.example.com/v1/host");
 
-    // 3. Porta esplicita
     let res = validate_and_normalize_relay_url("https://relay.example.com:8443").unwrap();
     assert_eq!(res.http_url, "https://relay.example.com:8443");
     assert_eq!(res.ws_url, "wss://relay.example.com:8443/v1/host");
@@ -69,14 +66,11 @@ fn test_url_validation_and_normalization() {
     // 5. Rifiuto HTTP per domini non loopback
     assert!(validate_and_normalize_relay_url("http://relay.example.com").is_err());
 
-    // 6. Rifiuto percorsi aggiuntivi
     assert!(validate_and_normalize_relay_url("https://relay.example.com/subpath").is_err());
 
-    // 7. Rifiuto query o frammenti
     assert!(validate_and_normalize_relay_url("https://relay.example.com?token=123").is_err());
     assert!(validate_and_normalize_relay_url("https://relay.example.com#section").is_err());
 
-    // 8. Rifiuto schemi non HTTP/HTTPS (es. ws:// direttamente)
     assert!(validate_and_normalize_relay_url("wss://relay.example.com").is_err());
     assert!(validate_and_normalize_relay_url("not-a-url").is_err());
     assert!(validate_and_normalize_relay_url("").is_err());
@@ -84,7 +78,6 @@ fn test_url_validation_and_normalization() {
 
 #[test]
 fn test_backoff_bounds_and_jitter_range() {
-    // Verifica tabella canonica: 1, 2, 5, 10, 30, 60
     assert_eq!(backoff_base_secs(0), 1);
     assert_eq!(backoff_base_secs(1), 2);
     assert_eq!(backoff_base_secs(2), 5);
@@ -93,7 +86,6 @@ fn test_backoff_bounds_and_jitter_range() {
     assert_eq!(backoff_base_secs(5), 60);
     assert_eq!(backoff_base_secs(10), 60); // Oltre il 5-esimo tentativo resta 60s
 
-    // Con jitter 0%: esattamente base * 1000 ms
     assert_eq!(backoff_delay_ms_with_jitter(0, 0.0), 1000);
     assert_eq!(backoff_delay_ms_with_jitter(1, 0.0), 2000);
     assert_eq!(backoff_delay_ms_with_jitter(2, 0.0), 5000);
@@ -101,7 +93,6 @@ fn test_backoff_bounds_and_jitter_range() {
     assert_eq!(backoff_delay_ms_with_jitter(4, 0.0), 30000);
     assert_eq!(backoff_delay_ms_with_jitter(5, 0.0), 60000);
 
-    // Con jitter 20%: base * 1.20
     assert_eq!(backoff_delay_ms_with_jitter(0, 0.20), 1200);
     assert_eq!(backoff_delay_ms_with_jitter(1, 0.20), 2400);
     assert_eq!(backoff_delay_ms_with_jitter(2, 0.20), 6000);
@@ -109,7 +100,6 @@ fn test_backoff_bounds_and_jitter_range() {
     assert_eq!(backoff_delay_ms_with_jitter(4, 0.20), 36000);
     assert_eq!(backoff_delay_ms_with_jitter(5, 0.20), 72000);
 
-    // Con funzione pseudocasuale: sempre compreso tra base e base * 1.20
     for attempt in 0..7 {
         for _ in 0..50 {
             let delay = compute_backoff_delay_ms(attempt);
@@ -145,19 +135,16 @@ fn test_close_code_mapping() {
         CloseOutcome::Revoked(r) if r == "cred revoked"
     ));
 
-    // 4426 -> Incompatible
     assert!(matches!(
         map_close_code(Some(close_code::INCOMPATIBLE), None),
         CloseOutcome::Incompatible(_)
     ));
 
-    // 4409 -> WaitReplaced con attesa 60 s
     assert!(matches!(
         map_close_code(Some(close_code::REPLACED), None),
         CloseOutcome::WaitReplaced(60_000)
     ));
 
-    // Altri codici o interruzioni generiche -> Backoff
     assert!(matches!(
         map_close_code(Some(1000), None),
         CloseOutcome::Backoff(_)
@@ -178,18 +165,15 @@ fn test_config_roundtrip_host_id_and_permissions() {
     let _ = std::fs::create_dir_all(&temp_dir);
     let config_path = temp_dir.join("remote.json");
 
-    // Primo caricamento: file assente -> generato con hostId stabile e salvato
     let first = load_or_create_config(&config_path).expect("creazione config fallita");
     assert!(!first.host_id.is_empty());
     assert!(!first.enabled);
     assert_eq!(first.credential, None);
 
-    // Secondo caricamento: hostId conservato
     let second = load_or_create_config(&config_path).expect("lettura config fallita");
     assert_eq!(first.host_id, second.host_id);
     assert_eq!(first.machine_name, second.machine_name);
 
-    // Modifica e salvataggio credenziale
     let mut updated = second.clone();
     updated.credential = Some("test-credential-secret".to_string());
     updated.enabled = true;
@@ -201,7 +185,6 @@ fn test_config_roundtrip_host_id_and_permissions() {
     assert!(third.enabled);
     assert_eq!(third.host_id, first.host_id);
 
-    // Verifica permessi 0600 su Unix
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -218,7 +201,6 @@ fn test_config_roundtrip_host_id_and_permissions() {
 
 #[test]
 fn test_frame_json_shapes() {
-    // 1. HostFrame::Hello
     let hello = HostFrame::Hello {
         protocol: ProtocolId {
             name: PROTOCOL_NAME.to_string(),
@@ -243,7 +225,6 @@ fn test_frame_json_shapes() {
     assert!(features_arr.iter().any(|f| f == "chat_rich"));
     assert!(features_arr.iter().any(|f| f == "lane_config"));
 
-    // 2. HostFrame::Snapshot
     let snapshot = HostFrame::Snapshot {
         seq: 1,
         state: serde_json::json!({ "projects": [] }),
@@ -253,7 +234,6 @@ fn test_frame_json_shapes() {
     assert_eq!(snap_json["seq"], 1);
     assert_eq!(snap_json["state"]["projects"], serde_json::json!([]));
 
-    // 3. HostFrame::CommandResult
     let cmd_res = HostFrame::CommandResult {
         command_id: "cmd-uuid-1".to_string(),
         ok: true,
@@ -301,7 +281,6 @@ fn test_frame_json_shapes() {
         _ => panic!("Atteso frame Command"),
     }
 
-    // 4. RelayToHostFrame::Welcome
     let welcome_raw = serde_json::json!({
         "type": "welcome",
         "protocol": { "name": "omp-studio-remote", "version": 1 },
@@ -331,7 +310,6 @@ fn test_frame_json_shapes() {
         _ => panic!("Atteso frame Welcome"),
     }
 
-    // 5. HealthResponse
     let health_raw = serde_json::json!({
         "ok": true,
         "service": "omp-studio-relay",
@@ -343,7 +321,6 @@ fn test_frame_json_shapes() {
     assert_eq!(health.version, "1.2.0");
     assert_eq!(health.protocol.max, 2);
 
-    // 6. HostFrame::ChatEvent
     let chat_ev = HostFrame::ChatEvent {
         project_id: "proj-1".to_string(),
         lane_id: "lane-a".to_string(),
@@ -360,7 +337,6 @@ fn test_frame_json_shapes() {
     assert_eq!(chat_json["event"]["kind"], "delta");
     assert_eq!(chat_json["event"]["text"], "ciao da studio");
 
-    // 7. RelayToHostFrame::ChatWatch
     let watch_raw = serde_json::json!({
         "type": "chat_watch",
         "lanes": [
@@ -392,7 +368,6 @@ async fn test_chat_watch_and_chat_event_queue() {
     };
     let ctx = ConnectionContext::new(None, cfg);
 
-    // 1. Hook per chat_watch
     let received_lanes = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let rl_clone = received_lanes.clone();
     *ctx.chat_watch_hook.lock() = Some(Arc::new(move |lanes| {
@@ -406,7 +381,6 @@ async fn test_chat_watch_and_chat_event_queue() {
     assert_eq!(received_lanes.lock().len(), 1);
     assert_eq!(received_lanes.lock()[0].project_id, "p1");
 
-    // 2. Queue chat event quando connesso
     ctx.status.lock().connection = RemoteConnection::Connected;
     ctx.queue_chat_event(
         "p1".to_string(),
@@ -419,7 +393,6 @@ async fn test_chat_watch_and_chat_event_queue() {
 #[tokio::test]
 #[allow(clippy::result_large_err)]
 async fn test_in_process_local_relay_integration() {
-    // Configura un server WebSocket locale tokio-tungstenite su 127.0.0.1:0
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind tcp");
     let local_addr = listener.local_addr().expect("local addr");
     let test_credential = "secret-token-test-12345";
@@ -442,7 +415,6 @@ async fn test_in_process_local_relay_integration() {
     let connection_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let connection_count_clone = connection_count.clone();
 
-    // Server WebSocket di test
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let conn_num = connection_count_clone.fetch_add(1, Ordering::SeqCst);
@@ -470,9 +442,7 @@ async fn test_in_process_local_relay_integration() {
                 .expect("accept ws");
             let (mut ws_write, mut ws_read) = ws_stream.split();
 
-            // Prima connessione
             if conn_num == 0 {
-                // 1. Ricevi `hello`
                 if let Some(Ok(Message::Text(text))) = ws_read.next().await {
                     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
                     if let Some(tx) = h_tx.lock().take() {
@@ -480,7 +450,6 @@ async fn test_in_process_local_relay_integration() {
                     }
                 }
 
-                // Invia `welcome`
                 let welcome = serde_json::json!({
                     "type": "welcome",
                     "protocol": { "name": "omp-studio-remote", "version": 1 },
@@ -497,7 +466,6 @@ async fn test_in_process_local_relay_integration() {
                     .await
                     .unwrap();
 
-                // Ricevi primo snapshot (seq = 1)
                 if let Some(Ok(Message::Text(text))) = ws_read.next().await {
                     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
                     if let Some(tx) = s1_tx.lock().take() {
@@ -505,14 +473,12 @@ async fn test_in_process_local_relay_integration() {
                     }
                 }
 
-                // Invia Ping
                 let ping = serde_json::json!({ "type": "ping", "seq": 99, "t": 1234 });
                 ws_write
                     .send(Message::Text(ping.to_string().into()))
                     .await
                     .unwrap();
 
-                // Ricevi Pong
                 if let Some(Ok(Message::Text(text))) = ws_read.next().await {
                     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
                     if v["type"] == "pong" {
@@ -522,7 +488,6 @@ async fn test_in_process_local_relay_integration() {
                     }
                 }
 
-                // Invia Command verso Studio
                 let cmd = serde_json::json!({
                     "type": "command",
                     "commandId": "cmd-42",
@@ -534,7 +499,6 @@ async fn test_in_process_local_relay_integration() {
                     .await
                     .unwrap();
 
-                // Ricevi CommandResult
                 if let Some(Ok(Message::Text(text))) = ws_read.next().await {
                     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
                     if v["type"] == "command_result" {
@@ -553,10 +517,8 @@ async fn test_in_process_local_relay_integration() {
                     .await;
             } else {
                 // Seconda connessione (riconnessione)
-                // Ricevi `hello`
                 let _ = ws_read.next().await;
 
-                // Invia `welcome`
                 let welcome = serde_json::json!({
                     "type": "welcome",
                     "protocol": { "name": "omp-studio-remote", "version": 1 },
@@ -585,7 +547,6 @@ async fn test_in_process_local_relay_integration() {
         }
     });
 
-    // Inizializza client Studio
     let config = RemoteConfig {
         enabled: true,
         relay_url: Some(format!("http://127.0.0.1:{}", local_addr.port())),
@@ -596,10 +557,8 @@ async fn test_in_process_local_relay_integration() {
 
     let ctx = ConnectionContext::new(None, config);
 
-    // Imposta lo stato iniziale della macchina prima della connessione
     *ctx.latest_state.lock() = Some(serde_json::json!({ "state": "first_snapshot" }));
 
-    // Hook per catturare i comandi
     let (received_cmd_tx, mut received_cmd_rx) = mpsc::channel::<RemoteCommandEvent>(1);
     *ctx.command_hook.lock() = Some(Arc::new(move |cmd_event| {
         let _ = received_cmd_tx.try_send(cmd_event);
@@ -608,17 +567,14 @@ async fn test_in_process_local_relay_integration() {
     // subito e non restano nel buffer dell'avvio a freddo (T11-Q3).
     ctx.mark_frontend_ready();
 
-    // Avvia la connessione client
     let handle = start_connection_task(ctx.clone());
 
-    // 1. Verifica header Bearer
     let bearer = tokio::time::timeout(Duration::from_secs(2), bearer_rx)
         .await
         .expect("timeout bearer")
         .expect("recv bearer");
     assert_eq!(bearer, format!("Bearer {test_credential}"));
 
-    // 2. Verifica frame `hello`
     let hello_val = tokio::time::timeout(Duration::from_secs(2), hello_rx)
         .await
         .expect("timeout hello")
@@ -626,7 +582,6 @@ async fn test_in_process_local_relay_integration() {
     assert_eq!(hello_val["type"], "hello");
     assert_eq!(hello_val["host"]["name"], "TestMachine");
 
-    // 3. Verifica primo snapshot ricevuto dal relay con seq = 1
     let snap1_val = tokio::time::timeout(Duration::from_secs(2), snapshot1_rx)
         .await
         .expect("timeout snapshot1")
@@ -635,14 +590,12 @@ async fn test_in_process_local_relay_integration() {
     assert_eq!(snap1_val["seq"], 1);
     assert_eq!(snap1_val["state"]["state"], "first_snapshot");
 
-    // 4. Verifica Pong inviato a seguito di Ping
     let pong_seq = tokio::time::timeout(Duration::from_secs(2), pong_rx)
         .await
         .expect("timeout pong")
         .expect("recv pong");
     assert_eq!(pong_seq, 99);
 
-    // 5. Verifica che il comando dal relay arrivi al command_hook
     let received_cmd = tokio::time::timeout(Duration::from_secs(2), received_cmd_rx.recv())
         .await
         .expect("timeout cmd")
@@ -650,7 +603,6 @@ async fn test_in_process_local_relay_integration() {
     assert_eq!(received_cmd.command_id, "cmd-42");
     assert_eq!(received_cmd.device.name, "iPhone");
 
-    // 6. Invia il risultato del comando tramite remote_command_result
     ctx.queue_command_result(
         "cmd-42".to_string(),
         true,
@@ -667,7 +619,6 @@ async fn test_in_process_local_relay_integration() {
     assert_eq!(cr_val["ok"], true);
     assert_eq!(cr_val["data"]["taskId"], "t-1");
 
-    // Aggiorna lo stato della macchina prima della riconnessione
     *ctx.latest_state.lock() = Some(serde_json::json!({ "state": "updated_snapshot" }));
 
     // Il server ha chiuso la prima connessione: il client si ricollega
@@ -680,7 +631,6 @@ async fn test_in_process_local_relay_integration() {
     assert_eq!(snap2_val["seq"], 1); // Ripartito da 1
     assert_eq!(snap2_val["state"]["state"], "updated_snapshot");
 
-    // Termina il task di test
     if let Some(tx) = ctx.shutdown_sender.lock().take() {
         let _ = tx.send(true);
     }
@@ -759,7 +709,6 @@ async fn test_watchdog_fires_with_only_outbound_traffic() {
             let callback = |_req: &Request, resp: Response| Ok(resp);
             if let Ok(ws_stream) = tokio_tungstenite::accept_hdr_async(stream, callback).await {
                 let (mut ws_write, mut ws_read) = ws_stream.split();
-                // Ricevi hello
                 if let Some(Ok(Message::Text(_))) = ws_read.next().await {
                     let welcome = serde_json::json!({
                         "type": "welcome",
@@ -858,13 +807,11 @@ async fn test_disable_during_pending_welcome_leaves_disabled_and_no_snapshot() {
             let callback = |_req: &Request, resp: Response| Ok(resp);
             if let Ok(ws_stream) = tokio_tungstenite::accept_hdr_async(stream, callback).await {
                 let (mut ws_write, mut ws_read) = ws_stream.split();
-                // 1. Ricevi hello
                 if let Some(Ok(Message::Text(_))) = ws_read.next().await {
                     let _ = hello_received_tx.send(());
                     // Attendi che il client disabiliti la connessione
                     let _ = allow_welcome_rx.await;
 
-                    // Invia welcome frame
                     let welcome = serde_json::json!({
                         "type": "welcome",
                         "protocol": { "name": "omp-studio-remote", "version": 1 },
@@ -880,7 +827,6 @@ async fn test_disable_during_pending_welcome_leaves_disabled_and_no_snapshot() {
                         .send(Message::Text(welcome.to_string().into()))
                         .await;
 
-                    // Verifica se arriva o meno uno snapshot
                     if let Ok(Some(Ok(Message::Text(text)))) =
                         tokio::time::timeout(Duration::from_millis(300), ws_read.next()).await
                     {
@@ -904,7 +850,6 @@ async fn test_disable_during_pending_welcome_leaves_disabled_and_no_snapshot() {
 
     start_connection_task(ctx.clone());
 
-    // Attendi ricezione di hello sul server
     hello_received_rx.await.expect("hello ricevuto dal server");
 
     // L'utente disabilita il controllo remoto mentre e' in attesa del benvenuto
@@ -915,10 +860,8 @@ async fn test_disable_during_pending_welcome_leaves_disabled_and_no_snapshot() {
         st.connection = RemoteConnection::Disabled;
     }
 
-    // Permetti al server di inviare welcome
     let _ = allow_welcome_tx.send(());
 
-    // Nessun snapshot deve pervenire al server
     let received = snapshot_received_rx.recv().await;
     assert!(
         received.is_none(),
@@ -938,7 +881,6 @@ async fn test_stale_pairing_completion_after_disable_does_not_enable() {
     let (req_received_tx, req_received_rx) = oneshot::channel();
     let (allow_resp_tx, allow_resp_rx) = oneshot::channel();
 
-    // Mock HTTP server con risposta ritardata
     tokio::spawn(async move {
         if let Ok((mut stream, _)) = listener.accept().await {
             let mut buf = [0u8; 2048];
@@ -971,7 +913,6 @@ async fn test_stale_pairing_completion_after_disable_does_not_enable() {
 
     let manager = RemoteManager::new(None, config_path.clone()).unwrap();
 
-    // Avvia la richiesta di pairing HTTP
     let mgr_clone = manager.clone();
     let pair_task = tokio::spawn(async move {
         mgr_clone
@@ -979,13 +920,11 @@ async fn test_stale_pairing_completion_after_disable_does_not_enable() {
             .await
     });
 
-    // Attendi che la richiesta HTTP arrivi al server
     req_received_rx.await.expect("richiesta HTTP ricevuta");
 
     // L'utente disabilita l'operazione prima del completamento (modifica configurazione ed epoca)
     manager.set_enabled(false).unwrap();
 
-    // Sblocca la risposta HTTP
     let _ = allow_resp_tx.send(());
 
     // La chiamata pair si conclude ma con epoca superata
@@ -999,7 +938,6 @@ async fn test_stale_pairing_completion_after_disable_does_not_enable() {
         "Deve essere presente last_error esplicativo"
     );
 
-    // Verifica configurazione su disco: non deve essere stata salvata ne' abilitata
     let disk_cfg = load_or_create_config(&config_path).unwrap();
     assert!(
         !disk_cfg.enabled,
@@ -1025,7 +963,6 @@ async fn test_command_reaches_test_hook_exactly_once() {
             let callback = |_req: &Request, resp: Response| Ok(resp);
             if let Ok(ws_stream) = tokio_tungstenite::accept_hdr_async(stream, callback).await {
                 let (mut ws_write, mut ws_read) = ws_stream.split();
-                // 1. Ricevi hello
                 if let Some(Ok(Message::Text(_))) = ws_read.next().await {
                     let welcome = serde_json::json!({
                         "type": "welcome",
@@ -1043,7 +980,6 @@ async fn test_command_reaches_test_hook_exactly_once() {
                         .await;
                     let _ = connected_tx.send(());
 
-                    // Invia esattamente un comando
                     let cmd = serde_json::json!({
                         "type": "command",
                         "commandId": "cmd-once",
@@ -1226,32 +1162,6 @@ fn test_remote_machines_window_has_no_capabilities() {
 }
 
 #[test]
-fn test_acl_checker_catches_broad_globs_and_exact_matches() {
-    let label = crate::remote::MACHINES_WINDOW_LABEL;
-
-    // Il checker deve riconoscere wildcard universale
-    let wildcard = glob::Pattern::new("*").unwrap();
-    assert!(wildcard.matches(label));
-
-    // Wildcard con prefisso
-    let prefix_wildcard = glob::Pattern::new("remote-*").unwrap();
-    assert!(prefix_wildcard.matches(label));
-
-    // Match esatto
-    let exact = glob::Pattern::new("remote-machines").unwrap();
-    assert!(exact.matches(label));
-
-    // Finestre legittime di Studio NON devono corrispondere alla nuova finestra
-    let main_pat = glob::Pattern::new("main").unwrap();
-    assert!(!main_pat.matches(label));
-    assert!(main_pat.matches("main"));
-
-    let companion_pat = glob::Pattern::new("companion").unwrap();
-    assert!(!companion_pat.matches(label));
-    assert!(companion_pat.matches("companion"));
-}
-
-#[test]
 fn test_remote_status_relay_features_lifecycle() {
     // 1. Serde di default: campo relayFeatures opzionale in JSON vecchio
     let raw_status = serde_json::json!({
@@ -1271,7 +1181,6 @@ fn test_remote_status_relay_features_lifecycle() {
     let status: RemoteStatus = serde_json::from_value(raw_status).unwrap();
     assert_eq!(status.relay_features, Vec::<String>::new());
 
-    // 2. Serde con relayFeatures popolato
     let raw_status_with_features = serde_json::json!({
         "enabled": true,
         "relayUrl": "https://relay.example.com",

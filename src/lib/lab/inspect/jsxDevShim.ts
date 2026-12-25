@@ -14,12 +14,6 @@
 /** Nome dell'attributo DOM con `file:riga:colonna` del JSX che ha creato l'elemento. */
 const LAB_LOC_ATTR = 'data-lab-loc';
 
-/** `vfs:/src/App.tsx` + 12 + 5 -> `src/App.tsx:12:5` (percorso relativo al prototipo). */
-export function labLocFromSource(fileName: string, lineNumber: number, columnNumber: number): string {
-	const path = fileName.replace(/^(?:[a-z-]+:)?\/+/i, '');
-	return `${path}:${lineNumber}:${columnNumber}`;
-}
-
 /** Sorgente del modulo virtuale `react/jsx-dev-runtime` iniettato dal compilatore. */
 export const LAB_JSX_DEV_SHIM = `import { jsx, jsxs, Fragment } from 'react/jsx-runtime';
 export { Fragment };

@@ -149,8 +149,6 @@ export function quietForMs(state: RunActivity, now: number): number {
 	return Math.max(0, now - state.lastActivityAt);
 }
 
-/* ------------------------------------------------ ri-verifica su get_state */
-
 export type QuietVerdict =
 	| { quiet: true }
 	| { quiet: false; reason: 'streaming' | 'compacting' | 'queue' | 'background' };

@@ -75,6 +75,8 @@
 			return;
 		}
 
+		// Nell'attesa si vede il testo corrente, non i colori di quello vecchio.
+		colorizedHtml = null;
 		let cancelled = false;
 		const timer = setTimeout(() => {
 			colorizeCode(currentText, currentLang)

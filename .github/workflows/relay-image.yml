@@ -16,6 +16,8 @@ on:
       - "src/lib/**"
       - "src/tsconfig.json"
       - "messages/**"
+      - "package.json"
+      - "bun.lock"
       - "project.inlang/**"
       - ".dockerignore"
       - ".github/workflows/relay-image.yml"

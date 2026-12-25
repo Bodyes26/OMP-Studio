@@ -49,19 +49,15 @@ export function decideFileReload(params: DecideFileReloadParams): FileReloadActi
 		return { action: 'ignore' };
 	}
 
-	// Il file nell'editor non ha modifiche non salvate (pulito)
 	const isClean = currentContent === baselineContent;
 	if (isClean) {
 		return { action: 'reload', content: diskContent };
 	}
 
-	// Il file ha modifiche non salvate (sporco):
-	// Se il disco coincide gia' con le modifiche locali correnti, allinea senza conflitto
 	if (diskContent === currentContent) {
 		return { action: 'reload', content: diskContent };
 	}
 
-	// Conflitto: file sporco con versione su disco diversa sia dalla baseline che dalle modifiche locali
 	return { action: 'conflict', diskContent };
 }
 

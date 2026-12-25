@@ -13,8 +13,6 @@ export interface RoleWrite {
 	role: RoleId;
 	/** Selettore scelto: pick dell'utente, valore attuale o proposta. */
 	selector: string;
-	/** Vero quando il valore viene dalla proposta e non da una scelta. */
-	fromProposal: boolean;
 	/** Thinking della proposta, solo per `plan` e senza scelta dell'utente. */
 	thinking: string | null;
 }
@@ -58,7 +56,6 @@ export function planRoleChoices(
 		writes.push({
 			role,
 			selector: chosen,
-			fromProposal: picked === undefined && chosen === entry?.selector,
 			thinking: role === 'plan' && picked === undefined ? (entry?.thinking ?? null) : null
 		});
 	}

@@ -178,7 +178,7 @@
 			disabled={loading}
 		>
 			<IconBellOff />
-			<span>{loading ? t('notificationsEnabling') : t('disableNotifications')}</span>
+			<span>{t('disableNotifications')}</span>
 		</button>
 	{:else if pushState === 'unregistered'}
 		<button

@@ -35,15 +35,12 @@ impl ProjectTasksState {
         }
     }
 
-    /// Ricorda il contenuto scritto da Studio per un progetto.
     fn remember_studio_content(&self, project_path: &str, content: &str) {
         self.last_contents
             .lock()
             .insert(project_key(project_path), content.to_string());
     }
 
-    /// Dimentica il contenuto noto di un progetto (watcher rimosso o
-    /// scrittura fallita).
     fn forget_content(&self, key: &str) {
         self.last_contents.lock().remove(key);
     }
@@ -66,7 +63,6 @@ impl ProjectTasksState {
     }
 }
 
-/// Chiave normalizzata del progetto nelle mappe dello stato del watcher.
 fn project_key(project_path: &str) -> String {
     project_path.replace('\\', "/").to_lowercase()
 }
@@ -92,12 +88,10 @@ fn require_project_root(project_path: &str) -> Result<PathBuf, String> {
     Ok(root.to_path_buf())
 }
 
-/// Risolve il percorso della cartella `.omp` per un progetto.
 fn project_omp_dir(project_path: &str) -> PathBuf {
     Path::new(project_path).join(".omp")
 }
 
-/// Risolve il percorso di `.omp/tasks.json` per un progetto.
 fn project_tasks_file(project_path: &str) -> PathBuf {
     project_omp_dir(project_path).join("tasks.json")
 }
@@ -113,25 +107,23 @@ fn ensure_auto_ignore(omp_dir: &Path) -> Result<(), String> {
         })?;
     }
     let gitignore_path = omp_dir.join(".gitignore");
-    let needs_entry = if gitignore_path.exists() {
-        match fs::read_to_string(&gitignore_path) {
-            Ok(content) => !content.lines().any(|line| {
-                let trimmed = line.trim();
-                trimmed == "tasks.json" || trimmed == "/tasks.json" || trimmed == "*"
-            }),
-            Err(_) => true,
-        }
-    } else {
-        true
+    // A byte: un `.gitignore` non UTF-8 e' dell'utente e non si riscrive perso.
+    let mut existing = match fs::read(&gitignore_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(_) => return Ok(()),
     };
+    let needs_entry = !String::from_utf8_lossy(&existing).lines().any(|line| {
+        let trimmed = line.trim();
+        trimmed == "tasks.json" || trimmed == "/tasks.json" || trimmed == "*"
+    });
 
     if needs_entry {
         let entry = crate::tr!(
             "\n# OMP Studio: task locali non versionati\ntasks.json\n.tasks.json.*.tmp\n",
             "\n# OMP Studio: local tasks, not versioned\ntasks.json\n.tasks.json.*.tmp\n"
         );
-        let mut existing = fs::read_to_string(&gitignore_path).unwrap_or_default();
-        existing.push_str(entry);
+        existing.extend_from_slice(entry.as_bytes());
         fs::write(&gitignore_path, existing).map_err(|e| {
             crate::tr!(
                 format!("Impossibile aggiornare .omp/.gitignore: {}", e),
@@ -180,11 +172,28 @@ fn write_tasks_file(project_path: &str, content: &str) -> Result<(), String> {
     crate::fs_atomic::atomic_write(&omp_dir.join("tasks.json"), content.as_bytes())
 }
 
+/// Errore stabile: il file e' cambiato dopo la lettura di chi scrive.
+const TASKS_CONFLICT: &str = "tasks_conflict";
+
+/// Con `expected` scrive solo se il file e' ancora quello letto: la finestra
+/// rapida legge, aggiunge e riscrive mentre la principale puo' salvare.
+fn write_tasks_checked(project_path: &str, content: &str, expected: Option<&str>) -> Result<(), String> {
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(expected) = expected {
+        if fs::read_to_string(project_tasks_file(project_path)).unwrap_or_default() != expected {
+            return Err(TASKS_CONFLICT.to_string());
+        }
+    }
+    write_tasks_file(project_path, content)
+}
+
 /// Scrive in modo atomico il file `.omp/tasks.json`.
 #[tauri::command]
 pub async fn project_tasks_write(
     project_path: String,
     content: String,
+    expected: Option<String>,
     state: State<'_, ProjectTasksState>,
 ) -> Result<(), String> {
     // Il contenuto va registrato prima della sostituzione: il watcher puo'
@@ -193,7 +202,7 @@ pub async fn project_tasks_write(
     let norm_key = project_key(&project_path);
     state.remember_studio_content(&project_path, &content);
 
-    let result = tokio::task::spawn_blocking(move || write_tasks_file(&project_path, &content))
+    let result = tokio::task::spawn_blocking(move || write_tasks_checked(&project_path, &content, expected.as_deref()))
         .await
         .map_err(|e| {
             crate::tr!(
@@ -209,7 +218,6 @@ pub async fn project_tasks_write(
     result
 }
 
-/// Registra un watcher filesystem sulla cartella `.omp` per notificare modifiche esterne a `tasks.json`.
 #[tauri::command]
 pub async fn project_tasks_watch(
     project_path: String,
@@ -250,7 +258,6 @@ pub async fn project_tasks_watch(
                 return;
             }
 
-            // Ignora se non è una modifica o creazione
             match event.kind {
                 EventKind::Create(_) | EventKind::Modify(_) => {}
                 _ => return,
@@ -266,7 +273,6 @@ pub async fn project_tasks_watch(
                 }
             }
 
-            // Notifica il frontend dell'avvenuto cambiamento
             let _ = app_clone.emit(
                 "project-tasks-changed",
                 ProjectTasksChangedEvent {
@@ -293,7 +299,6 @@ pub async fn project_tasks_watch(
     Ok(())
 }
 
-/// Rimuove il watcher filesystem per il progetto specificato.
 #[tauri::command]
 pub async fn project_tasks_unwatch(
     project_path: String,
@@ -310,9 +315,21 @@ pub async fn project_tasks_unwatch(
 
 #[cfg(test)]
 mod tests {
-    use super::{project_tasks_file, write_tasks_file, ProjectTasksState};
+    use super::{project_tasks_file, write_tasks_checked, write_tasks_file, ProjectTasksState, TASKS_CONFLICT};
     use std::fs;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn chi_scrive_su_una_lettura_vecchia_si_ferma() {
+        let project = temp_project("conflitto");
+        let path = project.to_str().unwrap();
+        write_tasks_checked(path, "uno", Some("")).unwrap();
+        write_tasks_checked(path, "due", None).unwrap();
+        assert_eq!(write_tasks_checked(path, "tre", Some("uno")).unwrap_err(), TASKS_CONFLICT);
+        assert_eq!(fs::read_to_string(project_tasks_file(path)).unwrap(), "due");
+        write_tasks_checked(path, "tre", Some("due")).unwrap();
+        let _ = fs::remove_dir_all(&project);
+    }
 
     fn temp_project(label: &str) -> PathBuf {
         let dir =

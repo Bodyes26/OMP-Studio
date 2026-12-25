@@ -479,8 +479,12 @@ class ModelSettingsStore {
 				const nextProject = cfg.projectPath ?? null;
 				const projectChanged = previousProject !== nextProject;
 				const hadUnsaved = this.hasUnsavedChanges;
+				const oldBase = this.config;
 				this.config = cfg;
-				if (!hadUnsaved || projectChanged) {
+				if (hadUnsaved && !projectChanged && oldBase && this.draftConfig) {
+					// La bozza tiene solo le proprie modifiche: il resto segue il file.
+					this.draftConfig = mergeDraftValue(this.draftConfig, oldBase, cfg) as ModelConfigDto;
+				} else {
 					this.draftConfig = JSON.parse(JSON.stringify(cfg));
 					this.syncRoleScope(cfg, projectChanged);
 				}
@@ -617,6 +621,7 @@ class ModelSettingsStore {
 	}
 
 	openModal(tab: 'roles' | 'catalog' | 'providers' | 'free' = 'roles', targetProvider?: string) {
+		this.modelPickCallback = null;
 		this.activeTab = tab;
 		if (targetProvider) {
 			if (tab === 'catalog') {
@@ -635,8 +640,8 @@ class ModelSettingsStore {
 	}
 
 	openForSelection(callback: (selector: string) => void) {
-		this.modelPickCallback = callback;
 		this.openModal('catalog');
+		this.modelPickCallback = callback;
 	}
 
 	selectModel(selector: string) {
@@ -1167,7 +1172,8 @@ class ModelSettingsStore {
 	private mergeLocalCatalog(base: ModelDto[], customCat: ModelDto[]): ModelDto[] {
 		if (base.length === 0) return customCat;
 		const customProviders = new Set(Object.keys(this.draftCustomProviders));
-		const kept = base.filter((m) => !customProviders.has(m.provider) || m.isCustom === false);
+		// Un provider personalizzato eliminato non e' piu' nella bozza: via anche le sue voci.
+		const kept = base.filter((m) => m.isCustom === false || (!customProviders.has(m.provider) && !m.isCustom));
 		// Evita duplicati con selector già presenti da non-custom.
 		const seen = new Set(kept.map((m) => m.selector));
 		for (const m of customCat) if (!seen.has(m.selector)) { kept.push(m); seen.add(m.selector); }
@@ -1341,6 +1347,8 @@ class ModelSettingsStore {
 			}
 
 			this.healthReport = report;
+			// L'impronta comprende i provider da riautenticare: senza elenco cambierebbe.
+			if (this.providers.length === 0) await this.loadProviders();
 			await this.syncAuthentication();
 			this.lastCheckAt = report.checkedAt || Date.now();
 
@@ -1375,7 +1383,9 @@ class ModelSettingsStore {
 		this.saving = true;
 		try {
 			await invoke('apply_model_fixes', { fixes });
-			await this.loadAll();
+			// `loadAll` butterebbe una bozza non salvata: si riallinea tenendola.
+			if (this.hasUnsavedChanges) await this.realignAfterFreeAction();
+			else await this.loadAll();
 			this.clearSuggestionsCache();
 			this.healthModalOpen = false;
 			await this.checkHealth({ refresh: false, silent: true });
@@ -1511,7 +1521,7 @@ class ModelSettingsStore {
 	}
 
 	addFallback(role: string, modelSelector: string) {
-		if (!this.draftConfig || this.isRoleLocked(role)) return;
+		if (!this.draftConfig || !this.canEditRoles || this.isRoleLocked(role)) return;
 		const list = this.draftConfig.fallbackChains[role] ? [...this.draftConfig.fallbackChains[role]] : [];
 		if (!list.includes(modelSelector)) {
 			list.push(modelSelector);

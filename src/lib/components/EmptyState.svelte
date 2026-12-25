@@ -6,7 +6,6 @@
 		label: string;
 		shortcut?: string;
 		onClick: () => void;
-		primary?: boolean;
 	}
 
 	export interface EmptyStateShortcut {
@@ -59,15 +58,6 @@
 
 	const defaultShortcuts = $derived.by<EmptyStateShortcut[]>(() => {
 		if (shortcuts.length > 0) return shortcuts;
-		if (variant === 'no-projects') {
-			return [
-				{ key: 'Ctrl+Alt+N', label: m.empty_state_shortcut_open_folder() },
-				{ key: 'Ctrl+Alt+S', label: m.empty_state_shortcut_scratchpad() },
-				{ key: 'Ctrl+Alt+P', label: m.empty_state_shortcut_lab() },
-				{ key: 'Ctrl+Alt+U', label: m.empty_state_shortcut_quota() },
-				{ key: 'Ctrl+Alt+,', label: m.empty_state_shortcut_settings() }
-			];
-		}
 		if (variant === 'no-tasks') {
 			return [
 				{ key: 'Ctrl+Alt+K', label: m.agent_panel_new_task_btn() },

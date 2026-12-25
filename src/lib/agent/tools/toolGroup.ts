@@ -104,8 +104,11 @@ export function buildToolGroupRows(
 				par
 			});
 		} else if (entry.kind === 'assistant') {
-			const summary = summarizeThinking(thinkingText(entry));
+			const text = thinkingText(entry);
 			const running = activeAssistantId != null && entry.id === activeAssistantId;
+			// Un messaggio con le sole chiamate non ha ragionamento da mostrare.
+			if (!text && !running) continue;
+			const summary = summarizeThinking(text);
 			out.push({
 				id: entry.id,
 				kind: 'think',

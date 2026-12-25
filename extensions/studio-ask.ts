@@ -219,7 +219,15 @@ export async function loadFormImage(
 		if (!response.ok) throw new Error(`HTTP ${response.status}`);
 		const declared = Number(response.headers.get("content-length") ?? 0);
 		if (declared > MAX_FORM_IMAGE_BYTES) throw new Error(tr("Immagine troppo grande", "Image is too large"));
-		bytes = new Uint8Array(await response.arrayBuffer());
+		// La lunghezza dichiarata puo' mancare: ci si ferma mentre si legge.
+		const chunks: Uint8Array[] = [];
+		let size = 0;
+		for await (const chunk of response.body ?? []) {
+			size += chunk.byteLength;
+			if (size > MAX_FORM_IMAGE_BYTES) throw new Error(tr("Immagine troppo grande", "Image is too large"));
+			chunks.push(chunk);
+		}
+		bytes = new Uint8Array(Buffer.concat(chunks));
 	} else {
 		// La dimensione si controlla prima di leggere: un file enorme non deve
 		// arrivare in memoria per poi essere scartato.

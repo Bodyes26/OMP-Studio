@@ -19,7 +19,6 @@ const COMMANDCODE_IDENTITY_URL: &str = "https://api.commandcode.ai/alpha/whoami"
 pub struct ProviderAuthenticationDto {
     pub status: String,
     pub checked_at: Option<i64>,
-    pub detail: Option<String>,
 }
 
 #[derive(Clone)]
@@ -78,7 +77,6 @@ fn dto(status: &'static str, checked_at: Option<i64>) -> ProviderAuthenticationD
     ProviderAuthenticationDto {
         status: status.to_string(),
         checked_at,
-        detail: None,
     }
 }
 

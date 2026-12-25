@@ -225,9 +225,6 @@ export function parseSymbolLocator(
 }
 
 /** Costruttori brevi per i target piu' usati dalla palette. */
-export function fileReference(path: string): ReferenceTarget {
-	return { kind: 'file', locator: path.replace(/\\/g, '/') };
-}
 
 export function folderReference(path: string): ReferenceTarget {
 	return { kind: 'folder', locator: path.replace(/\\/g, '/').replace(/\/+$/, '') };
@@ -263,8 +260,4 @@ export function projectReference(projectId: string): ReferenceTarget {
 
 export function previewReference(sessionId: string, previewId: string): ReferenceTarget {
 	return { kind: 'preview', locator: compositeLocator(sessionId, previewId) };
-}
-
-export function symbolReference(path: string, name: string, line?: number): ReferenceTarget {
-	return { kind: 'symbol', locator: symbolLocator(path, name, line) };
 }

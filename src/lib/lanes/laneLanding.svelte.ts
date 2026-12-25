@@ -818,13 +818,17 @@ export class LaneLandingService {
 						outcome.kind === 'processes-active'
 							? m.lane_landing_cleanup_processes_active()
 							: outcome.diagnosis.message || m.lane_landing_cleanup_remove_failed();
+					await laneStore
+						.updateLane(project.id as ProjectId, laneId, { status: 'review_ready', recoveryState: 'cleanup_pending' })
+						.catch(() => undefined);
 					this.createCard({
 						projectId: project.id,
 						laneId,
 						laneTitle,
 						targetBranch,
 						kind: 'error',
-						message: errorMsg
+						message: errorMsg,
+						error: { code: 'cleanup_failed', message: errorMsg }
 					});
 					const targetSession = this.findTargetSession(project.id);
 					targetSession?.pushNotice('warning', errorMsg, 'studio');
@@ -850,7 +854,8 @@ export class LaneLandingService {
 							laneTitle,
 							targetBranch,
 							kind: 'error',
-							message: m.lane_landing_branch_not_deleted({ error: errorMsg })
+							message: m.lane_landing_branch_not_deleted({ error: errorMsg }),
+							error: { code: 'cleanup_failed', message: m.lane_landing_branch_not_deleted({ error: errorMsg }) }
 						});
 						const targetSession = this.findTargetSession(project.id);
 						targetSession?.pushNotice(
@@ -866,13 +871,20 @@ export class LaneLandingService {
 					err instanceof Error
 						? err.message
 						: worktreeErrorMessage(err, m.lane_landing_cleanup_failed());
+				const current = laneStore.lanes.find((lane) => lane.projectId === project.id && lane.laneId === laneId);
+				if (current && current.status !== 'archived') {
+					await laneStore
+						.updateLane(project.id as ProjectId, laneId, { status: 'review_ready', recoveryState: 'cleanup_pending' })
+						.catch(() => undefined);
+				}
 				this.createCard({
 					projectId: project.id,
 					laneId,
 					laneTitle,
 					targetBranch,
 					kind: 'error',
-					message: errorMsg
+					message: errorMsg,
+					error: { code: 'cleanup_failed', message: errorMsg }
 				});
 				const targetSession = this.findTargetSession(project.id);
 				targetSession?.pushNotice('warning', errorMsg, 'studio');
@@ -996,9 +1008,7 @@ export class LaneLandingService {
 		await session.ensureOpen(session.sessionId);
 
 		const targetBranch = refreshed.lane.targetBranch ?? 'main';
-		const text =
-			promptText ??
-			`Nella corsia ci sono conflitti Git non risolti rispetto a ${targetBranch}. Aiutami a risolverli solo in questa corsia: modifica i file in conflitto, esegui \`git add\` sui file risolti, NON fare commit, poi chiama corsia_fatto con un riassunto: l'integrazione la ripeto io da Studio.`;
+		const text = promptText ?? m.lane_landing_conflict_prompt({ branch: targetBranch });
 
 		await session.prompt(text);
 	}

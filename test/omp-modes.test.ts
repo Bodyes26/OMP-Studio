@@ -30,7 +30,6 @@ Object.assign(globalThis, {
 	dispatchEvent: (globalThis as { dispatchEvent?: unknown }).dispatchEvent ?? (() => true)
 });
 
-const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 function deferred<T>() {
 	return Promise.withResolvers<T>();
 }

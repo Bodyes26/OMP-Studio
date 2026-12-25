@@ -125,7 +125,9 @@
 		const target = normalizeProjectPath(path);
 		const separator = root.includes('\\') ? '\\' : '/';
 		const prefix = root.endsWith(separator) ? root : root + separator;
-		if (!pathKey(target).startsWith(pathKey(prefix))) return null;
+		// Le maiuscole non contano solo nella forma Windows.
+		const inside = separator === '\\' ? target.toLowerCase().startsWith(prefix.toLowerCase()) : target.startsWith(prefix);
+		if (!inside) return null;
 		const rel = target.slice(prefix.length).replace(/\\/g, '/');
 		return rel || null;
 	}

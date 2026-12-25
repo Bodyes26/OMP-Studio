@@ -201,14 +201,6 @@ class AgentLaneService {
 	private host: AgentLaneHost | null = null;
 	private nonce = 0;
 
-	/**
-	 * La pagina chiama ancora `init`/`dispose` all'avvio e alla chiusura: da
-	 * quando non esiste piu' una coda di obiettivi non c'e' nulla da avviare.
-	 */
-	init(): void {}
-
-	dispose(): void {}
-
 	setHost(host: AgentLaneHost | null): void {
 		this.host = host;
 	}
@@ -220,8 +212,6 @@ class AgentLaneService {
 	requestDelete(projectId: string, laneId: string): void {
 		this.deleteRequest = { projectId, laneId, nonce: ++this.nonce };
 	}
-
-	/* ------------------------------------------------------- router --- */
 
 	async handleBridgeRequest(payload: CorsieBridgePayload): Promise<void> {
 		// Un backend senza router manda solo l'integrazione storica.
@@ -367,8 +357,6 @@ class AgentLaneService {
 			}
 		};
 	}
-
-	/* -------------------------------------------------------- avvia --- */
 
 	private async avvia(project: Project, body: Record<string, unknown>): Promise<BridgeResponse> {
 		const obiettivo = text(body.obiettivo);
@@ -678,8 +666,6 @@ class AgentLaneService {
 		};
 	}
 
-	/* -------------------------------------------------------- stato --- */
-
 	private async inspect(project: Project, lane: LaneRecord): Promise<ReviewInspection | null> {
 		if (!project.canonicalProjectPath || !lane.workspacePath || lane.kind === 'lab') return null;
 		try {
@@ -740,8 +726,6 @@ class AgentLaneService {
 		);
 		return { ok: true, text: formatStatoText(rows), details: { corsie: rows } };
 	}
-
-	/* ---------------------------------------------------- risultato --- */
 
 	private async risultato(project: Project, ref: string | null): Promise<BridgeResponse> {
 		const found = this.resolve(project, ref);
@@ -840,8 +824,6 @@ class AgentLaneService {
 		};
 	}
 
-	/* ------------------------------------------------------ integra --- */
-
 	private async integra(
 		project: Project,
 		payload: CorsieBridgePayload,
@@ -890,8 +872,6 @@ class AgentLaneService {
 			details: { ...result, corsia: lane.laneId, titolo: lane.title }
 		};
 	}
-
-	/* ------------------------------------------------ chiudi/scarta --- */
 
 	private async chiudi(project: Project, ref: string | null): Promise<BridgeResponse> {
 		const found = this.resolve(project, ref);
@@ -974,8 +954,6 @@ class AgentLaneService {
 		};
 	}
 
-	/* ----------------------------------------------------- consegna --- */
-
 	private async consegna(project: Project, ref: string | null): Promise<BridgeResponse> {
 		if (!project.canonicalProjectPath) return { ok: false, text: m.l10n_state_lane_no_folder() };
 		const index = await this.labIndex(project);
@@ -1036,8 +1014,6 @@ class AgentLaneService {
 		};
 	}
 
-	/* -------------------------------------------------------- fatto --- */
-
 	private async fatto(project: Project, callerLaneId: string | null, riassunto: string | null): Promise<BridgeResponse> {
 		if (!riassunto) return { ok: false, text: m.l10n_state_lane_required_field({ field: 'riassunto' }) };
 		if (callerIsMain(callerLaneId)) return { ok: false, text: 'corsia_fatto si usa solo dentro una corsia.' };
@@ -1058,8 +1034,6 @@ class AgentLaneService {
 			details: { corsia: lane.laneId, titolo: lane.title, riassunto }
 		};
 	}
-
-	/* ------------------------------------------------------ proponi --- */
 
 	private openProposal(project: Project, payload: CorsieBridgePayload, body: Record<string, unknown>): void {
 		const key = text(body.toolCallId) ?? payload.requestId;
@@ -1115,8 +1089,6 @@ class AgentLaneService {
 		this.proposals = rest;
 		this.resolvedProposals = { ...this.resolvedProposals, [key]: resolved };
 	}
-
-	/* ----------------------------------------------------- revisione --- */
 
 	/**
 	 * Mostra nella chat della Principale la revisione del brief di un prototipo

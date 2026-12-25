@@ -154,10 +154,6 @@ export class SetupLoginStore {
 		return local ?? IDLE;
 	}
 
-	get hasClient(): boolean {
-		return this.client !== null && this.client.isOpen;
-	}
-
 	/** Apre il processo e ne legge l'elenco dei provider. Idempotente. */
 	ensureOpen(): Promise<void> {
 		if (this.opening) return this.opening;
@@ -342,11 +338,19 @@ export class SetupLoginStore {
 		const requestId = this.pendingInputId;
 		const client = this.client;
 		this.pendingInputId = null;
-		if (this.activeId === providerId) this.activeId = null;
+		const inFlight = this.activeId === providerId;
+		if (inFlight) this.activeId = null;
 		if (requestId && client) {
 			void client
 				.respondUi({ type: 'extension_ui_response', id: requestId, cancelled: true })
 				.catch(() => {});
+		} else if (inFlight && client) {
+			// omp aspetta il browser e non ha una domanda da annullare: si chiude
+			// il suo processo, o il login seguente resterebbe in coda dietro.
+			this.attempt += 1;
+			this.client = null;
+			this.opening = null;
+			void client.close().catch(() => {});
 		}
 		this.set(providerId, { status: 'cancelled', promptTitle: null, promptPlaceholder: null, riskMessage: null });
 	}

@@ -634,7 +634,6 @@ pub(crate) fn terminal_foreground_busy(pid: Option<u32>) -> bool {
         return process_has_live_children(Some(pid));
     }
     let wanted = pid.to_string();
-    let mut found = false;
     for line in String::from_utf8_lossy(&output.stdout).lines() {
         let mut fields = line.split_whitespace();
         let (Some(own), Some(pgid), Some(tpgid), Some(state)) =
@@ -645,7 +644,6 @@ pub(crate) fn terminal_foreground_busy(pid: Option<u32>) -> bool {
         if own != wanted {
             continue;
         }
-        found = true;
         if state.starts_with('Z') {
             return false;
         }
@@ -657,7 +655,6 @@ pub(crate) fn terminal_foreground_busy(pid: Option<u32>) -> bool {
         }
     }
     // PID non piu' presente: il registro lo potera' da solo.
-    let _ = found;
     false
 }
 

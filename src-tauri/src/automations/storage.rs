@@ -248,7 +248,6 @@ impl Storage {
         let conn = self.conn.lock();
         let mut suspended_defs = Vec::new();
 
-        // Trova le occorrenze rimaste aperte in running o waiting
         let mut stmt = conn
             .prepare(
                 "SELECT id, automation_id, state FROM occurrences WHERE state IN ('running', 'waiting')",
@@ -269,13 +268,11 @@ impl Storage {
         drop(stmt);
 
         for (run_id, automation_id, _state) in pending_runs {
-            // Aggiorna l'occorrenza
             let _ = conn.execute(
                 "UPDATE occurrences SET state = 'unknown', requires_review = 1 WHERE id = ?1",
                 params![run_id],
             );
 
-            // Aggiorna le singole esecuzioni pendenti
             let crash_reason = crate::tr!(
                 "Arresto anomalo di Studio: esito non verificato",
                 "Studio crashed: outcome not verified"
@@ -296,8 +293,6 @@ impl Storage {
 
         Ok(suspended_defs)
     }
-
-    // --- IMPOSTAZIONI ---
 
     pub fn get_settings(&self) -> AutomationSettings {
         let conn = self.conn.lock();
@@ -328,8 +323,6 @@ impl Storage {
         })?;
         Ok(())
     }
-
-    // --- DEFINIZIONI ---
 
     pub fn get_definitions(&self) -> Result<Vec<AutomationDefinition>, String> {
         let conn = self.conn.lock();
@@ -411,16 +404,6 @@ impl Storage {
         );
 
         Ok(())
-    }
-
-    pub fn get_definition_version(&self, id: &str, revision: u64) -> Option<AutomationDefinition> {
-        let conn = self.conn.lock();
-        let res: Result<String, _> = conn.query_row(
-            "SELECT definition_json FROM definition_versions WHERE automation_id = ?1 AND revision = ?2",
-            params![id, revision as i64],
-            |r| r.get(0),
-        );
-        res.ok().and_then(|j| serde_json::from_str(&j).ok())
     }
 
     pub fn set_definition_state(&self, id: &str, state: &str) -> Result<(), String> {
@@ -634,8 +617,6 @@ impl Storage {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
-
-    // --- OCCORRENZE ED ESECUZIONI ---
 
     pub fn get_occurrences(&self, limit: usize) -> Result<Vec<AutomationOccurrence>, String> {
         let conn = self.conn.lock();
@@ -865,6 +846,7 @@ impl Storage {
                 state = excluded.state,
                 acknowledged = excluded.acknowledged,
                 requires_review = excluded.requires_review,
+                reasons_json = excluded.reasons_json,
                 targets_json = excluded.targets_json",
             params![
                 occ.id,
@@ -887,7 +869,6 @@ impl Storage {
             format!("Saving the occurrence: {}", e)
         ))?;
 
-        // Aggiorna/inserisce le singole esecuzioni
         for exec in &occ.executions {
             let exec_targets =
                 serde_json::to_string(&exec.targets).unwrap_or_else(|_| "[]".to_string());
@@ -1132,8 +1113,6 @@ impl Storage {
 
         Ok(new_deadline)
     }
-
-    // --- PROGETTI REGISTRATI ---
 
     pub fn get_registered_projects(&self) -> Result<Vec<AutomationProject>, String> {
         let conn = self.conn.lock();
@@ -1475,7 +1454,6 @@ impl Storage {
         drop(stmt);
 
         for rid in &old_run_ids {
-            // Elimina i log associati
             let mut exec_stmt = match conn.prepare("SELECT id FROM executions WHERE run_id = ?1") {
                 Ok(s) => s,
                 Err(_) => continue,
@@ -1494,7 +1472,6 @@ impl Storage {
             let _ = conn.execute("DELETE FROM occurrences WHERE id = ?1", params![rid]);
         }
 
-        // 2. Controllo spazio totale cartella output
         if let Ok(entries) = fs::read_dir(&self.outputs_dir) {
             let mut files = Vec::new();
             let mut total_size: u64 = 0;
@@ -1508,7 +1485,6 @@ impl Storage {
             }
 
             if total_size > total_bytes_cap {
-                // Ordina per data modifica crescente (piu' vecchi prima)
                 files.sort_by_key(|f| f.1);
                 for (p, _, size) in files {
                     if total_size <= total_bytes_cap {

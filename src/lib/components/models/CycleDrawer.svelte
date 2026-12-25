@@ -108,7 +108,6 @@
 				{m.ui_cycledrawer_premendo_la_scorciatoia_il_modello_attivo_avanza_8c15()}
 			</p>
 
-			<!-- Cycle Items List -->
 			<div class="cycle-list">
 				{#each cycle as item, i (item + i)}
 					{@const model = getModel(item)}
@@ -116,7 +115,7 @@
 						<span class="item-order">#{i + 1}</span>
 						
 						<div class="item-info">
-							<span class="item-name">{model?.name || item.split('/')[1] || item}</span>
+							<span class="item-name">{model?.name || item.slice(item.indexOf('/') + 1) || item}</span>
 							{#if model}
 								<span class="item-provider">
 									<ProviderLogo provider={model.provider} size={11} />
@@ -169,7 +168,6 @@
 				{/if}
 			</div>
 
-			<!-- Add Model to Cycle -->
 			<div class="add-cycle-section">
 				{#if isAdding}
 					<div class="inline-picker">
@@ -198,7 +196,6 @@
 				{/if}
 			</div>
 
-			<!-- Preview flow -->
 			{#if cycle.length > 0}
 				<div class="preview-box">
 					<div class="preview-label">{m.cycle_drawer_preview_label()}</div>
@@ -206,7 +203,7 @@
 						{#each cycle as item, idx}
 							{@const model = getModel(item)}
 							<span class="preview-node" class:current-start={idx === 0}>
-								{model?.name || item.split('/')[1] || item}
+								{model?.name || item.slice(item.indexOf('/') + 1) || item}
 							</span>
 							{#if idx < cycle.length - 1}
 								<span class="preview-arrow"><IconArrowRight /></span>

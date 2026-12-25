@@ -298,6 +298,8 @@ export class AutomationsStore {
 		}).catch((error) => {
 			if (this.lastContext === json) this.lastContext = '';
 			this.error = errorText(error);
+			// Chi chiama deve sapere che il contesto non e' arrivato.
+			throw error;
 		});
 		return this.contextQueue;
 	}

@@ -1,14 +1,11 @@
 <script lang="ts">
 	import {
 		backgroundJobs,
-		getMissingSessionTitlesCount,
 		previewSessionTitlesBackfill,
 		startSessionTitlesBackfill
 	} from '#lib/stores/backgroundJobs.svelte.ts';
-	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { t } from '#lib/automations/i18n.ts';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
-	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import {
 		IconSparkles,
 		IconPlay,
@@ -17,7 +14,6 @@
 		IconWarning,
 		IconCheck,
 		IconQuota,
-		IconSchedule,
 		IconStop
 	} from '#lib/icons.ts';
 
@@ -32,9 +28,6 @@
 	const sessionTitleJob = $derived(views.find((v) => v.id === 'sessionTitles'));
 
 	const runningJob = $derived(backgroundJobs.running);
-	const isTitleRunning = $derived(
-		runningJob?.id === 'taskTitles' || runningJob?.id === 'sessionTitles'
-	);
 
 	async function checkMissingSessions() {
 		isCheckingMissing = true;
@@ -72,6 +65,8 @@
 			backgroundJobs.pauseJob(jobId as any);
 		}
 	}
+
+	const blockedJob = $derived([taskTitleJob, sessionTitleJob].find((job) => job?.paused === 'quotaFloor') ?? null);
 </script>
 
 <div class="titles-view-container">
@@ -96,13 +91,13 @@
 			{t('titles_quota_desc')}
 		</p>
 
-		{#if taskTitleJob?.paused === 'quotaFloor' || sessionTitleJob?.paused === 'quotaFloor'}
+		{#if blockedJob}
 			<div class="quota-alert warn">
 				<IconWarning />
 				<span class="text-xs">
 					{t('titles_quota_blocked', {
-						provider: taskTitleJob?.quota?.provider || 'AI Provider',
-						pct: taskTitleJob?.quota?.remainingPct ?? 24
+						provider: blockedJob.quota?.provider || 'AI Provider',
+						pct: blockedJob.quota?.remainingPct ?? 24
 					})}
 				</span>
 			</div>

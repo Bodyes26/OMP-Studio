@@ -78,7 +78,7 @@ function installDocument(options: { dialogsOpen?: boolean; popovers?: FakeElemen
 describe('Superfici modali e scorciatoie del guscio (S6-01, S6-10)', () => {
 	const cleanups: Array<() => void> = [];
 	after(() => {
-		for (const cleanup of cleanups) cleanup();
+		for (const cleanup of cleanups.reverse()) cleanup();
 	});
 
 	it('senza dialoghi aperti nessuna modale blocca le scorciatoie', () => {

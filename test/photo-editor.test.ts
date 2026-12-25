@@ -19,7 +19,6 @@ import {
 	formatPhotoNotesBlock,
 	findPhotoMentions,
 	findSpokenPhotoReferences,
-	hasPhotoMention,
 	intersectRects,
 	moveAnnotation,
 	normalizeDragRect,
@@ -98,8 +97,6 @@ describe('foto: menzioni e riferimenti', () => {
 			' ancora 1';
 		assert.deepEqual(photoMentionNumbersFor(text, 'schermata app.png'), [1, 2]);
 		assert.deepEqual(photoMentionNumbersFor(text, 'altra.png'), [3]);
-		assert.equal(hasPhotoMention(text, 'schermata app.png', 2), true);
-		assert.equal(hasPhotoMention(text, 'schermata app.png', 3), false);
 		assert.equal(findPhotoMentions(text)[0].start, text.indexOf('@'));
 	});
 
@@ -254,7 +251,7 @@ describe('foto: sessione, numerazione, undo e censura', () => {
 		assert.equal((s.annotations[0] as Extract<PhotoAnnotation, { kind: 'point' }>).text, 'primo');
 
 		photoEditor.pushHistory();
-		photoEditor.moveAnnotationById(p.id, 0.2, 0.2);
+		photoEditor.replaceAnnotation(p.id, moveAnnotation(s.annotations[0], 0.2, 0.2, s.crop));
 		assert.equal(rounded((s.annotations[0] as Extract<PhotoAnnotation, { kind: 'point' }>).x), 0.3);
 		assert.equal(photoEditor.undo(), true);
 		assert.equal((s.annotations[0] as Extract<PhotoAnnotation, { kind: 'point' }>).x, 0.1);

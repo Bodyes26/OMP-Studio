@@ -76,18 +76,6 @@
 			</div>
 		</div>
 	{/if}
-	{#if state.isHtml && state.questions.length === 0}
-		<div class="body">
-			<div class="q-ghost" aria-hidden="true">
-				<div class="ghost-line" style="width: 75%"></div>
-				<div class="ghost-line" style="width: 45%"></div>
-			</div>
-			<div class="opt-ghost" aria-hidden="true">
-				<div class="ghost-line" style="width: 60%"></div>
-				<div class="ghost-line" style="width: 85%"></div>
-			</div>
-		</div>
-	{/if}
 	<!-- Nessun pulsante: si risponde solo quando omp apre la richiesta (AskCard). -->
 </div>
 

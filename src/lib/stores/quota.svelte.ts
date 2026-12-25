@@ -306,7 +306,14 @@ class QuotaStore {
 		// Se c'e' gia' un refresh in corso, riutilizziamo la stessa Promise
 		// per evitare spawn concorrenti di `omp usage` CLI.
 		if (this.inFlightRefresh) {
-			return this.inFlightRefresh;
+			if (!force || background) return this.inFlightRefresh;
+			// Quella in volo e' partita prima della richiesta (per esempio di un
+			// riscatto): ne serve una nuova, una sola per chi la chiede intanto.
+			this.queuedForce ??= this.inFlightRefresh.catch(() => {}).then(() => {
+				this.queuedForce = null;
+				return this.refresh(true);
+			});
+			return this.queuedForce;
 		}
 		// TM-11: la macchina sta rispondendo a un gesto; il giro di fondo riparte
 		// appena finisce, senza perdere il `force` chiesto.
@@ -322,6 +329,8 @@ class QuotaStore {
 	 * nuova non va cancellata) e, se nel frattempo un turno ha sporcato il
 	 * dato, programma il giro in coda.
 	 */
+	private queuedForce: Promise<void> | null = null;
+
 	private track(work: Promise<void>): Promise<void> {
 		const run: Promise<void> = work.finally(() => {
 			if (this.inFlightRefresh === run) this.inFlightRefresh = null;
@@ -594,3 +603,12 @@ export function quotaStoreFor(machine: MachineId | undefined): QuotaStore {
 }
 
 export type { QuotaStore };
+
+/** Ferma poller e ascolti delle macchine non piu' abbinate. */
+export function dropQuotaStoresExcept(known: ReadonlySet<string>): void {
+	for (const [machine, store] of machineQuotaStores) {
+		if (known.has(machine)) continue;
+		store.destroy();
+		machineQuotaStores.delete(machine);
+	}
+}

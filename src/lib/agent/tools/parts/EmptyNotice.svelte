@@ -3,7 +3,6 @@
 	 * EmptyNotice.svelte
 	 *
 	 * Avviso per output vuoti o elenchi troncati (Glob, Grep, Bash, ecc.).
-	 * Sostituisce i testi corsivi ad hoc con stile coerente (--ink-faint, --text-caption).
 	 */
 	let {
 		text

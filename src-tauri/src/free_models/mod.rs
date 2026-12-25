@@ -388,10 +388,6 @@ fn http_client() -> reqwest::Client {
         .unwrap_or_else(|_| reqwest::Client::new())
 }
 
-// -----------------------------------------------------------------------------
-// Stato su disco
-// -----------------------------------------------------------------------------
-
 fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     if let Some(dir) = DATA_DIR.get() {
         return Ok(dir.clone());
@@ -428,10 +424,6 @@ fn save_state_in(dir: &Path, state: &FreeModelsState) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(state).map_err(|error| error.to_string())?;
     crate::fs_atomic::atomic_write(&dir.join(STATE_FILE_NAME), &bytes)
 }
-
-// -----------------------------------------------------------------------------
-// Pool e configurazione di omp
-// -----------------------------------------------------------------------------
 
 struct ConfigFacts {
     mapping: serde_yaml::Mapping,
@@ -503,10 +495,6 @@ fn apply_config(
     }
     Ok(())
 }
-
-// -----------------------------------------------------------------------------
-// Vista per l'interfaccia
-// -----------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -674,10 +662,6 @@ async fn emit_changed(app: &AppHandle, before: Option<&[String]>) {
     }
 }
 
-// -----------------------------------------------------------------------------
-// Cicli: scoperta, prove, scrittura
-// -----------------------------------------------------------------------------
-
 struct RefreshingGuard;
 
 impl RefreshingGuard {
@@ -818,10 +802,6 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
     reapply(app, false).await
 }
 
-// -----------------------------------------------------------------------------
-// Errori durante il lavoro (FREE-015)
-// -----------------------------------------------------------------------------
-
 /// Esiti che, visti durante il lavoro, tolgono il modello dal pool come una prova.
 /// «Modello non trovato» non c'e': lo dice anche una sessione aperta prima che il
 /// provider entrasse in `models.yml`, che omp non ricarica a caldo; lo decide la prova.
@@ -914,10 +894,6 @@ async fn handle_failure(app: &AppHandle, selector: &str, error: &str) -> Result<
     }
     Ok(())
 }
-
-// -----------------------------------------------------------------------------
-// Aiuti per gli altri moduli (avvio di omp, automazioni, lavori in background)
-// -----------------------------------------------------------------------------
 
 fn data_dir_static() -> Option<&'static PathBuf> {
     DATA_DIR.get()
@@ -1072,10 +1048,6 @@ pub fn on_settings_synced(app: &AppHandle) {
     });
 }
 
-// -----------------------------------------------------------------------------
-// Comandi
-// -----------------------------------------------------------------------------
-
 #[command]
 pub async fn free_models_state(app: AppHandle) -> Result<FreeModelsView, String> {
     current_view(&app).await
@@ -1225,14 +1197,6 @@ pub async fn free_models_disconnect_provider(
     providers::disconnect(&provider).await?;
     spawn_cycle(&app, true, false);
     current_view(&app).await
-}
-
-/// Errore di un modello visto dal frontend (sessioni di altre macchine, casi che il
-/// backend non osserva). Lo stesso percorso di `observe_frame`.
-#[command]
-pub async fn free_models_report_failure(selector: String, error: String) -> Result<(), String> {
-    report_failure(selector, error);
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1467,15 +1431,6 @@ mod tests {
             serde_json::from_slice::<FreeModelsState>(&json).unwrap(),
             state
         );
-    }
-
-    #[test]
-    fn stato_della_fase_uno_si_legge_ancora() {
-        let old = r#"{"refreshedAt":1,"sources":[],"models":[{"selector":"kilo/a:free","provider":"kilo","modelId":"a:free","name":"a","source":"kilo","basis":"providerFlag","contextWindow":200000,"tools":true,"textIo":true,"expiresAt":null,"trainsOnPrompts":true,"firstSeenAt":1,"missingSince":null,"exclusion":null,"probe":{"outcome":{"kind":"ok"},"detail":"","at":1,"nextAfter":null}}]}"#;
-        let state: FreeModelsState = serde_json::from_str(old).unwrap();
-        assert!(state.written.is_none());
-        assert!(!state.models[0].candidate.needs_free_account);
-        assert_eq!(state.models[0].probe.as_ref().unwrap().latency_ms, None);
     }
 
     #[test]

@@ -88,7 +88,7 @@
 
 <PullToRefresh />
 
-<div class="app-layout" class:is-paired={isPaired} class:has-chat={Boolean(chatRoute)}>
+<div class="app-layout" class:is-paired={isPaired}>
 	<div class="status-bar-backdrop" aria-hidden="true"></div>
 
 	{#if navigation.handoffNotice}

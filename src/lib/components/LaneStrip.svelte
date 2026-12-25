@@ -110,7 +110,6 @@
 	/** Profilo tecnico in attesa del consenso una tantum sui file locali (W10). */
 	let profileReview = $state<{ owner: DialogOwner; review: ProjectProfileReview } | null>(null);
 
-	/** Dialogo «Nuovo ramo». */
 	let newBranchOpen = $state(false);
 	let newBranchOwner = $state<DialogOwner | null>(null);
 	let newBranchName = $state('');
@@ -1326,6 +1325,7 @@
 		}
 		if (outcome.kind === 'failed') {
 			cleanupPending = { ...cleanupPending, [target.laneId]: outcome.message };
+			deleteError = outcome.message;
 			return;
 		}
 		deleteConfirmTarget = null;
@@ -1344,6 +1344,11 @@
 			discardIgnored: Boolean(pending.ignoredFiles?.length)
 		});
 		if (!dialogOwnedBy(pending.owner, project)) return;
+		if (outcome.kind === 'processes-active') {
+			// Qualcuno e' sopravvissuto: il dialogo torna con i processi rimasti.
+			processBlock = { ...pending, processes: outcome.processes };
+			return;
+		}
 		if (outcome.kind === 'ignored-files') {
 			deleteConfirmTarget = {
 				owner: pending.owner,
@@ -1770,7 +1775,6 @@
 
 <BranchPanel
 	open={branchPanelOpen}
-	{project}
 	{overview}
 	prefs={prefs}
 	{peers}
@@ -2510,11 +2514,6 @@
 		border-color: var(--line-strong);
 		color: var(--ink);
 		background-color: var(--bg-hover);
-	}
-
-	.lane-new-btn:disabled {
-		opacity: 0.5;
-		cursor: not-allowed;
 	}
 
 	.lane-new-btn:focus-visible {

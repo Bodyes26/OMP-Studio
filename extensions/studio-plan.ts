@@ -32,11 +32,9 @@
 // di Studio ha le sue strade.
 
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-
-/* ------------------------------------------------------------------ costanti */
 
 /**
  * Testo scelto secondo la lingua della UI: il processo omp riceve
@@ -73,8 +71,6 @@ const WRITE_TOOLS: Record<string, true> = {
 };
 
 const WINDOWS_LOCAL_ROOT_MAX_CHARS = 180;
-
-/* ------------------------------------------------------------------- prompt */
 
 export const PLAN_MODE_ACTIVE_PROMPT = `<critical>
 Plan mode active (OMP Studio).
@@ -350,10 +346,6 @@ Se approvato, termina subito con una breve frase di conferma: Studio avviera' la
 </critical>`;
 }
 
-export const LAB_PLAN_MODE_ACTIVE_PROMPT = buildLabPlanPrompt();
-
-/* -------------------------------------------------------------- stato del modo */
-
 export interface StudioPlanState {
 	enabled: boolean;
 	/** `local://<slug>-plan.md` dell'ultimo piano proposto. */
@@ -393,8 +385,6 @@ export function resetPlanState(next?: Partial<StudioPlanState>): StudioPlanState
 	state.briefApproved = next?.briefApproved;
 	return state;
 }
-
-/* ------------------------------------------------------------------ guardia */
 
 export interface ToolCallLike {
 	toolName: string;
@@ -616,8 +606,6 @@ export function evaluatePlanToolCall(event: ToolCallLike, cwd: string, enabled: 
 	return undefined;
 }
 
-/* ------------------------------------------------------------ file del piano */
-
 /** Stesso schema di `normalizePlanTitle` di omp: solo lettere, cifre, `_` e `-`. */
 export function normalizePlanSlug(raw: string): string | null {
 	const slug = raw
@@ -820,8 +808,6 @@ export function isLabBriefApprovedOnDisk(
 }
 
 
-/* ------------------------------------------------------- decisione di Studio */
-
 export type PlanExecMode = "fresh" | "lane" | "compact" | "keep";
 
 export interface PlanReviewDecision {
@@ -905,8 +891,6 @@ export function decisionResultText(
 	}
 }
 
-/* -------------------------------------------------------------- tipi di omp */
-
 interface ZodType {
 	optional(): ZodType;
 	describe(text: string): ZodType;
@@ -977,8 +961,6 @@ interface StudioPlanApi {
 	setActiveTools?(names: string[]): Promise<void>;
 }
 
-/* ----------------------------------------------------------------- utilita' */
-
 function text(value: string, details?: Record<string, unknown>, isError = false): ToolResult {
 	const result: ToolResult = { content: [{ type: "text", text: value }] };
 	if (details) result.details = details;
@@ -1044,8 +1026,6 @@ export function restoreFromEntries(entries: unknown[] | undefined, isLab = false
 	return found;
 }
 
-
-/* -------------------------------------------------------------- entrypoint */
 
 export default function studioPlanExtension(pi: StudioPlanApi): void {
 	if (!isGuiHost()) return;
@@ -1272,13 +1252,13 @@ export default function studioPlanExtension(pi: StudioPlanApi): void {
 					state.briefApproved = true;
 					await setEnabled(ctx, false);
 				} catch (error) {
-					ctx.ui.notify(
-						tr(
-							`Salvataggio brief in .lab/brief.md non riuscito: ${error instanceof Error ? error.message : String(error)}`,
-							`Saving the brief to .lab/brief.md failed: ${error instanceof Error ? error.message : String(error)}`
-						),
-						"error"
+					const message = tr(
+						`Salvataggio brief in .lab/brief.md non riuscito: ${error instanceof Error ? error.message : String(error)}`,
+						`Saving the brief to .lab/brief.md failed: ${error instanceof Error ? error.message : String(error)}`
 					);
+					ctx.ui.notify(message, "error");
+					// All'agente non si dice «approvato»: la scrittura e' ancora chiusa.
+					return { error: message };
 				}
 			} else {
 				if (decision.autosave !== false) {
@@ -1306,7 +1286,16 @@ export default function studioPlanExtension(pi: StudioPlanApi): void {
 					const draftPath = join(labDir, "brief-draft.md");
 					writeFileSync(draftPath, finalContent, "utf8");
 					savedPath = ".lab/brief-draft.md";
-				} catch {}
+				} catch (error) {
+					ctx.ui.notify(
+						tr(
+							`Bozza del brief non salvata: ${error instanceof Error ? error.message : String(error)}`,
+							`Brief draft not saved: ${error instanceof Error ? error.message : String(error)}`
+						),
+						"error"
+					);
+				}
+				rmSync(join(workspaceDir, ".lab", ".brief-approved.json"), { force: true });
 				state.briefApproved = false;
 				state.enabled = true;
 				persist();
@@ -1327,6 +1316,8 @@ export default function studioPlanExtension(pi: StudioPlanApi): void {
 			}
 		} else if (decision.action === "refine" || decision.action === "cancel") {
 			if (isLab) {
+				const workspaceDir = process.env.OMP_LAB_WORKSPACE || contextCwd(ctx);
+				rmSync(join(workspaceDir, ".lab", ".brief-approved.json"), { force: true });
 				state.briefApproved = false;
 				state.enabled = true;
 				persist();

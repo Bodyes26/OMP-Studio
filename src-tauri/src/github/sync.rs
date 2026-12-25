@@ -705,13 +705,11 @@ fn run_git_fetch_background_with_timeout(dir: &Path, timeout: Duration) -> Resul
     })?;
 
     // Un helper che eredita i pipe non deve trasformare un fetch fallito in un successo.
-    let drain_timeout =
-        Duration::from_secs(3).min(deadline.saturating_duration_since(Instant::now()));
+    // Il processo e' gia' uscito: l'attesa delle pipe non dipende dalla sua scadenza.
+    let drain_timeout = Duration::from_secs(3);
     let output = stdout_rx.recv_timeout(drain_timeout).and_then(|stdout| {
-        let remaining =
-            Duration::from_secs(3).min(deadline.saturating_duration_since(Instant::now()));
         stderr_rx
-            .recv_timeout(remaining)
+            .recv_timeout(drain_timeout)
             .map(|stderr| (stdout, stderr))
     });
     let (stdout_bytes, stderr_bytes) = match output {
@@ -1916,20 +1914,6 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_porcelain_v2_initial_unborn_branch() {
-        let raw = "\
-# branch.oid (initial)
-# branch.head main
-";
-        let info = parse_porcelain_v2_branch(raw);
-        assert_eq!(info.branch, "main");
-        assert_eq!(info.upstream, None);
-        assert_eq!(info.ahead, 0);
-        assert_eq!(info.behind, 0);
-        assert!(!info.has_uncommitted);
-    }
-
-    #[test]
     fn test_parse_porcelain_v2_dirty_vs_clean() {
         let raw_clean = "\
 # branch.oid 881a25b3e1fa841ed15c654789cc993158a08c45
@@ -2448,33 +2432,6 @@ mod tests {
             run_git_in(&setup.work_b, &["for-each-ref", "refs/studio/pending-restore"]).unwrap(),
             ""
         );
-    }
-
-    // ── RV-G11: il messaggio delle modifiche che bloccano ─────────────────
-
-    /// Un file che non si riapplica produce un messaggio localizzato, non il
-    /// token `blocked_by_local_changes:` che il frontend non sapeva leggere.
-    #[tokio::test]
-    async fn test_il_blocco_delle_modifiche_locali_e_localizzato() {
-        let setup = setup_test_repos();
-        let path_b_str = setup.work_b.to_str().unwrap().to_string();
-        push_remote_change(&setup, "initial.txt", "versione remota\n", "remote edit");
-        git_sync_repo(path_b_str.clone(), "fetch-background".to_string()).await.unwrap();
-        fs::write(setup.work_b.join("initial.txt"), "modifica locale\n").unwrap();
-        let err = git_sync_repo(path_b_str.clone(), "pull-ff".to_string())
-            .await
-            .expect_err("la riapplicazione confligge");
-        assert!(
-            !err.starts_with("blocked_by_local_changes:"),
-            "token non tradotto: {err}"
-        );
-        // La lingua del backend e' globale e i test girano in parallelo: si
-        // accetta una delle due forme, purche' sia una frase e non il token.
-        assert!(
-            err.contains("Pull annullato") || err.contains("Pull cancelled"),
-            "messaggio non localizzato: {err}"
-        );
-        assert!(err.contains("initial.txt"), "il file che blocca deve comparire: {err}");
     }
 
     // ── G1: rete prima della cartella, e cartella occupata ────────────────

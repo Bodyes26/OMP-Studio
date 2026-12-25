@@ -97,8 +97,6 @@ export function isBackgroundPending(state: SettleState, streaming: boolean): boo
 	return state.aware && !state.settled && !state.running && !streaming;
 }
 
-/* --------------------------------------------------------- prompt_result */
-
 export interface PromptResultError {
 	message: string;
 	provider?: string;

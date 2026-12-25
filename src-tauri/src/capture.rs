@@ -535,8 +535,6 @@ fn payload_from_png(mode: CaptureMode, png: Vec<u8>) -> CapturePayload {
     }
 }
 
-// ---------------------------------------------------------------- PNG ------
-
 // Codifica PNG usata dalle catture Windows/Linux; macOS riceve gia' un PNG.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
@@ -564,8 +562,6 @@ fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Stri
         })?;
     Ok(out)
 }
-
-// ------------------------------------------------------------- macOS -------
 
 #[cfg(target_os = "macos")]
 mod mac_capture {
@@ -766,8 +762,6 @@ mod mac_capture {
         }
     }
 }
-
-// ------------------------------------------------------------ Windows ------
 
 #[cfg(target_os = "windows")]
 mod win_capture {

@@ -335,7 +335,6 @@ class GitStateStore {
 			.catch(() => {
 				// Un repository temporaneamente occupato conserva l'ultimo valore
 				// valido: azzerarlo farebbe lampeggiare la tessera durante un commit.
-				if (!this.updatedAt.has(key)) delete this.snapshots[key];
 				return this.snapshots[key] ?? null;
 			})
 			.finally(() => {

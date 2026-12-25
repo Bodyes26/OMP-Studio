@@ -93,6 +93,8 @@ function handlePrimarySelect(selector: string) {
 		currentThinking !== 'auto' &&
 		(!supported || supported.includes(currentThinking as Exclude<ThinkingLevel, 'auto'>));
 	onModel(keep ? `${selector}:${currentThinking}` : selector);
+	// Un ripiego uguale al primario non ripiega su niente.
+	if (fallbackValue && splitModelSelector(fallbackValue, knownSelectors).base === selector) onFallback('');
 }
 
 function handleFallbackSelect(selector: string) {

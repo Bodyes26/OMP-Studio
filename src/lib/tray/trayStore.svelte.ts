@@ -13,7 +13,6 @@ import {
 	eligibleTrayPeers,
 	formatTrayBytes,
 	formatTrayCountdown,
-	nextTrayExpiry,
 	splitTrayItems,
 	trayErrorCode,
 	trayRemainingMs,
@@ -164,13 +163,8 @@ class TrayStore {
 		if (active && this.ticker === null) {
 			this.ticker = setInterval(() => {
 				this.now = this.serverNow();
-				const next = nextTrayExpiry(this.snapshot.items, this.now);
-				if (next !== null && next <= this.now) {
-					void this.refresh();
-				} else if (next === null) {
-					// Tutto scaduto: un ultimo giro toglie le voci dal backend.
-					void this.refresh();
-				}
+				// Una voce scaduta: la rilettura la toglie anche dallo spazio usato.
+				if (this.snapshot.items.some((item) => item.expiresAt <= this.now)) void this.refresh();
 			}, 1000);
 		} else if (!active && this.ticker !== null) {
 			clearInterval(this.ticker);

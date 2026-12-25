@@ -38,8 +38,6 @@ import {
 	type PlanReviewRequest
 } from './planMode';
 
-/* ------------------------------------------------------------------- tipi */
-
 export type PlanDocStatus = 'review' | 'refining' | 'approved' | 'saved' | 'closed';
 
 export interface PlanDocState {
@@ -151,8 +149,6 @@ function modelLabel(session: AgentSession): string {
 	return session.model?.name || session.model?.id || '';
 }
 
-/* ------------------------------------------------------------- controller */
-
 export class PlanController {
 	/** Guardia dell'estensione `studio-plan` accesa (percorso Studio). */
 	private ownActive = $state(false);
@@ -193,6 +189,8 @@ export class PlanController {
 	private savedModel: { provider: string; modelId: string; thinking: ThinkingLevel | null } | null = null;
 	private busy = false;
 	private nativeOffPending = false;
+	/** Cambia a ogni sessione: un `/plan off` della precedente non tocca questa. */
+	private sessionGeneration = 0;
 
 	private readonly session: AgentSession;
 
@@ -204,8 +202,6 @@ export class PlanController {
 			this.autosave = true;
 		}
 	}
-
-	/* -------------------------------------------------------- stato dal filo */
 
 	/** `setStatus('studio-plan', json)` dell'estensione: fonte di verita' dopo un resume. */
 	applyStatus(raw: unknown): void {
@@ -233,6 +229,8 @@ export class PlanController {
 		// Il Piano nativo appartiene al transcript che si lascia: `get_state`
 		// della sessione nuova dira' se ce n'e' uno.
 		this.nativeActive = false;
+		this.sessionGeneration++;
+		this.nativeOffPending = false;
 		if (this.isLab) {
 			this.execMode = 'compact';
 			this.autosave = true;
@@ -258,16 +256,15 @@ export class PlanController {
 	private settleDuplicateNative(): void {
 		if (this.isLab || !this.ownActive || !this.nativeActive || this.nativeOffPending) return;
 		this.nativeOffPending = true;
+		const generation = this.sessionGeneration;
 		void this.sendNativeCommand('off')
 			.then((ok) => {
-				if (ok) this.nativeActive = false;
+				if (ok && generation === this.sessionGeneration) this.nativeActive = false;
 			})
 			.finally(() => {
-				this.nativeOffPending = false;
+				if (generation === this.sessionGeneration) this.nativeOffPending = false;
 			});
 	}
-
-	/* ------------------------------------------------------------- vassoio */
 
 	/**
 	 * Contorno del piano mentre l'agente lo scrive: le scritture su
@@ -313,8 +310,6 @@ export class PlanController {
 		const content = entry.content.trim();
 		return this.planPrompts.some((text) => content === text || content.startsWith(`${text}\n`));
 	}
-
-	/* ------------------------------------------------------ entrata e uscita */
 
 	/**
 	 * `/plan [testo]` o la pillola: accende la guardia, passa al ruolo `plan`
@@ -400,8 +395,6 @@ export class PlanController {
 		}
 		await this.sendCommand('review');
 	}
-
-	/* ------------------------------------------------------------ revisione */
 
 	/** Richiesta `editor` con titolo `studio-plan-review:`: nasce la card del piano. */
 	openReview(requestId: string, request: PlanReviewRequest): void {
@@ -571,8 +564,6 @@ export class PlanController {
 			this.busy = false;
 		}
 	}
-
-	/* ------------------------------------------------------------ passaggio */
 
 	/** «Approva ed esegui» (Ctrl+Invio): passaggio di compito sulla strada scelta. */
 	async approve(): Promise<void> {
@@ -790,8 +781,6 @@ export class PlanController {
 		if (!card?.planningSessionId || !host.resumeSession) return;
 		host.resumeSession(this.session, card.planningSessionId);
 	}
-
-	/* ------------------------------------------------------------- utilita' */
 
 	/**
 	 * Risposta alla richiesta `editor` di omp. La card cambia stato solo se

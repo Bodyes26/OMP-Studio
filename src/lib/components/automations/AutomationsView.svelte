@@ -5,7 +5,6 @@
 	import { automationsStore } from '#lib/automations/store.svelte.ts';
 	import { t, formatDateTime } from '#lib/automations/i18n.ts';
 	import { chatReveal } from '#lib/agent/motion.ts';
-	import type { AutomationDefinition, AutomationState } from '#lib/automations/types.ts';
 	import AutomationDetail from './AutomationDetail.svelte';
 	import AutomationTitlesView from './AutomationTitlesView.svelte';
 	import AutomationSettingsModal from './AutomationSettingsModal.svelte';
@@ -21,10 +20,7 @@
 		IconDownload,
 		IconClose,
 		IconWarning,
-		IconCheck,
 		IconSchedule,
-		IconTerminal,
-		IconFileCode,
 		IconFolder
 	} from '#lib/icons.ts';
 

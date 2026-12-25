@@ -280,7 +280,7 @@ export function parseRewriteDirective(text: string): RewriteDirective | null {
 		return null;
 	}
 	// Comando in coda su una riga separata o dopo punto e virgola.
-	const tailMatch = /^(.*?)(?:\n|;)\s*((?:manda(?:lo)?\s+(?:cos[iì]|così)|invia(?:lo)?\s+(?:cos[iì]|così)|senza\s+riscrittura|cos[iì]\s+com['’]?[eè]|send\s+as\s+is|without\s+rewrit(?:e|ing)|(?:migliora(?:lo)?|riscrivi(?:lo)?|potenzia(?:lo)?)\s+(?:al\s+massimo|il\s+pi[uù]\s+possibile|tantissimo|a\s+fondo|molto)|potenzia(?:lo)?|versione\s+potenziata|ripulisci(?:lo)?(?:\s+(?:soltanto|solo|e\s+basta))?|migliora(?:lo)?|(?:improve|rewrite|enhance)(?:\s+(?:it|this))?\s+(?:as\s+much\s+as\s+possible|to\s+the\s+max|fully|max)|enhance|clean\s+up(?:\s+(?:only|just))?|improve))\s*[.!?]*\s*$/is.exec(trimmed);
+	const tailMatch = /^(.*?)(?:\n|;)\s*((?:manda(?:lo)?\s+(?:cos[iì]|così)|invia(?:lo)?\s+(?:cos[iì]|così)|senza\s+riscrittura|cos[iì]\s+com['’]?[eè]|send\s+as\s+is|without\s+rewrit(?:e|ing)|(?:migliora(?:lo)?|riscrivi(?:lo)?|potenzia(?:lo)?)\s+(?:al\s+massimo|il\s+pi[uù]\s+possibile|tantissimo|a\s+fondo|molto)|potenzia(?:lo)?|versione\s+potenziata|(?:ripulisci(?:lo)?|correggi\s+solo\s+il\s+dettato)(?:\s+(?:soltanto|solo|e\s+basta))?|migliora(?:lo)?|(?:improve|rewrite|enhance)(?:\s+(?:it|this))?\s+(?:as\s+much\s+as\s+possible|to\s+the\s+max|fully|max)|enhance|clean\s+up(?:\s+(?:only|just))?|improve))\s*[.!?]*\s*$/is.exec(trimmed);
 	if (tailMatch) {
 		const rest = tailMatch[2].trim();
 		const parsed = matchRewritePrefix(rest);

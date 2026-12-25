@@ -496,7 +496,7 @@ impl SessionIndex {
         Ok(())
     }
 
-    /// Recupera il titolo risolto di una sessione.
+    #[cfg(test)]
     pub fn get_title_for_session(&self, session_id: &str) -> Option<String> {
         let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let mut stmt = conn.prepare(
@@ -936,8 +936,7 @@ impl SessionIndex {
             "SELECT session_id, header_title, omp_title, studio_title, first_prompt, created_at
              FROM sessions
              WHERE normalized_project_path = ?1
-             ORDER BY created_at DESC
-             LIMIT 100;"
+             ORDER BY created_at DESC;"
         ).map_err(|e| e.to_string())?;
 
         let query_lower = query.map(|q| q.trim().to_lowercase()).filter(|q| !q.is_empty());
@@ -989,8 +988,7 @@ impl SessionIndex {
         let mut stmt = conn.prepare(
             "SELECT session_id, header_title, omp_title, studio_title, first_prompt, created_at
              FROM sessions
-             ORDER BY created_at DESC
-             LIMIT 200;"
+             ORDER BY created_at DESC;"
         ).map_err(|e| e.to_string())?;
 
         let iter = stmt.query_map([], |row| {

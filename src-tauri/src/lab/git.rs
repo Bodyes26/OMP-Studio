@@ -209,7 +209,6 @@ pub async fn lab_git_commit(
         let cwd_buf = resolve_lab_workspace(&workspace_path)?;
         let cwd = cwd_buf.as_path();
 
-        // git add -A
         let mut add_cmd = git_command(cwd);
         add_cmd.args(["add", "-A"]);
         run_git_checked(&mut add_cmd, "add -A")?;
@@ -272,7 +271,6 @@ pub async fn lab_git_commit(
             return Ok(None);
         }
 
-        // git commit -m <message>
         let mut commit_cmd = git_command_with_author(cwd);
         commit_cmd.args(["commit", "-m", &message]);
         run_git_checked(&mut commit_cmd, "commit")?;
@@ -348,14 +346,13 @@ pub async fn lab_git_files_at(workspace_path: String, sha: String) -> Result<Vec
         let cwd = cwd_buf.as_path();
 
         let mut cmd = git_command(cwd);
-        cmd.args(["ls-tree", "-r", "--name-only", &sha, "--"]);
+        cmd.args(["ls-tree", "-r", "-z", "--name-only", &sha, "--"]);
         let out = run_git_checked(&mut cmd, "ls-tree")?;
 
         let stdout = String::from_utf8_lossy(&out.stdout);
         let mut files = Vec::new();
 
-        for line in stdout.lines() {
-            let rel_path = line.trim();
+        for rel_path in stdout.split('\0') {
             if rel_path.is_empty() {
                 continue;
             }
@@ -400,7 +397,6 @@ pub async fn lab_git_files_at(workspace_path: String, sha: String) -> Result<Vec
                 }
             }
 
-            // Legge il contenuto
             let mut show_cmd = git_command(cwd);
             show_cmd.args(["show", &target_spec]);
             let show_out = run_git_checked(
@@ -453,7 +449,6 @@ pub async fn lab_git_restore(workspace_path: String, sha: String) -> Result<LabR
         add_cmd.args(["add", "-A"]);
         let _ = add_cmd.output();
 
-        // git restore --source=<sha> --staged --worktree --no-overlay -- .
         let mut restore_cmd = git_command(cwd);
         restore_cmd.args([
             "restore",

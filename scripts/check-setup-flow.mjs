@@ -601,7 +601,7 @@ async function main() {
 			);
 			const message = `[PASS] Impronta del setup di omp generata: ${result.fingerprint.scenes.length} scene, ${Object.keys(result.fingerprint.files).length} file (omp ${result.ompVersion}, setup v${result.fingerprint.setupVersion}).`;
 			if (opts.json) {
-				console.log(JSON.stringify({ ok: true, updated: true, ...result }, null, 2));
+				console.log(JSON.stringify({ ...result, ok: true, updated: true }, null, 2));
 			} else {
 				console.log(`\n${message}\n`);
 			}

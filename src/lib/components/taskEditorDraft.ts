@@ -3,21 +3,6 @@ import type { ComposerAttachment } from '#lib/agent/components/AttachmentThumb.s
 import { sameFieldValue, type StudioTaskOptions } from '#lib/stores/taskSerialization.ts';
 import { m } from '#lib/paraglide/messages.js';
 
-/** Dati che il composer della chat passa al task preparato (CMP-003/019). */
-export interface TaskSeedData {
-	text: string;
-	attachments: readonly ComposerAttachment[];
-	model?: string;
-	thinking?: string;
-	research?: boolean;
-	branch?: string;
-}
-
-export interface TaskSeedSnapshot {
-	text: string;
-	attachments: ComposerAttachment[];
-}
-
 export const DEFAULT_TASK_OPTIONS: StudioTaskOptions = {
 	role: 'default',
 	thinkingLevel: 'auto',

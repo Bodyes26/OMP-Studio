@@ -22,7 +22,7 @@ static INDEX_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
 const GITIGNORE_BLOCK: &str = "\n# OMP Studio Lab (local prototype index)\n.omp/lab/\n";
 
 /// Ottiene o crea il mutex associato al file di indice specificato.
-fn get_file_lock(path: &Path) -> Arc<Mutex<()>> {
+pub(super) fn get_file_lock(path: &Path) -> Arc<Mutex<()>> {
     let mut locks = INDEX_LOCKS.lock();
     locks
         .entry(path.to_path_buf())
@@ -426,8 +426,10 @@ pub async fn lab_prototype_associate(
             target_file.prototypes.push(entry.clone());
         }
 
-        write_index(&drafts_path, &drafts_file)?;
+        // Prima il progetto: se questa scrittura fallisce la voce resta fra le
+        // bozze invece di sparire da entrambi gli indici.
         write_index(&target_index_path, &target_file)?;
+        write_index(&drafts_path, &drafts_file)?;
 
         // Aggiorna .gitignore nel progetto target se git repo
         let _ = ensure_project_gitignore(target_project);

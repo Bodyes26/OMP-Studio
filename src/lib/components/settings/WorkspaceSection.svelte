@@ -7,13 +7,13 @@
 		SCROLLBACK_RANGE,
 		TAB_SIZE_RANGE
 	} from '#lib/stores/settings.svelte.ts';
-	import { projectStore } from '#lib/stores/projects.svelte.ts';
 	import { i18n } from '#lib/i18n/i18n.svelte.ts';
 	import Switch from '#lib/ui/Switch.svelte';
 
 	// L'input numero permette di digitare fuori range mentre si scrive: il
 	// valore va riportato dentro i limiti solo al commit, non a ogni tasto.
-	function clamp(value: number, min: number, max: number, fallback: number): number {
+	function clamp(raw: string, min: number, max: number, fallback: number): number {
+		const value = raw.trim() === '' ? NaN : Number(raw);
 		if (!Number.isFinite(value)) return fallback;
 		return Math.min(max, Math.max(min, Math.round(value)));
 	}
@@ -43,7 +43,7 @@
 						value={settingsStore.editor.fontSize}
 						aria-labelledby="settings-editor-fontsize-label"
 						aria-describedby="settings-editor-fontsize-desc"
-						onchange={(e) => settingsStore.patchEditor({ fontSize: clamp(Number((e.currentTarget as HTMLInputElement).value), EDITOR_FONT_SIZE_RANGE.min, EDITOR_FONT_SIZE_RANGE.max, settingsStore.editor.fontSize) })}
+						onchange={(e) => settingsStore.patchEditor({ fontSize: clamp((e.currentTarget as HTMLInputElement).value, EDITOR_FONT_SIZE_RANGE.min, EDITOR_FONT_SIZE_RANGE.max, settingsStore.editor.fontSize) })}
 					/>
 				</div>
 			</div>
@@ -110,7 +110,7 @@
 						value={settingsStore.editor.tabSize}
 						aria-labelledby="settings-editor-tabsize-label"
 						aria-describedby="settings-editor-tabsize-desc"
-						onchange={(e) => settingsStore.patchEditor({ tabSize: clamp(Number((e.currentTarget as HTMLInputElement).value), TAB_SIZE_RANGE.min, TAB_SIZE_RANGE.max, settingsStore.editor.tabSize) })}
+						onchange={(e) => settingsStore.patchEditor({ tabSize: clamp((e.currentTarget as HTMLInputElement).value, TAB_SIZE_RANGE.min, TAB_SIZE_RANGE.max, settingsStore.editor.tabSize) })}
 					/>
 				</div>
 			</div>
@@ -150,7 +150,7 @@
 						value={settingsStore.terminal.fontSize}
 						aria-labelledby="settings-terminal-fontsize-label"
 						aria-describedby="settings-terminal-fontsize-desc"
-						onchange={(e) => settingsStore.patchTerminal({ fontSize: clamp(Number((e.currentTarget as HTMLInputElement).value), TERMINAL_FONT_SIZE_RANGE.min, TERMINAL_FONT_SIZE_RANGE.max, settingsStore.terminal.fontSize) })}
+						onchange={(e) => settingsStore.patchTerminal({ fontSize: clamp((e.currentTarget as HTMLInputElement).value, TERMINAL_FONT_SIZE_RANGE.min, TERMINAL_FONT_SIZE_RANGE.max, settingsStore.terminal.fontSize) })}
 					/>
 				</div>
 			</div>
@@ -188,7 +188,7 @@
 						value={settingsStore.terminal.scrollback}
 						aria-labelledby="settings-terminal-scrollback-label"
 						aria-describedby="settings-terminal-scrollback-desc"
-						onchange={(e) => settingsStore.patchTerminal({ scrollback: clamp(Number((e.currentTarget as HTMLInputElement).value), SCROLLBACK_RANGE.min, SCROLLBACK_RANGE.max, settingsStore.terminal.scrollback) })}
+						onchange={(e) => settingsStore.patchTerminal({ scrollback: clamp((e.currentTarget as HTMLInputElement).value, SCROLLBACK_RANGE.min, SCROLLBACK_RANGE.max, settingsStore.terminal.scrollback) })}
 					/>
 				</div>
 			</div>

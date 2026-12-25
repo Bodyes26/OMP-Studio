@@ -185,6 +185,10 @@
 
 	function handleFocusOut(e: FocusEvent) {
 		const related = e.relatedTarget as Node | null;
+		// Su macOS un clic su un pulsante non sposta il fuoco e qui arriva `null`:
+		// chiudere farebbe riaprire il menu al clic sul trigger. Il clic fuori lo
+		// gestisce gia' il listener `pointerdown`.
+		if (!related) return;
 		if (!popoverEl?.contains(related) && !triggerBtnEl?.contains(related)) {
 			onClose();
 		}
