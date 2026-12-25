@@ -6,6 +6,8 @@
 // consegnare i frame non-risposta a chi li riduce.
 
 import { BackendRouteError, Channel, invoke as backendInvoke, LOCAL_MACHINE, type MachineId, type BackendCommand, type InvokeArgs } from '#lib/backend/ipc.ts';
+import { RPC_FEATURES } from '#lib/usage/catalog.ts';
+import { trackUsage } from '#lib/usage/track.ts';
 import type {
 	AbortAndRestoreQueueResult,
 	AgentSessionEvent,
@@ -406,7 +408,10 @@ export class OmpRpcClient {
 				deliveryUnknownAfterInvokeError(error, this.machine !== LOCAL_MACHINE)
 			);
 		}
-		return (await promise) as T;
+		const result = (await promise) as T;
+		const feature = RPC_FEATURES[command.type];
+		if (feature) trackUsage(feature);
+		return result;
 	}
 
 	/** Elenco dei provider OAuth disponibili per il login, con stato di autenticazione corrente. */

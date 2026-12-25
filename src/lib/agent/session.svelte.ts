@@ -14,6 +14,7 @@ import { projectStore } from '#lib/stores/projects.svelte.ts';
 import { perfMark, perfSpan } from '#lib/perf.ts';
 import { perfLegacy } from '#lib/perfLegacy.ts';
 import { studioLog } from '#lib/diagnostics/studioLog.ts';
+import { trackAnswer, trackUsage } from '#lib/usage/track.ts';
 import { generateSessionTitle } from '#lib/stores/backgroundJobs.svelte.ts';
 import type { OriginProgress, OriginStep } from '#lib/stores/gitPreflight.svelte.ts';
 import {
@@ -5897,6 +5898,10 @@ export class AgentSession {
 									value: answer.value
 								}
 			);
+			trackAnswer(
+				pending.requestId,
+				!('cancelled' in answer) ? 'answered' : answer.timedOut ? 'timeout' : 'dismissed'
+			);
 			if (promptBus.hasPending(pending.requestId)) {
 				if ('cancelled' in answer) {
 					void promptBus.cancelRequest(pending.requestId, undefined, true);
@@ -6045,6 +6050,7 @@ export class AgentSession {
 				id: pending.requestId,
 				value: payloadString
 			});
+			trackAnswer(pending.requestId, 'answered');
 			return true;
 		} catch (error) {
 			if (this.wasAnsweredElsewhere(error, pending.requestId)) return false;
@@ -6504,7 +6510,9 @@ export class AgentSession {
 			return false;
 		}
 		if (this.loop) await this.dismissLoop();
-		return this.sendLoopLine(line);
+		const started = await this.sendLoopLine(line);
+		if (started) trackUsage('chat_loop');
+		return started;
 	}
 
 	/** Una riga al loop nativo di omp (solo quando `get_state.loop` l'ha rivelato). */
@@ -8693,6 +8701,7 @@ export class AgentSession {
 			this.syncGoalTracking();
 			if (attemptCap !== undefined) this.goalAttemptCap = attemptCap ?? null;
 			void this.reconcile();
+			trackUsage('chat_goal');
 			return true;
 		} catch (error) {
 			this.flashNotice('error', messages.guided_goal_create_failed({ error: this.reason(error) }));

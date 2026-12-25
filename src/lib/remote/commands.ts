@@ -44,6 +44,7 @@ import { m } from '#lib/paraglide/messages.js';
 import { migrateTaskMachine } from '#lib/stores/autoDispatchGate.ts';
 import { isAskFormSubmission } from '#lib/agent/askForm.ts';
 import type { DispatchChoice } from '#lib/lanes/queueDispatch.ts';
+import { noteAnswerSource, trackMessage, trackUsage } from '#lib/usage/track.ts';
 /** Esito strutturato dell'avvio di un task condiviso tra GUI, Companion e Controllo Remoto. */
 export type RunTaskOutcome =
 	| {
@@ -449,15 +450,75 @@ async function stillAllowed(ctx: CommandContext, event: RemoteCommandEvent): Pro
 	throw new RemoteCommandFailure('disabled', m.link_error_pairing_revoked({ machine: event.device.name }));
 }
 
+/** Letture e trasporto: la PWA e le istanze collegate li mandano da sole (USO-002). */
+const PASSIVE_COMMANDS: Partial<Record<RemoteCommand['kind'], true>> = {
+	list_project_folders: true,
+	read_queue: true,
+	write_queue: true,
+	refresh_quota: true,
+	get_task: true,
+	chat_history: true,
+	refresh_context: true,
+	get_artifact: true,
+	composer_catalog: true,
+	stage_attachment: true,
+	list_sessions: true,
+	session_history: true,
+	mark_session_seen: true
+};
+
+/**
+ * Conta un comando riuscito come la stessa azione fatta in Studio, con la sua
+ * provenienza (USO-003); solo chi non ha una voce propria va in `remote_command`.
+ */
+function trackRemoteCommand(command: RemoteCommand, source: 'phone' | 'computer', projectPath: string | null, data: unknown): void {
+	if (PASSIVE_COMMANDS[command.kind]) return;
+	switch (command.kind) {
+		case 'respond_ui':
+			// La conta la sessione quando la risposta arriva davvero all'agente.
+			return;
+		case 'send_prompt':
+			trackMessage({ source, projectPath, attachments: Boolean(command.images?.length || command.attachments?.length) });
+			return;
+		case 'create_task':
+			trackUsage('task_create', { source, projectPath });
+			if ((data as { dispatch?: RemoteDispatchOutcome } | undefined)?.dispatch?.status === 'started') {
+				trackUsage('task_run', { source, projectPath });
+			}
+			return;
+		case 'run_task':
+		case 'respond_dispatch':
+			if ((data as RemoteDispatchOutcome | undefined)?.status === 'started') {
+				trackUsage('task_run', { source, projectPath });
+			}
+			return;
+		case 'capture_studio_window':
+			trackUsage('remote_capture', { source, projectPath: null });
+			return;
+		default:
+			trackUsage('remote_command', { source, detail: command.kind, projectPath });
+	}
+}
+
 /**
  * Esegue la logica di gestione di un comando remoto su un contesto iniettabile.
  * Isolata e testabile senza runtime Tauri.
  */
 export async function handleRemoteCommand(
 	event: RemoteCommandEvent,
-	ctx: CommandContext
+	context: CommandContext
 ): Promise<void> {
 	const { commandId, device, command } = event;
+	const usageSource = context.channel === 'desktop' ? 'computer' : 'phone';
+	const ctx: CommandContext = {
+		...context,
+		reportResult: async (id, ok, error, data) => {
+			await context.reportResult(id, ok, error, data);
+			if (!ok) return;
+			const target = 'projectId' in command ? context.findProject(command.projectId) : undefined;
+			trackRemoteCommand(command, usageSource, target?.canonicalProjectPath ?? null, data);
+		}
+	};
 
 	if (!ctx.isEnabled()) {
 		await ctx.reportResult(commandId, false, {
@@ -605,6 +666,7 @@ export async function handleRemoteCommand(
 			case 'respond_ui': {
 				await stillAllowed(ctx, event);
 				laneId = command.laneId;
+				noteAnswerSource(command.requestId, usageSource);
 				const handled = ctx.resolvePrompt
 					? await ctx.resolvePrompt({
 							projectId: command.projectId,

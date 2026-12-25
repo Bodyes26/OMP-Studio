@@ -11,6 +11,7 @@
 	import { IconGithub, IconFolderOpen, IconPlus, IconGlobe, IconLock, IconArrowLeft } from '#lib/icons.ts';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
+	import { trackUsage } from '#lib/usage/track.ts';
 	import type { RemoteFolderList } from '$remote-protocol';
 	import { projectOrder } from '#lib/stores/projectOrder.svelte.ts';
 	import { provenance, copyDivergence, machineName } from '#lib/stores/projectMachines.svelte.ts';
@@ -319,6 +320,7 @@
 		}
 		if (copy.local) {
 			projectStore.openProject(copy.path);
+			trackUsage('project_open', { projectPath: copy.path });
 			onClose?.();
 			return;
 		}
@@ -581,6 +583,7 @@
 		if (!path) return;
 		if (selection.machine === LOCAL_MACHINE) {
 			projectStore.openProject(path);
+			trackUsage('project_open', { projectPath: path });
 			onClose?.();
 			return;
 		}

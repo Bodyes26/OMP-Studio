@@ -1,4 +1,5 @@
 import { emit, invoke, listen, type UnlistenFn } from '#lib/backend/ipc.ts';
+import { trackUsage } from '#lib/usage/track.ts';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { projectStore, type Project } from './projects.svelte';
 import { pathKey } from '#lib/utils/paths.ts';
@@ -727,6 +728,7 @@ class CompanionStore {
 	 */
 	async focusProject(projectId: string) {
 		await emit('studio-focus-project', { projectId });
+		trackUsage('companion_focus', { source: 'companion' });
 		if (!this.isPinned) await this.hideCompanion();
 	}
 
@@ -920,6 +922,7 @@ class CompanionStore {
 			// `taskStore`. A differenza di `saveProjectImmediate`, quindi,
 			// l'evento non porta `source` e non viene filtrato.
 			await emit('project-tasks-changed', { projectPath: parsed.projectPath });
+			trackUsage('task_create', { source: 'companion', projectPath: parsed.projectPath });
 			return true;
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);

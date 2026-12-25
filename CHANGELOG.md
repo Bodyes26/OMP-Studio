@@ -13,6 +13,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Added
 
+- **Impostazioni: Uso di Studio** — Vedi quali funzioni di Studio usi e quali mai, in 7, 30 o 90 giorni: progetti, più rami insieme, file aperti dall'albero o citati dall'agente, anteprime e prototipi, risposte da Companion e telefono. I conteggi restano sul computer, senza testi né percorsi; puoi spegnerli o copiarne il riepilogo per l'agente (USO-001…009). <!-- mostra: settings/usage -->
 - **Chat: Segui il percorso di un diagramma** — Nella Lavagna un diagramma di flusso si percorre un passo alla volta, con i pulsanti o con le frecce. Ai bivi scegli tu il ramo (ANT-015).
 - **Chat: Lavagna mai vuota per un errore** — Se un nuovo diagramma ha un errore vedi la riga sbagliata e, in grigio, l'ultimo diagramma valido (ANT-013, ANT-014).
 - **Agenti: Perché un subagente si è fermato** — Al posto dell'errore grezzo la chat dice la causa, l'ultimo passo riuscito e i file modificati, da aprire con un clic. Chi si è fermato per lo stesso motivo sta in una voce sola (VSUB-010).

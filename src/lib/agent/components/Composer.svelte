@@ -43,6 +43,7 @@
 	import { resolveContextWindow } from '#lib/agent/contextReport.ts';
 	import { formatTokens } from '#lib/utils/format.ts';
 	import { invoke, LOCAL_MACHINE } from '#lib/backend/ipc.ts';
+	import { trackMessage, trackSlash, trackUsage } from '#lib/usage/track.ts';
 	import type { PathBrowserSelection } from '#lib/stores/pathBrowser.svelte.ts';
 	import { anchoredPopover } from '#lib/anchoredPopover.ts';
 	import { chatReveal } from '#lib/agent/motion.ts';
@@ -738,6 +739,7 @@ $effect(() => {
 		}
 
 		const raw = `/${entry.id}`;
+		trackSlash(raw);
 		const route = routeComposerSubmit(raw);
 		if (route.kind === 'studio' && onSlashCommand?.(route.raw)) {
 			return;
@@ -1521,6 +1523,7 @@ $effect(() => {
 			// I comandi di Studio passano dal guscio prima di omp; cio' che il
 			// guscio non riconosce (skill, comandi delle estensioni) va a omp.
 			const route = routeComposerSubmit(wireText);
+			if (prepared === undefined && (route.kind === 'studio' || /^\s*\/skill:/i.test(wireText))) trackSlash(wireText);
 			if (prepared === undefined && route.kind === 'studio' && onSlashCommand?.(route.raw)) {
 				// Il comando consuma solo il testo: allegati e immagini restano per
 				// il prossimo messaggio invece di sparire senza essere mai partiti.
@@ -1599,6 +1602,7 @@ $effect(() => {
 			};
 			const result = await session.prompt(wireText, imagesToSend, behavior, gate ? { gate, onShown: clearSent } : {});
 			if (result === 'sent' || result === 'deferred') {
+				trackMessage({ attachments: sent.length > 0 });
 				// L'istantanea fissata ha accompagnato questo invio: si toglie solo
 				// dopo che il contesto e' stato incorporato nel messaggio reale.
 				clearSelectionSnapshot(session);
@@ -2309,7 +2313,10 @@ $effect(() => {
 												const target = session;
 												void target.client
 													.send({ type: 'set_model', provider, modelId })
-													.then(() => target.refreshState())
+													.then(() => {
+														trackUsage('chat_model');
+														return target.refreshState();
+													})
 													.catch((error: unknown) =>
 														target.flashNotice('error', error instanceof Error ? error.message : String(error))
 													);

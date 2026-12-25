@@ -6,6 +6,7 @@ import { laneStore } from '#lib/stores/lanes.svelte.ts';
 import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
 import { laneOrchestrator } from './laneOrchestrator.svelte';
 import { labApi, labApiFor } from '#lib/lab/api.ts';
+import { trackUsage } from '#lib/usage/track.ts';
 import type { LabIndexEntry } from '#lib/lab/types.ts';
 import { reviewProjectProfile } from './laneProfile';
 import {
@@ -85,6 +86,7 @@ export async function openLabEntry(
 	ownerProjectId: string | null,
 	entry: LabIndexEntry
 ): Promise<void> {
+	trackUsage('lab_open');
 	if (ownerProjectId === null) {
 		// Bozza libera (contratto §7 e §10)
 		projectStore.openDraft(entry);

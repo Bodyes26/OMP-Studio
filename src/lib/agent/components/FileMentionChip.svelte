@@ -18,7 +18,7 @@
 		// il file, non la card.
 		event.stopPropagation();
 		if (onOpen) onOpen(path);
-		else hooks.openFile(path, null);
+		else hooks.openFile(path, null, 'user');
 	}
 
 	// `.chat-badge` ha `user-select: all`: senza questo ogni clic selezionerebbe

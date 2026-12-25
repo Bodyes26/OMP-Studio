@@ -16,6 +16,7 @@ import type { AgentSession } from '#lib/agent/session.svelte.ts';
 import { sessionCompletions } from '#lib/agent/completion.svelte.ts';
 import { taskStore } from '#lib/stores/tasks.svelte.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
+import { trackUsage } from '#lib/usage/track.ts';
 import { mainLaneReservations, type LaneDispatchSnapshot } from './queueDispatch';
 import { applyProfileToLane } from './laneProfile';
 import { m } from '#lib/paraglide/messages.js';
@@ -296,6 +297,7 @@ export class LaneOrchestrator {
 		}
 
 		if (!targetLane) return;
+		trackUsage('lane_switch');
 
 		if (targetLane.agentState === 'finished') {
 			targetLane.agentState = 'idle';
@@ -932,6 +934,7 @@ export class LaneOrchestrator {
 		if (work && !options.confirmed) return { kind: 'needs_confirmation', work };
 
 		this.switchingSurface[key] = true;
+		trackUsage('surface_switch', { detail: target });
 		const initialLane = project.lane;
 		const initialRpc = this.getLaneSession(project.id, initialLaneId);
 		const initialTerminal = this.getTerminalSession(key);

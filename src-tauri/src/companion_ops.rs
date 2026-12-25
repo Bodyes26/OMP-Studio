@@ -489,6 +489,8 @@ fn show_companion_window(window: &WebviewWindow) -> Result<(), String> {
             format!("Activating the companion window failed: {}", e)
         ))?;
     let _ = window.app_handle().emit("companion-summon", ());
+    // Qui passano sia il pulsante sia la scorciatoia globale (USO-001).
+    crate::usage_ops::note(window.app_handle(), "companion_open", "companion");
     Ok(())
 }
 

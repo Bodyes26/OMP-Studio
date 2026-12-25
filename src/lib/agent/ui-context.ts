@@ -21,8 +21,11 @@ export interface BrowserPathRequest {
 }
 
 export interface AgentUiHooks {
-	/** Apre un percorso (relativo o assoluto) nell'editor Monaco. */
-	openFile(path: string, line?: number | null): void;
+	/**
+	 * Apre un percorso (relativo o assoluto) nell'editor Monaco. `mentionedBy`
+	 * distingue i file nominati dall'utente da quelli dell'agente (USO-004).
+	 */
+	openFile(path: string, line?: number | null, mentionedBy?: 'user' | 'agent'): void;
 	/**
 	 * Apre il confronto con HEAD di un file (lo stesso del pannello Git).
 	 * Facoltativo: dove manca, chi lo usa ripiega su `openFile`.

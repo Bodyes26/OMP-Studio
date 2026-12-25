@@ -184,6 +184,8 @@
 	import { profileCandidatesOf } from '#lib/remote/remoteConfirmations.ts';
 	import { startCopiesForProject } from '#lib/stores/startTargets.ts';
 	import { applyRoleToSession, RoleApplyError } from '#lib/agent/laneRole.ts';
+	import { setUsageContext, shortcutLabel, trackUsage } from '#lib/usage/track.ts';
+	import type { UsageFeature, UsageSource } from '#lib/usage/catalog.ts';
 	import { laneStore, type LaneRecord } from '#lib/stores/lanes.svelte.ts';
 	import { closeLane as closeHostLane, deleteWorktreeLane } from '#lib/lanes/laneLifecycle.ts';
 	import {
@@ -672,6 +674,7 @@
 	}
 
 	function openFileAtLine(projectId: string, filePath: string, line: number) {
+		trackUsage('file_open', { detail: 'usages' });
 		projectStore.openFile(projectId, filePath);
 		closeActiveSurface();
 		if (projectStore.activeProject?.lane.kind === 'lab') labCenterView = 'editor';
@@ -765,7 +768,9 @@
 
 	function openDesign(designId: string | null = null) {
 		const proj = projectStore.activeProject;
-		if (proj) laneSurfaceStore.setLaneDesign(proj.id, proj.lane.laneId, designId);
+		if (!proj) return;
+		laneSurfaceStore.setLaneDesign(proj.id, proj.lane.laneId, designId);
+		trackUsage('design_open');
 	}
 
 	function closeActiveSurface() {
@@ -780,6 +785,7 @@
 		if (proj) {
 			void previewViewerSurface.load();
 			laneSurfaceStore.setLanePreview(proj.id, proj.lane.laneId, filePath, { origin });
+			trackUsage('preview_open');
 		}
 	}
 	let labCenterView = $state<'preview' | 'editor'>('preview');
@@ -1281,12 +1287,16 @@
 			const payload = e.payload;
 			if (!payload) return;
 			void confirmDiagram(payload);
+			trackUsage('diagram_create', { source: 'agent' });
 			handleSurfaceEvent('diagram://new', payload, LOCAL_MACHINE);
 		});
 
 		const unlistenPreview = listen<LanePreviewPayload>('preview://new', (e) => {
 			const payload = e.payload;
 			if (!payload) return;
+			// Un design annuncia la versione nuova e poi il suo render: conta la prima.
+			if (!payload.design_id) trackUsage('preview_create', { source: 'agent' });
+			else if (payload.render === false) trackUsage('design_create', { source: 'agent' });
 			// PF-0.4: dall'evento alla superficie aperta (l'attesa dell'host
 			// nascosto ha il suo span, `event to ack`).
 			const closeOpen = perfSpan('preview', 'event to surface(open)');
@@ -1431,6 +1441,7 @@
 		const session = new AgentSession({
 			...config,
 			openPath: (path) => {
+				trackUsage('file_open', { detail: 'chat_agent' });
 				void openPaths([path]);
 			}
 		});
@@ -2258,6 +2269,7 @@
 	async function switchCopy(from: Project, to: Project, destination: CopySwitchDestination = {}): Promise<void> {
 		if (copySwitchInFlight) return;
 		copySwitchInFlight = true;
+		trackUsage('machine_switch');
 		const plan = copySwitchPlan(destination);
 		const transitKey = laneSessionKey(from.id, from.lane.laneId);
 		const ticket = beginTransit(transitKey, machineName(from.machineId), machineName(to.machineId));
@@ -2714,7 +2726,7 @@
 			const { projectId, taskId, follow } = event.payload;
 			// L'esito non si butta (T11-A1): lo annuncia `handleRunTask` da solo
 			// (MI-2), quindi qui non si ripete.
-			void handleRunTask(projectId, taskId, { follow: follow ?? false, skipOriginCheck: true });
+			void handleRunTask(projectId, taskId, { follow: follow ?? false, skipOriginCheck: true, usageSource: 'companion' });
 		}));
 
 		// «OK» nel Companion: il letto si scrive solo qui (CPN-001).
@@ -2786,7 +2798,8 @@
 				...opts,
 				skipOriginCheck: true,
 				anchorHere: true,
-				quiet: true
+				quiet: true,
+				usageSource: null
 			}),
 			waitQuotaReset: handleWaitQuotaReset,
 			dismissQuotaBlocked: handleDismissQuotaBlocked,
@@ -2832,7 +2845,8 @@
 						follow: false,
 						skipOriginCheck: true,
 						anchorHere: found.prompt.anchorHere === true,
-						quiet: true
+						quiet: true,
+						usageSource: null
 					})
 				);
 			},
@@ -3012,6 +3026,7 @@
 			try {
 				const paths = await invoke<string[]>('external_open_take');
 				if (paths && paths.length > 0) {
+					trackUsage('file_open', { detail: 'system' });
 					await openPaths(paths);
 				}
 			} catch (err) {
@@ -3025,7 +3040,9 @@
 		// Chiamata iniziale all'avvio: prima listen, poi external_open_take iniziale
 		void invoke<string[]>('external_open_take')
 			.then((paths) => {
-				if (!disposed && paths && paths.length > 0) void openPaths(paths);
+				if (disposed || !paths || paths.length === 0) return;
+				trackUsage('file_open', { detail: 'system' });
+				void openPaths(paths);
 			})
 			.catch((err) => console.warn('Lettura iniziale external_open_take fallita:', err));
 
@@ -3071,6 +3088,7 @@
 					const target = document.elementFromPoint(point.x, point.y);
 					// Non intercettare se il drop è sopra la superficie della chat (gestito da Chat.svelte)
 					if (target?.closest('.chat-surface')) return;
+					trackUsage('file_open', { detail: 'system' });
 					void openPaths(dropped);
 				}
 			})
@@ -3422,7 +3440,7 @@
 		function settings(event: Event) {
 			const section = (event as CustomEvent).detail;
 			if (!projectStore.activeProject) return;
-			settingsStore.openSection(['general','appearance','accessibility','projectBar','workspace','tasks','models','commands','companion','capture','devices','agentAccess','stats'].includes(section) ? section : 'general');
+			settingsStore.openSection(['general','appearance','accessibility','projectBar','workspace','tasks','models','commands','companion','capture','devices','agentAccess','stats','usage'].includes(section) ? section : 'general');
 		}
 		function commit(event: Event) {
 			const detail = (event as CustomEvent<{hash?: string} | string>).detail;
@@ -3519,6 +3537,8 @@
 		 * remoto. Il resto della coda parla con `notifyTaskStartOutcome`.
 		 */
 		quiet?: boolean;
+		/** Chi ha chiesto l'avvio (USO-003); `null` se lo conta gia' il chiamante. */
+		usageSource?: UsageSource | null;
 	}
 
 	function taskTitleOf(task: StudioTask): string {
@@ -3597,6 +3617,12 @@
 				reason: m.tm_task_start_pending({ machine: pending?.machine ?? m.machine_this_computer() }),
 				cancelled: true
 			};
+		}
+		if (outcome.kind === 'started' && options.usageSource !== null) {
+			trackUsage('task_run', {
+				source: options.auto ? 'auto' : options.usageSource,
+				projectPath: project?.canonicalProjectPath ?? null
+			});
 		}
 		const cancelled = outcome.kind === 'blocked' && outcome.cancelled === true;
 		if (!options.quiet && !cancelled) notifyTaskStartOutcome(outcome, taskStore.taskById(taskId));
@@ -4759,6 +4785,7 @@
 		opts?: { restart?: boolean }
 	) {
 		pendingResumeSessionId = sessionId;
+		trackUsage('chat_resume');
 		try {
 			await resumeSession(projectId, sessionId, laneId, opts);
 		} finally {
@@ -4978,6 +5005,7 @@
 			// dentro la chat appena creata.
 			if (session.isStreaming) await session.abort();
 			await session.newSession();
+			trackUsage('chat_new');
 		} catch (error) {
 			// Su una macchina spenta o con il processo chiuso `newSession` passa da
 			// `ensureOpen` e puo' rigettare con `BackendRouteError`: senza cattura
@@ -5739,9 +5767,11 @@
 		filePath: string,
 		mode: EditorDiffRequest['mode'],
 		hash?: string,
-		opts?: BranchDiffOpenOptions
+		opts?: BranchDiffOpenOptions,
+		from: 'git' | 'chat' = 'git'
 	) {
 		if (!projectStore.activeId) return;
+		trackUsage('git_diff', { detail: from });
 		projectStore.openFile(projectStore.activeId, filePath);
 		closeActiveSurface();
 		editorDiffRequest = {
@@ -5765,7 +5795,13 @@
 	} | null>(null);
 	let terminalOpenRequestId = 0;
 
-	async function handleTerminalOpenFile(projectId: string, filePath: string, line: number | null) {
+	async function handleTerminalOpenFile(
+		projectId: string,
+		filePath: string,
+		line: number | null,
+		origin: 'terminal' | 'chat_agent' | 'chat_user' | 'panel'
+	) {
+		trackUsage('file_open', { detail: origin });
 		if (projectStore.activeId !== projectId) projectStore.setActive(projectId);
 		let targetPath = filePath;
 		let targetLine = line;
@@ -5836,10 +5872,11 @@
 				// Senza risoluzione si prova con il percorso grezzo, come per i link.
 			}
 		}
-		handleGitPanelDiff(targetPath, 'working');
+		handleGitPanelDiff(targetPath, 'working', undefined, undefined, 'chat');
 	}
 	function handleChatOpenDiagram(projectId: string, laneId: string, diagram: { title?: string; mermaid: string; origin?: string | null }) {
 		if (projectStore.activeId !== projectId) projectStore.setActive(projectId);
+		trackUsage('diagram_open');
 		const proj = projectStore.projects.find((p) => p.id === projectId);
 		const targetLane = proj ? laneOrchestrator.getMountedLanes(proj).find((l) => l.laneId === laneId) : null;
 		const workspacePath = targetLane?.workspacePath ?? proj?.canonicalProjectPath ?? '';
@@ -5859,7 +5896,7 @@
 	// file nel progetto del task; handleTerminalOpenFile libera il centro.
 	function openMentionedFile(projectId: string, relPath: string) {
 		queueOpen = false;
-		void handleTerminalOpenFile(projectId, relPath, null);
+		void handleTerminalOpenFile(projectId, relPath, null, 'panel');
 	}
 
 	let lastSeenLoadError = $state<string | null>(null);
@@ -6649,6 +6686,7 @@
 	 * dell'altra macchina.
 	 */
 	function openQuickOpenPath(selection: { path: string; rel: string | null }): void {
+		trackUsage('file_open', { detail: 'quick_open' });
 		const active = projectStore.activeProject;
 		if (selection.rel !== null && active && active.machineId && active.machineId !== LOCAL_MACHINE) {
 			projectStore.openFile(active.id, selection.rel);
@@ -6656,6 +6694,51 @@
 		}
 		void openPaths([selection.path]);
 	}
+
+	// USO-001: progetto e rami vivi accompagnano ogni conteggio della finestra.
+	$effect(() => {
+		const project = projectStore.activeProject;
+		const branches = new Set<string>([MAIN_LANE_ID]);
+		if (project) {
+			for (const lane of laneOrchestrator.getMountedLanes(project)) {
+				if (lane.kind !== 'lab') branches.add(lane.laneId);
+			}
+		}
+		setUsageContext(project?.external ? null : project?.canonicalProjectPath ?? null, branches.size);
+	});
+
+	/** Conta ogni apertura di un pannello, da qualunque comando arrivi. */
+	function countOpenings(isOpen: () => boolean, feature: UsageFeature) {
+		let wasOpen = false;
+		$effect(() => {
+			const now = isOpen();
+			if (now && !wasOpen) trackUsage(feature);
+			wasOpen = now;
+		});
+	}
+	countOpenings(() => usageOpen, 'quota_open');
+	countOpenings(() => pickerOpen, 'project_picker');
+	countOpenings(() => quickOpenOpen, 'file_quick_open');
+	countOpenings(() => queueOpen, 'queue_open');
+	countOpenings(() => reviewingLane !== null, 'lane_review');
+	countOpenings(() => shortcutsModalStore.isOpen, 'shortcuts_help');
+	countOpenings(() => updateCenter.view !== null, 'updates_open');
+	countOpenings(() => automationsStore.opened, 'automation_open');
+
+	$effect(() => {
+		if (!settingsStore.open) return;
+		const section = settingsStore.section;
+		trackUsage('settings_open', {
+			detail: section === 'models' ? `models/${modelSettingsStore.activeTab}` : section
+		});
+	});
+
+	let countedSection: SidebarSection = 'files';
+	$effect(() => {
+		if (leftSection === countedSection) return;
+		countedSection = leftSection;
+		trackUsage('panel_sidebar', { detail: leftSection });
+	});
 
 	function handleKeydown(e: KeyboardEvent) {
 		projectJumpHints.keydown(e);
@@ -6807,7 +6890,15 @@
 <svelte:window
 	onkeydowncapture={settleBeforeInput}
 	onpointerdowncapture={settleBeforeInput}
-	onkeydown={(event) => { restoringView = false; handleKeydown(event); }}
+	onkeydown={(event) => {
+		restoringView = false;
+		const free = !event.defaultPrevented;
+		handleKeydown(event);
+		// Consumato dal guscio adesso: e' una sua scorciatoia, non un tasto scritto.
+		if (free && event.defaultPrevented && !event.repeat && event.key !== 'Escape') {
+			trackUsage('shortcut', { detail: shortcutLabel(event) });
+		}
+	}}
 	oninput={() => { restoringView = false; }}
 	onkeyup={(event) => {
 		projectJumpHints.reset();
@@ -7189,6 +7280,7 @@
 							<ExternalFilesPanel
 								project={proj}
 								onFileSelect={(file: string) => {
+									trackUsage('file_open', { detail: 'tree' });
 									projectStore.openFile(proj.id, file);
 									closeActiveSurface();
 								}}
@@ -7211,6 +7303,7 @@
 									projectPath={lane.workspacePath}
 									name={proj.name}
 									onFileSelect={(file: string) => {
+										trackUsage('file_open', { detail: 'tree' });
 										projectStore.openFile(proj.id, file);
 										closeActiveSurface();
 										if (lane.kind === 'lab') {
@@ -7276,7 +7369,7 @@
 							onRunTask={(taskId, shiftKey) => handleRunTask(proj.id, taskId, { shiftKey })}
 							onEditTask={(taskId) => openTask(taskId, proj.canonicalProjectPath!)}
 							onOpenFile={(relPath) => {
-								void handleTerminalOpenFile(proj.id, relPath, null);
+								void handleTerminalOpenFile(proj.id, relPath, null, 'panel');
 								closeActiveSurface();
 							}}
 							agentBusy={lane.agentState === 'working' || lane.agentState === 'attention'}
@@ -7361,7 +7454,7 @@
 								<Chat
 									session={automationSession}
 									readOnly={automationSessionReadOnly}
-									onOpenFile={(path, line) => {
+									onOpenFile={(path, line, mentionedBy) => {
 										if (!automationSession) return;
 										// Il percorso della corsia di un'altra macchina non
 										// esiste qui: aprirlo creerebbe una tessera locale
@@ -7370,7 +7463,7 @@
 										const id = projectStore.openProject(automationSession.cwd);
 										if (id) {
 											closeAutomations();
-											handleTerminalOpenFile(id, path, line ?? null);
+											handleTerminalOpenFile(id, path, line ?? null, mentionedBy === 'user' ? 'chat_user' : 'chat_agent');
 										}
 									}}
 									onOpenImage={(data, mimeType) => (viewingImage = { data, mimeType })}
@@ -7592,7 +7685,8 @@
 									session={laneOrchestrator.getOrCreateAgentSession(p, lane)}
 									visible={isLaneActive}
 									settled={projectSettle.id === p.id && projectSettle.laneId === lane.laneId}
-									onOpenFile={(filePath, line) => handleTerminalOpenFile(p.id, filePath, line ?? null)}
+									onOpenFile={(filePath, line, mentionedBy) =>
+										handleTerminalOpenFile(p.id, filePath, line ?? null, mentionedBy === 'user' ? 'chat_user' : 'chat_agent')}
 									onOpenDiff={lane.kind === 'lab' ? undefined : (filePath) => void handleChatOpenDiff(p.id, filePath)}
 									onOpenImage={(data, mimeType) => (viewingImage = { data, mimeType })}
 									onSwitchToTerminal={lane.kind === 'lab' ? undefined : () => void switchSurface(p.id, 'terminal')}
@@ -7638,7 +7732,7 @@
 									perfMark('boot', 'terminal ready');
 								}
 							}}
-								onOpenFile={(filePath, line) => handleTerminalOpenFile(p.id, filePath, line)}
+								onOpenFile={(filePath, line) => handleTerminalOpenFile(p.id, filePath, line, 'terminal')}
 							/>
 						{:else}
 							<div class="terminal-placeholder" aria-busy="true"></div>

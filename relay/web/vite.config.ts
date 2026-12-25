@@ -33,6 +33,9 @@ export default defineConfig({
 			}
 		}
 	},
+	// Il compilatore del Laboratorio importa `esbuild-wasm` in modo dinamico dentro
+	// un worker: il formato predefinito `iife` di Vite 6 non ammette il code splitting.
+	worker: { format: 'es' },
 	build: {
 		// I font restano file: la CSP della PWA (`relay/src/static.ts`) non ammette
 		// `data:` in font-src, e un sottoinsieme di Inter inlinato veniva rifiutato.

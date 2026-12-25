@@ -13,6 +13,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Added
 
+- **Settings: Studio usage** — See which Studio features you use and which you never do, over 7, 30 or 90 days: projects, several branches at once, files opened from the tree or mentioned by the agent, previews and prototypes, answers from the Companion and phone. Counts stay on the computer, without text or paths; you can turn them off or copy the summary for the agent (USO-001…009). <!-- mostra: settings/usage -->
 - **Chat: Follow a diagram's path** — On the whiteboard you can walk through a flowchart one step at a time, with the buttons or the arrow keys. At forks you pick the branch (ANT-015).
 - **Chat: The whiteboard never goes blank on an error** — If a new diagram has an error you see the wrong line and, in gray, the last valid diagram (ANT-013, ANT-014).
 - **Agents: Why a subagent stopped** — Instead of the raw error the chat tells you the cause, the last successful step and the changed files, one click away. Subagents stopped for the same reason share one entry (VSUB-010).

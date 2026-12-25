@@ -13,6 +13,7 @@ import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { projectStore } from '#lib/stores/projects.svelte.ts';
 import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
 import { m } from '#lib/paraglide/messages.js';
+import { trackMessage, trackSlash } from '#lib/usage/track.ts';
 import { emit, listen, type UnlistenFn } from '#lib/backend/ipc.ts';
 
 export interface CompanionHostOptions {
@@ -265,6 +266,7 @@ export async function sendConversationToSession(
 		if (options.onSlashCommand) {
 			const handled = options.onSlashCommand(project.id, effectiveLaneId, trimmed);
 			if (handled) {
+				trackSlash(trimmed, 'companion');
 				return;
 			}
 		}
@@ -295,6 +297,7 @@ export async function sendConversationToSession(
 		if (result === 'empty') {
 			throw new CompanionConversationError('failed', m.l10n_lab_remote_message_empty_rejected());
 		}
+		trackMessage({ source: 'companion', attachments: images.length > 0, projectPath: project.canonicalProjectPath });
 	} catch (err) {
 		if (err instanceof CompanionConversationError) {
 			throw err;

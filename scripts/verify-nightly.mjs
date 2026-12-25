@@ -71,12 +71,13 @@ const DEFAULT_ROOT = resolve(__dirname, '..');
  * @param {object} options
  * @param {string} options.cwd
  * @param {string} [options.command] Eseguibile diverso da Node (es. `bun` per il relay)
+ * @param {NodeJS.ProcessEnv} [options.env] Variabili aggiunte a quelle correnti
  * @param {AbortSignal} [options.signal]
  * @param {'inherit' | 'pipe' | 'ignore'} [options.stdio]
  * @returns {Promise<void>}
  */
 function spawnNodeStep(nodeArgs, options) {
-	const { cwd, command = process.execPath, signal, stdio = 'inherit' } = options;
+	const { cwd, command = process.execPath, env, signal, stdio = 'inherit' } = options;
 
 	return new Promise((resolvePromise, rejectPromise) => {
 		if (signal?.aborted) {
@@ -87,6 +88,7 @@ function spawnNodeStep(nodeArgs, options) {
 
 		const child = spawn(command, nodeArgs, {
 			cwd,
+			env: env ? { ...process.env, ...env } : process.env,
 			stdio,
 			windowsHide: true,
 			detached: process.platform !== 'win32'
@@ -323,6 +325,15 @@ export async function verifyNightly(options = {}) {
 			await spawnNodeStep(['test'], { command: 'bun', cwd: relayDir, signal: localSignal, stdio });
 			await spawnNodeStep(['run', 'check'], { command: 'bun', cwd: relayDir, signal: localSignal, stdio });
 			await spawnNodeStep(['run', 'check:web'], { command: 'bun', cwd: relayDir, signal: localSignal, stdio });
+			// Test e tipi non vedono gli errori del bundler: l'immagine del relay e'
+			// rimasta rotta con il preflight verde. Stesso heap del Dockerfile.
+			await spawnNodeStep(['run', 'build:web'], {
+				command: 'bun',
+				cwd: relayDir,
+				env: { NODE_OPTIONS: '--max-old-space-size=8192' },
+				signal: localSignal,
+				stdio
+			});
 			gates.relay = { status: 'passed', durationMs: performance.now() - relayStart };
 
 			const jsDuration = performance.now() - jsStart;

@@ -11,6 +11,7 @@ import { parseRoleSelector } from '#lib/stores/modelSettingsHelpers.ts';
 import type { AgentSession, PlanEntry, ToolEntry, UserEntry } from './session.svelte';
 import type { ThinkingLevel } from './wire';
 import type { MachineId } from '#lib/backend/ipc.ts';
+import { trackUsage } from '#lib/usage/track.ts';
 import {
 	DEFAULT_PLAN_EXEC_MODE,
 	DEFAULT_PLAN_EXEC_ROLE,
@@ -320,6 +321,7 @@ export class PlanController {
 		if (!this.ownActive && !this.nativeActive) {
 			if (!(await this.sendCommand('on'))) return false;
 			this.ownActive = true;
+			trackUsage('chat_plan');
 			this.pushEntry('enter', '');
 			this.savedModel =
 				session.model?.id

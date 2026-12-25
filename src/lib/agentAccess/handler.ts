@@ -12,6 +12,7 @@
 import type { TranscriptEntry } from '#lib/agent/session.svelte.ts';
 import type { RunTaskOutcome } from '#lib/remote/commands.ts';
 import type { DispatchChoice } from '#lib/lanes/queueDispatch.ts';
+import { noteAnswerSource, trackUsage } from '#lib/usage/track.ts';
 import type { PreviewRenderAck } from '#lib/prototype/renderRequests.ts';
 import type { PromptAnswer } from '#lib/agent/askAnswers.ts';
 import type { AgentControlStore, AgentJobRecord, AgentJobRecordStore } from './control.svelte.ts';
@@ -1090,6 +1091,7 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 		const answer = buildPromptAnswer(prompt, replies, decide);
 		await stillAllowed(event);
 		requireControl(event.client, sessionId);
+		noteAnswerSource(requestId, 'agent');
 		if (!(await ctx.answerPrompt(project.id, lane.laneId, requestId, answer))) {
 			throw new AgentAccessFailure('not_found', 'This question was closed before the answer arrived; read the conversation again');
 		}
@@ -1399,6 +1401,10 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 					throw new AgentAccessFailure('unsupported', `Unknown operation '${String(event.op)}'`);
 			}
 			await ctx.reportResult(event.commandId, true, undefined, data && withoutReadDetails(event.client, data));
+			if (COUNTED_OPS[event.op]) trackUsage('agent_request', { source: 'agent', detail: event.op });
+			if (event.op === 'enqueue') trackUsage('task_create', { source: 'agent' });
+			if (event.op === 'send_message') trackUsage('chat_message', { source: 'agent' });
+			if (event.op === 'start' && data?.outcome === 'started') trackUsage('task_run', { source: 'agent' });
 		} catch (error) {
 			const failure =
 				error instanceof AgentAccessFailure
@@ -1410,6 +1416,12 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 
 	return Object.assign(handle, { observe });
 }
+
+/** Azioni di un client esterno senza una voce propria; le letture non contano (USO-002). */
+const COUNTED_OPS: Record<string, true> = {
+	abort: true, present_preview: true, open_project: true, create_project: true,
+	close_project: true, take_control: true, release_control: true
+};
 
 /** Campi del lavoro visibili anche senza `read`: riferimenti ed esito. */
 const JOB_FIELDS_WITHOUT_READ: Record<string, true> = {

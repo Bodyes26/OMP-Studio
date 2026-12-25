@@ -27,6 +27,7 @@
 	import { findReferences } from '#lib/agent/referenceSyntax.ts';
 	import { withMergeCleanup } from '#lib/agent/taskHomeRequest.ts';
 	import { taskStore, formatTaskPrompt, type StudioTask, type StudioTaskOptions, type TaskSchedule } from '#lib/stores/tasks.svelte.ts';
+	import { trackUsage } from '#lib/usage/track.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import {
 		createDirectiveSnapshot,
@@ -1270,6 +1271,7 @@
 		baselineImages = copyTaskImages(images);
 		baselineOptions = copyTaskOptions(finalOptions);
 		taskStore.enqueuePreparedTask(task);
+		trackUsage('task_create', { projectPath: task.projectPath });
 		if (localSchedule) taskStore.setSchedule(task.id, { ...localSchedule }, task.projectPath);
 		if (localMachineId) taskStore.setTaskMachine(task.id, localMachineId, task.projectPath);
 		if (task.branch) taskStore.setTaskBranch(task.id, task.branch, task.projectPath);

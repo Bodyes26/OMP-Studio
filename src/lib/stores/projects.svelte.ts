@@ -30,6 +30,7 @@ import {
 import { labApi } from '#lib/lab/api.ts';
 import type { LabIndexEntry } from '#lib/lab/types.ts';
 import { noteProjectSwitch, studioLog } from '#lib/diagnostics/studioLog.ts';
+import { trackUsage } from '#lib/usage/track.ts';
 import { readPanelGeometries } from '#lib/panelGeometry.ts';
 import type { LaneRecord } from './lanePersistence.ts';
 import { logicalClock } from './logicalClock.ts';
@@ -994,6 +995,7 @@ class ProjectStore {
 		if (this.activeId !== id) {
 			const from = this.projects.find((x) => x.id === this.activeId)?.name ?? '-';
 			noteProjectSwitch(from, p.name);
+			trackUsage('project_switch', { projectPath: p.external ? null : p.canonicalProjectPath });
 			studioLog.info('project', `attivo: ${from} -> ${p.name} agente=${p.lane.agentState} corsia=${p.lane.laneId}`);
 		}
 		p.lastOpened = logicalClock.now();

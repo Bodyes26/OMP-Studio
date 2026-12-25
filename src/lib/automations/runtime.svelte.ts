@@ -13,6 +13,7 @@
  */
 
 import { invoke, listen, LOCAL_MACHINE, type MachineId, type UnlistenFn } from '#lib/backend/ipc.ts';
+import { trackUsage } from '#lib/usage/track.ts';
 import { AgentSession } from '#lib/agent/session.svelte.ts';
 import type { AgentSessionEvent } from '#lib/agent/wire.ts';
 import type {
@@ -542,6 +543,7 @@ class AutomationRuntimeManager {
 		try {
 			// `prompt` non lancia sul rifiuto: lo dice con l'esito.
 			if ((await session.prompt(promptText)) === 'failed') throw new Error(t('runtime_provider_error'));
+			trackUsage('automation_run', { source: 'auto', projectPath: null });
 		} catch (promptErr) {
 			console.error(`[automations-runtime] Invio prompt fallito per ${executionId}:`, promptErr);
 			await this.sendUpdate({

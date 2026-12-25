@@ -2,6 +2,7 @@ import type { AskQuestion, PromptAnswer } from './askAnswers.ts';
 import { normalizePromptAnswer } from './askAnswers.ts';
 import type { AskFormRequest, AskFormDraft } from './askForm.ts';
 import { copyAskFormDraft, isAskFormDraft } from './askForm.ts';
+import { noteAnswerSource } from '#lib/usage/track.ts';
 import {
 	broadcastToWindows,
 	listenFromWindows,
@@ -978,6 +979,8 @@ export class PromptBus {
 
 		this.resolvingRequests.add(requestId);
 		let success = false;
+		// Questo canale lo usa solo la Companion, che non possiede la sessione.
+		noteAnswerSource(requestId, 'companion');
 		try {
 			success = await request.responder(answer);
 		} catch (err) {
@@ -1026,6 +1029,7 @@ export class PromptBus {
 
 		this.resolvingRequests.add(requestId);
 		let success = false;
+		noteAnswerSource(requestId, 'companion');
 		try {
 			success = await request.responder({ action: 'cancel' });
 		} catch (err) {

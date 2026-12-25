@@ -15,6 +15,7 @@ import { provenance, machineName } from '#lib/stores/projectMachines.svelte.ts';
 import { machineAlertFeed } from '#lib/stores/machineAlertFeed.svelte.ts';
 import { BackendRouteError, routeErrorText } from '#lib/backend/ipc.ts';
 import { linkErrorText } from '#lib/remote/linkErrors.ts';
+import { trackUsage } from '#lib/usage/track.ts';
 import { m } from '#lib/paraglide/messages.js';
 import type { OpenItemsLane } from '#lib/backend/host.ts';
 
@@ -98,6 +99,7 @@ export async function openRemoteFile(
 	filePath: string,
 	enter: CopyEnter
 ): Promise<void> {
+	trackUsage('file_open', { detail: 'other_machine' });
 	await openHere(project, lane.laneId, filePath, () => projectStore.openFile(project.id, filePath), enter);
 }
 
@@ -112,6 +114,7 @@ export async function openRemotePreview(
 	filePath: string,
 	enter: CopyEnter
 ): Promise<void> {
+	trackUsage('preview_open', { detail: 'other_machine' });
 	await openHere(project, lane.laneId, filePath, () =>
 		laneSurfaceStore.setLanePreview(project.id, lane.laneId, filePath, {
 			origin: project.machineId ?? null

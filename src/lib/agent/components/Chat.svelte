@@ -130,7 +130,7 @@
 		 */
 		settled?: boolean;
 		readOnly?: boolean;
-		onOpenFile?: (path: string, line?: number | null) => void;
+		onOpenFile?: (path: string, line?: number | null, mentionedBy?: 'user' | 'agent') => void;
 		onOpenDiff?: (path: string) => void;
 		onOpenImage?: (data: string, mimeType: string) => void;
 		onSwitchToTerminal?: () => void;
@@ -216,7 +216,7 @@
 	// Ganci condivisi passati via contesto: i componenti annidati non hanno
 	// bisogno di callback inoltrate a mano.
 	setAgentUiHooks({
-		openFile: (path, line) => onOpenFile?.(path, line),
+		openFile: (path, line, mentionedBy) => onOpenFile?.(path, line, mentionedBy),
 		openDiff: (path) => (onOpenDiff ? onOpenDiff(path) : onOpenFile?.(path, null)),
 		openImage: (data, mimeType) => onOpenImage?.(data, mimeType),
 		openBrowserPath: (request) => {

@@ -8,6 +8,7 @@
 // emettere l'evento, cosi' il composer ricorda comunque dove stava scrivendo.
 
 import { invoke, isTauri, listen } from '#lib/backend/ipc.ts';
+import { trackUsage } from '#lib/usage/track.ts';
 import { settingsStore, type CaptureSettings } from '#lib/stores/settings.svelte.ts';
 import { m } from '#lib/paraglide/messages.js';
 import {
@@ -203,6 +204,7 @@ export function claimPendingCaptures(): number {
 function deliverCapturePayload(payload: CapturePayload): void {
 	try {
 		deliverCaptureFile(fileFromCapturePayload(payload));
+		trackUsage('chat_capture');
 	} catch (error) {
 		dispatchCaptureError(error instanceof Error ? error.message : String(error));
 	}

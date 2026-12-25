@@ -31,6 +31,7 @@
 	import PairRequestDialog from './devices/PairRequestDialog.svelte';
 	import BackgroundJobsSection from './BackgroundJobsSection.svelte';
 	import StatsSection from './StatsSection.svelte';
+	import UsageSection from './UsageSection.svelte';
 	import CaptureSection from './CaptureSection.svelte';
 	import { doctorStore } from '#lib/stores/doctor.svelte.ts';
 	import { studioUpdaterStore } from '#lib/stores/studioUpdater.svelte.ts';
@@ -51,6 +52,7 @@
 		{ label: 'Studio', items: [
 			{ id: 'devices', label: m.devices_title() },
 			{ id: 'agentAccess', label: m.agent_access_title() },
+			{ id: 'usage', label: m.usage_title() },
 			{ id: 'updates', label: m.settings_redo_updates() },
 			{ id: 'general', label: m.settings_nav_general() },
 			{ id: 'appearance', label: m.settings_nav_appearance() },
@@ -333,6 +335,8 @@
 						<BackgroundJobsSection />
 					{:else if settingsStore.section === 'stats'}
 						<StatsSection />
+					{:else if settingsStore.section === 'usage'}
+						<UsageSection />
 					{:else if settingsStore.section === 'github'}
 						<GithubSection />
 					{:else if settingsStore.section === 'doctor'}

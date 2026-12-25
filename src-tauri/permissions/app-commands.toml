@@ -178,6 +178,9 @@ commands.allow = [
     "stats_summary",
     "stats_sync",
     "stats_open_dashboard",
+    "usage_record",
+    "usage_report",
+    "usage_set_enabled",
     "stats_wrapped",
     "wrapped_save_postcard"
 ]

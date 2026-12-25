@@ -264,7 +264,7 @@
 					{#if block.type === 'text'}
 						<MarkdownInline
 							tokens={block.tokens}
-							onOpenFile={(path, line) => hooks.openFile(path, line ?? null)}
+							onOpenFile={(path, line) => hooks.openFile(path, line ?? null, 'user')}
 							manageSelection={false}
 						/>
 					{:else}
@@ -327,7 +327,7 @@
 								meta=""
 								marker={reference.kind === 'snapshot' ? m.selection_tag_snapshot() : null}
 								title={referenceOpenTitle(reference)}
-								onOpenFile={(path, line) => hooks.openFile(path, line ?? null)}
+								onOpenFile={(path, line) => hooks.openFile(path, line ?? null, 'user')}
 							/>
 							{#if isLegacy && refIndex === legacySelectionIndex}
 								<button
@@ -356,7 +356,7 @@
 								type="button"
 								class="file-chip"
 								title={m.user_message_open_file_title({ file: `${file}${targetLine ? `:${targetLine}` : ''}` })}
-								onclick={() => hooks.openFile(file, targetLine)}
+								onclick={() => hooks.openFile(file, targetLine, 'user')}
 							>
 								<span class="file-glyph"><IconFile aria-hidden="true" /></span>
 								<span class="file-name">{baseName(file)}</span>

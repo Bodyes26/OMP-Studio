@@ -163,6 +163,8 @@ controllalo prima di condividerlo.
   dell'utente e serve solo a raggiungere le sue macchine. L'usage risponde a "quanto resta e
   quando si resetta"; la sezione Statistiche mostra solo i numeri chiave che `omp` già
   registra in `stats.db` (Gate R46) e rimanda alla dashboard web di `omp` per tutto il resto.
+  «Uso di Studio» conta solo in locale quali funzioni vengono usate, per decidere cosa
+  migliorare (`docs/requisiti/uso-studio.md`): nessun invio, nessuna telemetria.
 
 ### Vincoli
 

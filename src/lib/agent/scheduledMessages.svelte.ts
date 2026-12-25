@@ -2,6 +2,7 @@
 // Sopravvive al ricaricamento della vista; non viaggia sulle altre macchine.
 
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
+import { trackUsage } from '#lib/usage/track.ts';
 import {
 	isParkedMessage,
 	nextClock,
@@ -129,6 +130,7 @@ class ScheduledMessages {
 		this.items = [...this.items, item];
 		this.persist();
 		this.pump();
+		trackUsage('chat_schedule');
 		return { ok: true, item };
 	}
 

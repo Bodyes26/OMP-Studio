@@ -8,6 +8,7 @@
  */
 
 import { invoke, LOCAL_MACHINE } from '#lib/backend/ipc.ts';
+import { trackUsage } from '#lib/usage/track.ts';
 import { projectStore } from '#lib/stores/projects.svelte.ts';
 import { projectOrder } from '#lib/stores/projectOrder.svelte.ts';
 import { provenance, machineName } from '#lib/stores/projectMachines.svelte.ts';
@@ -101,6 +102,7 @@ class CopyCompareStore {
 		if (!normalized || !found) return;
 		this.requestToken += 1;
 		this.open = true;
+		trackUsage('file_compare');
 		this.rel = normalized;
 		this.leftCopy = found.own;
 		this.candidates = found.others;

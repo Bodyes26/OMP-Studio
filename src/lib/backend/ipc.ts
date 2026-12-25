@@ -18,6 +18,8 @@ import { m } from '#lib/paraglide/messages.js';
 import { studioLog } from '#lib/diagnostics/studioLog.ts';
 import { linkErrorText } from '#lib/remote/linkErrors.ts';
 import { perfSpan } from '#lib/perf.ts';
+import { COMMAND_FEATURES } from '#lib/usage/catalog.ts';
+import { trackUsage } from '#lib/usage/track.ts';
 import { pendingCalls } from './pendingCalls.svelte.ts';
 
 export { Channel, emit, isTauri, listen };
@@ -213,6 +215,19 @@ export function routeCommand(command: BackendCommand, machine: MachineId = LOCAL
 }
 
 export async function invoke<T>(
+	command: BackendCommand,
+	args?: InvokeArgs,
+	options?: BackendCallOptions
+): Promise<T> {
+	const feature = COMMAND_FEATURES[command];
+	if (!feature || options?.background === true) return dispatchCommand<T>(command, args, options);
+	const result = await dispatchCommand<T>(command, args, options);
+	// Solo dopo la riuscita: un gesto rifiutato non e' un uso (USO-002).
+	trackUsage(feature);
+	return result;
+}
+
+async function dispatchCommand<T>(
 	command: BackendCommand,
 	args?: InvokeArgs,
 	options?: BackendCallOptions

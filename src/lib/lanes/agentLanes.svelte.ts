@@ -17,6 +17,7 @@
 // - scartare lavoro mai integrato chiede sempre conferma nella finestra della GUI.
 
 import { invoke } from '#lib/backend/ipc.ts';
+import { trackUsage } from '#lib/usage/track.ts';
 import { laneStore, type LaneRecord } from '#lib/stores/lanes.svelte.ts';
 import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
 import { provenance, projectGroup } from '#lib/stores/projectMachines.svelte.ts';
@@ -246,6 +247,9 @@ class AgentLaneService {
 							: 'Dentro una corsia sono ammessi solo corsia_fatto e corsia_stato.'
 				});
 				return;
+			}
+			if (verbo !== 'stato') {
+				trackUsage('lane_agent', { source: 'agent', detail: verbo, projectPath: project.canonicalProjectPath });
 			}
 			// `proponi` e `revisione` rispondono solo al clic dell'utente.
 			if (verbo === 'proponi') {
