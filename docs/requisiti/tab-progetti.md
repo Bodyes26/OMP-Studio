@@ -31,6 +31,17 @@ Motivazione iniziale, utente 2026-11-12: «il popover compare all'hover ma i men
 | TPR-010 | Q2, 2026-11-12: «nuovo task [...] apre la scheda nuovo task [...] va bene così» | Nuovo task resta diretto nel menu principale e apre il Task Editor esistente per il progetto scelto. Nessun secondo form nel popover. |
 | TPR-011 | Q22–Q23, 2026-11-13, proposta approvata `direct` | Automazioni chiude il popover e apre la vista esistente già filtrata sul progetto selezionato, senza sottovista, riepilogo o secondo editor dentro la card. |
 
+### Assistente per progetto (TPR-043–046, attivi)
+
+Fonte: utente 2026-12-26, anteprima «Menu progetto · Assistente compatto», approvazione «ok direi che possiamo implementarlo». Approvazione distinta dalle verifiche sotto.
+
+| ID | Richiesta | Scenario |
+|---|---|---|
+| TPR-043 | «il menù integrato nelle opzioni del progetto» | Tre puntini e clic destro aprono lo stesso menu (TPR-001/004). Dopo Automazioni, Assistente apre una vista interna. Anche Personalizza al primo invito apre questa vista per il progetto indicato. |
+| TPR-044 | «togliere globali/progetto […] un check o una x, modalità ci sta tenerlo» | Spunta per Smart, Sempre, Su richiesta o Classifica (sola classificazione), X per Disattivato. Al passaggio mostrare i dettagli di entrambe le funzioni. |
+| TPR-045 | «se attivo impostazioni globali deve rendere disattivati i comandi sottostanti e impostarli al valore globale» | Ripristinare l'eredità dinamica (CMP-054), mostrare i valori non modificabili e consentire di aprire le impostazioni globali. Disattivando l'eredità si personalizza solo il progetto scelto. |
+| TPR-046 | «il passaggio deve essere animato», «dopo mezzo secondo compare il tooltip» | Switch animati, tendina Studio immediata senza ingresso laterale, selezione scorrevole fra Ripulisci/Migliora/Potenzia con hover separati. Info su classificazione e riscrittura; sui livelli solo testo e tooltip dopo 500 ms. |
+
 ## Coda del progetto
 
 | ID | Fonte | Requisito e scenario concreto |
@@ -130,6 +141,7 @@ Fonte comune: utente, 2026-11-18, «su un progetto multi-istanza il ctrl tab non
 | 2026-11-13 | TPR-023–030: elenchi reali su fixture, switch, richiesta revisione, conferma e filesystem | Sole aperte/sole chiuse/entrambe; label ripresa chat cliccabile; X worktree emette revisione del destinatario corretto. Conferma nella stessa riga DOM: scade dopo **5064 ms**, conserva voce e ripristina focus. Nuovo commit richiede consenso aggiornato a **2 commit**; lettura fallita richiede consenso alla perdita non verificabile. Consenso esplicito rimuove worktree fixture e riga. | Il bridge esegue Git/filesystem solo nelle fixture. Revisione registrata senza montare la modale; creazione/riapertura e chiusura native Lab, processi attivi e merge non eseguiti. |
 | 2026-11-13 | TPR-039: `TopBar.svelte` reale via Vite in Chromium, bridge Tauri di prova, quattro progetti fixture, «Move the tile right» su alpha | Posizioni campionate: alpha 126→156→177→178 px, beta 247→176→130→126 px a 60/110/260 ms; 2 animazioni attive durante il movimento, 0 al termine. `npm run check`: 0 errori. | Movimento ridotto e trascinamento non eseguiti nel browser; desktop nativo non avviato. |
 | 2026-11-28 | TPR-016 (RV-F1): progetto a copia unica, auto-avvio spento, task programmato scaduto | `autoDispatchGate` restituisce il candidato come in 1.10.0; con più copie vale la regola F20. `test/frontend-auto-dispatch.test.ts` superato, scritto prima della correzione. | Unità pura; nessun avvio reale di un agente. |
+| 2026-12-26 | TPR-043–046, CMP-054: `TopBar` e store reali in WebKit via Vite, progetti Alpha e Beta, sessione di approvazione «Menu progetto · Assistente compatto» | Personalizza apre Beta. Tre puntini e clic destro mostrano lo stesso menu; modifica di Alpha senza cambiare progetto attivo. Verificate 16 combinazioni di stato, ripristino dinamico con cinque controlli bloccati, transizione switch e tre posizioni distanti 4 px fra i bordi. Tendina sotto il campo senza animazione, Esc la chiude. Cinque tooltip, quelli dei livelli osservati dopo 550–595 ms inclusa l'attesa del browser. `npm test` mirato: 22 superati, incluso il caso senza modello. | IPC simulato, interfaccia inglese. Verificata la richiesta di apertura della sezione `assistant`, non la finestra nativa né il salvataggio su disco. |
 
 ## Scenari di accettazione estesi
 

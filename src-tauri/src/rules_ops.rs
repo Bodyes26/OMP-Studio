@@ -110,23 +110,22 @@ pub(crate) fn get_project_context_sync(
         ),
     });
 
-    // 2. .omp/preview.md: regole di design per le anteprime dell'agente (ANT-001, ANT-002).
-    //    Censito in prima classe come AGENTS.md; etichetta e descrizione localizzate nel frontend.
-    let preview_exists = root.join(".omp").join("preview.md").is_file();
-    rules.push(ContextRuleItem {
-        id: "preview_rules".to_string(),
-        name: "preview.md".to_string(),
-        path: ".omp/preview.md".to_string(),
-        exists: preview_exists,
-        rule_type: "preview_rules".to_string(),
-        description: Some(
-            crate::tr!(
-                "Design applicato dall'agente alle anteprime",
-                "Design applied by the agent to previews"
-            )
-            .to_string(),
-        ),
-    });
+    // 2. Regole di Studio Design (SD-022): preferenze dell'utente e traduzione
+    //    nell'app. `preview.md` e' la vecchia copia dei documenti, che Studio non
+    //    usa piu': si mostra finche' c'e', cosi' l'utente puo' controllarla.
+    //    Etichette e descrizioni sono localizzate nel frontend.
+    for (id, name) in [("design_rules", "design-rules.md"), ("preview_rules", "preview.md")] {
+        if root.join(".omp").join(name).is_file() {
+            rules.push(ContextRuleItem {
+                id: id.to_string(),
+                name: name.to_string(),
+                path: format!(".omp/{name}"),
+                exists: true,
+                rule_type: id.to_string(),
+                description: None,
+            });
+        }
+    }
 
     // 3. Regole modulari in .omp/rules/*.md
     let mut omp_rules = Vec::new();
@@ -410,187 +409,6 @@ pub async fn create_project_agents_md(project_path: String) -> Result<String, St
             crate::tr!(
                 format!("Task create_project_agents_md fallito: {}", e),
                 format!("Task create_project_agents_md failed: {}", e)
-            )
-        })?
-}
-
-/// Intestazione di `.omp/preview.md` quando il progetto non ha documenti di
-/// design: scritta nella lingua dell'interfaccia al momento della creazione.
-fn preview_rules_header() -> &'static str {
-    crate::tr!(
-        "# Regole delle anteprime\n<!-- Linee guida di design applicate dall'agente alle anteprime di Studio. Inizializzato da DESIGN.md/PRODUCT.md; modificabile liberamente e mai sovrascritto da Studio. -->\n\n",
-        "# Preview rules\n<!-- Design guidelines the agent applies to Studio previews. Initialised from DESIGN.md/PRODUCT.md; edit freely, Studio never overwrites it. -->\n\n"
-    )
-}
-
-/// Cerca un documento di design o prodotto prima nella radice del progetto, poi in `docs/`.
-/// Rifiuta e non segue collegamenti (symlink) che puntano fuori dalla radice del progetto.
-fn find_and_read_project_doc(base: &Path, base_name: &str) -> Option<(String, String)> {
-    let candidates = [
-        (base_name.to_string(), base.join(base_name)),
-        (base_name.to_lowercase(), base.join(base_name.to_lowercase())),
-        (format!("docs/{}", base_name), base.join("docs").join(base_name)),
-        (format!("docs/{}", base_name.to_lowercase()), base.join("docs").join(base_name.to_lowercase())),
-    ];
-
-    for (rel_label, candidate_path) in candidates {
-        if !candidate_path.is_file() {
-            continue;
-        }
-        if let Ok(canonical) = candidate_path.canonicalize() {
-            if !canonical.starts_with(base) {
-                continue;
-            }
-            if let Ok(content) = fs::read_to_string(&canonical) {
-                return Some((rel_label, content));
-            }
-        }
-    }
-
-    None
-}
-
-/// Assicura che `.omp/preview.md` esista nella radice del progetto (ANT-001).
-/// Se il file esiste gia', non fa nulla e non sovrascrive mai (idempotente).
-/// Altrimenti cerca `DESIGN.md` e `PRODUCT.md` nella radice del progetto, poi in `docs/`:
-/// se presenti, li copia alla lettera preceduti da un'intestazione e separatori con il nome del file sorgente.
-/// Se mancano entrambi, scrive il contenuto predefinito fornito dal frontend (`default_content`).
-pub(crate) fn ensure_preview_rules_sync(
-    project_path: &str,
-    default_content: &str,
-) -> Result<bool, String> {
-    let base = crate::projects::canonical_project_base(project_path)?;
-    let omp_dir = base.join(".omp");
-    let target = omp_dir.join("preview.md");
-
-    // 1. Se il file esiste gia', verifica che non sia un symlink fuori progetto e non toccarlo mai.
-    if let Ok(meta) = fs::symlink_metadata(&target) {
-        if meta.file_type().is_symlink() {
-            let canonical = target.canonicalize().map_err(|e| {
-                crate::tr!(
-                    format!("Errore risoluzione symlink .omp/preview.md: {}", e),
-                    format!("Symlink resolution error for .omp/preview.md: {}", e)
-                )
-            })?;
-            if !canonical.starts_with(&base) {
-                return Err(crate::tr!(
-                    "Percorso non ammesso: .omp/preview.md e' un collegamento e punta fuori dal progetto",
-                    "Path not allowed: .omp/preview.md is a link pointing outside the project"
-                )
-                .to_string());
-            }
-        } else if meta.is_dir() {
-            return Err(crate::tr!(
-                "Percorso non ammesso: .omp/preview.md e' una cartella",
-                "Path not allowed: .omp/preview.md is a directory"
-            )
-            .to_string());
-        }
-        return Ok(false);
-    }
-
-    // 2. Cartella .omp: se e' un symlink, deve rimanere dentro il progetto.
-    if let Ok(meta) = fs::symlink_metadata(&omp_dir) {
-        if meta.file_type().is_symlink() {
-            let canonical = omp_dir.canonicalize().map_err(|e| {
-                crate::tr!(
-                    format!("Errore risoluzione symlink .omp: {}", e),
-                    format!("Symlink resolution error for .omp: {}", e)
-                )
-            })?;
-            if !canonical.starts_with(&base) {
-                return Err(crate::tr!(
-                    "Percorso non ammesso: .omp e' un collegamento e punta fuori dal progetto",
-                    "Path not allowed: .omp is a link pointing outside the project"
-                )
-                .to_string());
-            }
-        }
-    } else if let Err(e) = fs::create_dir_all(&omp_dir) {
-        return Err(crate::tr!(
-            format!("Impossibile creare la cartella .omp: {}", e),
-            format!("Unable to create the .omp directory: {}", e)
-        ));
-    }
-
-    // 3. Cerca DESIGN.md e PRODUCT.md nella radice, poi in docs/
-    let design = find_and_read_project_doc(&base, "DESIGN.md");
-    let product = find_and_read_project_doc(&base, "PRODUCT.md");
-    // Il marcatore di provenienza finisce nel file dell'utente: segue la sua lingua.
-    let source_marker = |name: &str| {
-        crate::tr!(
-            format!("<!-- Source: {} -->\n", name),
-            format!("<!-- Source: {} -->\n", name)
-        )
-    };
-
-    let content = if design.is_none() && product.is_none() {
-        default_content.to_string()
-    } else {
-        let mut text = preview_rules_header().to_string();
-        if let Some((source_name, doc_content)) = design {
-            text.push_str(&source_marker(&source_name));
-            text.push_str(&doc_content);
-            if !text.ends_with('\n') {
-                text.push('\n');
-            }
-            text.push('\n');
-        }
-        if let Some((source_name, doc_content)) = product {
-            text.push_str(&source_marker(&source_name));
-            text.push_str(&doc_content);
-            if !text.ends_with('\n') {
-                text.push('\n');
-            }
-        }
-        text
-    };
-
-    // 4. Creazione atomica esclusiva: `create_new(true)` impedisce sovrascritture concorrenti
-    let mut file = match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&target)
-    {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            return Ok(false);
-        }
-        Err(e) => {
-            return Err(crate::tr!(
-                format!("Errore durante la creazione di .omp/preview.md: {}", e),
-                format!("Error while creating .omp/preview.md: {}", e)
-            ))
-        }
-    };
-
-    file.write_all(content.as_bytes()).map_err(|e| {
-        crate::tr!(
-            format!("Errore durante la scrittura di .omp/preview.md: {}", e),
-            format!("Error while writing .omp/preview.md: {}", e)
-        )
-    })?;
-    file.flush().map_err(|e| {
-        crate::tr!(
-            format!("Errore durante il flush di .omp/preview.md: {}", e),
-            format!("Error while flushing .omp/preview.md: {}", e)
-        )
-    })?;
-
-    Ok(true)
-}
-
-#[command]
-pub async fn ensure_preview_rules(
-    project_path: String,
-    default_content: String,
-) -> Result<bool, String> {
-    tokio::task::spawn_blocking(move || ensure_preview_rules_sync(&project_path, &default_content))
-        .await
-        .map_err(|e| {
-            crate::tr!(
-                format!("Task ensure_preview_rules fallito: {}", e),
-                format!("Task ensure_preview_rules failed: {}", e)
             )
         })?
 }
@@ -887,11 +705,9 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(summary.rules.len(), 2);
+        assert_eq!(summary.rules.len(), 1);
         assert_eq!(summary.rules[0].id, "agents_md");
         assert!(!summary.rules[0].exists);
-        assert_eq!(summary.rules[1].id, "preview_rules");
-        assert!(!summary.rules[1].exists);
     }
 
     #[tokio::test]
@@ -900,6 +716,7 @@ mod tests {
         fs::write(root.join("AGENTS.md"), "# A").unwrap();
         fs::write(root.join("CLAUDE.md"), "# C").unwrap();
         fs::create_dir_all(root.join(".omp/rules")).unwrap();
+        fs::write(root.join(".omp/design-rules.md"), "# D").unwrap();
         fs::write(root.join(".omp/rules/zeta.md"), "z").unwrap();
         fs::write(root.join(".omp/rules/alfa.md"), "a").unwrap();
         fs::write(root.join(".omp/rules/note.txt"), "ignorato").unwrap();
@@ -913,14 +730,13 @@ mod tests {
             paths,
             vec![
                 "AGENTS.md",
-                ".omp/preview.md",
+                ".omp/design-rules.md",
                 ".omp/rules/alfa.md",
                 ".omp/rules/zeta.md",
                 "CLAUDE.md"
             ]
         );
         assert!(summary.rules[0].exists);
-        assert!(!summary.rules[1].exists);
     }
 
     #[tokio::test]
@@ -1120,83 +936,5 @@ mod tests {
             err
         );
         assert_eq!(fs::read_to_string(&secret).unwrap(), "# Fuori\n");
-    }
-
-    #[tokio::test]
-    async fn ensure_preview_rules_crea_da_design_e_product_radice() {
-        let root = temp_root("omp-studio-preview-rules-root");
-        fs::write(root.join("DESIGN.md"), "# Design\nColori primari: blu\n").unwrap();
-        fs::write(root.join("PRODUCT.md"), "# Prodotto\nDashboard gestionale\n").unwrap();
-        let path = root.to_string_lossy().to_string();
-
-        let created = ensure_preview_rules(path.clone(), "default".to_string())
-            .await
-            .unwrap();
-        assert!(created);
-
-        let target = root.join(".omp").join("preview.md");
-        assert!(target.is_file());
-        let text = fs::read_to_string(&target).unwrap();
-        assert!(text.contains("DESIGN.md -->"), "marcatore di provenienza mancante: {text}");
-        assert!(text.contains("# Design\nColori primari: blu\n"));
-        assert!(text.contains("PRODUCT.md -->"), "marcatore di provenienza mancante: {text}");
-        assert!(text.contains("# Prodotto\nDashboard gestionale\n"));
-
-        // Seconda chiamata: non sovrascrive
-        let created_again = ensure_preview_rules(path, "default".to_string())
-            .await
-            .unwrap();
-        assert!(!created_again);
-    }
-
-    #[tokio::test]
-    async fn ensure_preview_rules_crea_da_docs_quando_mancano_nella_radice() {
-        let root = temp_root("omp-studio-preview-rules-docs");
-        fs::create_dir_all(root.join("docs")).unwrap();
-        fs::write(root.join("docs").join("DESIGN.md"), "# Design in docs\n").unwrap();
-        fs::write(root.join("docs").join("PRODUCT.md"), "# Product in docs\n").unwrap();
-        let path = root.to_string_lossy().to_string();
-
-        let created = ensure_preview_rules(path, "default".to_string())
-            .await
-            .unwrap();
-        assert!(created);
-
-        let text = fs::read_to_string(root.join(".omp").join("preview.md")).unwrap();
-        assert!(text.contains("docs/DESIGN.md -->"), "marcatore di provenienza mancante: {text}");
-        assert!(text.contains("# Design in docs\n"));
-        assert!(text.contains("docs/PRODUCT.md -->"), "marcatore di provenienza mancante: {text}");
-        assert!(text.contains("# Product in docs\n"));
-    }
-
-    #[tokio::test]
-    async fn ensure_preview_rules_usa_default_quando_entrambi_mancano() {
-        let root = temp_root("omp-studio-preview-rules-default");
-        let path = root.to_string_lossy().to_string();
-
-        let created = ensure_preview_rules(path, "# Modello default\n".to_string())
-            .await
-            .unwrap();
-        assert!(created);
-
-        let text = fs::read_to_string(root.join(".omp").join("preview.md")).unwrap();
-        assert_eq!(text, "# Modello default\n");
-    }
-
-    #[tokio::test]
-    async fn ensure_preview_rules_non_sovrascrive_file_esistente() {
-        let root = temp_root("omp-studio-preview-rules-esistente");
-        fs::create_dir_all(root.join(".omp")).unwrap();
-        fs::write(root.join(".omp").join("preview.md"), "# File utente esistente\n").unwrap();
-        fs::write(root.join("DESIGN.md"), "# Nuovo design\n").unwrap();
-        let path = root.to_string_lossy().to_string();
-
-        let created = ensure_preview_rules(path, "default".to_string())
-            .await
-            .unwrap();
-        assert!(!created);
-
-        let text = fs::read_to_string(root.join(".omp").join("preview.md")).unwrap();
-        assert_eq!(text, "# File utente esistente\n");
     }
 }

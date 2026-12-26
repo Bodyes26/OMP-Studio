@@ -13,6 +13,9 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Added
 
+- **Design: Porta in chat** — Provi le opzioni di un prototipo e con un clic versione, tavola e stato completo delle opzioni entrano nel composer, con lo spazio per il tuo feedback. Niente parte finché non invii (SD-019).
+- **Design: Rendi interattiva** — Su una tavola ferma chiedi di poterla provare: ci lavora un agente a parte, che legge il progetto senza modificarlo, e la chat resta libera (SD-021).
+- **Design: Dall'approvazione all'app** — Approvata una versione, l'agente scrive l'elenco di ciò che l'app deve avere. Lo rivedi, escludi ciò che non serve e a lavoro finito vedi riga per riga cosa c'è e cosa manca (SD-009…011). Propone anche come aggiornare `DESIGN.md` e `PRODUCT.md` (SD-023).
 - **Impostazioni: Grafica delle misure** — Scegli se quota, contesto e statistiche si vedono a caratteri o come barre piene (GRA-012). <!-- mostra: settings/appearance -->
 - **Chat: SVG disegnati** — Un blocco SVG nella risposta si vede come disegno; «Codice» mostra il sorgente (GRA-017).
 - **Impostazioni: Uso di Studio** — Vedi quali funzioni di Studio usi e quali mai, in 7, 30 o 90 giorni: progetti, più rami insieme, file aperti dall'albero o citati dall'agente, anteprime e prototipi, risposte da Companion e telefono. I conteggi restano sul computer, senza testi né percorsi; puoi spegnerli o copiarne il riepilogo per l'agente (USO-001…009). <!-- mostra: settings/usage -->
@@ -70,6 +73,10 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Changed
 
+- **Design: Una versione per richiesta** — L'elenco delle versioni è un menu con titolo e tavole cambiate, non più una colonna con ogni salvataggio dell'agente. Vale anche per i design già fatti (SD-017).
+- **Design: Tavole in griglia** — Le tavole si vedono tutte insieme, con chiaro, scuro e varianti vicini. Un clic ne apre una a dimensione leggibile e vedi subito se si può provare (SD-018).
+- **Design: La tua prova resta ferma** — Se arriva una versione nuova, quella che stai provando non si ricarica: la apri quando vuoi o la metti accanto (SD-020).
+- **Design: Prima scelta per le anteprime** — L'agente usa Studio Design per mockup, prototipi e anteprime, seguendo `DESIGN.md` e `PRODUCT.md` correnti o lo stile reale del progetto. Studio non crea più `.omp/preview.md` (SD-022, SD-024).
 - **Chat: Nuova grafica** — Meno riquadri e più carattere: ogni turno si apre con l'ora e una linea che si consuma, il lavoro finito si ripiega in «Ha lavorato per…» e un'onda di caratteri indica quello in corso. Passaggi, testo in arrivo e chiusure sono animati (GRA-001…005, GRA-013).
 - **Chat: Card e targhette uniformi** — Codice, modifiche, tabelle, diagrammi, immagini e piani hanno la stessa card; file, commit e task citati la stessa targhetta neutra (GRA-015, GRA-016).
 - **Composer: Contesto sul bordo** — Il contesto usato si legge sul bordo superiore, con la percentuale; un clic apre il dettaglio. I controlli sono testo e il Piano ha una linguetta tratteggiata (GRA-006…009).
@@ -121,6 +128,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- **Progetti: Assistente nel menu della scheda** — Il clic destro apre di nuovo le stesse opzioni dei tre puntini. Vedi la modalità dell’assistente e puoi personalizzarla o tornare alle impostazioni globali (TPR-043–046, CMP-054).
+- **Design: Due agenti sullo stesso design** — Due chat che scrivono insieme non cancellano più l'una il lavoro dell'altra (SD-021).
 - **Git: I file modificati in un ramo non spariscono** — Chiudendo un ramo aperto in una cartella a parte, i file locali copiati lì e poi modificati vengono elencati e si eliminano solo se confermi. Lo stesso vale rifiutando il lavoro dalla revisione (RAM-015, RAM-016).
 - **Coda: Un file illeggibile non svuota la coda** — Se `.omp/tasks.json` è danneggiato, Studio non lo sovrascrive più con una coda vuota.
 - **Macchine: Allineamento sicuro con Git vecchi** — Con Git 2.38 e 2.39 l'allineamento delle copie non perde più modifiche in silenzio: se serve una versione più recente, lo dice (R-MI-71).

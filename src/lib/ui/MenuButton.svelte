@@ -25,6 +25,7 @@
 		maxHeight,
 		width = '320px',
 		align = 'left',
+		dropdown = false,
 		className = '',
 		disabled = false,
 		onToggle,
@@ -41,6 +42,8 @@
 		maxHeight?: string;
 		width?: string;
 		align?: 'left' | 'right';
+		/** Selettore di campo: subito sotto il valore, senza animazione di ingresso. */
+		dropdown?: boolean;
 		className?: string;
 		disabled?: boolean;
 		onToggle: () => void;
@@ -239,7 +242,8 @@
 		<div
 			bind:this={popoverEl}
 			id={popoverId}
-			class="menu-popover rv-lift"
+			class="menu-popover"
+			class:rv-lift={!dropdown}
 			class:align-right={align === 'right'}
 			style="width: {width}; {maxHeight ? `--menu-max-height: ${maxHeight};` : ''}"
 			role={computedRole}
@@ -248,10 +252,12 @@
 			popover="manual"
 			use:anchoredPopover={{
 				anchor: triggerBtnEl,
-				placement: align === 'right' ? 'top-end' : 'top-start',
-				offset: 8,
+				placement: dropdown
+					? (align === 'right' ? 'bottom-end' : 'bottom-start')
+					: (align === 'right' ? 'top-end' : 'top-start'),
+				offset: dropdown ? 6 : 8,
 				constrainHeight: true,
-				motion: true
+				motion: !dropdown
 			}}
 			onkeydown={handlePopoverKeyDown}
 			onkeydowncapture={(e) => {

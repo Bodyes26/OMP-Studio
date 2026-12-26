@@ -18,7 +18,7 @@ type Tool = { name: string; approval: string; execute: (id: string, params: Reco
 // Costruttore di schemi minimo: gli strumenti lo usano solo per dichiarare i parametri.
 type Schema = { optional(): Schema; describe(text: string): Schema };
 const schema = (): Schema => ({ optional: schema, describe: schema });
-const zod = { object: schema, string: schema, number: schema, enum: schema };
+const zod = { object: schema, string: schema, number: schema, boolean: schema, array: schema, enum: schema };
 
 const PNG_1PX = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 const CARD =
@@ -110,7 +110,20 @@ describe('Studio Design: strumenti e versioni', () => {
 	});
 
 	it('registra gli strumenti con i nomi di Paper', () => {
-		assert.deepEqual([...tools.keys()].sort(), ['create_file', 'get_basic_info', 'get_screenshot', 'get_tree_summary', 'get_version_history', 'write_html']);
+		assert.deepEqual([...tools.keys()].sort(), [
+			'check_spec',
+			'create_file',
+			'design_rules',
+			'get_basic_info',
+			'get_design_guide',
+			'get_screenshot',
+			'get_spec',
+			'get_tree_summary',
+			'get_version_history',
+			'publish_boards',
+			'write_html',
+			'write_spec'
+		]);
 		assert.equal(tools.get('write_html')!.approval, 'write');
 		assert.equal(tools.get('get_basic_info')!.approval, 'read');
 	});
@@ -162,6 +175,11 @@ describe('Studio Design: strumenti e versioni', () => {
 				: [];
 			// La superficie si apre solo dallo snapshot di get_screenshot (SD-013).
 			assert.equal(notes.length, 0);
+		});
+
+		it('un livello riscritto resta lo stesso livello', () => {
+			assert.equal(openStore(project).read(fileId).nodes[ids.textId]?.textValue, 'Seconda versione');
+			assert.equal(openStore(project).read(fileId, ids.firstVersion).nodes[ids.textId]?.textValue, 'Prima versione');
 		});
 
 		it('una scrittura identica non crea versioni; un errore nemmeno', async () => {

@@ -529,8 +529,8 @@ export const STUDIO_ENTRIES: readonly CommandManifestEntry[] = [
 				title: 'Studio Design',
 				summary: 'Apre Studio Design nella colonna centrale: i prototipi del progetto con tutte le loro versioni.',
 				benefits: [
-					'Ogni versione scritta dall\'agente resta e si riapre com\'era.',
-					'Due versioni si confrontano affiancate alla stessa scala.',
+					'Ogni tua richiesta diventa una versione, che resta e si riapre com\'era.',
+					'Due versioni si provano affiancate e le opzioni di un prototipo entrano in chat con un clic.',
 					'La superficie si stacca in una finestra propria, per esempio su un altro schermo.'
 				],
 				examples: [
@@ -543,8 +543,8 @@ export const STUDIO_ENTRIES: readonly CommandManifestEntry[] = [
 				title: 'Studio Design',
 				summary: 'Opens Studio Design in the central column: the project\'s prototypes with all their versions.',
 				benefits: [
-					'Every version the agent writes is kept and reopens exactly as it was.',
-					'Two versions can be compared side by side at the same scale.',
+					'Each of your requests becomes a version, which is kept and reopens exactly as it was.',
+					'Two versions can be tried side by side, and a prototype\'s options go into the chat with one click.',
 					'The surface can be detached into its own window, for example on another screen.'
 				],
 				examples: [

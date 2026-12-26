@@ -387,15 +387,15 @@ class ComposerAssistantStore {
 	}
 
 	/**
-	 * Fissa per il progetto i valori effettivi correnti: da qui il progetto non
-	 * segue piu' i cambi globali finche' non si ripristina l'eredita.
+	 * Fissa le preferenze, non la disponibilita' dei modelli: un modello
+	 * ancora da scegliere non deve trasformare una preferenza in "off".
 	 */
 	customizeProject(projectId: string): void {
-		const effective = this.forProject(projectId);
+		const local = this.projects[projectId];
 		this.setProjectOverride(projectId, {
-			classify: effective.classify,
-			rewrite: effective.rewrite,
-			level: effective.level
+			classify: local?.classify ?? this.config.classify,
+			rewrite: local?.rewrite ?? this.config.rewrite,
+			level: local?.level ?? this.config.level
 		});
 	}
 

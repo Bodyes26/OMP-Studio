@@ -2305,6 +2305,11 @@ fn find_session_path(session_id: &str) -> Option<PathBuf> {
     find_session_file_in(&sessions_root, trimmed)
 }
 
+/// Transcript di una sessione dato il suo id (Studio Design, SD-017).
+pub(crate) fn session_file(session_id: &str) -> Option<PathBuf> {
+    find_session_file_in(&agent_dir()?.join("sessions"), session_id)
+}
+
 fn session_credential_pins_sync(session_id: &str) -> HashMap<String, String> {
     let Some(path) = find_session_path(session_id) else {
         return HashMap::new();

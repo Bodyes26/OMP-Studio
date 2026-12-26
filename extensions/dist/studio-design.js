@@ -298,11 +298,11 @@ var require_kiwi = __commonJS({
         this.writeByte(0);
       }
     };
-    function quote(text) {
-      return JSON.stringify(text);
+    function quote(text2) {
+      return JSON.stringify(text2);
     }
-    function error(text, line, column) {
-      var error2 = new Error(text);
+    function error(text2, line, column) {
+      var error2 = new Error(text2);
       error2.line = line;
       error2.column = column;
       throw error2;
@@ -2025,8 +2025,8 @@ var require_kiwi = __commonJS({
     var messageKeyword = /^message$/;
     var packageKeyword = /^package$/;
     var deprecatedToken = /^\[deprecated\]$/;
-    function tokenize2(text) {
-      let parts = text.split(regex);
+    function tokenize2(text2) {
+      let parts = text2.split(regex);
       let tokens = [];
       let column = 0;
       let line = 0;
@@ -2216,47 +2216,52 @@ var require_kiwi = __commonJS({
         check(root.definitions[i].name);
       }
     }
-    function parseSchema(text) {
-      let schema = parse5(tokenize2(text));
+    function parseSchema(text2) {
+      let schema = parse5(tokenize2(text2));
       verify(schema);
       return schema;
     }
     function prettyPrintSchema(schema) {
       let definitions = schema.definitions;
-      let text = "";
+      let text2 = "";
       if (schema.package !== null) {
-        text += "package " + schema.package + ";\n";
+        text2 += "package " + schema.package + ";\n";
       }
       for (let i = 0; i < definitions.length; i++) {
         let definition29 = definitions[i];
         if (i > 0 || schema.package !== null)
-          text += "\n";
-        text += definition29.kind.toLowerCase() + " " + definition29.name + " {\n";
+          text2 += "\n";
+        text2 += definition29.kind.toLowerCase() + " " + definition29.name + " {\n";
         for (let j = 0; j < definition29.fields.length; j++) {
           let field = definition29.fields[j];
-          text += "  ";
+          text2 += "  ";
           if (definition29.kind !== "ENUM") {
-            text += field.type;
+            text2 += field.type;
             if (field.isArray) {
-              text += "[]";
+              text2 += "[]";
             }
-            text += " ";
+            text2 += " ";
           }
-          text += field.name;
+          text2 += field.name;
           if (definition29.kind !== "STRUCT") {
-            text += " = " + field.value;
+            text2 += " = " + field.value;
           }
           if (field.isDeprecated) {
-            text += " [deprecated]";
+            text2 += " [deprecated]";
           }
-          text += ";\n";
+          text2 += ";\n";
         }
-        text += "}\n";
+        text2 += "}\n";
       }
-      return text;
+      return text2;
     }
   }
 });
+
+// extensions/studio-design.ts
+import { existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync4, writeFileSync as writeFileSync4 } from "node:fs";
+import { createHash as createHash3 } from "node:crypto";
+import { extname as extname2, isAbsolute as isAbsolute2, join as join4, resolve as resolve2 } from "node:path";
 
 // vendor/openpaper-core/src/styles/css.ts
 var UNITLESS = /* @__PURE__ */ new Set([
@@ -2320,25 +2325,25 @@ function toKebabCase(prop) {
   if (out.startsWith("ms-")) out = "-" + out;
   return out;
 }
-function splitDeclarations(text) {
+function splitDeclarations(text2) {
   const parts = [];
   let depth = 0;
   let quote = null;
   let current = "";
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
+  for (let i = 0; i < text2.length; i++) {
+    const ch = text2[i];
     if (quote) {
       current += ch;
-      if (ch === "\\" && i + 1 < text.length) {
-        current += text[++i];
+      if (ch === "\\" && i + 1 < text2.length) {
+        current += text2[++i];
       } else if (ch === quote) {
         quote = null;
       }
       continue;
     }
-    if (ch === "/" && text[i + 1] === "*") {
-      const end = text.indexOf("*/", i + 2);
-      i = end === -1 ? text.length : end + 1;
+    if (ch === "/" && text2[i + 1] === "*") {
+      const end = text2.indexOf("*/", i + 2);
+      i = end === -1 ? text2.length : end + 1;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -2371,10 +2376,10 @@ function declarationColon(decl) {
   }
   return -1;
 }
-function parseDeclarations(text) {
+function parseDeclarations(text2) {
   const out = [];
-  if (!text) return out;
-  for (const decl of splitDeclarations(text)) {
+  if (!text2) return out;
+  for (const decl of splitDeclarations(text2)) {
     const colon = declarationColon(decl);
     if (colon <= 0) continue;
     const name = decl.slice(0, colon).trim();
@@ -2386,9 +2391,9 @@ function parseDeclarations(text) {
   }
   return out;
 }
-function parseInlineStyle(text) {
+function parseInlineStyle(text2) {
   const out = {};
-  for (const d of parseDeclarations(text)) {
+  for (const d of parseDeclarations(text2)) {
     const longhands = d.prop === "font" ? expandFont(d.value) : null;
     if (longhands) Object.assign(out, longhands);
     else out[d.prop] = d.value;
@@ -2398,8 +2403,8 @@ function parseInlineStyle(text) {
 var FONT_SIZE = /^(\d*\.?\d+(px|em|rem|%|pt|vw|vh|vmin|vmax|ch|ex|cqw|cqh)|0|xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|smaller|larger|(calc|clamp|min|max|var)\(.*\))$/i;
 var FONT_WEIGHT = /^(normal|bold|bolder|lighter|[1-9]00)$/i;
 function expandFont(value) {
-  const text = value.replace(/\s*\/\s*/g, "/");
-  const matches = [...text.matchAll(/"[^"]*"|'[^']*'|[^\s"']+\([^)]*\)|[^\s"']+/g)];
+  const text2 = value.replace(/\s*\/\s*/g, "/");
+  const matches = [...text2.matchAll(/"[^"]*"|'[^']*'|[^\s"']+\([^)]*\)|[^\s"']+/g)];
   const tokens = matches.map((m) => m[0]);
   const i = tokens.findIndex((t) => FONT_SIZE.test(t.split("/")[0]));
   if (i < 0 || i === tokens.length - 1) return null;
@@ -2413,7 +2418,7 @@ function expandFont(value) {
   const [size, lineHeight] = tokens[i].split("/");
   out.fontSize = size;
   out.lineHeight = lineHeight || "normal";
-  out.fontFamily = text.slice(matches[i].index + tokens[i].length).trim();
+  out.fontFamily = text2.slice(matches[i].index + tokens[i].length).trim();
   return out;
 }
 function normalizeStyleValue(prop, value) {
@@ -3504,6 +3509,10 @@ var LOTTIE_RUNTIME_PATH = "/__op/lottie.js";
 var EMBED_ROUTE = "/__op/embed/";
 function embedPath(fileId, nodeId, version) {
   return `${EMBED_ROUTE}${encodeURIComponent(fileId)}/${encodeURIComponent(nodeId)}?v=${version}`;
+}
+var PAPER_GEN_SCHEME = "paper-gen://";
+function isGenerationUrl(url) {
+  return url.startsWith(PAPER_GEN_SCHEME);
 }
 
 // vendor/openpaper-core/src/model/ids.ts
@@ -9943,7 +9952,7 @@ var Document = class extends NodeWithChildren {
     return 9;
   }
 };
-var Element = class extends NodeWithChildren {
+var Element2 = class extends NodeWithChildren {
   name;
   attribs;
   type;
@@ -10017,7 +10026,7 @@ function cloneNode2(node, recursive = false) {
     result = new Comment2(node.data);
   } else if (isTag2(node)) {
     const children = recursive ? cloneChildren(node.children) : [];
-    const clone = new Element(node.name, { ...node.attribs }, children);
+    const clone = new Element2(node.name, { ...node.attribs }, children);
     for (const child of children) {
       child.parent = clone;
     }
@@ -10152,7 +10161,7 @@ var DomHandler = class {
   }
   onopentag(name, attribs) {
     const type = this.options.xmlMode ? ElementType.Tag : void 0;
-    const element = new Element(name, attribs, void 0, type);
+    const element = new Element2(name, attribs, void 0, type);
     this.addNode(element);
     this.tagStack.push(element);
   }
@@ -10182,11 +10191,11 @@ var DomHandler = class {
     this.lastNode = null;
   }
   oncdatastart() {
-    const text = new Text2("");
-    const node = new CDATA2([text]);
+    const text2 = new Text2("");
+    const node = new CDATA2([text2]);
     this.addNode(node);
-    text.parent = node;
-    this.lastNode = text;
+    text2.parent = node;
+    this.lastNode = text2;
   }
   oncdataend() {
     this.lastNode = null;
@@ -10588,8 +10597,8 @@ var CHAR_REMAP = (() => {
     remap[code] = code - 60;
   return remap;
 })();
-function exactKey(text, nameStart, length) {
-  return text.charCodeAt(nameStart) << 25 | text.charCodeAt(nameStart + 1) << 18 | text.charCodeAt(nameStart + length - 2) << 11 | CHAR_REMAP[text.charCodeAt(nameStart + length - 1)] << 5 | length;
+function exactKey(text2, nameStart, length) {
+  return text2.charCodeAt(nameStart) << 25 | text2.charCodeAt(nameStart + 1) << 18 | text2.charCodeAt(nameStart + length - 2) << 11 | CHAR_REMAP[text2.charCodeAt(nameStart + length - 1)] << 5 | length;
 }
 function pairIndex(c0, c13) {
   return (c0 * 3 << 3 ^ c13) & PAIR_TABLE_SIZE - 1;
@@ -10700,20 +10709,20 @@ function emitHtmlValue(packed) {
   const off = packed >> 2;
   return (packed & 1) === 0 ? htmlValues.charAt(off) : htmlValues.slice(off, off + (packed & 1) + 1);
 }
-function findSlotHtml(text, start, length) {
-  const c0 = text.charCodeAt(start);
-  const c13 = text.charCodeAt(start + 1);
-  const c2 = text.charCodeAt(start + length - 2);
-  const c3 = text.charCodeAt(start + length - 1);
+function findSlotHtml(text2, start, length) {
+  const c0 = text2.charCodeAt(start);
+  const c13 = text2.charCodeAt(start + 1);
+  const c2 = text2.charCodeAt(start + length - 2);
+  const c3 = text2.charCodeAt(start + length - 1);
   if ((c0 | c13 | c2 | c3) > 127)
     return -1;
   const key = c0 << 25 | c13 << 18 | c2 << 11 | CHAR_REMAP[c3] << 5 | length;
   let slot = 2 * ((Math.imul(key, BUCKET_HASH_1) >>> 16) * htmlBuckets >>> 16);
   for (let attempt2 = 0; ; attempt2++) {
-    if (htmlKeys[slot] === key && (length <= 4 || isMidMatchHtml(slot, text, start, length))) {
+    if (htmlKeys[slot] === key && (length <= 4 || isMidMatchHtml(slot, text2, start, length))) {
       return slot;
     }
-    if (htmlKeys[slot + 1] === key && (length <= 4 || isMidMatchHtml(slot + 1, text, start, length))) {
+    if (htmlKeys[slot + 1] === key && (length <= 4 || isMidMatchHtml(slot + 1, text2, start, length))) {
       return slot + 1;
     }
     if (attempt2 === 1)
@@ -10721,16 +10730,16 @@ function findSlotHtml(text, start, length) {
     slot = 2 * ((Math.imul(key, BUCKET_HASH_2) >>> 16) * htmlBuckets >>> 16);
   }
 }
-function isMidMatchHtml(slot, text, start, length) {
+function isMidMatchHtml(slot, text2, start, length) {
   let wordIndex = htmlSlotMidOff[slot];
   let index = start + 2;
   const end = start + length - 2;
   while (index + 1 < end) {
-    if ((text.charCodeAt(index) | text.charCodeAt(index + 1) << 16) !== htmlMiddles[wordIndex++])
+    if ((text2.charCodeAt(index) | text2.charCodeAt(index + 1) << 16) !== htmlMiddles[wordIndex++])
       return false;
     index += 2;
   }
-  return index === end || text.charCodeAt(index) === (htmlMiddles[wordIndex] & 65535);
+  return index === end || text2.charCodeAt(index) === (htmlMiddles[wordIndex] & 65535);
 }
 var NUMERIC_CONSUMED_SHIFT = 21;
 var NUMERIC_CODE_POINT_MASK = 2097151;
@@ -11232,7 +11241,7 @@ function collectText(node, rule) {
   let end = nodes.length;
   if (end === 0)
     return "";
-  let text = "";
+  let text2 = "";
   let parts = end > 1024 ? [] : void 0;
   const parents = [];
   const indices = [];
@@ -11242,7 +11251,7 @@ function collectText(node, rule) {
   while (true) {
     if (index >= end) {
       if (depth === 0)
-        return parts ? parts.join("") : text;
+        return parts ? parts.join("") : text2;
       nodes = parents[--depth];
       index = indices[depth];
       end = ends[depth];
@@ -11257,7 +11266,7 @@ function collectText(node, rule) {
         if (result.length > 0)
           parts.push(result);
       } else
-        text += result;
+        text2 += result;
     } else if (result.length > 0) {
       if (index < end) {
         parents[depth] = nodes;
@@ -11268,7 +11277,7 @@ function collectText(node, rule) {
       end = nodes.length;
       index = 0;
       if (!parts && end > 1024)
-        parts = [text];
+        parts = [text2];
     }
   }
 }
@@ -11287,8 +11296,8 @@ function readNode(node, rule) {
 }
 
 // node_modules/domutils/dist/feeds.js
-function getFeed(document) {
-  const feedRoot = getOneElement(isValidFeed, document);
+function getFeed(document2) {
+  const feedRoot = getOneElement(isValidFeed, document2);
   if (!feedRoot)
     return null;
   const isAtom = feedRoot.name === "feed";
@@ -11403,11 +11412,11 @@ function getAtomFeedAuthorEmail(nodes) {
 function getAuthorEmail(author) {
   const stack = [author];
   let isInEmail = false;
-  let text = "";
+  let text2 = "";
   for (let node = stack.pop(); node; node = stack.pop()) {
     if (isInEmail) {
       if (isText(node))
-        text += node.data;
+        text2 += node.data;
     } else if (isTag2(node) && node.name === "email") {
       isInEmail = true;
       stack.length = 0;
@@ -11421,7 +11430,7 @@ function getAuthorEmail(author) {
         stack.push(child);
     }
   }
-  return trimCopy(text);
+  return trimCopy(text2);
 }
 function getRssFeed(feedRoot, items) {
   const childs = getOneElement("channel", feedRoot.children)?.children ?? [];
@@ -11505,9 +11514,9 @@ function getAtomLink(nodes) {
 function fetch(tagName, where, shouldRecurse = false) {
   return trimCopy(textContent(getElementsByTagName(tagName, where, shouldRecurse, 1)));
 }
-function trimCopy(text) {
-  const trimmed = text.trim();
-  return trimmed.length === text.length ? trimmed : ` ${trimmed}`.slice(1);
+function trimCopy(text2) {
+  const trimmed = text2.trim();
+  return trimmed.length === text2.length ? trimmed : ` ${trimmed}`.slice(1);
 }
 function addConditionally(object, property, tagName, where, shouldRecurse = false) {
   const value = fetch(tagName, where, shouldRecurse);
@@ -12171,8 +12180,8 @@ function normalizeKeyframesBody(body) {
 }
 function keyframesFromCss(css, warnings = []) {
   const out = /* @__PURE__ */ new Map();
-  const visit = (text) => {
-    for (const [prelude, body] of cssBlocks(text)) {
+  const visit = (text2) => {
+    for (const [prelude, body] of cssBlocks(text2)) {
       const m = /^@(-webkit-|-moz-)?keyframes\s+(.+)$/i.exec(prelude);
       if (m) {
         const name = keyframesName(m[2]);
@@ -12347,7 +12356,7 @@ function inlineSvgStyles(root, keyframes) {
   const styles = [];
   const collect = (nodes) => {
     for (const n of nodes) {
-      if (!(n instanceof Element)) continue;
+      if (!(n instanceof Element2)) continue;
       if (n.name.toLowerCase() === "style") styles.push(n);
       else collect(n.children);
     }
@@ -12371,7 +12380,7 @@ function inlineSvgStyles(root, keyframes) {
   };
   const apply = (nodes) => {
     for (const n of nodes) {
-      if (!(n instanceof Element)) continue;
+      if (!(n instanceof Element2)) continue;
       const decls = rules.filter((r2) => r2.decls && matches(n, r2.selector)).map((r2) => r2.decls);
       if (decls.length) {
         const own = n.attribs.style ? `; ${n.attribs.style}` : "";
@@ -12404,7 +12413,7 @@ function clean(nodes, inText) {
       nodes.splice(i, 1);
       continue;
     }
-    if (!(n instanceof Element)) continue;
+    if (!(n instanceof Element2)) continue;
     const name = n.name.toLowerCase();
     if (STRIP_ELEMENTS.has(name)) {
       nodes.splice(i, 1);
@@ -12429,7 +12438,7 @@ function cleanSvgMarkup(markup, keyframes) {
   const safe = sanitizeSvg(markup);
   const doc = parseDocument(safe, { xmlMode: true, recognizeSelfClosing: true });
   clean(doc.children, false);
-  const root = doc.children.find((n) => n instanceof Element && n.name.toLowerCase() === "svg");
+  const root = doc.children.find((n) => n instanceof Element2 && n.name.toLowerCase() === "svg");
   if (!root) return '<svg xmlns="http://www.w3.org/2000/svg"></svg>';
   inlineSvgStyles(root, keyframes);
   root.attribs.xmlns ??= "http://www.w3.org/2000/svg";
@@ -12544,11 +12553,11 @@ function coerceShaderProp(param, raw) {
 function isColorLike(v) {
   return /^var\(--[A-Za-z0-9_-]+(\s*,[^)]*)?\)$/.test(v) || !!parse_default(v);
 }
-function splitColorList(text) {
+function splitColorList(text2) {
   const out = [];
   let depth = 0;
   let cur = "";
-  for (const ch of text.trim()) {
+  for (const ch of text2.trim()) {
     if (ch === "(") depth++;
     if (ch === ")") depth = Math.max(0, depth - 1);
     if (depth === 0 && (ch === "," || /\s/.test(ch))) {
@@ -12625,9 +12634,79 @@ var CONTAINER_COMPONENTS = /* @__PURE__ */ new Set(["PageRoot", "Frame"]);
 function canHaveChildren(node) {
   return !!node && CONTAINER_COMPONENTS.has(node.component);
 }
+function defaultLabel(n) {
+  switch (n.component) {
+    case "Text": {
+      const t = (n.textValue ?? "").replace(/\s+/g, " ").trim();
+      return t ? t.slice(0, 50) : "Text";
+    }
+    case "Image":
+      return "Image";
+    case "SVG":
+      return "SVG";
+    case "Video":
+      return "Video";
+    case "Lottie":
+      return "Lottie";
+    case "Embed":
+      return "Embed";
+    default:
+      return shaderDef(n.component)?.label ?? "Frame";
+  }
+}
 function clampIndex(index, length) {
   if (index === void 0 || index < 0 || index > length) return length;
   return Math.floor(index);
+}
+function createSubtree(tx, parentId, input, index) {
+  const parent = tx.getNode(parentId);
+  if (!parent) throw new OpError(`Node not found: "${parentId}"`);
+  if (!canHaveChildren(parent)) {
+    throw new OpError(`Node "${parentId}" is a ${parent.component} and cannot have children.`);
+  }
+  const root = buildRecords(tx, input, parentId);
+  tx.updateNode(parentId, (p4) => {
+    p4.children.splice(clampIndex(index, p4.children.length), 0, root.id);
+  });
+  return root;
+}
+function buildRecords(tx, input, parentId) {
+  const id = tx.nextNodeId();
+  const record = {
+    id,
+    component: input.component,
+    label: (input.label?.trim() || defaultLabel(input)).slice(0, 500),
+    parentId,
+    children: [],
+    styles: { ...input.styles ?? {} },
+    isVisible: input.isVisible ?? true,
+    isLocked: input.isLocked ?? false
+  };
+  if (input.textValue !== void 0) record.textValue = input.textValue;
+  if (input.src !== void 0) record.src = input.src;
+  if (input.svg !== void 0) record.svg = input.svg;
+  if (input.html !== void 0) record.html = input.html;
+  if (input.attrs && Object.keys(input.attrs).length) record.attrs = { ...input.attrs };
+  const shader = shaderDef(input.component);
+  if (shader) {
+    try {
+      record.props = applyShaderPropsPatch(shader, {}, input.props ?? {});
+    } catch (error) {
+      throw new OpError(error instanceof Error ? error.message : String(error));
+    }
+  }
+  tx.putNode(record);
+  if (input.children?.length) {
+    if (!CONTAINER_COMPONENTS.has(input.component)) {
+      throw new OpError(`A ${input.component} node cannot have children.`);
+    }
+    for (const child of input.children) {
+      const c2 = buildRecords(tx, child, id);
+      record.children.push(c2.id);
+    }
+    tx.putNode(record);
+  }
+  return record;
 }
 function deleteSubtree(tx, id) {
   const node = tx.getNode(id);
@@ -12744,9 +12823,9 @@ function displayName(node) {
   if (node.component === "PageRoot") return "(page root)";
   if (!node.labelIsModified) {
     if (node.component === "Text") {
-      const text = node.textValue ?? "";
-      if (text.length > 20) return `${text.slice(0, 20)}\u2026`;
-      const collapsed = text.replace(/\s+/g, " ").trim();
+      const text2 = node.textValue ?? "";
+      if (text2.length > 20) return `${text2.slice(0, 20)}\u2026`;
+      const collapsed = text2.replace(/\s+/g, " ").trim();
       if (collapsed) return collapsed;
     } else if (node.component === "Frame" || node.component === "Rectangle" || node.component === "Image") {
       const image2 = primaryImageUrl(node);
@@ -12801,10 +12880,10 @@ function renderSpec(node, parentKind, ctx) {
   const attrs = {};
   switch (node.component) {
     case "Text": {
-      const text = node.textValue ? node.textValue : EMPTY_TEXT;
-      if (!node.textRuns?.length || !node.textValue) return { kind: "text", tag: "div", style, text, attrs };
+      const text2 = node.textValue ? node.textValue : EMPTY_TEXT;
+      if (!node.textRuns?.length || !node.textValue) return { kind: "text", tag: "div", style, text: text2, attrs };
       const runs = node.textRuns.map((r2) => ({ text: r2.text, style: { ...r2.styles } }));
-      return { kind: "text", tag: "div", style, text, runs, attrs };
+      return { kind: "text", tag: "div", style, text: text2, runs, attrs };
     }
     case "SVG":
       return { kind: "svg", tag: "svg", style, svg: node.svg ?? '<svg xmlns="http://www.w3.org/2000/svg"></svg>', attrs };
@@ -12836,9 +12915,9 @@ function playbackAttrs(node) {
   const speed2 = Number(node.attrs?.speed);
   return { loop: node.attrs?.loop === "false" ? "false" : "true", speed: Number.isFinite(speed2) && speed2 > 0 ? String(speed2) : "1" };
 }
-function contentHash(text) {
+function contentHash(text2) {
   let h = 2166136261;
-  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  for (let i = 0; i < text2.length; i++) h = Math.imul(h ^ text2.charCodeAt(i), 16777619);
   return (h >>> 0).toString(36);
 }
 function embedFrameUrl(fileId, node) {
@@ -13058,12 +13137,12 @@ function parseHtml(html) {
 function bodyContent(doc) {
   const body = findElement(doc.children, (el) => el.name === "body");
   if (body) return body.children;
-  const htmlEl = doc.children.find((n) => n instanceof Element && n.name === "html");
+  const htmlEl = doc.children.find((n) => n instanceof Element2 && n.name === "html");
   return htmlEl ? htmlEl.children : doc.children;
 }
 function findElement(nodes, pred) {
   for (const n of nodes) {
-    if (!(n instanceof Element)) continue;
+    if (!(n instanceof Element2)) continue;
     if (pred(n)) return n;
     if (n.name === "x-embed" || n.name === "template") continue;
     const inner = findElement(n.children, pred);
@@ -13072,7 +13151,7 @@ function findElement(nodes, pred) {
   return null;
 }
 function isElement(n) {
-  return n instanceof Element;
+  return n instanceof Element2;
 }
 function isText2(n) {
   return n instanceof Text2;
@@ -14024,12 +14103,12 @@ function compileNth(reverse, ofType) {
   };
 }
 var filters = {
-  contains(next, text, options) {
+  contains(next, text2, options) {
     const { getText: getText2 } = options.adapter;
-    return cacheParentResults(next, options, (element) => getText2(element).includes(text));
+    return cacheParentResults(next, options, (element) => getText2(element).includes(text2));
   },
-  icontains(next, text, options) {
-    const itext = text.toLowerCase();
+  icontains(next, text2, options) {
+    const itext = text2.toLowerCase();
     const { getText: getText2 } = options.adapter;
     return cacheParentResults(next, options, (element) => getText2(element).toLowerCase().includes(itext));
   },
@@ -14626,23 +14705,23 @@ var SHORTHANDS = {
 };
 function ensureBody(doc) {
   if (findElement(doc.children, (el) => el.name === "body")) return;
-  const htmlEl = doc.children.find((n) => n instanceof Element && n.name === "html");
+  const htmlEl = doc.children.find((n) => n instanceof Element2 && n.name === "html");
   const holder = htmlEl ?? doc;
-  const body = new Element("body", {}, holder.children);
+  const body = new Element2("body", {}, holder.children);
   for (const c2 of body.children) c2.parent = body;
   if (htmlEl) {
     htmlEl.children = [body];
     body.parent = htmlEl;
     return;
   }
-  const root = new Element("html", {}, [body]);
+  const root = new Element2("html", {}, [body]);
   body.parent = root;
   root.parent = doc;
   doc.children = [root];
 }
 function styleElements(nodes, out = []) {
   for (const n of nodes) {
-    if (!(n instanceof Element)) continue;
+    if (!(n instanceof Element2)) continue;
     const name = n.name.toLowerCase();
     if (name === "style") out.push(n);
     else if (name !== "svg" && name !== "x-embed" && name !== "template") styleElements(n.children, out);
@@ -14825,10 +14904,10 @@ function substitute(value, env, depth, budget) {
   if (!value.includes("var(") || depth > 8) return value;
   let out = "";
   let i = 0;
-  const add = (text) => {
-    budget.left -= text.length;
+  const add = (text2) => {
+    budget.left -= text2.length;
     if (budget.left < 0) throw new TooLong();
-    out += text;
+    out += text2;
   };
   while (i < value.length) {
     const start = value.indexOf("var(", i);
@@ -14904,7 +14983,7 @@ function parse4(html) {
   const rootStyles = {};
   const visit = (nodes, env) => {
     for (const n of nodes) {
-      if (!(n instanceof Element)) continue;
+      if (!(n instanceof Element2)) continue;
       const tag = n.name.toLowerCase();
       if (tag === "style" || tag === "script" || tag === "template") continue;
       const own = matched.get(n) ?? [];
@@ -14926,8 +15005,8 @@ function parse4(html) {
       if (own.length || root || scope.size && n.attribs.style?.includes("var(")) {
         const styles = {};
         for (const d of ordered) if (!d.prop.startsWith("--")) setDecl(styles, d.prop, substituteVars(d.value, scope));
-        const text = styleMapToCss(styles);
-        if (text) n.attribs.style = text;
+        const text2 = styleMapToCss(styles);
+        if (text2) n.attribs.style = text2;
         else delete n.attribs.style;
         if (root) Object.assign(rootStyles, styles);
       }
@@ -14955,12 +15034,12 @@ function whiteSpaceOf(own, tag, parent) {
 function preserves(ws) {
   return ws === "pre" || ws === "pre-wrap" || ws === "break-spaces";
 }
-function collapse(text, ws) {
-  if (preserves(ws)) return text;
+function collapse(text2, ws) {
+  if (preserves(ws)) return text2;
   if (ws === "pre-line") {
-    return text.split(/\r?\n/).map((l) => l.replace(/[\t\f ]+/g, " ").trim()).join("\n");
+    return text2.split(/\r?\n/).map((l) => l.replace(/[\t\f ]+/g, " ").trim()).join("\n");
   }
-  return text.replace(/[\t\n\r\f ]+/g, " ");
+  return text2.replace(/[\t\n\r\f ]+/g, " ");
 }
 function displayOf(el, own) {
   if (own.display) return own.display;
@@ -15209,13 +15288,13 @@ function importHtml(html, opts = {}) {
     if (parent) parent.children.push(build);
     else topLevel.push(build);
   };
-  const textBuild = (text, parent, ctx) => {
+  const textBuild = (text2, parent, ctx) => {
     const node = {
       component: "Text",
       label: "Text",
       labelIsModified: false,
       styles: {},
-      textValue: text,
+      textValue: text2,
       isVisible: true,
       isLocked: false,
       children: []
@@ -15242,36 +15321,36 @@ function importHtml(html, opts = {}) {
     for (let i = 0; i < children.length; i++) {
       const child = children[i];
       if (isText2(child)) {
-        let text = collapse(child.data, ctx.whiteSpace);
+        let text2 = collapse(child.data, ctx.whiteSpace);
         if (!preserves(ctx.whiteSpace)) {
           const prev = children[i - 1];
           const next = children[i + 1];
           const atStart = !prev || flexLike || isBlockLevel(prev) || isElement(prev) && flexLike;
           const atEnd = !next || flexLike || isBlockLevel(next) || isElement(next) && flexLike;
-          if (atStart) text = text.replace(/^[ ]+/, "");
-          if (atEnd) text = text.replace(/[ ]+$/, "");
-          if (!atEnd && next && isElement(next) && /[A-Za-z]$/.test(text)) {
+          if (atStart) text2 = text2.replace(/^[ ]+/, "");
+          if (atEnd) text2 = text2.replace(/[ ]+$/, "");
+          if (!atEnd && next && isElement(next) && /[A-Za-z]$/.test(text2)) {
             const nextText = isElement(next) ? next.children.find(isText2)?.data ?? "" : "";
-            if (/^[A-Za-z]/.test(nextText) && !text.endsWith(" ")) text += " ";
+            if (/^[A-Za-z]/.test(nextText) && !text2.endsWith(" ")) text2 += " ";
           }
         }
-        if (!text || !preserves(ctx.whiteSpace) && !text.trim()) continue;
+        if (!text2 || !preserves(ctx.whiteSpace) && !text2.trim()) continue;
         const separate = nonAbsoluteSiblings(child) || boxy || nowrapWithWidth || build.node.component !== "Frame";
         if (separate) {
-          const tb = textBuild(text, build, ctx);
+          const tb = textBuild(text2, build, ctx);
           attach(tb, build);
         } else {
-          becomeText(build, text);
+          becomeText(build, text2);
         }
         continue;
       }
       if (isElement(child)) visitElement(child, build, ctx);
     }
   };
-  const becomeText = (build, text) => {
+  const becomeText = (build, text2) => {
     const n = build.node;
     n.component = "Text";
-    n.textValue = text;
+    n.textValue = text2;
     if (!n.labelIsModified) n.label = "Text";
     const s = build.raw;
     const display = s.display;
@@ -15527,9 +15606,9 @@ function importHtml(html, opts = {}) {
       }
       if (tag === "input" && ["submit", "reset", "button"].includes(type) && !value) value = type === "reset" ? "Reset" : "Submit";
       const placeholder = attr(el, "placeholder");
-      const text = value || placeholder || "";
-      if (text) {
-        const tb = textBuild(collapse(text, tag === "textarea" ? "pre-wrap" : "normal").trim() || text, b2, nextCtx);
+      const text2 = value || placeholder || "";
+      if (text2) {
+        const tb = textBuild(collapse(text2, tag === "textarea" ? "pre-wrap" : "normal").trim() || text2, b2, nextCtx);
         Object.assign(tb.raw, { height: "fit-content", width: "100%", overflow: "clip", textOverflow: "ellipsis", whiteSpace: "nowrap" });
         delete tb.raw.display;
         if (!value && placeholder) {
@@ -15550,19 +15629,19 @@ function importHtml(html, opts = {}) {
     if (b.absolute) foldAbsoluteMargins(own);
     if (component !== "Frame") return;
     if (canFlatten(el, own)) {
-      const { text, pieces } = flattenText(el, nextCtx.whiteSpace);
+      const { text: text2, pieces } = flattenText(el, nextCtx.whiteSpace);
       const flatCtx = { inherited: nextInherited, whiteSpace: "pre" };
-      if (text) {
+      if (text2) {
         if (hasBoxStyles(own) || own.whiteSpace === "nowrap" && own.width) {
-          const tb = textBuild(text, b, flatCtx);
+          const tb = textBuild(text2, b, flatCtx);
           tb.raw.whiteSpace = "pre-wrap";
           tb.pieces = pieces;
           attach(tb, b);
         } else {
-          becomeText(b, text);
+          becomeText(b, text2);
           b.inheritedAtNode = { ...ctx.inherited };
           b.pieces = pieces;
-          if (/\n|  /.test(text)) own.whiteSpace ??= "pre-wrap";
+          if (/\n|  /.test(text2)) own.whiteSpace ??= "pre-wrap";
         }
       }
       return;
@@ -16003,6 +16082,106 @@ function placer(reader, rootId, opts = {}) {
   };
 }
 
+// vendor/openpaper-core/src/editing/styles.ts
+var FAMILIES = {
+  padding: ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "paddingBlock", "paddingInline", "paddingBlockStart", "paddingBlockEnd", "paddingInlineStart", "paddingInlineEnd"],
+  margin: ["marginTop", "marginRight", "marginBottom", "marginLeft", "marginBlock", "marginInline"],
+  gap: ["rowGap", "columnGap"],
+  borderRadius: ["borderTopLeftRadius", "borderTopRightRadius", "borderBottomRightRadius", "borderBottomLeftRadius"],
+  overflow: ["overflowX", "overflowY"],
+  inset: ["top", "right", "bottom", "left"],
+  border: [
+    "borderWidth",
+    "borderStyle",
+    "borderColor",
+    "borderTop",
+    "borderRight",
+    "borderBottom",
+    "borderLeft",
+    "borderTopWidth",
+    "borderRightWidth",
+    "borderBottomWidth",
+    "borderLeftWidth",
+    "borderTopColor",
+    "borderRightColor",
+    "borderBottomColor",
+    "borderLeftColor",
+    "borderTopStyle",
+    "borderRightStyle",
+    "borderBottomStyle",
+    "borderLeftStyle"
+  ],
+  background: ["backgroundColor", "backgroundImage", "backgroundSize", "backgroundPosition", "backgroundRepeat", "backgroundClip", "backgroundOrigin", "backgroundAttachment"],
+  transform: ["translate", "rotate", "scale"],
+  whiteSpace: ["whiteSpaceCollapse", "textWrapMode"],
+  flex: ["flexGrow", "flexShrink", "flexBasis"],
+  font: ["fontFamily", "fontSize", "fontWeight", "fontStyle", "lineHeight"],
+  outline: ["outlineWidth", "outlineStyle", "outlineColor"]
+};
+function applyStyles(tx, nodeId, input) {
+  const node = tx.getNode(nodeId);
+  if (!node) throw new OpError(`Node not found: ${nodeId}`);
+  if (node.component === "PageRoot") throw new OpError("Cannot update styles on a page root node");
+  const parent = node.parentId ? tx.getNode(node.parentId) : void 0;
+  let ignored = [];
+  tx.updateNode(nodeId, (n) => {
+    const s = n.styles;
+    for (const [prop, raw] of Object.entries(input)) {
+      const value = normalizeStyleValue(prop, raw);
+      const family = FAMILIES[prop] ?? [];
+      for (const k4 of family) delete s[k4];
+      delete s[prop];
+      if (value !== null && !(prop === "transform" && value === "none")) s[prop] = value;
+    }
+    const normalized = normalizeNodeStyles(s, { isText: n.component === "Text", isSvg: n.component === "SVG", isReplaced: n.component === "SVG" });
+    const removed = stripInertStyles(normalized, parent?.component === "PageRoot" ? FREEFORM_DISPLAY : parent?.styles.display, n.component === "Text");
+    ignored = removed.filter((k4) => k4 in input);
+    n.styles = normalized;
+  });
+  const generations = Object.values(input).flatMap((v) => v === null ? [] : cssUrls(String(v)).filter(isGenerationUrl));
+  return { ignored, generations };
+}
+
+// vendor/openpaper-core/src/editing/layers.ts
+var LABEL_MAX = 200;
+function nodeOf(tx, id) {
+  const node = tx.getNode(id);
+  if (!node) throw new OpError(`Node not found: ${id}`);
+  return node;
+}
+function renameLayer(tx, id, name) {
+  const node = nodeOf(tx, id);
+  const trimmed = name.trim();
+  if (!trimmed) return node.label;
+  const label = trimmed.length > LABEL_MAX ? `${trimmed.slice(0, LABEL_MAX)}\u2026` : trimmed;
+  tx.updateNode(id, (n) => {
+    n.label = label;
+    n.labelIsModified = true;
+  });
+  return label;
+}
+function deleteLayers(tx, ids) {
+  for (const id of ids) if (tx.getNode(id)?.component === "PageRoot") throw new OpError("Cannot delete a page root node");
+  for (const id of ids) if (tx.getNode(id)) deleteSubtree(tx, id);
+}
+var ARTBOARD_SIZE = { width: 1440, height: 900 };
+function createArtboard(tx, rootId, opts) {
+  const w = pxValue(String(opts.styles.width ?? "")) ?? ARTBOARD_SIZE.width;
+  const h = pxValue(String(opts.styles.height ?? "")) ?? ARTBOARD_SIZE.height;
+  const spot = opts.placer.spot(w, h);
+  const id = createSubtree(tx, rootId, { component: "Frame", styles: { display: FREEFORM_DISPLAY, overflow: "clip", width: `${w}px`, height: `${h}px` } }).id;
+  opts.placer.placed(id);
+  renameLayer(tx, id, opts.name);
+  const { left: _left, top: _top, ...rest } = opts.styles;
+  const { generations } = applyStyles(tx, id, rest);
+  tx.updateNode(id, (n) => {
+    n.styles.left = `${spot.x}px`;
+    n.styles.top = `${spot.y}px`;
+    if (!n.styles.backgroundColor && !n.styles.background && !n.styles.backgroundImage) n.styles.backgroundColor = "#FFFFFF";
+  });
+  return { id, generations };
+}
+
 // vendor/openpaper-core/src/editing/html.ts
 function insertHtml(tx, src, target, opts) {
   const targetId = "into" in target ? target.into : target.replace;
@@ -16240,14 +16419,14 @@ function sizeOf(node, layout) {
   return { width: width || null, height: height || null };
 }
 function fontFamiliesUsed(reader) {
-  const seen = /* @__PURE__ */ new Set();
+  const seen2 = /* @__PURE__ */ new Set();
   for (const node of reader.allNodes()) {
     const ff = node.styles.fontFamily;
     if (!ff) continue;
     const first = ff.split(",")[0].trim().replace(/^["']|["']$/g, "");
-    if (first && !first.startsWith("var(")) seen.add(first);
+    if (first && !first.startsWith("var(")) seen2.add(first);
   }
-  return [...seen];
+  return [...seen2];
 }
 function describePageList(reader, activePageId) {
   return reader.getPageList().map((item) => {
@@ -16309,9 +16488,9 @@ function treeSummary(reader, root, depthInput, layout) {
     }
     const indent = "  ".repeat(level);
     const size = sizeOf(node, layout);
-    const text = node.component === "Text" && node.textValue ? ` "${node.textValue.slice(0, 60)}"` : "";
+    const text2 = node.component === "Text" && node.textValue ? ` "${node.textValue.slice(0, 60)}"` : "";
     const hidden = node.isVisible ? "" : " [hidden]";
-    lines.push(`${indent}${node.component} "${displayName(node)}" (${node.id}) ${fmt(size.width)}\xD7${fmt(size.height)}${text}${hidden}`);
+    lines.push(`${indent}${node.component} "${displayName(node)}" (${node.id}) ${fmt(size.width)}\xD7${fmt(size.height)}${text2}${hidden}`);
     const kids = childrenOf(reader, node);
     if (!kids.length) return;
     if (level >= depth) {
@@ -16335,6 +16514,146 @@ var import_kiwi_schema = __toESM(require_kiwi(), 1);
 // vendor/openpaper-core/src/animation/lottie.ts
 var MAX_ENTRY_BYTES = 50 * 1024 * 1024;
 var MAX_TOTAL_BYTES = 100 * 1024 * 1024;
+
+// src/lib/design/boards.ts
+var BOARDS_FILE = "studio/boards.json";
+var OPTION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
+var MAX_OPTIONS = 60;
+function cleanOptions(raw) {
+  if (raw === void 0 || raw === null) return [];
+  if (!Array.isArray(raw)) throw new Error("options must be an array.");
+  if (raw.length > MAX_OPTIONS) throw new Error(`At most ${MAX_OPTIONS} options per board.`);
+  const seen2 = /* @__PURE__ */ new Set();
+  return raw.map((item) => {
+    const id = String(item?.id ?? "").trim();
+    const label = String(item?.label ?? "").trim();
+    if (!OPTION_ID.test(id)) throw new Error(`Invalid option id "${id}": use letters, digits, "-" and "_".`);
+    if (seen2.has(id)) throw new Error(`Option id "${id}" is used twice.`);
+    seen2.add(id);
+    if (!label) throw new Error(`Option "${id}" needs a label the user can read.`);
+    if (item.type !== "choice") {
+      if (item.value !== void 0 && typeof item.value !== "boolean") throw new Error(`Option "${id}" is a toggle: value must be true or false.`);
+      return { id, label, type: "toggle", value: item.value === true };
+    }
+    const choices = (Array.isArray(item.choices) ? item.choices : []).map((choice) => {
+      const record = typeof choice === "object" && choice !== null ? choice : { value: choice };
+      const value2 = String(record.value ?? "").trim();
+      return { value: value2, label: String(record.label ?? value2).trim() || value2 };
+    });
+    if (choices.length < 2 || choices.some((c2) => !c2.value)) throw new Error(`Option "${id}" is a choice: give at least two choices.`);
+    const value = item.value === void 0 ? choices[0].value : String(item.value);
+    if (!choices.some((c2) => c2.value === value)) throw new Error(`Option "${id}": "${value}" isn't one of its choices.`);
+    return { id, label, type: "choice", value, choices };
+  });
+}
+function defaultValues(options) {
+  return Object.fromEntries(options.map((o) => [o.id, o.value]));
+}
+function acceptedValues(options, values) {
+  const out = defaultValues(options);
+  for (const option of options) {
+    const value = values?.[option.id];
+    if (option.type === "toggle" ? typeof value === "boolean" : option.choices?.some((c2) => c2.value === value)) out[option.id] = value;
+  }
+  return out;
+}
+function parseBoards(text2) {
+  if (!text2) return {};
+  try {
+    const raw = JSON.parse(text2);
+    return raw.boards && typeof raw.boards === "object" ? raw.boards : {};
+  } catch {
+    return {};
+  }
+}
+function boardsText(meta, alive) {
+  const entries = Object.entries(meta).filter(([id, m]) => alive(id) && (m.note || m.group || m.options?.length)).sort(([a], [b]) => a < b ? -1 : 1);
+  return entries.length ? JSON.stringify({ boards: Object.fromEntries(entries) }, null, 2) + "\n" : null;
+}
+var OPTIONS_MESSAGE = "studio-design-options";
+var OPTIONS_SET_MESSAGE = "studio-design-set";
+function optionsRuntime(defs, messageType, setType) {
+  const values = {};
+  const listeners = [];
+  for (const def2 of defs) values[def2.id] = def2.value;
+  const all = () => Object.assign({}, values);
+  const accepts = (id, value) => {
+    const def2 = defs.find((d) => d.id === id);
+    return !!def2 && (def2.type === "toggle" ? typeof value === "boolean" : (def2.choices || []).some((c2) => c2.value === value));
+  };
+  const controls = (id) => Array.from(document.querySelectorAll("[data-option]")).filter((el) => el.getAttribute("data-option") === id);
+  const paint = (id) => {
+    const value = values[id];
+    for (const el of controls(id)) {
+      if (el instanceof HTMLInputElement && el.type === "checkbox") el.checked = value === true;
+      else if (el instanceof HTMLInputElement && el.type === "radio") el.checked = el.value === String(value);
+      else if (el instanceof HTMLSelectElement) el.value = String(value);
+      else {
+        const own = el.getAttribute("data-value");
+        const on = String(own === null ? value === true : own === String(value));
+        const role = el.getAttribute("role");
+        el.setAttribute(role === "switch" || role === "checkbox" || role === "radio" ? "aria-checked" : "aria-pressed", on);
+      }
+    }
+  };
+  const publish = (ready) => window.parent.postMessage({ type: messageType, values: all(), ready: ready === true }, "*");
+  const set = (id, value) => {
+    if (!accepts(id, value)) {
+      console.warn("studioOptions: unknown option or value", id, value);
+      return;
+    }
+    if (values[id] === value) return paint(id);
+    values[id] = value;
+    paint(id);
+    for (const listener of listeners) listener(id, values[id], all());
+    publish();
+  };
+  const wired = () => defs.filter((d) => listeners.length > 0 || controls(d.id).length > 0).map((d) => d.id);
+  window.studioOptions = {
+    get: (id) => id === void 0 ? all() : values[id],
+    set,
+    onChange: (listener) => void listeners.push(listener),
+    wired
+  };
+  const native = (el) => el instanceof HTMLInputElement || el instanceof HTMLSelectElement;
+  const controlOf = (event) => event.target instanceof Element ? event.target.closest("[data-option]") : null;
+  document.addEventListener("change", (event) => {
+    const el = controlOf(event);
+    if (!el || !native(el)) return;
+    const id = el.getAttribute("data-option");
+    if (el instanceof HTMLInputElement && el.type === "checkbox") set(id, el.checked);
+    else set(id, el.value);
+  });
+  let before;
+  document.addEventListener("click", (event) => before = values[controlOf(event)?.getAttribute("data-option") ?? ""], true);
+  document.addEventListener("click", (event) => {
+    const el = controlOf(event);
+    if (!el || native(el) || el.tagName === "LABEL") return;
+    const id = el.getAttribute("data-option");
+    if (values[id] !== before) return;
+    const own = el.getAttribute("data-value");
+    set(id, own === null ? values[id] !== true : own);
+  });
+  window.addEventListener("message", (event) => {
+    if (event.source !== window.parent || !event.data || event.data.type !== setType) return;
+    for (const [id, value] of Object.entries(event.data.values || {})) set(id, value);
+  });
+  const start = () => {
+    for (const def2 of defs) paint(def2.id);
+    new MutationObserver((records) => {
+      if (records.some((r2) => r2.addedNodes.length)) for (const def2 of defs) paint(def2.id);
+    }).observe(document.documentElement, { childList: true, subtree: true });
+    publish(true);
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+  else start();
+}
+function optionsScript(options, values) {
+  const defs = options.map((o) => ({ ...o, value: values?.[o.id] ?? o.value }));
+  const data = JSON.stringify(defs).replace(/</g, "\\u003c");
+  const source = optionsRuntime.toString().replace(/^\s*\/\/.*$/gm, "").replace(/\n\s*/g, " ");
+  return `<script>(${source})(${data},${JSON.stringify(OPTIONS_MESSAGE)},${JSON.stringify(OPTIONS_SET_MESSAGE)});</script>`;
+}
 
 // src/lib/design/tokens.ts
 var STYLE_ELEMENT = /(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi;
@@ -16392,6 +16711,27 @@ function pageRootId(doc, pageId = firstPageId(doc)) {
   if (!page) throw new Error("This design has no pages.");
   return page.rootId;
 }
+function importPrototype(doc, html, opts) {
+  const tx = new Transaction(doc);
+  const rootId = pageRootId(doc);
+  const tokens = liftRootTokens(tx, html);
+  const root = parseStyledFragment(tokens.html).rootStyles;
+  const background = opts.background ?? root.backgroundColor ?? root.background;
+  const board = createArtboard(tx, rootId, {
+    name: opts.name,
+    styles: { width: `${opts.width}px`, height: `${opts.height}px`, ...background ? { background } : {} },
+    placer: placer(tx, rootId)
+  });
+  const result = insertHtml(tx, { html: tokens.html }, { into: board.id }, { keyframes: "replace" });
+  return {
+    doc: tx.commit().doc,
+    artboardId: board.id,
+    createdIds: result.createdIds,
+    warnings: result.warnings,
+    keyframesDefined: result.keyframesDefined,
+    tokensDefined: tokens.lifted
+  };
+}
 function writeHtml(doc, args) {
   const target = doc.nodes[args.targetNodeId];
   if (!target) throw new Error(`Node not found: ${args.targetNodeId}`);
@@ -16406,7 +16746,12 @@ function writeHtml(doc, args) {
     keyframes: "replace",
     placer: root ? placer(tx, root.id) : void 0
   });
-  const after = tx.commit().doc;
+  let after = tx.commit().doc;
+  if (args.mode === "replace" && result.topLevelIds.length === 1) {
+    const fresh = result.topLevelIds[0];
+    after = withNodeId(after, fresh, args.targetNodeId);
+    result.createdIds = result.createdIds.map((id) => id === fresh ? args.targetNodeId : id);
+  }
   const reader = readerOf(after);
   const createdNodes = result.createdIds.map((id) => after.nodes[id]).filter((n) => !!n).map((n) => ({ id: n.id, name: displayName(n), component: n.component, ...positionOf(reader, n, null) }));
   return {
@@ -16418,6 +16763,100 @@ function writeHtml(doc, args) {
       ...result.warnings.length ? { warnings: result.warnings } : {}
     }
   };
+}
+function withNodeId(doc, from, to) {
+  const node = doc.nodes[from];
+  if (!node || from === to || doc.nodes[to]) return doc;
+  const { [from]: _old, ...nodes } = doc.nodes;
+  nodes[to] = { ...node, id: to };
+  for (const child of node.children) if (nodes[child]) nodes[child] = { ...nodes[child], parentId: to };
+  const parent = node.parentId ? nodes[node.parentId] : void 0;
+  if (parent) nodes[parent.id] = { ...parent, children: parent.children.map((id) => id === from ? to : id) };
+  return { ...doc, nodes };
+}
+function wholePage(html) {
+  return /^\s*(<!doctype|<html[\s>])/i.test(html) ? html.trim() : `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0">${html}</body></html>`;
+}
+function putBoard(doc, input) {
+  const rootId = pageRootId(doc);
+  const boards = doc.nodes[rootId].children;
+  if (input.id && !boards.includes(input.id)) throw new Error(`Board not found: ${input.id}`);
+  const old = input.id ?? boards.find((id2) => displayName(doc.nodes[id2]) === input.name);
+  let next;
+  let id;
+  let warnings = [];
+  if (input.interactive) {
+    const made = writeHtml(doc, {
+      targetNodeId: rootId,
+      mode: "insert-children",
+      html: `<x-embed style="width:${input.width}px;height:${input.height}px">.</x-embed>`
+    });
+    id = made.data.createdNodes[0].id;
+    const tx2 = new Transaction(made.doc);
+    renameLayer(tx2, id, input.name);
+    tx2.updateNode(id, (node) => {
+      node.html = wholePage(input.html);
+    });
+    next = tx2.commit().doc;
+  } else {
+    const made = importPrototype(doc, input.html, { name: input.name, width: input.width, height: input.height });
+    id = made.artboardId;
+    next = made.doc;
+    warnings = made.warnings;
+  }
+  if (!old) return { doc: next, id, created: true, warnings };
+  const { left, top } = doc.nodes[old].styles;
+  const tx = new Transaction(next);
+  deleteLayers(tx, [old]);
+  tx.updateNode(id, (node) => {
+    if (left !== void 0) node.styles.left = left;
+    if (top !== void 0) node.styles.top = top;
+  });
+  next = withNodeId(tx.commit().doc, id, old);
+  const root = next.nodes[rootId];
+  const children = root.children.filter((child) => child !== old);
+  children.splice(boards.indexOf(old), 0, old);
+  return { doc: { ...next, nodes: { ...next.nodes, [rootId]: { ...root, children } } }, id: old, created: false, warnings };
+}
+function restoreBoard(doc, source, sourceId) {
+  const board = source.nodes[sourceId];
+  if (!board || !source.nodes[pageRootId(source)].children.includes(sourceId)) throw new Error(`Board not found: ${sourceId}`);
+  const name = displayName(board);
+  const made = putBoard(doc, { name, html: "<p>.</p>", width: pxValue(board.styles.width) ?? FALLBACK.width, height: pxValue(board.styles.height) ?? FALLBACK.height });
+  const tx = new Transaction(made.doc);
+  const target = tx.getNode(made.id);
+  deleteLayers(tx, target.children);
+  const copy = (id, parentId) => {
+    const node = source.nodes[id];
+    const next = tx.nextNodeId();
+    tx.putNode({ ...node, id: next, parentId, children: [] });
+    const children2 = node.children.map((child) => copy(child, next));
+    tx.updateNode(next, (draft) => {
+      draft.children = children2;
+    });
+    return next;
+  };
+  const children = board.children.map((child) => copy(child, made.id));
+  const { left, top } = target.styles;
+  tx.putNode({ ...board, id: made.id, parentId: target.parentId, children, styles: { ...board.styles, left, top } });
+  return { doc: tx.commit().doc, id: made.id };
+}
+function removeBoards(doc, ids) {
+  const boards = doc.nodes[pageRootId(doc)].children;
+  for (const id of ids) if (!boards.includes(id)) throw new Error(`Board not found: ${id}`);
+  const tx = new Transaction(doc);
+  deleteLayers(tx, ids);
+  return tx.commit().doc;
+}
+function boardContent(doc, id) {
+  const visit = (nodeId, top) => {
+    const node = doc.nodes[nodeId];
+    if (!node) return null;
+    const { id: _id, parentId: _parent, children, styles, ...rest } = node;
+    const { left, top: y, ...own } = styles;
+    return [Object.entries(rest).sort(([a], [b]) => a < b ? -1 : 1), Object.entries(top ? own : { ...own, left, top: y }).sort(([a], [b]) => a < b ? -1 : 1), children.map((child) => visit(child, false))];
+  };
+  return JSON.stringify(visit(id, true));
 }
 function topLevelOf(doc, nodeId) {
   const reader = readerOf(doc);
@@ -16478,16 +16917,333 @@ function frameDocumentHtml(doc, nodeId) {
   const page = inlineNestedEmbeds(rendered, doc);
   return page.replace('<meta charset="utf-8">', `<meta charset="utf-8"><meta name="studio-design-frame" content="${width} ${height}">`);
 }
-function frameSource(doc, frameId) {
+function frameSource(doc, frameId, meta, values) {
   const node = doc.nodes[frameId];
-  return node?.component === "Embed" ? node.html ?? "" : frameDocumentHtml(doc, frameId);
+  if (node?.component !== "Embed") return frameDocumentHtml(doc, frameId);
+  const size = `<meta name="studio-design-frame" content="${pxValue(node.styles.width) ?? FALLBACK.width} ${pxValue(node.styles.height) ?? FALLBACK.height}">`;
+  const head = size + (meta?.options?.length ? optionsScript(meta.options, values) : "");
+  const html = node.html ?? "";
+  const at = /<head(?:\s[^>]*)?>/i.exec(html) ?? /<html(?:\s[^>]*)?>/i.exec(html) ?? /<!doctype[^>]*>/i.exec(html);
+  const cut = at ? at.index + at[0].length : 0;
+  return html.slice(0, cut) + head + html.slice(cut);
+}
+
+// src/lib/design/rounds.ts
+function parseEvent(text2) {
+  if (!text2) return null;
+  try {
+    const event = JSON.parse(text2);
+    return typeof event?.kind === "string" && typeof event.rev === "string" ? event : null;
+  } catch {
+    return null;
+  }
+}
+function promptLine(text2, max = 80) {
+  const clean2 = text2.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, " ").replace(/\n\s*\[(?:Git Context|Source Hints)\][\s\S]*$/, "").replace(/^\s*\[Modalit[aà] [^\]]*\]/, "").replace(/^\s*\[[A-Z][\w ]* mode:[^\]]*\]/, "").replace(/\s+/g, " ").trim();
+  return clean2.length > max ? `${clean2.slice(0, max - 1).trimEnd()}\u2026` : clean2;
+}
+function roundsOf(history) {
+  const rounds = [];
+  const byKey = /* @__PURE__ */ new Map();
+  const byHash = /* @__PURE__ */ new Map();
+  const events = [];
+  let previous = null;
+  for (const save of [...history].reverse()) {
+    if (save.event) {
+      events.push(save.event);
+      continue;
+    }
+    const key = save.turn ?? `session:${save.sessionId ?? ""}`;
+    let round2 = byKey.get(key);
+    if (!round2) {
+      round2 = {
+        key,
+        number: rounds.length + 1,
+        hash: save.hash,
+        base: previous,
+        title: "",
+        titled: false,
+        date: save.date,
+        sessionId: save.sessionId,
+        toolCallId: save.toolCallId,
+        saves: [],
+        approved: false,
+        dropped: null,
+        choices: {}
+      };
+      byKey.set(key, round2);
+      rounds.push(round2);
+    }
+    round2.hash = save.hash;
+    round2.date = save.date;
+    round2.saves.push(save.hash);
+    if (save.toolCallId) round2.toolCallId = save.toolCallId;
+    if (save.dropped) round2.dropped = save.dropped;
+    if (save.title) {
+      round2.title = save.title;
+      round2.titled = true;
+    } else if (!round2.title && save.prompt) round2.title = save.prompt;
+    byHash.set(save.hash, round2);
+    previous = save.hash;
+  }
+  for (const event of events) {
+    const round2 = byHash.get(event.rev);
+    if (!round2) continue;
+    if (event.kind === "title") {
+      round2.title = event.title;
+      round2.titled = true;
+    } else if (event.kind === "approve") round2.approved = true;
+    else if (event.kind === "unapprove") round2.approved = false;
+    else if (event.kind === "choices") round2.choices[event.board] = event.values;
+  }
+  return rounds.reverse();
+}
+
+// src/lib/design/spec.ts
+var SPEC_FILE = "studio/spec.json";
+var SPEC_KINDS = ["element", "state", "size", "shortcut", "text", "token", "behavior"];
+function parseSpec(text2) {
+  if (!text2) return null;
+  try {
+    const spec = JSON.parse(text2);
+    return typeof spec?.rev === "string" && Array.isArray(spec.rows) ? spec : null;
+  } catch {
+    return null;
+  }
+}
+var specText = (spec) => JSON.stringify(spec, null, 2) + "\n";
+function openRows(spec) {
+  return spec.rows.filter((row) => !row.excluded && row.status !== "met");
+}
+function mergeRows(previous, next) {
+  const known = new Map(previous.map((row) => [row.text, row]));
+  let last2 = previous.reduce((max, row) => Math.max(max, Number(row.id.slice(2)) || 0), 0);
+  const seen2 = /* @__PURE__ */ new Set();
+  const rows = [];
+  for (const item of next) {
+    const text2 = String(item.text ?? "").replace(/\s+/g, " ").trim();
+    if (!text2 || seen2.has(text2)) continue;
+    seen2.add(text2);
+    const kind = SPEC_KINDS.find((k4) => k4 === item.kind) ?? "element";
+    const board = typeof item.board === "string" && item.board.trim() ? item.board.trim() : void 0;
+    const old = known.get(text2);
+    rows.push({ ...old ?? { id: `S-${String(++last2).padStart(2, "0")}`, status: "open" }, kind, text: text2, ...board ? { board } : {} });
+  }
+  return rows;
+}
+
+// extensions/design/guide.ts
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, extname, join } from "node:path";
+var RULES_FILE = join(".omp", "design-rules.md");
+var INLINE_BYTES = 6e3;
+var MAX_HEADINGS = 70;
+var MAX_SOURCES = 14;
+var MAX_FILES = 6e4;
+var RULES_HEADER = `# Design rules
+<!-- Used by Studio Design. Edit freely: keep the P-/T- ids, one rule per line. -->
+`;
+var SECTIONS = { preference: { title: "## Preferences", prefix: "P" }, translation: { title: "## Translation to the app", prefix: "T" } };
+function text(path) {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+function rulesPath(cwd, mainRoot) {
+  const own = join(cwd, RULES_FILE);
+  return existsSync(own) ? own : join(mainRoot, RULES_FILE);
+}
+function readRules(path) {
+  return text(path);
+}
+function editRules(path, add, remove) {
+  let current = text(path) ?? RULES_HEADER;
+  const drop = new Set(remove.map((id) => id.trim().toUpperCase()));
+  if (drop.size) current = current.split("\n").filter((line) => !drop.has(/^- \*\*([PT]-\d+)\*\*/.exec(line)?.[1] ?? "")).join("\n");
+  for (const { section, text: raw } of add) {
+    const rule = raw.replace(/\s+/g, " ").trim();
+    if (!rule || current.includes(` ${rule}
+`)) continue;
+    const { title, prefix } = SECTIONS[section];
+    const last2 = [...current.matchAll(new RegExp(`\\*\\*${prefix}-(\\d+)\\*\\*`, "g"))].reduce((max, m) => Math.max(max, Number(m[1])), 0);
+    const line = `- **${prefix}-${String(last2 + 1).padStart(2, "0")}** ${rule}`;
+    if (!current.includes(title)) current = `${current.trimEnd()}
+
+${title}
+`;
+    const start = current.indexOf(title) + title.length;
+    const next = current.indexOf("\n## ", start);
+    const end = next === -1 ? current.length : next;
+    current = `${current.slice(0, end).trimEnd()}
+${line}
+${next === -1 ? "" : current.slice(end)}`;
+  }
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.tmp.${process.pid}`;
+  writeFileSync(tmp, current.endsWith("\n") ? current : `${current}
+`, "utf8");
+  renameSync(tmp, path);
+  return current;
+}
+function projectDoc(root, name) {
+  for (const dir of ["", "docs"]) {
+    let names;
+    try {
+      names = readdirSync(join(root, dir));
+    } catch {
+      continue;
+    }
+    const found = names.find((n) => n.toLowerCase() === name.toLowerCase());
+    if (found) return dir ? `${dir}/${found}` : found;
+  }
+  return null;
+}
+function describeDoc(root, rel2) {
+  const body = text(join(root, rel2)) ?? "";
+  if (Buffer.byteLength(body, "utf8") <= INLINE_BYTES) return `### ${rel2}
+${body.trim()}`;
+  const headings = body.split("\n").map((line, index) => ({ line, number: index + 1 })).filter(({ line }) => /^#{1,3} /.test(line));
+  const shown = headings.slice(0, MAX_HEADINGS).map(({ line, number }) => `${number}: ${line}`);
+  return `### ${rel2} (long: read the sections you need by line, the ones on this screen first)
+${shown.join("\n")}${headings.length > shown.length ? `
+\u2026 ${headings.length - shown.length} more headings` : ""}`;
+}
+function listFiles(root) {
+  try {
+    const out = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: root, maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+    return out.toString("utf8").split("\0").filter(Boolean).slice(0, MAX_FILES);
+  } catch {
+    const files = [];
+    const visit = (dir, depth) => {
+      let entries;
+      try {
+        entries = readdirSync(join(root, dir), { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (files.length >= 5e3 || entry.name.startsWith(".") || entry.name === "node_modules") continue;
+        const rel2 = dir ? `${dir}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) {
+          if (depth < 4) visit(rel2, depth + 1);
+        } else files.push(rel2);
+      }
+    };
+    visit("", 0);
+    return files;
+  }
+}
+var SKIP = /(^|\/)(node_modules|vendor|dist|build|target|out|coverage|test|tests|fixtures|proto|ricerca)\//i;
+var UI_FILE = /* @__PURE__ */ new Set([".svelte", ".vue", ".tsx", ".jsx", ".html", ".htm", ".astro", ".aspx", ".ascx", ".master", ".cshtml", ".razor", ".xaml", ".swift", ".storyboard", ".qml", ".blade.php"]);
+var STYLE_NAME = /(^|\/)(tailwind\.config\.[a-z]+|components\.json|theme[^/]*\.(ts|js|json|css|scss)|[^/]*tokens?[^/]*\.(css|scss|json|ts)|colors?\.xml|styles?\.xml|themes?\.xml|[^/]*(Colors?|Theme)\.(swift|kt)|App\.xaml)$/i;
+function projectStyle(root) {
+  const files = listFiles(root).filter((file) => !SKIP.test(file));
+  const named2 = files.filter((file) => STYLE_NAME.test(file));
+  const sheets = files.filter((file) => /\.(css|scss|less)$/i.test(file) && !named2.includes(file)).slice(0, 60).map((file) => ({ file, body: text(join(root, file)) ?? "" })).filter(({ body }) => /:root|@theme|\$[a-z-]+\s*:/.test(body) || body.length > 1500).sort((a, b) => b.body.length - a.body.length).map(({ file }) => file);
+  const screens = files.filter((file) => UI_FILE.has(extname(file).toLowerCase()));
+  const apple = files.some((file) => /\.xcodeproj\/|(^|\/)Package\.swift$/.test(file)) && files.some((file) => file.endsWith(".swift"));
+  const android = files.some((file) => /AndroidManifest\.xml$/.test(file));
+  return { sources: [...named2, ...sheets].slice(0, MAX_SOURCES), hasUi: named2.length + sheets.length + screens.length > 0, platform: apple ? "apple" : android ? "android" : "web" };
+}
+var BASE = `## Always
+- Start from the real interface. When the request touches an existing screen, first list from its sources every control, state and hint it has; the design keeps them all, or you pass the ones you remove in \`dropped\`.
+- Realistic data in the language of the interface, real characters (\xE0, \u20AC), never lorem ipsum.
+- Show the states that matter: empty, loading, error, long text, disabled, focus.
+- No decorative gradients, glassmorphism, emoji as icons, colored side borders or generic pill buttons unless the project or the user asks for them.
+- Look at your render (get_screenshot, or the images publish_boards returns) and compare it with these rules and the request before presenting it. Never open a browser or a server.
+
+## Boards
+- One request = one version. Use publish_boards with every board of the request in a single call and a short \`title\` in the user's language (2-6 words saying what changed). Fix small things with write_html in the same turn.
+- Same name = same board: reuse names across versions. Variants are boards of the same version with the same \`group\`, names "A \xB7 \u2026", "B \xB7 \u2026" and a \`note\` saying why each exists. Light and dark of the same screen share a group too.
+- Decide what each board needs. Still board: exploring look and layout, inventories of elements, states, light/dark. Interactive board: the user has to judge a behavior (typing, opening, dragging, animating) or compare options live. If the user said which, do that.
+- Options the user can switch in an interactive board must be declared in \`options\`. In the page put data-option="ID" on the control (native checkbox, radio, select, or a button; add data-value="x" on each button of a choice) and Studio wires it; or draw your own and use window.studioOptions: get(id), set(id, value), onChange((id, value, all) => \u2026). Re-render from onChange. Don't add a second click handler that toggles the same option.
+- The user sends feedback from the board with the full state of the options. An option that is on is only what they were looking at, not approval: their written feedback decides.
+- To check a state or try an idea without touching the design, use get_screenshot with \`options\` or \`html\`: nothing is saved.`;
+var FALLBACK_WEB = `## No style found in this project: Studio's starting point
+Tell the user in one sentence that you found no style and started from a neutral base. It is temporary: once a design is approved, that becomes the project's identity.
+Look (after shadcn/ui, MIT):
+- Neutral tokens, light and dark: --background oklch(1 0 0) / oklch(0.145 0 0); --foreground oklch(0.145 0 0) / oklch(0.985 0 0); --card oklch(1 0 0) / oklch(0.205 0 0); --primary oklch(0.205 0 0) / oklch(0.922 0 0); --primary-foreground oklch(0.985 0 0) / oklch(0.205 0 0); --muted oklch(0.97 0 0) / oklch(0.269 0 0); --muted-foreground oklch(0.556 0 0) / oklch(0.708 0 0); --border oklch(0.922 0 0) / oklch(1 0 0 / 10%); --destructive oklch(0.577 0.245 27.325) / oklch(0.704 0.191 22.216); --radius 10px.
+- System sans-serif, 14px controls and body, 4px spacing grid, 36px controls, 1px borders, one primary action per view.
+Quality (after Vercel's Web Interface Guidelines, MIT):
+- Visible focus, labels on every field, errors next to the field with the way out, destructive actions confirmed or undoable, specific button labels, tabular numbers in columns, long text that truncates or wraps, reduced motion respected.
+Character, only for sites, landing pages, brands or when the user wants something original (after Anthropic's frontend-design skill, Apache 2.0):
+- Take palette, type and imagery from the subject itself; one deliberate idea carried through; type with personality; motion only where it draws attention. The neutral look above does not apply there.`;
+var FALLBACK_NATIVE = {
+  apple: "Follow Apple's Human Interface Guidelines: system font and Dynamic Type, system colors in light and dark, standard navigation, lists, sheets and controls at their native sizes, 44pt targets.",
+  android: "Follow Material 3: Roboto, tonal color roles in light and dark, standard app bars, navigation, lists and buttons, 48dp targets."
+};
+function buildGuide(root, mainRoot) {
+  const rulesFile = rulesPath(root, mainRoot);
+  const rules = readRules(rulesFile);
+  const design = projectDoc(root, "DESIGN.md");
+  const product = projectDoc(root, "PRODUCT.md");
+  const style = projectStyle(root);
+  const parts = ["# Design guide for this project", "Priority: 1) what the user asks and their preferences; 2) DESIGN.md and PRODUCT.md; 3) the project's real style; 4) Studio's base. Leave the project's style only when the user asks for it, and say where you did."];
+  if (rules?.trim()) parts.push(`## User preferences and translation rules (${rulesFile})
+${rules.replace(RULES_HEADER, "").trim()}`);
+  const docs = [design, product].filter((doc) => doc !== null);
+  if (docs.length) {
+    parts.push(`## Project documents: follow them
+If the code differs from DESIGN.md, DESIGN.md wins: tell the user about the difference. A later section that says it prevails, prevails.
+${docs.map((doc) => describeDoc(root, doc)).join("\n\n")}`);
+  }
+  if (style.hasUi) {
+    parts.push(
+      `## Real style of the project
+${design ? "For what DESIGN.md does not cover, match" : "There is no DESIGN.md: match"} the existing interface exactly: tokens, fonts, sizes, components, icons. Read these first${style.sources.length ? `:
+${style.sources.map((file) => `- ${file}`).join("\n")}` : ", starting from the screen closest to the request."}`
+    );
+  } else if (!design) {
+    parts.push(style.platform === "web" ? FALLBACK_WEB : `## No style found in this project: Studio's starting point
+Tell the user you found no style and started from the platform's conventions. ${FALLBACK_NATIVE[style.platform]}`);
+  }
+  parts.push(BASE);
+  if (!rules?.includes(SECTIONS.translation.title)) {
+    parts.push(`## Translation rules: missing
+With the first design of this project, write them with design_rules (section "translation"): how prototype elements and tokens become this app's components, styles and states, taken from the sources. Ask the user only what the sources don't settle, once.`);
+  }
+  parts.push('When the user states a lasting taste ("filled chips, not underlined links"), propose saving it as a preference and call design_rules once they agree.');
+  return parts.join("\n\n");
+}
+function documentAdvice(root, mainRoot) {
+  const design = projectDoc(root, "DESIGN.md");
+  const product = projectDoc(root, "PRODUCT.md");
+  const old = [join(root, ".omp", "preview.md"), join(mainRoot, ".omp", "preview.md")].find((path) => existsSync(path));
+  return [
+    "The approved design is now a reference. Compare it with the project's documents and offer the user, in one short question with separate choices, only the updates that apply. Change nothing before they answer:",
+    `- ${design ? `update ${design}: name the sections that no longer match` : "create DESIGN.md from the approved design: tokens, type, components, states"}`,
+    `- ${product ? `update ${product}, only if the design changes what the product is or how it presents itself` : "create PRODUCT.md, only if there is something to say about users and purpose"}`,
+    ...old ? [`- remove ${old}: an old copy of the documents that Studio no longer uses. First look for lines the user added that are in no document, and offer to keep them as preferences`] : []
+  ].join("\n");
+}
+
+// extensions/design/turn.ts
+var MAIN = /* @__PURE__ */ Symbol.for("omp-studio.design-main-session");
+function rememberMainSession(session) {
+  if (session) globalThis[MAIN] = session;
+}
+function currentTurn(own) {
+  const session = globalThis[MAIN] ?? own;
+  const entries = session?.getBranch?.() ?? [];
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const entry = entries[index];
+    const message = entry.message;
+    if (entry.type !== "message" || message?.role !== "user" || message.attribution && message.attribution !== "user") continue;
+    const content = message.content;
+    const text2 = typeof content === "string" ? content : Array.isArray(content) ? content.map((part) => part?.text ?? "").join(" ") : "";
+    return { turn: `${session?.getSessionId?.() ?? ""}:${entry.id ?? index}`, prompt: promptLine(text2) || void 0 };
+  }
+  return {};
 }
 
 // extensions/design/store.ts
-import { execFileSync } from "node:child_process";
+import { execFileSync as execFileSync2 } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { existsSync as existsSync2, mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync2, realpathSync, renameSync as renameSync2, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { basename, dirname as dirname2, isAbsolute, join as join2, relative, resolve } from "node:path";
 
 // src/lib/design/folder.ts
 var MANIFEST = "openpaper.json";
@@ -16530,8 +17286,8 @@ function orderedNode(node) {
 }
 var json = (value) => JSON.stringify(value, null, 2) + "\n";
 var WINDOWS_DEVICE = /^(con|prn|aux|nul|com\d|lpt\d)$/i;
-function sha1Hex(text) {
-  const bytes2 = new TextEncoder().encode(text);
+function sha1Hex(text2) {
+  const bytes2 = new TextEncoder().encode(text2);
   const length = bytes2.length;
   const words = new Uint32Array(((length + 8 >> 6) + 1) * 16);
   for (let i = 0; i < length; i++) words[i >> 2] |= bytes2[i] << 24 - i % 4 * 8;
@@ -16567,21 +17323,21 @@ function pageFile(pageId) {
   return `${PAGES_DIR}/${safe ? pageId : `page-${sha1Hex(pageId).slice(0, 12)}`}.json`;
 }
 function nodesByPage(doc) {
-  const seen = /* @__PURE__ */ new Set();
+  const seen2 = /* @__PURE__ */ new Set();
   const pages = /* @__PURE__ */ new Map();
   for (const page of Object.values(doc.pages)) {
     const list = [];
     const visit = (id) => {
       const node = doc.nodes[id];
-      if (!node || seen.has(id)) return;
-      seen.add(id);
+      if (!node || seen2.has(id)) return;
+      seen2.add(id);
       list.push(orderedNode(node));
       for (const child of node.children) visit(child);
     };
     visit(page.rootId);
     pages.set(page.id, list);
   }
-  const unplaced = Object.values(doc.nodes).filter((n) => !seen.has(n.id)).map(orderedNode);
+  const unplaced = Object.values(doc.nodes).filter((n) => !seen2.has(n.id)).map(orderedNode);
   return { pages, unplaced };
 }
 function designFiles(doc, id = doc.id) {
@@ -16649,9 +17405,9 @@ function parseDesign(read, opts = {}) {
     const { type: _type, unlisted, ...page } = entry;
     pages[page.id] = page;
     if (!unlisted) pageList.push({ type: "page", id: page.id });
-    const text = read(pageFile(page.id));
-    if (text === void 0) continue;
-    const file = JSON.parse(text);
+    const text2 = read(pageFile(page.id));
+    if (text2 === void 0) continue;
+    const file = JSON.parse(text2);
     for (const node of file.nodes ?? []) nodes[node.id] = node;
   }
   for (const node of manifest.unplacedNodes ?? []) nodes[node.id] = node;
@@ -16680,12 +17436,16 @@ function isDesignPath(path) {
   if (name.startsWith(".")) return false;
   return path === MANIFEST || path === TOKENS || path === COMMENTS || path === PAGES_DIR || path.startsWith(`${PAGES_DIR}/`);
 }
+function isStudioPath(path) {
+  return /^studio\/[a-z][a-z-]*\.json$/.test(path);
+}
 function changeLabel(path, doc) {
   if (path === MANIFEST) return "Page list and file name";
   if (path === TOKENS) return "Tokens and animations";
   if (path === COMMENTS) return "Comments";
   if (path === README) return "Readme";
   if (path === GITATTRIBUTES) return "Git settings";
+  if (isStudioPath(path)) return "Board details";
   if (path.startsWith(`${PAGES_DIR}/`)) {
     const page = doc && Object.values(doc.pages).find((p4) => pageFile(p4.id) === path);
     return page ? `Page \u201C${page.name}\u201D` : "A page";
@@ -16702,7 +17462,7 @@ var IDENTITY = "OMP Studio <studio-design@omp.local>";
 var GIT_ENV = { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" };
 function runGit(gitDir, cwd, args, input) {
   try {
-    return execFileSync("git", [...gitDir ? [`--git-dir=${gitDir}`] : [], "-c", "core.quotepath=false", ...args], {
+    return execFileSync2("git", [...gitDir ? [`--git-dir=${gitDir}`] : [], "-c", "core.quotepath=false", ...args], {
       cwd,
       env: { ...process.env, ...GIT_ENV },
       input,
@@ -16717,27 +17477,27 @@ function runGit(gitDir, cwd, args, input) {
 }
 function writeAtomic(path, content) {
   const tmp = `${path}.tmp.${process.pid}.${Date.now()}`;
-  writeFileSync(tmp, content, "utf8");
+  writeFileSync2(tmp, content, "utf8");
   try {
-    renameSync(tmp, path);
+    renameSync2(tmp, path);
   } catch {
     try {
       unlinkSync(path);
     } catch {
     }
-    renameSync(tmp, path);
+    renameSync2(tmp, path);
   }
 }
 function readText(path) {
   try {
-    return readFileSync(path, "utf8");
+    return readFileSync2(path, "utf8");
   } catch {
     return void 0;
   }
 }
 function studioHome(env) {
-  if (process.platform === "win32" && env.LOCALAPPDATA) return join(env.LOCALAPPDATA, "omp-studio");
-  if (env.HOME) return join(env.HOME, ".omp-studio");
+  if (process.platform === "win32" && env.LOCALAPPDATA) return join2(env.LOCALAPPDATA, "omp-studio");
+  if (env.HOME) return join2(env.HOME, ".omp-studio");
   throw new StoreError("Cannot find Studio's data folder (HOME is not set).");
 }
 function projectGit(cwd) {
@@ -16745,7 +17505,7 @@ function projectGit(cwd) {
     const out = runGit(null, cwd, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"]).toString("utf8").trim().split("\n");
     const worktree = resolve(out[0].trim());
     const commonDir = resolve(out[1].trim());
-    let mainRoot = dirname(commonDir);
+    let mainRoot = dirname2(commonDir);
     if (basename(commonDir) !== ".git") {
       try {
         const first = runGit(null, cwd, ["worktree", "list", "--porcelain"]).toString("utf8").split("\n").find((line) => line.startsWith("worktree "));
@@ -16763,14 +17523,18 @@ function projectKey(cwd, git) {
   const normalized = root.replace(/\\/g, "/").replace(/^\/\/\?\//, "").replace(/\/+$/, "").toLowerCase();
   return `p-${createHash("sha256").update(normalized).digest("hex").slice(0, 16)}`;
 }
+function projectRoots(cwd) {
+  const git = projectGit(cwd);
+  return { root: git?.worktree ?? resolve(cwd), mainRoot: git?.mainRoot ?? resolve(cwd) };
+}
 function studioProjectDir(cwd, env = process.env) {
-  return join(studioHome(env), "design", projectKey(cwd, projectGit(cwd)));
+  return join2(studioHome(env), "design", projectKey(cwd, projectGit(cwd)));
 }
 function readStorageConfig(cwd, env = process.env) {
-  const text = readText(join(studioProjectDir(cwd, env), "config.json"));
-  if (!text) return { mode: "studio" };
+  const text2 = readText(join2(studioProjectDir(cwd, env), "config.json"));
+  if (!text2) return { mode: "studio" };
   try {
-    const raw = JSON.parse(text);
+    const raw = JSON.parse(text2);
     if (raw.mode === "project" && typeof raw.folder === "string" && raw.folder.trim()) return { mode: "project", folder: raw.folder };
   } catch {
   }
@@ -16780,11 +17544,11 @@ var LOCK_STALE_MS = 6e4;
 var LOCK_WAIT_MS = 15e3;
 var lockSleeper = new Int32Array(new SharedArrayBuffer(4));
 function acquireStoreLock(dir) {
-  const path = join(dir, "store.lock");
+  const path = join2(dir, "store.lock");
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (; ; ) {
     try {
-      mkdirSync(path);
+      mkdirSync2(path);
       return () => {
         try {
           rmdirSync(path);
@@ -16811,11 +17575,11 @@ function resolveWithSymlinks(target) {
   for (; ; ) {
     try {
       let real = realpathSync(current);
-      for (let index = missing.length - 1; index >= 0; index--) real = join(real, missing[index]);
+      for (let index = missing.length - 1; index >= 0; index--) real = join2(real, missing[index]);
       return real;
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
-      const parent = dirname(current);
+      const parent = dirname2(current);
       if (parent === current) throw error;
       missing.push(basename(current));
       current = parent;
@@ -16853,26 +17617,28 @@ function checkId(id) {
   if (!DESIGN_ID.test(id)) throw new StoreError(`Invalid fileId "${id}". Use letters, digits, "-" and "_" (create_file returns one).`);
   return id;
 }
-function writeLatest(dir, doc) {
-  mkdirSync(join(dir, PAGES_DIR), { recursive: true });
-  const files = designFiles(doc);
-  const readme = readText(join(dir, README));
+function writeLatest(dir, { doc, studio }) {
+  mkdirSync2(join2(dir, PAGES_DIR), { recursive: true });
+  const files = new Map([...designFiles(doc), ...studio]);
+  const readme = readText(join2(dir, README));
   if (readme === void 0 || readme.includes(README_MARKER)) files.set(README, readmeFor(doc));
-  if (readText(join(dir, GITATTRIBUTES)) === void 0) files.set(GITATTRIBUTES, ATTRIBUTES);
+  if (readText(join2(dir, GITATTRIBUTES)) === void 0) files.set(GITATTRIBUTES, ATTRIBUTES);
   for (const [rel2, content] of files) {
-    const path = join(dir, ...rel2.split("/"));
-    if (readText(path) !== content) writeAtomic(path, content);
+    const path = join2(dir, ...rel2.split("/"));
+    if (readText(path) === content) continue;
+    mkdirSync2(dirname2(path), { recursive: true });
+    writeAtomic(path, content);
   }
-  for (const name of readdirSync(join(dir, PAGES_DIR))) {
-    if (name.endsWith(".json") && !files.has(`${PAGES_DIR}/${name}`)) rmSync(join(dir, PAGES_DIR, name), { force: true });
+  for (const name of readdirSync2(join2(dir, PAGES_DIR))) {
+    if (name.endsWith(".json") && !files.has(`${PAGES_DIR}/${name}`)) rmSync(join2(dir, PAGES_DIR, name), { force: true });
   }
-  for (const rel2 of [TOKENS, COMMENTS]) if (!files.has(rel2)) rmSync(join(dir, rel2), { force: true });
+  for (const rel2 of [TOKENS, COMMENTS, BOARDS_FILE, SPEC_FILE]) if (!files.has(rel2)) rmSync(join2(dir, rel2), { force: true });
 }
-var bytes = (text) => Buffer.byteLength(text, "utf8");
+var bytes = (text2) => Buffer.byteLength(text2, "utf8");
 function openStore(cwd, env = process.env) {
   const git = projectGit(cwd);
-  const studioDir = join(studioHome(env), "design", projectKey(cwd, git));
-  mkdirSync(studioDir, { recursive: true });
+  const studioDir = join2(studioHome(env), "design", projectKey(cwd, git));
+  mkdirSync2(studioDir, { recursive: true });
   const config = readStorageConfig(cwd, env);
   let gitDir;
   let latestDir = null;
@@ -16881,9 +17647,9 @@ function openStore(cwd, env = process.env) {
     gitDir = git.commonDir;
     latestDir = checkedFolder(git.worktree, config.folder).abs;
   } else {
-    gitDir = join(studioDir, "versions.git");
-    if (!existsSync(join(gitDir, "HEAD"))) {
-      mkdirSync(gitDir, { recursive: true });
+    gitDir = join2(studioDir, "versions.git");
+    if (!existsSync2(join2(gitDir, "HEAD"))) {
+      mkdirSync2(gitDir, { recursive: true });
       runGit(null, studioDir, ["init", "--bare", "-q", gitDir]);
     }
   }
@@ -16893,9 +17659,9 @@ function openStore(cwd, env = process.env) {
       if (!git) throw new StoreError("This project is set to keep design versions in its Git repository, but it has none.");
       return { gitDir: git.commonDir, latestDir: checkedFolder(git.worktree, current.folder).abs };
     }
-    const dir = join(studioDir, "versions.git");
-    if (!existsSync(join(dir, "HEAD"))) {
-      mkdirSync(dir, { recursive: true });
+    const dir = join2(studioDir, "versions.git");
+    if (!existsSync2(join2(dir, "HEAD"))) {
+      mkdirSync2(dir, { recursive: true });
       runGit(null, studioDir, ["init", "--bare", "-q", dir]);
     }
     return { gitDir: dir, latestDir: null };
@@ -16912,7 +17678,7 @@ function openStore(cwd, env = process.env) {
       }
     };
     function readAt(rev) {
-      const paths = at("ls-tree", "-r", "-z", "--name-only", rev).toString("utf8").split("\0").filter(isDesignPath);
+      const paths = at("ls-tree", "-r", "-z", "--name-only", rev).toString("utf8").split("\0").filter((path) => isDesignPath(path) || isStudioPath(path));
       const data = runGit(targetGitDir, studioDir, ["cat-file", "--batch"], paths.map((p4) => `${rev}:${p4}`).join("\n") + "\n");
       const texts = /* @__PURE__ */ new Map();
       let pos = 0;
@@ -16925,7 +17691,7 @@ function openStore(cwd, env = process.env) {
         texts.set(path, data.subarray(pos, pos + size).toString("utf8"));
         pos += size + 1;
       }
-      return parseDesign((path) => texts.get(path));
+      return { doc: parseDesign((path) => texts.get(path)), studio: new Map([...texts].filter(([path]) => isStudioPath(path))) };
     }
     return { at, ref, tip, readAt };
   }
@@ -16941,6 +17707,9 @@ function openStore(cwd, env = process.env) {
       return initial.tip(id) !== null;
     },
     read(id, rev) {
+      return this.state(id, rev).doc;
+    },
+    state(id, rev) {
       const head = initial.tip(id);
       if (!head) throw new StoreError(`File not found: "${id}".`);
       if (rev === void 0) return initial.readAt(head);
@@ -16954,22 +17723,33 @@ function openStore(cwd, env = process.env) {
       return initial.readAt(full);
     },
     save(id, doc, origin) {
+      return this.update(id, (current) => ({ state: { doc, studio: current?.studio ?? /* @__PURE__ */ new Map() }, origin, result: null })).version;
+    },
+    update(id, change) {
       const release = acquireStoreLock(studioDir);
       try {
         const current = resolveCurrent();
         const archive = ops(current.gitDir);
         const parent = archive.tip(id);
-        const files = designFiles(doc);
-        const before = parent ? designFiles(archive.readAt(parent)) : /* @__PURE__ */ new Map();
+        const old = parent ? archive.readAt(parent) : null;
+        const { state, origin, result } = change(old);
+        const files = new Map([...designFiles(state.doc), ...state.studio]);
+        const before = old ? new Map([...designFiles(old.doc), ...old.studio]) : /* @__PURE__ */ new Map();
         const changed = [.../* @__PURE__ */ new Set([...files.keys(), ...before.keys()])].filter((path) => files.get(path) !== before.get(path));
-        if (parent && !changed.length) return null;
-        const labels = [...new Set(changed.map((path) => changeLabel(path, doc)))];
+        if (parent && !changed.length && !origin.event) return { version: null, state, result };
+        const labels = [...new Set(changed.map((path) => changeLabel(path, state.doc)))];
+        const line = (text2) => text2.replace(/\s+/g, " ").trim();
         const trailers = [
           origin.tool && `Studio-Tool: ${origin.tool}`,
           origin.sessionId && `Studio-Session: ${origin.sessionId}`,
-          origin.toolCallId && `Studio-Tool-Call: ${origin.toolCallId}`
+          origin.toolCallId && `Studio-Tool-Call: ${origin.toolCallId}`,
+          origin.turn && `Studio-Turn: ${origin.turn}`,
+          origin.prompt && `Studio-Prompt: ${line(origin.prompt)}`,
+          origin.title && `Studio-Title: ${line(origin.title)}`,
+          origin.dropped && `Studio-Dropped: ${line(origin.dropped)}`,
+          origin.event && `Studio-Event: ${JSON.stringify(origin.event)}`
         ].filter(Boolean);
-        const message = [origin.summary, "", `Changed: ${labels.join(", ")}`, "", ...trailers, ""].join("\n");
+        const message = [line(origin.summary), "", ...labels.length ? [`Changed: ${labels.join(", ")}`, ""] : [], ...trailers, ""].join("\n");
         const now = Math.floor(Date.now() / 1e3);
         let stream = `commit ${archive.ref(id)}
 committer ${IDENTITY} ${now} +0000
@@ -16979,61 +17759,89 @@ ${message}
         if (parent) stream += `from ${parent}
 `;
         stream += "deleteall\n";
-        for (const [path, text] of files) stream += `M 100644 inline ${path}
-data ${bytes(text)}
-${text}
+        for (const [path, text2] of files) stream += `M 100644 inline ${path}
+data ${bytes(text2)}
+${text2}
 `;
         stream += "done\n";
         runGit(current.gitDir, studioDir, ["fast-import", "--quiet", "--done", "--date-format=raw"], stream);
         const hash = archive.tip(id);
-        if (current.latestDir) writeLatest(join(current.latestDir, id), doc);
-        return hash;
+        if (current.latestDir) writeLatest(join2(current.latestDir, id), state);
+        return { version: hash, state, result };
       } finally {
         release();
       }
     },
+    claims(id) {
+      try {
+        const raw = JSON.parse(readText(join2(studioDir, "claims.json")) ?? "[]");
+        return raw.filter((claim) => claim.designId === id && claim.expires > Date.now());
+      } catch {
+        return [];
+      }
+    },
     history(id, limit = 20, skip = 0) {
       if (!initial.tip(id)) return [];
-      const format = "%H%x1f%h%x1f%s%x1f%cI%x1f%(trailers:key=Studio-Session,valueonly,separator=)%x1f%(trailers:key=Studio-Tool-Call,valueonly,separator=)%x1e";
+      const trailer = (key) => `%(trailers:key=Studio-${key},valueonly,separator=)`;
+      const format = ["%H", "%h", "%s", "%cI", ...["Session", "Tool-Call", "Turn", "Prompt", "Title", "Dropped", "Event"].map(trailer)].join("%x1f") + "%x1e";
+      let known = {};
+      try {
+        known = JSON.parse(readText(join2(studioDir, "turns.json")) ?? "{}");
+      } catch {
+      }
       return initial.at("log", `--max-count=${limit}`, `--skip=${skip}`, `--format=${format}`, initial.ref(id)).toString("utf8").split("").map((row) => row.trim()).filter(Boolean).map((row) => {
-        const [hash, short, subject, date, sessionId, toolCallId] = row.split("");
-        return { hash, short, subject, date, sessionId: sessionId?.trim() || null, toolCallId: toolCallId?.trim() || null };
+        const [hash, short, subject, date, ...rest] = row.split("");
+        const [sessionId, toolCallId, turn, prompt, title, dropped, event] = rest.map((value) => value.trim() || null);
+        const old = known[hash];
+        return {
+          hash,
+          short,
+          subject,
+          date,
+          sessionId: sessionId ?? null,
+          toolCallId: toolCallId ?? null,
+          turn: turn ?? old?.turn ?? null,
+          prompt: prompt ?? (old?.prompt ? promptLine(old.prompt) : null),
+          title: title ?? null,
+          dropped: dropped ?? null,
+          event: parseEvent(event)
+        };
       });
     },
     renderDir(id) {
-      return join(studioDir, "render", checkId(id));
+      return join2(studioDir, "render", checkId(id));
     }
   };
 }
 
 // extensions/design/snapshot.ts
 import { createHash as createHash2 } from "node:crypto";
-import { mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync as renameSync2, rmSync as rmSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import { join as join2 } from "node:path";
+import { mkdirSync as mkdirSync3, readFileSync as readFileSync3, renameSync as renameSync3, rmSync as rmSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { join as join3 } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 function writeAtomic2(path, content) {
   const tmp = `${path}.tmp.${process.pid}.${Date.now()}`;
-  writeFileSync2(tmp, content, "utf8");
+  writeFileSync3(tmp, content, "utf8");
   try {
-    renameSync2(tmp, path);
+    renameSync3(tmp, path);
   } catch {
     try {
       unlinkSync2(path);
     } catch {
     }
-    renameSync2(tmp, path);
+    renameSync3(tmp, path);
   }
 }
 function exchangeDir(env) {
-  if (process.platform === "win32" && env.LOCALAPPDATA) return join2(env.LOCALAPPDATA, "omp-studio", "previews");
-  if (env.HOME) return join2(env.HOME, ".omp-studio", "previews");
+  if (process.platform === "win32" && env.LOCALAPPDATA) return join3(env.LOCALAPPDATA, "omp-studio", "previews");
+  if (env.HOME) return join3(env.HOME, ".omp-studio", "previews");
   return null;
 }
 async function waitForAck(path, timeoutMs, signal) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline && !signal?.aborted) {
     try {
-      return JSON.parse(readFileSync2(path, "utf8"));
+      return JSON.parse(readFileSync3(path, "utf8"));
     } catch {
     }
     await sleep(150);
@@ -17041,18 +17849,19 @@ async function waitForAck(path, timeoutMs, signal) {
   return null;
 }
 var hashOf = (html) => createHash2("sha1").update(html).digest("hex");
-var layoutFile = (store, id, frameId) => join2(store.renderDir(id), `${frameId.replace(/[^A-Za-z0-9_-]/g, "_")}.layout.json`);
-async function snapshotFrame(store, id, doc, nodeId, origin, opts = {}) {
+var layoutFile = (store, id, frameId) => join3(store.renderDir(id), `${frameId.replace(/[^A-Za-z0-9_-]/g, "_")}.layout.json`);
+async function snapshotFrame(store, id, state, nodeId, origin, opts = {}) {
   const env = opts.env ?? process.env;
+  const { doc } = state;
   const frame = topLevelOf(doc, nodeId);
   const dir = store.renderDir(id);
-  mkdirSync2(dir, { recursive: true });
-  const fileName = `${frame.id.replace(/[^A-Za-z0-9_-]/g, "_")}.html`;
-  const html = frameSource(doc, frame.id);
-  writeAtomic2(join2(dir, fileName), html);
+  mkdirSync3(dir, { recursive: true });
+  const fileName = `${opts.draft || opts.values ? "draft-" : ""}${frame.id.replace(/[^A-Za-z0-9_-]/g, "_")}.html`;
+  const html = frameSource(doc, frame.id, parseBoards(state.studio.get(BOARDS_FILE))[frame.id], opts.values);
+  writeAtomic2(join3(dir, fileName), html);
   const base = exchangeDir(env);
   if (!base) throw new Error("Cannot find Studio's preview exchange folder.");
-  mkdirSync2(base, { recursive: true });
+  mkdirSync3(base, { recursive: true });
   const exchangeId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const payload = {
     version: 1,
@@ -17070,12 +17879,12 @@ async function snapshotFrame(store, id, doc, nodeId, origin, opts = {}) {
     tool_call_id: origin.toolCallId,
     created_at: (/* @__PURE__ */ new Date()).toISOString()
   };
-  writeAtomic2(join2(base, `${exchangeId}.json`), JSON.stringify(payload, null, 2));
-  const ackPath = join2(base, `${exchangeId}.ack.json`);
+  writeAtomic2(join3(base, `${exchangeId}.json`), JSON.stringify(payload, null, 2));
+  const ackPath = join3(base, `${exchangeId}.ack.json`);
   const ack = await waitForAck(ackPath, opts.timeoutMs ?? 15e3, opts.signal);
   rmSync2(ackPath, { force: true });
-  if (ack?.layout) writeAtomic2(layoutFile(store, id, frame.id), JSON.stringify({ hash: hashOf(html), layout: ack.layout }));
-  return { ack, frame, renderPath: join2(dir, fileName) };
+  if (ack?.layout && !opts.draft) writeAtomic2(layoutFile(store, id, frame.id), JSON.stringify({ hash: hashOf(html), layout: ack.layout }));
+  return { ack, frame, renderPath: join3(dir, fileName) };
 }
 function knownLayout(store, id, doc, pageId) {
   const merged = {};
@@ -17083,7 +17892,7 @@ function knownLayout(store, id, doc, pageId) {
   for (const frame of pageFrames(doc, pageId)) {
     let cached;
     try {
-      cached = JSON.parse(readFileSync2(layoutFile(store, id, frame.id), "utf8"));
+      cached = JSON.parse(readFileSync3(layoutFile(store, id, frame.id), "utf8"));
     } catch {
       continue;
     }
@@ -17108,7 +17917,7 @@ function cwdOf(ctx) {
   return ctx?.sessionManager?.getCwd?.() ?? process.cwd();
 }
 function originOf(ctx, toolCallId, tool, summary) {
-  return { summary, tool, toolCallId, sessionId: ctx?.sessionManager?.getSessionId?.() };
+  return { summary, tool, toolCallId, sessionId: ctx?.sessionManager?.getSessionId?.(), ...currentTurn(ctx?.sessionManager) };
 }
 function openFile(ctx, fileId) {
   const store = openStore(cwdOf(ctx));
@@ -17121,7 +17930,8 @@ function openFile(ctx, fileId) {
     id = all[0];
   }
   if (!store.exists(id)) throw new StoreError(`File not found: "${id}". Designs here: ${store.list().join(", ") || "none"}.`);
-  return { id, doc: store.read(id), store };
+  const state = store.state(id);
+  return { id, doc: state.doc, state, store };
 }
 function attempt(run) {
   try {
@@ -17133,15 +17943,94 @@ function attempt(run) {
 }
 var isResult = (value) => "content" in value;
 function plainText(html) {
-  return html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  return html.replace(/<(style|script|head)\b[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+}
+var seen = /* @__PURE__ */ new Map();
+var contentHash2 = (doc, boardId2) => createHash3("sha1").update(boardContent(doc, boardId2)).digest("hex");
+var seenKey = (ctx, store, id, boardId2) => [ctx?.sessionManager?.getSessionId?.() ?? "", store.studioDir, id, boardId2].join("\n");
+function markSeen(ctx, file, doc, boardIds) {
+  for (const boardId2 of boardIds) if (doc.nodes[boardId2]) seen.set(seenKey(ctx, file.store, file.id, boardId2), contentHash2(doc, boardId2));
+}
+function guardBoards(ctx, store, id, doc, boardIds) {
+  const pass = process.env.OMP_DESIGN_CLAIM?.trim();
+  const claims = store.claims(id);
+  for (const boardId2 of boardIds) {
+    const node = doc.nodes[boardId2];
+    if (!node) continue;
+    if (claims.some((claim) => claim.boardId === boardId2 && claim.token !== pass)) {
+      throw new StoreError(`Another agent is working on the board "${displayName(node)}" right now. Work on other boards and come back to it later.`);
+    }
+    const known = seen.get(seenKey(ctx, store, id, boardId2));
+    if (known && known !== contentHash2(doc, boardId2)) {
+      throw new StoreError(`Another chat changed the board "${displayName(node)}" after you last looked at it. Look at it again (get_screenshot or get_tree_summary) and repeat the change on the new content.`);
+    }
+  }
+}
+var guided = /* @__PURE__ */ new Set();
+function guideText(ctx) {
+  const { root, mainRoot } = projectRoots(cwdOf(ctx));
+  guided.add(ctx?.sessionManager?.getSessionId?.() ?? "");
+  return buildGuide(root, mainRoot);
+}
+function withGuide(ctx, result) {
+  if (result.isError || guided.has(ctx?.sessionManager?.getSessionId?.() ?? "")) return result;
+  return { ...result, content: [...result.content, { type: "text", text: `You had not read the design guide yet. Compare what you just wrote with it and fix what differs before presenting it.
+
+${guideText(ctx)}` }] };
+}
+var ALL_SAVES = 1e5;
+function versionsOf(file) {
+  return roundsOf(file.store.history(file.id, ALL_SAVES));
+}
+function resolveVersion(file, version) {
+  const number = /^v?(\d{1,4})$/i.exec(version.trim())?.[1];
+  if (!number) return version.trim();
+  const round2 = versionsOf(file).find((r2) => r2.number === Number(number));
+  if (!round2) throw new StoreError(`There is no version V${number} of this design.`);
+  return round2.hash;
+}
+function valuesFrom(options, pairs) {
+  const values = {};
+  for (const pair of pairs) {
+    const cut = pair.indexOf("=");
+    const id = (cut < 0 ? pair : pair.slice(0, cut)).trim();
+    const raw = cut < 0 ? "true" : pair.slice(cut + 1).trim();
+    const option = options.find((o) => o.id === id);
+    if (!option) throw new Error(`This board has no option "${id}". Options: ${options.map((o) => o.id).join(", ") || "none"}.`);
+    values[id] = option.type === "toggle" ? raw === "true" : raw;
+    if (acceptedValues(options, values)[id] !== values[id]) throw new Error(`Option "${id}" does not accept "${raw}".`);
+  }
+  return acceptedValues(options, values);
+}
+function describeSpec(spec, rounds) {
+  const round2 = rounds.find((r2) => r2.saves.includes(spec.rev));
+  return {
+    version: round2 ? `V${round2.number}` : spec.rev,
+    frozenRev: spec.rev,
+    confirmedByUser: spec.confirmed,
+    rows: spec.rows.map((row) => ({ ...row, ...row.excluded ? { status: "excluded by the user" } : {} })),
+    stillOpen: openRows(spec).map((row) => row.id)
+  };
 }
 var FILE_ID_OPTIONAL = "The file to operate on. Defaults to the only design in this project.";
+function freeId(store, name) {
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "design";
+  let id = base;
+  for (let n = 2; store.exists(id); n++) id = `${base}-${n}`;
+  return id;
+}
 function studioDesignExtension(pi) {
   const z = pi.zod;
+  pi.on?.("before_agent_start", (_event, ctx) => {
+    if (ctx?.agent?.kind !== "sub") rememberMainSession(ctx?.sessionManager);
+  });
+  registerBoardTools(pi);
+  registerGuideTools(pi);
+  registerSpecTools(pi);
   pi.registerTool({
     name: "create_file",
     label: "Studio Design",
-    description: "Create a new design file for this project and return its id and name. Every change to it is kept as a version. Pass the id as fileId to the other design tools.",
+    description: "Create an empty design file and return its id and name. Usually you want publish_boards, which creates the design and its boards in one call.",
     parameters: z.object({ name: z.string().optional().describe("Optional display name for the new file.") }),
     approval: "write",
     async execute(toolCallId, params, _signal, _onUpdate, ctx) {
@@ -17153,12 +18042,10 @@ function studioDesignExtension(pi) {
         throw error;
       }
       const name = String(params?.name ?? "").trim().slice(0, 120) || "Untitled";
-      const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "design";
-      let fileId = base;
-      for (let n = 2; store.exists(fileId); n++) fileId = `${base}-${n}`;
+      const fileId = freeId(store, name);
       const doc = newDesign(name);
       store.save(fileId, doc, originOf(ctx, toolCallId, "create_file", `Created \u201C${name}\u201D`));
-      return { content: [{ type: "text", text: JSON.stringify({ fileId, name: doc.name, storage: store.mode }, null, 2) }] };
+      return withGuide(ctx, { content: [{ type: "text", text: JSON.stringify({ fileId, name: doc.name, storage: store.mode }, null, 2) }] });
     }
   });
   pi.registerTool({
@@ -17180,7 +18067,9 @@ function studioDesignExtension(pi) {
         return errorResult(`Page not found: "${pageId}". Use get_basic_info to list the pages in the currently open file.`, file);
       }
       const layout = knownLayout(file.store, file.id, file.doc, pageId);
-      return dataResult(file.id, file.doc, basicInfo(readerOf(file.doc), { pageId, activePageId: firstPageId(file.doc), layout, url: `studio-design:${file.id}` }));
+      const info = basicInfo(readerOf(file.doc), { pageId, activePageId: firstPageId(file.doc), layout, url: `studio-design:${file.id}` });
+      const boardDetails = parseBoards(file.state.studio.get(BOARDS_FILE));
+      return withGuide(ctx, dataResult(file.id, file.doc, { ...info, ...Object.keys(boardDetails).length ? { boardDetails } : {} }));
     }
   });
   pi.registerTool({
@@ -17206,6 +18095,7 @@ function studioDesignExtension(pi) {
           file
         );
       }
+      if (node.component !== "PageRoot") markSeen(ctx, file, file.doc, [topLevelOf(file.doc, node.id).id]);
       const layout = knownLayout(file.store, file.id, file.doc, pageIdOfNode(readerOf(file.doc), node.id) ?? void 0);
       return dataResult(file.id, file.doc, treeSummary(readerOf(file.doc), node, params.depth, layout));
     }
@@ -17213,7 +18103,7 @@ function studioDesignExtension(pi) {
   pi.registerTool({
     name: "write_html",
     label: "Studio Design",
-    description: `Turn HTML into design layers, inside a node or in its place. Work in small steps: each call adds one visible piece (a header, a row, a group of buttons). Every call is saved as a version of the design; Studio Design opens for the user only after you check the render with get_screenshot (SD-013).
+    description: `Turn HTML into design layers, inside a node or in its place: for small corrections to a board. To create boards or rewrite whole ones use publish_boards. Everything written for the same user request is one version. The user sees it after you check the render with get_screenshot.
 Markup rules:
 - Styles go in style="..." attributes. A <style> element is resolved into inline styles; its @keyframes are kept and the custom properties of its :root block become the design's tokens, so var(--name) stays a token.
 - Prefer the project's design tokens wherever they exist.
@@ -17225,43 +18115,56 @@ Markup rules:
     parameters: z.object({
       html: z.string().describe("HTML to turn into design nodes. Standard elements with inline CSS styles (a <style> element may define @keyframes and :root tokens)."),
       targetNodeId: z.string().describe('Target node. "insert-children" appends the new nodes inside it; "replace" removes it and puts the new nodes in its place.'),
-      mode: z.enum(["insert-children", "replace"]).describe('"insert-children": add the new layers inside the target, after its existing children. "replace": put the new layers where the target was and remove the target.'),
+      mode: z.enum(["insert-children", "replace"]).describe('"insert-children": add the new layers inside the target, after its existing children. "replace": put the new layers where the target was and remove the target; one replacement layer keeps the target id.'),
+      title: z.string().optional().describe("Title of this version for the user, 2-6 words in their language. Pass it with the last write of the request."),
       fileId: z.string().optional().describe(FILE_ID_OPTIONAL)
     }),
     approval: "write",
     async execute(toolCallId, params, _signal, _onUpdate, ctx) {
       const file = attempt(() => openFile(ctx, params?.fileId));
       if (isResult(file)) return file;
-      let result;
+      const text2 = plainText(String(params.html ?? ""));
+      const summary = text2 ? `Wrote \u201C${text2.slice(0, 48)}${text2.length > 48 ? "\u2026" : ""}\u201D` : "Wrote HTML";
       try {
-        result = writeHtml(file.doc, { html: String(params.html ?? ""), targetNodeId: params.targetNodeId, mode: params.mode });
+        const saved = file.store.update(file.id, (current) => {
+          if (!current) throw new StoreError(`File not found: "${file.id}".`);
+          const target = current.doc.nodes[params.targetNodeId];
+          const board = target && target.component !== "PageRoot" ? topLevelOf(current.doc, target.id).id : null;
+          if (board) guardBoards(ctx, file.store, file.id, current.doc, [board]);
+          const written = writeHtml(current.doc, { html: String(params.html ?? ""), targetNodeId: params.targetNodeId, mode: params.mode });
+          return {
+            state: { doc: written.doc, studio: current.studio },
+            origin: { ...originOf(ctx, toolCallId, "write_html", summary), title: params.title?.trim() || void 0 },
+            result: { data: written.data, board }
+          };
+        });
+        if (saved.result.board) markSeen(ctx, file, saved.state.doc, [saved.result.board]);
+        return withGuide(ctx, dataResult(file.id, saved.state.doc, saved.result.data, { version: saved.version }));
       } catch (error) {
         return errorResult(error instanceof Error ? error.message : String(error), file);
       }
-      const text = plainText(String(params.html ?? ""));
-      const summary = text ? `Wrote \u201C${text.slice(0, 48)}${text.length > 48 ? "\u2026" : ""}\u201D` : "Wrote HTML";
-      let version;
-      try {
-        version = file.store.save(file.id, result.doc, originOf(ctx, toolCallId, "write_html", summary));
-      } catch (error) {
-        if (error instanceof StoreError) return errorResult(`The design changed while writing (another chat saved a version). Read it again and retry. (${error.message})`, file);
-        throw error;
-      }
-      return dataResult(file.id, result.doc, result.data, { version });
     }
   });
   pi.registerTool({
     name: "get_screenshot",
     label: "Studio Design",
-    description: "Capture a node as an image, rendered by Studio in its sandboxed preview (no browser, no server). Studio captures the whole artboard that contains the node, shows it to the user and measures its layers (sizes then appear in get_basic_info and get_tree_summary). Check your work with it after meaningful changes: Studio Design opens for the user only when you look at the render with this tool (SD-013).",
+    description: "Capture a node as an image, rendered by Studio in its sandboxed preview (no browser, no server). Studio captures the whole artboard that contains the node, shows it to the user and measures its layers (sizes then appear in get_basic_info and get_tree_summary). Check your work with it after meaningful changes: the user sees the design once you looked at it. With `options` or `html` it is a trial: nothing is saved and the design does not change.",
     parameters: z.object({
       nodeId: z.string().describe("Id of the node to capture."),
       scale: z.number().optional().describe("Accepted for compatibility with Paper; Studio captures at its own display scale."),
+      options: z.array(z.string()).optional().describe(`Trial: values of the board's declared options, e.g. ["T1=true", "theme=light"].`),
+      html: z.string().optional().describe("Trial: show the board with this HTML instead of its own, without saving it."),
+      version: z.string().optional().describe('Version to look at, e.g. "V2". Defaults to the latest.'),
       fileId: z.string().optional().describe(FILE_ID_OPTIONAL)
     }),
     approval: "read",
     async execute(toolCallId, params, signal, _onUpdate, ctx) {
-      const file = attempt(() => openFile(ctx, params?.fileId));
+      const file = attempt(() => {
+        const open = openFile(ctx, params?.fileId);
+        if (!params.version) return open;
+        const state = open.store.state(open.id, resolveVersion(open, params.version));
+        return { ...open, state, doc: state.doc };
+      });
       if (isResult(file)) return file;
       const node = file.doc.nodes[params.nodeId];
       if (!node) {
@@ -17275,13 +18178,22 @@ Markup rules:
       }
       let shot;
       try {
+        const board = topLevelOf(file.doc, node.id);
+        let state = file.state;
+        if (params.html !== void 0) {
+          const size = pageFrames(file.doc, pageIdOfNode(readerOf(file.doc), board.id) ?? void 0).find((f3) => f3.id === board.id);
+          state = { ...state, doc: putBoard(file.doc, { id: board.id, name: displayName(board), html: params.html, width: size.width, height: size.height, interactive: board.component === "Embed" }).doc };
+        }
+        const values = params.options?.length ? valuesFrom(parseBoards(state.studio.get(BOARDS_FILE))[board.id]?.options ?? [], params.options) : void 0;
+        if (!params.version && params.html === void 0) markSeen(ctx, file, file.doc, [board.id]);
         shot = await snapshotFrame(
           file.store,
           file.id,
-          file.doc,
-          node.id,
+          state,
+          // Con un HTML di prova i livelli interni non esistono piu': si guarda la tavola.
+          board.id,
           { title: `Studio Design \xB7 ${file.doc.name}`, sessionId: ctx?.sessionManager?.getSessionId?.() ?? "unknown", toolCallId },
-          { signal }
+          { signal, values, draft: params.html !== void 0 || params.version !== void 0 }
         );
       } catch (error) {
         return errorResult(`Failed to capture screenshot of node "${node.id}": ${error.message}`, file);
@@ -17299,7 +18211,7 @@ Markup rules:
   pi.registerTool({
     name: "get_version_history",
     label: "Studio Design",
-    description: "The design's versions, newest first: hash, message, date and the chat session and tool call that produced each one. Every write is a version.",
+    description: "The design's versions as the user sees them (V1, V2\u2026: one per request, with title and approval), then the single saves, newest first, with the chat session and tool call that produced each one.",
     parameters: z.object({
       limit: z.number().optional().describe("Most commits to list (default 20)."),
       skip: z.number().optional().describe("Newest commits to skip, to page back through history."),
@@ -17311,9 +18223,327 @@ Markup rules:
       if (isResult(file)) return file;
       const limit = Math.min(100, Math.max(1, Math.trunc(params?.limit ?? 20)));
       const commits = file.store.history(file.id, limit + 1, Math.max(0, Math.trunc(params?.skip ?? 0)));
-      return dataResult(file.id, file.doc, { tracked: true, storage: file.store.mode, commits: commits.slice(0, limit), moreCommits: commits.length > limit });
+      return dataResult(file.id, file.doc, {
+        tracked: true,
+        storage: file.store.mode,
+        versions: versionsOf(file).map((r2) => ({ version: `V${r2.number}`, title: r2.title, date: r2.date, hash: r2.hash, ...r2.approved ? { approved: true } : {} })),
+        commits: commits.slice(0, limit),
+        moreCommits: commits.length > limit
+      });
     }
   });
+}
+var MAX_CHECKS = 4;
+function boardId(doc, key) {
+  const frames = pageFrames(doc);
+  const found = frames.find((f3) => f3.id === key) ?? frames.find((f3) => f3.name === key);
+  if (!found) throw new StoreError(`Board not found: "${key}". Boards: ${frames.map((f3) => f3.name).join(", ") || "none"}.`);
+  return found.id;
+}
+function registerBoardTools(pi) {
+  const z = pi.zod;
+  pi.registerTool({
+    name: "publish_boards",
+    label: "Studio Design",
+    description: `First choice whenever the user wants to see an interface: mockup, prototype, preview, component, card, dialog, dashboard, flow, redesign, variants. Use it also when they say "prototype" or "preview"; studio_preview is only the fallback for React/JSX code or when Studio Design fails.
+Creates or updates all the boards of one request in one call, saves them as one version, shows them to the user in Studio Design and returns images to check.
+- Call get_design_guide first, once per session: it carries the project's design rules and how boards, variants and options work.
+- New design: pass name. Existing design: pass fileId (not needed when the project has only one). Continue the existing design for the same subject instead of creating another.
+- A board with the same name, or the given id, is rewritten and stays the same board; the others are left alone.
+- Still board (default): HTML and CSS become layers, scripts do not run. Interactive board (interactive: true): a complete HTML page with its scripts and real controls. No external frameworks or network.
+- Everything you publish for the same user request is one version.`,
+    parameters: z.object({
+      title: z.string().describe('What changed, for the user: 2-6 words in their language, e.g. "Added Tern options".'),
+      name: z.string().optional().describe("Name of a new design. Omit to update an existing one."),
+      fileId: z.string().optional().describe("Design to update. Defaults to the only design in this project."),
+      boards: z.array(
+        z.object({
+          name: z.string().describe('Board name, stable across versions, e.g. "Composer \xB7 dark" or "A \xB7 Compact".'),
+          html: z.string().describe("Page HTML with its <style>. Still boards: flexbox layout."),
+          width: z.number().describe("Width in px."),
+          height: z.number().describe("Height in px, enough to show everything without inner scrolling."),
+          interactive: z.boolean().optional().describe("True for a page with scripts the user can try."),
+          id: z.string().optional().describe("Existing board to rewrite, when the name changes."),
+          note: z.string().optional().describe("One sentence for the user: why this board or variant exists."),
+          group: z.string().optional().describe("Boards with the same group are shown side by side (variants, light/dark)."),
+          options: z.array(
+            z.object({
+              id: z.string().describe("Short id, stable across versions, e.g. T1."),
+              label: z.string().describe("What the user reads."),
+              type: z.enum(["toggle", "choice"]),
+              value: z.string().optional().describe('Your suggested value: "true"/"false" for a toggle, one of the choices otherwise.'),
+              choices: z.array(z.object({ value: z.string(), label: z.string() })).optional().describe("Only for a choice.")
+            })
+          ).optional().describe("Every option the user can switch in an interactive board.")
+        })
+      ).optional().describe("Boards to create or rewrite."),
+      restore: z.array(z.object({ version: z.string().describe('e.g. "V2"'), board: z.string().describe("Board name or id in that version.") })).optional().describe("Boards to bring back from an older version."),
+      remove: z.array(z.string()).optional().describe("Names or ids of boards to remove; older versions keep them."),
+      dropped: z.string().optional().describe("Redesign of an existing screen: controls, states or hints of the real one that the design leaves out, and why. Omit if none."),
+      check: z.boolean().optional().describe("Return images of the written boards (default true).")
+    }),
+    approval: "write",
+    async execute(toolCallId, params, signal, _onUpdate, ctx) {
+      const title = String(params?.title ?? "").trim().slice(0, 80);
+      if (!title) return errorResult("title is required: tell the user in a few words what changed.");
+      const boards = params.boards ?? [];
+      const restore = params.restore ?? [];
+      const remove = params.remove ?? [];
+      if (!boards.length && !restore.length && !remove.length) return errorResult("Nothing to publish: pass boards, restore or remove.");
+      let file = null;
+      let store;
+      let fileId;
+      const name = String(params.name ?? "").trim().slice(0, 120);
+      try {
+        store = openStore(cwdOf(ctx));
+        if (name && !params.fileId) fileId = freeId(store, name);
+        else {
+          file = openFile(ctx, params.fileId);
+          fileId = file.id;
+        }
+      } catch (error) {
+        if (error instanceof StoreError) return errorResult(error.message);
+        throw error;
+      }
+      try {
+        const saved = store.update(fileId, (current) => {
+          if (file && !current) throw new StoreError(`File not found: "${fileId}".`);
+          let doc = current?.doc ?? newDesign(name);
+          const meta = { ...parseBoards(current?.studio.get(BOARDS_FILE)) };
+          const written2 = [];
+          const warnings2 = [];
+          const removed = remove.map((key) => boardId(doc, key));
+          guardBoards(ctx, store, fileId, doc, removed);
+          if (removed.length) doc = removeBoards(doc, removed);
+          for (const item of restore) {
+            const old = store.state(fileId, resolveVersion({ id: fileId, store }, item.version));
+            const oldId = boardId(old.doc, item.board);
+            const same = pageFrames(doc).find((f3) => f3.name === displayName(old.doc.nodes[oldId]));
+            if (same) guardBoards(ctx, store, fileId, doc, [same.id]);
+            const back = restoreBoard(doc, old.doc, oldId);
+            doc = back.doc;
+            const details2 = parseBoards(old.studio.get(BOARDS_FILE))[oldId];
+            if (details2) meta[back.id] = details2;
+            else delete meta[back.id];
+            written2.push(back.id);
+          }
+          for (const board of boards) {
+            const label = String(board?.name ?? "").trim().slice(0, 120);
+            if (!label) throw new Error("Every board needs a name.");
+            if (!String(board.html ?? "").trim()) throw new Error(`Board "${label}" has no html.`);
+            const width = Math.round(Number(board.width));
+            const height = Math.round(Number(board.height));
+            if (!(width >= 16 && width <= 8e3 && height >= 16 && height <= 2e4)) throw new Error(`Board "${label}" needs width and height in px.`);
+            const options = cleanOptions(Array.isArray(board.options) ? board.options.map((o) => o?.type === "toggle" ? { ...o, value: o.value === true || o.value === "true" } : o) : board.options);
+            if (options.length && !board.interactive) throw new Error(`Board "${label}" declares options but is still: pass interactive: true.`);
+            const target = board.id ?? pageFrames(doc).find((f3) => f3.name === label)?.id;
+            if (target) guardBoards(ctx, store, fileId, doc, [target]);
+            const put = putBoard(doc, { name: label, html: board.html, width, height, interactive: board.interactive === true, id: board.id });
+            doc = put.doc;
+            meta[put.id] = { ...board.note?.trim() ? { note: board.note.trim() } : {}, ...board.group?.trim() ? { group: board.group.trim() } : {}, ...options.length ? { options } : {} };
+            written2.push(put.id);
+            warnings2.push(...put.warnings.map((warning) => `${label}: ${warning}`));
+          }
+          const studio = new Map(current?.studio ?? []);
+          const text2 = boardsText(meta, (id) => !!doc.nodes[id]);
+          if (text2) studio.set(BOARDS_FILE, text2);
+          else studio.delete(BOARDS_FILE);
+          const summary = `Published ${written2.map((id) => `\u201C${displayName(doc.nodes[id])}\u201D`).slice(0, 3).join(", ") || title}`;
+          return { state: { doc, studio }, origin: { ...originOf(ctx, toolCallId, "publish_boards", summary), title, dropped: params.dropped?.trim() || void 0 }, result: { written: written2, warnings: warnings2 } };
+        });
+        const { written, warnings } = saved.result;
+        markSeen(ctx, { id: fileId, store }, saved.state.doc, written);
+        const details = parseBoards(saved.state.studio.get(BOARDS_FILE));
+        const images = [];
+        const problems = [];
+        const looked = params.check === false ? [] : written.slice(0, MAX_CHECKS);
+        for (const id of looked) {
+          const label = displayName(saved.state.doc.nodes[id]);
+          const shot = await snapshotFrame(store, fileId, saved.state, id, { title: `Studio Design \xB7 ${saved.state.doc.name}`, sessionId: ctx?.sessionManager?.getSessionId?.() ?? "unknown", toolCallId }, { signal });
+          const { ack } = shot;
+          if (!ack) {
+            problems.push("Studio did not confirm the render in time: tell the user you have not seen the result.");
+            break;
+          }
+          for (const error of ack.errors ?? []) problems.push(`${label}: ${error.message}`);
+          if (ack.snapshotError) problems.push(`${label}: ${ack.snapshotError}`);
+          const deaf = (details[id]?.options ?? []).filter((option) => ack.optionsWired && !ack.optionsWired.includes(option.id));
+          if (deaf.length) problems.push(`${label}: nothing on the page uses the options ${deaf.map((option) => option.id).join(", ")}. Add data-option or studioOptions.onChange.`);
+          if (ack.snapshot?.data) images.push({ type: "text", text: `${label}:` }, { type: "image", data: ack.snapshot.data, mimeType: ack.snapshot.mimeType || "image/png" });
+        }
+        const round2 = versionsOf({ id: fileId, store }).find((r2) => r2.saves.includes(saved.version ?? ""));
+        const data = {
+          fileId,
+          version: round2 ? `V${round2.number}` : "unchanged",
+          boards: written.map((id) => ({ id, name: displayName(saved.state.doc.nodes[id]) })),
+          ...warnings.length ? { warnings } : {},
+          ...problems.length ? { problems } : {},
+          ...written.length > looked.length && params.check !== false ? { notChecked: written.slice(looked.length).map((id) => displayName(saved.state.doc.nodes[id])) } : {}
+        };
+        const result = dataResult(fileId, saved.state.doc, data, { version: saved.version });
+        return withGuide(ctx, { ...result, content: [...result.content, ...images], ...problems.length ? { isError: images.length === 0 } : {} });
+      } catch (error) {
+        return errorResult(error instanceof Error ? error.message : String(error), file ?? void 0);
+      }
+    }
+  });
+}
+function registerGuideTools(pi) {
+  const z = pi.zod;
+  pi.registerTool({
+    name: "get_design_guide",
+    label: "Studio Design",
+    description: "The design rules for this project: the user's preferences, DESIGN.md and PRODUCT.md, the real style of the code or a starting point when there is none, and how boards, variants and options work. Read it before the first design or preview of the session.",
+    parameters: z.object({}),
+    approval: "read",
+    async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
+      return { content: [{ type: "text", text: guideText(ctx) }] };
+    }
+  });
+  pi.registerTool({
+    name: "design_rules",
+    label: "Studio Design",
+    description: `Save lasting design rules in .omp/design-rules.md: "preference" is a taste the user confirmed; "translation" says how prototype elements and tokens become this app's components, styles and states. Ids stay stable; the user can edit the file.`,
+    parameters: z.object({
+      add: z.array(z.object({ section: z.enum(["preference", "translation"]), text: z.string().describe("One rule, one line.") })).optional(),
+      remove: z.array(z.string()).optional().describe("Ids to remove, e.g. P-02.")
+    }),
+    approval: "write",
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const { root, mainRoot } = projectRoots(cwdOf(ctx));
+      const path = rulesPath(root, mainRoot);
+      return { content: [{ type: "text", text: `${path}
+
+${editRules(path, params?.add ?? [], params?.remove ?? [])}` }] };
+    }
+  });
+}
+function registerSpecTools(pi) {
+  const z = pi.zod;
+  const read = (ctx, fileId) => attempt(() => openFile(ctx, fileId));
+  pi.registerTool({
+    name: "write_spec",
+    label: "Studio Design",
+    description: 'After the user approves a design, freeze that version and write what the app must have: one row per element, state, size, shortcut, text, token or behavior, precise enough to be checked one by one ("options are 44 px high", "keys 1-9 visible"). The user reviews and confirms it in Studio Design before the implementation starts. Calling it again replaces the rows; unchanged rows keep id and status.',
+    parameters: z.object({
+      rows: z.array(z.object({ kind: z.enum(SPEC_KINDS), text: z.string(), board: z.string().optional().describe("Board name where it is visible.") })),
+      version: z.string().optional().describe('Approved version, e.g. "V5". Defaults to the latest.'),
+      fileId: z.string().optional().describe(FILE_ID_OPTIONAL)
+    }),
+    approval: "write",
+    async execute(toolCallId, params, _signal, _onUpdate, ctx) {
+      const file = read(ctx, params?.fileId);
+      if (isResult(file)) return file;
+      try {
+        const rounds = versionsOf(file);
+        const rev = params.version ? resolveVersion(file, params.version) : (rounds.find((r2) => r2.approved) ?? rounds[0])?.hash;
+        if (!rev) return errorResult("This design has no version yet.", file);
+        const { root, mainRoot } = projectRoots(cwdOf(ctx));
+        const rules = readRules(rulesPath(root, mainRoot));
+        const saved = file.store.update(file.id, (current) => {
+          if (!current) throw new StoreError(`File not found: "${file.id}".`);
+          const old = parseSpec(current.studio.get(SPEC_FILE));
+          const spec = { rev, confirmed: false, rows: mergeRows(old?.rows ?? [], params.rows ?? []) };
+          if (!spec.rows.length) throw new Error("The spec needs at least one row.");
+          const studio = new Map(current.studio);
+          studio.set(SPEC_FILE, specText(spec));
+          if (rules) studio.set("studio/rules.json", `${JSON.stringify({ text: rules }, null, 2)}
+`);
+          return { state: { doc: current.doc, studio }, origin: { ...originOf(ctx, toolCallId, "write_spec", "Specification"), event: { kind: "spec", rev } }, result: spec };
+        });
+        const { root: projectRoot, mainRoot: main } = projectRoots(cwdOf(ctx));
+        const result = dataResult(file.id, file.doc, describeSpec(saved.result, rounds));
+        result.content.push({ type: "text", text: `The user now reviews the rows in Studio Design. Wait for their confirmation before implementing.
+
+${documentAdvice(projectRoot, main)}` });
+        return result;
+      } catch (error) {
+        return errorResult(error instanceof Error ? error.message : String(error), file);
+      }
+    }
+  });
+  pi.registerTool({
+    name: "get_spec",
+    label: "Studio Design",
+    description: "The approved design to implement: frozen version, specification rows with their status and the project's translation rules. Read it before implementing a design and pass the relevant rows, with fileId and version, to every subagent: a prose summary does not replace them.",
+    parameters: z.object({ fileId: z.string().optional().describe(FILE_ID_OPTIONAL) }),
+    approval: "read",
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const file = read(ctx, params?.fileId);
+      if (isResult(file)) return file;
+      const spec = parseSpec(file.state.studio.get(SPEC_FILE));
+      if (!spec) return errorResult("This design has no specification yet: once the user approves a version, call write_spec.", file);
+      const rounds = versionsOf(file);
+      let rules = null;
+      try {
+        rules = JSON.parse(file.state.studio.get("studio/rules.json") ?? "{}").text ?? null;
+      } catch {
+      }
+      const frozen = file.store.read(file.id, spec.rev);
+      const result = dataResult(file.id, file.doc, { ...describeSpec(spec, rounds), boards: pageFrames(frozen).map((f3) => ({ id: f3.id, name: f3.name, width: f3.width, height: f3.height })), translationRules: rules ?? "none" });
+      result.content.push({
+        type: "text",
+        text: `${spec.confirmed ? "Confirmed by the user." : "NOT confirmed by the user yet: ask them to review it in Studio Design before implementing."} Look at the frozen boards with get_screenshot and version "${spec.rev}". When done, report every row with check_spec: the work is finished only when no row is open.`
+      });
+      return result;
+    }
+  });
+  pi.registerTool({
+    name: "check_spec",
+    label: "Studio Design",
+    description: 'Report how the app matches the specification, row by row, with evidence (file:line, test, or what the image shows). Use "unverified" when you could not check it: never "met" without evidence. If the user gave you an image of the app, pass its path to show it next to the prototype. Only the user can exclude a row.',
+    parameters: z.object({
+      rows: z.array(z.object({ id: z.string(), status: z.enum(["met", "missing", "unverified"]), evidence: z.string().optional() })),
+      screenshot: z.string().optional().describe("Path of a PNG, JPEG or WebP image of the implemented screen."),
+      fileId: z.string().optional().describe(FILE_ID_OPTIONAL)
+    }),
+    approval: "write",
+    async execute(toolCallId, params, _signal, _onUpdate, ctx) {
+      const file = read(ctx, params?.fileId);
+      if (isResult(file)) return file;
+      try {
+        const shot = params.screenshot ? keepShot(file.store, resolvePath(cwdOf(ctx), params.screenshot)) : void 0;
+        const saved = file.store.update(file.id, (current) => {
+          const spec = parseSpec(current?.studio.get(SPEC_FILE));
+          if (!current || !spec) throw new StoreError("This design has no specification yet.");
+          const rows = [...spec.rows];
+          for (const report of params.rows ?? []) {
+            const index = rows.findIndex((row) => row.id === report.id);
+            if (index < 0) throw new Error(`There is no row "${report.id}".`);
+            const evidence = report.evidence?.replace(/\s+/g, " ").trim();
+            if (report.status === "met" && !evidence) throw new Error(`Row ${report.id} is "met" without evidence: say where or how you checked it.`);
+            rows[index] = { ...rows[index], status: report.status === "met" ? "met" : report.status === "missing" ? "missing" : "unverified", evidence };
+          }
+          const next = { ...spec, rows, ...shot ? { shot } : {} };
+          const studio = new Map(current.studio);
+          studio.set(SPEC_FILE, specText(next));
+          return { state: { doc: current.doc, studio }, origin: { ...originOf(ctx, toolCallId, "check_spec", "Specification check"), event: { kind: "spec", rev: spec.rev } }, result: next };
+        });
+        const open = openRows(saved.result);
+        const result = dataResult(file.id, file.doc, describeSpec(saved.result, versionsOf(file)));
+        result.content.push({ type: "text", text: open.length ? `Not finished: ${open.length} rows are still open (${open.map((row) => row.id).join(", ")}). Fix the missing ones; tell the user which ones you could not verify.` : "Every row is met or excluded by the user." });
+        return result;
+      } catch (error) {
+        return errorResult(error instanceof Error ? error.message : String(error), file);
+      }
+    }
+  });
+}
+var SHOT_TYPES = /* @__PURE__ */ new Set([".png", ".jpg", ".jpeg", ".webp"]);
+var MAX_SHOT_BYTES = 12 << 20;
+function resolvePath(cwd, path) {
+  return isAbsolute2(path) ? path : resolve2(cwd, path);
+}
+function keepShot(store, path) {
+  const extension = extname2(path).toLowerCase();
+  if (!SHOT_TYPES.has(extension) || !existsSync3(path)) throw new Error(`Not a readable image: ${path}`);
+  const data = readFileSync4(path);
+  if (data.length > MAX_SHOT_BYTES) throw new Error("The image is larger than 12 MB.");
+  const name = `${createHash3("sha1").update(data).digest("hex").slice(0, 16)}${extension}`;
+  const dir = join4(store.studioDir, "shots");
+  mkdirSync4(dir, { recursive: true });
+  writeFileSync4(join4(dir, name), data);
+  return name;
 }
 export {
   studioDesignExtension as default

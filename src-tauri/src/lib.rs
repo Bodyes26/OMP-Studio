@@ -144,7 +144,7 @@ mod external;
 use external::open_project_external;
 mod rules_ops;
 use rules_ops::{
-    analyze_project_friction, apply_rule_suggestion, create_project_agents_md, ensure_preview_rules,
+    analyze_project_friction, apply_rule_suggestion, create_project_agents_md,
     get_project_context,
 };
 mod directives_ops;
@@ -576,7 +576,6 @@ pub fn run() {
             create_project_agents_md,
             analyze_project_friction,
             apply_rule_suggestion,
-            ensure_preview_rules,
             generate_task_directive_ai,
             refine_task_directive_ai,
             analyze_task_directives_friction,
@@ -664,6 +663,12 @@ pub fn run() {
             file_stat_many,
             design::design_overview,
             design::design_history,
+            design::design_changes,
+            design::design_mark,
+            design::design_claim,
+            design::design_release,
+            design::design_requests,
+            design::design_shot,
             design::design_files,
             design::design_storage_set,
             design::design_window_open,

@@ -106,6 +106,13 @@ Powered by Paper Shaders:
 https://shaders.paper.design
 ```
 
+The starting point Studio Design gives the agent when a project has no style of
+its own (`extensions/design/guide.ts`) takes the neutral theme values from
+[shadcn/ui](https://github.com/shadcn-ui/ui) (MIT) and is informed by Vercel's
+[Web Interface Guidelines](https://github.com/vercel-labs/web-interface-guidelines) (MIT)
+and Anthropic's [frontend-design skill](https://github.com/anthropics/skills)
+(Apache License 2.0); their texts are not included.
+
 OpenPaper's core depends on these packages, installed from npm:
 
 - `htmlparser2` 12.0.0, `dom-serializer` 3.1.1 — MIT, Copyright (c) Felix Böhm

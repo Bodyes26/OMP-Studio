@@ -6,7 +6,7 @@
 -->
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
-	import { invoke, listen, LOCAL_MACHINE } from '#lib/backend/ipc.ts';
+	import { emit, invoke, listen, LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import ProjectScope from '#lib/backend/ProjectScope.svelte';
 	import DesignSurface from '#lib/design/DesignSurface.svelte';
 
@@ -14,12 +14,16 @@
 		projectPath: string;
 		machine: string | null;
 		designId: string | null;
+		projectId: string | null;
+		laneId: string | null;
 		title: string;
 	}
 
 	let args = $state<DesignWindowArgs | null>(null);
 	let missing = $state(false);
 	let revision = $state(0);
+
+	const toChat = (text: string) => emit('studio-design-to-chat', { projectId: args?.projectId, laneId: args?.laneId, text });
 
 	$effect(() => {
 		void invoke<DesignWindowArgs | null>('design_window_args').then(
@@ -44,7 +48,7 @@
 	{#if args}
 		{#key `${args.machine ?? LOCAL_MACHINE}:${args.projectPath}`}
 			<ProjectScope machine={args.machine ?? LOCAL_MACHINE}>
-				<DesignSurface projectPath={args.projectPath} designId={args.designId} {revision} detached onDesignChange={(id) => { if (args) args.designId = id; }} />
+				<DesignSurface onToChat={args.projectId && args.laneId ? toChat : undefined} projectPath={args.projectPath} designId={args.designId} {revision} detached onDesignChange={(id) => { if (args) args.designId = id; }} />
 			</ProjectScope>
 		{/key}
 	{:else if missing}

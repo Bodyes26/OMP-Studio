@@ -74,6 +74,8 @@
 		type BrowserStep
 	} from '../tools/browserPath';
 
+	import { promptLine } from '#lib/design/rounds.ts';
+
 	let {
 		session,
 		visible = true,
@@ -521,6 +523,21 @@
 	function gotoReviewQuote(point: ReviewPoint) {
 		gotoHeadsUpTarget(locateQuote(session.entries, point));
 	}
+
+	// «Vai al messaggio» da una versione di Studio Design (SD-017).
+	$effect(() => {
+		const goto = (event: Event) => {
+			const { sessionId, prompt } = (event as CustomEvent<{ sessionId: string; prompt: string }>).detail;
+			if (session.sessionId !== sessionId) return;
+			const index = session.entries.findLastIndex((entry: TranscriptEntry) => entry.kind === 'user' && promptLine(entry.content) === prompt);
+			if (index < 0) return;
+			const id = session.entries[index].id;
+			if (displayIndexByEntryId.get(id) === undefined) onPage?.(index);
+			void tick().then(() => gotoHeadsUpTarget(id));
+		};
+		window.addEventListener('studio-goto-prompt', goto);
+		return () => window.removeEventListener('studio-goto-prompt', goto);
+	});
 
 	function gotoHeadsUpTarget(entryId: number | null) {
 		if (!transcriptEl) return;

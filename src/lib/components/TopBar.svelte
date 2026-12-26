@@ -55,10 +55,7 @@
 		IconDownload,
 		IconFile,
 		IconClose,
-		IconMore,
-		IconCheck,
-		IconSparkles,
-		IconRefresh
+		IconMore
 	} from '#lib/icons.ts';
 	import { listen, LOCAL_MACHINE, supportsGitStateBeat } from '#lib/backend/ipc.ts';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
@@ -73,11 +70,7 @@
 	import { projectJumpHints } from '#lib/shortcuts/projectJump.svelte.ts';
 	import { projectJumpLabel } from '#lib/shortcuts/shortcutMatch.ts';
 	import { contextMenu, type ContextMenuEntry } from '#lib/contextMenu.svelte.ts';
-	import {
-		assistantSettings,
-		type AssistantLevel,
-		type AssistantRewriteMode
-	} from '#lib/stores/composerAssistant.svelte.ts';
+	import { assistantSettings } from '#lib/stores/composerAssistant.svelte.ts';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import { labApi } from '#lib/lab/api.ts';
 	import { openLabEntry } from '#lib/lanes/laneActions.ts';
@@ -306,6 +299,7 @@
 		anchor: HTMLElement;
 		pinned: boolean;
 		invoker: HTMLElement | null;
+		initialView: 'home' | 'assistant';
 	}
 
 	const HOVER_OPEN_MS = 280;
@@ -825,10 +819,10 @@
 		closeTimer = null;
 	}
 
-	function openPanel(projectId: string, anchor: HTMLElement, pinned: boolean, invoker: HTMLElement | null = null) {
+	function openPanel(projectId: string, anchor: HTMLElement, pinned: boolean, invoker: HTMLElement | null = null, initialView: PanelState['initialView'] = 'home') {
 		clearTimers();
 		pointerInsidePanel = false;
-		panel = { projectId, anchor, pinned, invoker };
+		panel = { projectId, anchor, pinned, invoker, initialView };
 	}
 
 	function handleTabMenuClick(projectId: string, event: MouseEvent) {
@@ -890,137 +884,14 @@
 		scheduleHoverClose();
 	}
 
-	function rewriteModeLabel(mode: AssistantRewriteMode): string {
-		switch (mode) {
-			case 'off': return m.settings_assistant_rewrite_off();
-			case 'manual': return m.settings_assistant_rewrite_manual();
-			case 'complex': return m.settings_assistant_rewrite_complex();
-			case 'always': return m.settings_assistant_rewrite_always();
-		}
-	}
-
-	function levelLabel(level: AssistantLevel): string {
-		switch (level) {
-			case 'A': return m.settings_assistant_level_a();
-			case 'B': return m.settings_assistant_level_b();
-			case 'C': return m.settings_assistant_level_c();
-		}
-	}
-
-	function tabAnchor(projectId: string): HTMLElement | null {
-		return tabsTrackEl?.querySelector<HTMLElement>(
-			`[data-tab-id="${CSS.escape(projectId)}"] button.tab`
-		) ?? null;
-	}
-
-	/**
-	 * Menu rapido dell'assistente per il progetto: valori effettivi, override
-	 * locali e ripristino dell'eredita' globale (CMP-054). Lo apre anche
-	 * l'invito alla prima apertura.
-	 */
-	function openProjectAssistantMenu(
-		projectId: string,
-		options: { event?: MouseEvent; anchor?: HTMLElement; invoker?: HTMLElement } = {}
-	) {
-		const project = projectStore.projects.find((candidate) => candidate.id === projectId);
-		if (!project) return;
-		const effective = assistantSettings.forProject(projectId);
-		const hasOverride = assistantSettings.hasProjectOverride(projectId);
-		const items: ContextMenuEntry[] = [
-			{ kind: 'header', label: m.assistant_menu_header({ name: project.name }) },
-			{
-				kind: 'header',
-				label: hasOverride ? m.assistant_menu_scope_override() : m.assistant_menu_scope_inherited()
-			},
-			{
-				kind: 'item',
-				label: m.assistant_menu_classify(),
-				detail: effective.classify ? m.assistant_menu_on() : m.assistant_menu_off(),
-				icon: effective.classify ? IconCheck : undefined,
-				run: () => assistantSettings.setProjectOverride(projectId, { classify: !effective.classify })
-			},
-			{ kind: 'separator' },
-			{ kind: 'header', label: m.assistant_menu_rewrite() },
-			...(['off', 'manual', 'complex', 'always'] as const).map((mode): ContextMenuEntry => ({
-				kind: 'item',
-				label: rewriteModeLabel(mode),
-				icon: effective.rewrite === mode ? IconCheck : undefined,
-				run: () => assistantSettings.setProjectOverride(projectId, { rewrite: mode })
-			})),
-			{ kind: 'separator' },
-			{ kind: 'header', label: m.assistant_menu_level() },
-			...(['A', 'B', 'C'] as const).map((level): ContextMenuEntry => ({
-				kind: 'item',
-				label: levelLabel(level),
-				icon: effective.level === level ? IconCheck : undefined,
-				run: () => assistantSettings.setProjectOverride(projectId, { level })
-			})),
-			{ kind: 'separator' },
-			{
-				kind: 'item',
-				label: m.assistant_menu_restore(),
-				icon: IconRefresh,
-				disabled: !hasOverride,
-				run: () => assistantSettings.clearProjectOverride(projectId)
-			},
-			{
-				kind: 'item',
-				label: m.assistant_menu_settings(),
-				icon: IconSparkles,
-				run: () => onSettingsClick?.('assistant' as SettingsSection)
-			},
-			{ kind: 'separator' },
-			{
-				kind: 'item',
-				label: m.assistant_menu_open_panel(),
-				run: () => {
-					const anchor = options.anchor ?? tabAnchor(projectId) ?? options.invoker;
-					if (anchor) openPanel(projectId, anchor, true, options.invoker ?? null);
-				}
-			}
-		];
-		if (options.event) {
-			contextMenu.open(options.event, {
-				label: m.assistant_menu_header({ name: project.name }),
-				items,
-				invoker: options.invoker ?? (options.event.currentTarget as HTMLElement | null) ?? undefined
-			});
-			return;
-		}
-		const anchor = options.anchor ?? tabAnchor(projectId);
-		if (!anchor) return;
-		const rect = anchor.getBoundingClientRect();
-		const synthetic = new MouseEvent('contextmenu', {
-			bubbles: true,
-			cancelable: true,
-			clientX: rect.left,
-			clientY: rect.bottom
-		});
-		contextMenu.open(synthetic, {
-			label: m.assistant_menu_header({ name: project.name }),
-			items,
-			invoker: options.invoker ?? anchor
-		});
-	}
-
 	/** Click destro sulla tessera, e anche tasto Menu o Shift+F10: la WebView
 	 *  manda `contextmenu` in tutti e tre i casi. Il menu di default della
 	 *  WebView si ferma qui con `preventDefault`. */
 	function handleTabContextMenu(projectId: string, event: MouseEvent) {
 		event.preventDefault();
 		event.stopPropagation();
-		const project = projectStore.projects.find((candidate) => candidate.id === projectId);
-		// Le bozze e le cartelle esterne non hanno un assistente di progetto:
-		// resta il pannello gia' esistente.
-		if (!project || !project.canonicalProjectPath || project.external || project.labDraft) {
-			openPanel(projectId, event.currentTarget as HTMLElement, true);
-			return;
-		}
-		openProjectAssistantMenu(projectId, {
-			event,
-			anchor: tabAnchor(projectId) ?? undefined,
-			invoker: event.currentTarget as HTMLElement
-		});
+		const anchor = event.currentTarget as HTMLElement;
+		openPanel(projectId, anchor, true, anchor.querySelector('button.tab'));
 	}
 
 	// Invito alla prima apertura o creazione: compare solo se almeno una
@@ -1050,7 +921,8 @@
 		if (choice === 'customize') {
 			assistantSettings.customizeProject(projectId);
 			await tick();
-			openProjectAssistantMenu(projectId, { anchor: tabAnchor(projectId) ?? undefined });
+			const anchor = tabsTrackEl?.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(projectId)}"]`);
+			if (anchor) openPanel(projectId, anchor, true, anchor.querySelector('button.tab'), 'assistant');
 		}
 	}
 
@@ -1853,6 +1725,8 @@
 		project={panelProject}
 		anchor={panel.anchor}
 		pinned={panel.pinned}
+		opening={panel}
+		onAssistantSettings={() => onSettingsClick?.('assistant' as SettingsSection)}
 		autoHue={themeHue(panelProject)}
 		onClose={() => closePanel(true)}
 		onHoverChange={handlePanelHoverChange}

@@ -299,8 +299,7 @@ commands.allow = [
     "get_project_context",
     "create_project_agents_md",
     "analyze_project_friction",
-    "apply_rule_suggestion",
-    "ensure_preview_rules"
+    "apply_rule_suggestion"
 ]
 
 [[permission]]
@@ -629,6 +628,12 @@ commands.allow = [
     "design_history",
     "design_files",
     "design_storage_set",
+    "design_changes",
+    "design_mark",
+    "design_claim",
+    "design_release",
+    "design_requests",
+    "design_shot",
     "design_window_open",
     "design_window_args",
 ]

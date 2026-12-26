@@ -24,17 +24,7 @@
 // - Descrizioni: usare `.optional().describe(...)`, non `.describe(...).optional()`:
 //   su enum/union quest'ultimo ordine perde la description nello JSON Schema.
 
-import {
-	existsSync,
-	lstatSync,
-	mkdirSync,
-	readFileSync,
-	realpathSync,
-	renameSync,
-	unlinkSync,
-	watch,
-	writeFileSync
-} from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 /**
@@ -308,45 +298,6 @@ interface ToolResult {
 	isError?: boolean;
 }
 
-function resolveProjectRoot(cwd: string): string {
-	let dir = resolve(cwd);
-	for (;;) {
-		const dotGit = join(dir, ".git");
-		let isDir: boolean | null = null;
-		try {
-			const stat = lstatSync(dotGit, { throwIfNoEntry: false });
-			if (stat) isDir = stat.isDirectory();
-		} catch {}
-		if (isDir === true) return dir;
-		if (isDir === false) {
-			const main = worktreeMainRoot(dir, dotGit);
-			if (main) return main;
-			return cwd;
-		}
-		const parent = dirname(dir);
-		if (parent === dir) return cwd;
-		dir = parent;
-	}
-}
-
-function worktreeMainRoot(dir: string, dotGitFile: string): string | null {
-	try {
-		const text = readFileSync(dotGitFile, "utf8");
-		const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(text);
-		if (!pointer) return null;
-		const gitDir = resolve(dir, pointer[1]);
-		const common = readFileSync(join(gitDir, "commondir"), "utf8").trim();
-		if (!common) return null;
-		const commonDir = resolve(gitDir, common);
-		const norm = commonDir.replace(/\\/g, "/");
-		if (!norm.endsWith("/.git")) return null;
-		const root = dirname(commonDir);
-		return existsSync(root) ? root : null;
-	} catch {
-		return null;
-	}
-}
-
 function getLocaleLanguageName(): string {
 	const code = (process.env.OMP_STUDIO_LOCALE || Intl.DateTimeFormat().resolvedOptions().locale || "en").toLowerCase();
 	try {
@@ -356,14 +307,6 @@ function getLocaleLanguageName(): string {
 	} catch {
 		return code.startsWith("it") ? "Italian" : "English";
 	}
-}
-
-// Una corsia worktree senza copia propria (file non ancora committato) usa quella del progetto principale.
-function resolveRulesFile(cwd: string): string {
-	const wtFile = join(cwd, ".omp", "preview.md");
-	if (existsSync(wtFile)) return wtFile;
-	const mainRoot = process.env.OMP_STUDIO_PROJECT_ROOT || resolveProjectRoot(cwd);
-	return join(mainRoot, ".omp", "preview.md");
 }
 
 interface ToolDefinition<TParams> {
@@ -602,9 +545,6 @@ export default function studioExtension(pi: StudioExtensionApi) {
 		}
 	});
 
-	// Il percorso si risolve al caricamento: Studio crea il file all'attivazione del progetto,
-	// quindi puo' comparire dopo l'avvio della sessione; per questo non si dichiara mai assente.
-	const rulesFile = resolveRulesFile(process.cwd());
 	const localeLang = getLocaleLanguageName();
 
 	// 2. Tool per anteprima live di componenti / prototipi UI
@@ -612,11 +552,11 @@ export default function studioExtension(pi: StudioExtensionApi) {
 		name: "studio_preview",
 		label: tr("Studio Preview", "Studio Preview"),
 		description:
-			"Render a live interactive UI prototype in the OMP Studio preview, instead of only printing code. " +
-			"Use it whenever the user asks for a component, card, mockup, table, dialog, dashboard, form, or visual flow. " +
-			"The prototype is saved into the project's 'proto/' directory (gitignored) and opened in the Studio preview next to the terminal. Call it again as the user iterates.\n" +
-			`- Before the first preview in a session, read the preview design rules at "${rulesFile}" and apply its tokens, fonts, icons, and rules (if the file is missing, use the project's DESIGN.md and PRODUCT.md).\n` +
-			"- If those rules define design tokens, write plain HTML/CSS using them; otherwise React + Tailwind + Lucide is allowed.\n" +
+			"Fallback preview for a single React/JSX component, or for when the Studio Design tools fail. " +
+			"For mockups, prototypes, previews, components, cards, dialogs, dashboards, flows and redesigns use publish_boards (Studio Design) first, even when the user says \"prototype\" or \"preview\": it keeps versions, variants and options, this tool does not.\n" +
+			"The prototype is saved into the project's 'proto/' directory (gitignored) and opened in the Studio preview. Call it again as the user iterates.\n" +
+			"- Before the first preview in a session, call get_design_guide and follow its rules.\n" +
+			"- If the project defines design tokens, write plain HTML/CSS using them; otherwise React + Tailwind + Lucide is allowed.\n" +
 			"- When redesigning existing UI, start from the real markup/CSS and show Current vs Proposal side by side or with a switch.\n" +
 			`- Realistic demo data in ${localeLang}, never lorem ipsum.\n` +
 			"- No decorative gradients, glassmorphism, emoji, colored side borders, or pill buttons unless the rules ask for them.\n" +

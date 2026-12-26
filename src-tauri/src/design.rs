@@ -16,16 +16,19 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 
 pub(crate) const REF_PREFIX: &str = "refs/studio/design/";
 const MANIFEST: &str = "openpaper.json";
 const PAGES_DIR: &str = "pages";
+const SPEC_FILE: &str = "studio/spec.json";
+/// Dati di Studio accanto al design (`isStudioPath`): OpenPaper li ignora.
+const STUDIO_FILES: [&str; 3] = ["studio/boards.json", SPEC_FILE, "studio/rules.json"];
 
 /// Id di un design: lo stesso vincolo dell'estensione (`DESIGN_ID`).
 pub(crate) fn valid_design_id(id: &str) -> bool {
@@ -39,7 +42,7 @@ pub(crate) fn valid_design_id(id: &str) -> bool {
 fn is_design_path(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     !name.starts_with('.')
-        && (path == MANIFEST || path == "tokens.json" || path == "comments.json" || path.starts_with("pages/"))
+        && (path == MANIFEST || path == "tokens.json" || path == "comments.json" || path.starts_with("pages/") || STUDIO_FILES.contains(&path))
 }
 
 fn is_hash(value: &str) -> bool {
@@ -433,6 +436,9 @@ pub(crate) fn materialize_latest(archive: &Archive, id: &str, tip: &str) -> Resu
     std::fs::create_dir_all(dir.join(PAGES_DIR)).map_err(|e| e.to_string())?;
     for (rel, text) in &files {
         let path = dir.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
         if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
             crate::fs_atomic::atomic_write(&path, text.as_bytes()).map_err(|e| e.to_string())?;
         }
@@ -445,7 +451,7 @@ pub(crate) fn materialize_latest(archive: &Archive, id: &str, tip: &str) -> Resu
             }
         }
     }
-    for rel in ["tokens.json", "comments.json"] {
+    for rel in ["tokens.json", "comments.json"].into_iter().chain(STUDIO_FILES) {
         if !files.contains_key(rel) {
             let _ = std::fs::remove_file(dir.join(rel));
         }
@@ -468,6 +474,15 @@ pub struct DesignSummary {
 pub struct DesignOverview {
     pub storage: DesignStorage,
     pub designs: Vec<DesignSummary>,
+    /// Tavole affidate a un agente a parte (SD-021).
+    pub busy: Vec<BusyBoard>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BusyBoard {
+    pub design_id: String,
+    pub board_id: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -480,12 +495,18 @@ pub struct DesignVersion {
     pub tool: Option<String>,
     pub session_id: Option<String>,
     pub tool_call_id: Option<String>,
+    /// Messaggio dell'utente a cui il salvataggio risponde (SD-017).
+    pub turn: Option<String>,
+    pub prompt: Option<String>,
+    pub title: Option<String>,
+    pub dropped: Option<String>,
+    pub event: Option<serde_json::Value>,
 }
 
 fn overview(project: &Path) -> Result<DesignOverview, String> {
     let storage = read_storage(project);
     let Some(archive) = archive(project, false)? else {
-        return Ok(DesignOverview { storage, designs: Vec::new() });
+        return Ok(DesignOverview { storage, designs: Vec::new(), busy: Vec::new() });
     };
     let format = "%(refname)%00%(objectname)%00%(committerdate:iso-strict)%00%(contents:subject)";
     let out = run_text(in_archive(&archive), &["for-each-ref", "--sort=-committerdate", &format!("--format={format}"), REF_PREFIX])?;
@@ -526,7 +547,13 @@ fn overview(project: &Path) -> Result<DesignOverview, String> {
         .zip(names)
         .map(|((id, tip, updated, subject), name)| DesignSummary { name: name.unwrap_or_else(|| id.clone()), id, tip, updated, subject })
         .collect();
-    Ok(DesignOverview { storage, designs })
+    let busy = studio_dir(project)
+        .map(|dir| read_claims(&dir))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|claim| BusyBoard { design_id: claim.design_id, board_id: claim.board_id })
+        .collect();
+    Ok(DesignOverview { storage, designs, busy })
 }
 
 fn history(project: &Path, id: &str, limit: u32) -> Result<Vec<DesignVersion>, String> {
@@ -534,11 +561,15 @@ fn history(project: &Path, id: &str, limit: u32) -> Result<Vec<DesignVersion>, S
         return Err(format!("Invalid design id: {id}"));
     }
     let Some(archive) = archive(project, false)? else { return Ok(Vec::new()) };
-    let format = "%H%x1f%h%x1f%s%x1f%cI%x1f%(trailers:key=Studio-Tool,valueonly,separator=)%x1f%(trailers:key=Studio-Session,valueonly,separator=)%x1f%(trailers:key=Studio-Tool-Call,valueonly,separator=)%x1e";
+    let trailers: String = ["Tool", "Session", "Tool-Call", "Turn", "Prompt", "Title", "Dropped", "Event"]
+        .iter()
+        .map(|key| format!("%x1f%(trailers:key=Studio-{key},valueonly,separator=)"))
+        .collect();
+    let format = format!("%H%x1f%h%x1f%s%x1f%cI{trailers}%x1e");
     let reference = format!("{REF_PREFIX}{id}");
-    let out = run_text(in_archive(&archive), &["log", &format!("--max-count={}", limit.clamp(1, 500)), &format!("--format={format}"), &reference])?;
+    let out = run_text(in_archive(&archive), &["log", &format!("--max-count={}", limit.max(1)), &format!("--format={format}"), &reference])?;
     let opt = |s: Option<&str>| s.map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
-    Ok(out
+    let mut rows: Vec<DesignVersion> = out
         .split('\u{1e}')
         .map(str::trim)
         .filter(|row| !row.is_empty())
@@ -552,30 +583,374 @@ fn history(project: &Path, id: &str, limit: u32) -> Result<Vec<DesignVersion>, S
                 tool: opt(p.next()),
                 session_id: opt(p.next()),
                 tool_call_id: opt(p.next()),
+                turn: opt(p.next()),
+                prompt: opt(p.next()),
+                title: opt(p.next()),
+                dropped: opt(p.next()),
+                event: opt(p.next()).and_then(|text| serde_json::from_str(&text).ok()),
             })
         })
-        .collect())
+        .collect();
+    if let Some(dir) = studio_dir(project) {
+        recover_turns(&dir, &mut rows, session_requests);
+    }
+    Ok(rows)
 }
 
-fn files(project: &Path, id: &str, rev: Option<&str>) -> Result<BTreeMap<String, String>, String> {
+/// Un messaggio dell'utente in una chat: istante (secondi, UTC), id e testo.
+type UserRequest = (String, String, String);
+
+/// Messaggi scritti dall'utente nel transcript di una sessione.
+fn session_requests(session_id: &str) -> Option<Vec<UserRequest>> {
+    use std::io::BufRead;
+    let path = crate::omp_ops::session_file(session_id)?;
+    let file = std::fs::File::open(path).ok()?;
+    let mut requests = Vec::new();
+    for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
+        if !line.contains("\"role\":\"user\"") {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        let message = &entry["message"];
+        if entry["type"] != "message" || message["role"] != "user" || message["attribution"].as_str().is_some_and(|who| who != "user") {
+            continue;
+        }
+        let text = match &message["content"] {
+            serde_json::Value::String(text) => text.clone(),
+            serde_json::Value::Array(parts) => parts.iter().filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join(" "),
+            _ => String::new(),
+        };
+        let (Some(at), Some(id)) = (entry["timestamp"].as_str().and_then(|at| at.get(..19)), entry["id"].as_str()) else { continue };
+        requests.push((at.to_owned(), id.to_owned(), text.chars().take(2000).collect()));
+    }
+    Some(requests)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct KnownTurn {
+    turn: String,
+    prompt: String,
+}
+
+/// I salvataggi nati prima dei turni ritrovano la loro richiesta dall'orario:
+/// e' l'ultimo messaggio dell'utente scritto prima nella stessa chat. Il
+/// risultato resta in `turns.json`, che legge anche l'estensione: le due parti
+/// numerano le versioni allo stesso modo.
+fn recover_turns(dir: &Path, rows: &mut [DesignVersion], requests_of: impl Fn(&str) -> Option<Vec<UserRequest>>) {
+    // Una chat che non c'e' su questa macchina non si cerca a ogni lettura.
+    static MISSING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+    if rows.iter().all(|row| row.turn.is_some() || row.event.is_some()) {
+        return;
+    }
+    let path = dir.join("turns.json");
+    let mut known: BTreeMap<String, KnownTurn> = std::fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    let mut sessions: HashMap<String, Vec<UserRequest>> = HashMap::new();
+    let mut found = false;
+    for row in rows.iter_mut().filter(|row| row.turn.is_none() && row.event.is_none()) {
+        if !known.contains_key(&row.hash) {
+            let (Some(session), Some(at)) = (row.session_id.clone(), row.date.get(..19)) else { continue };
+            if MISSING.lock().is_ok_and(|missing| missing.contains(&session)) {
+                continue;
+            }
+            let requests = sessions.entry(session.clone()).or_insert_with(|| {
+                requests_of(&session).unwrap_or_else(|| {
+                    if let Ok(mut missing) = MISSING.lock() {
+                        missing.insert(session.clone());
+                    }
+                    Vec::new()
+                })
+            });
+            let Some((_, id, text)) = requests.iter().rev().find(|(sent, _, _)| sent.as_str() <= at) else { continue };
+            known.insert(row.hash.clone(), KnownTurn { turn: format!("{session}:{id}"), prompt: text.clone() });
+            found = true;
+        }
+        if let Some(turn) = known.get(&row.hash) {
+            row.turn = Some(turn.turn.clone());
+            row.prompt = Some(turn.prompt.clone());
+        }
+    }
+    if found {
+        if let Ok(json) = serde_json::to_string(&known) {
+            let _ = crate::fs_atomic::atomic_write(&path, json.as_bytes());
+        }
+    }
+}
+
+/// Richieste dell'utente che hanno prodotto le versioni, dalla prima: il
+/// contesto per un agente a parte (SD-021).
+fn requests(project: &Path, id: &str) -> Result<Vec<String>, String> {
+    let mut sessions: HashMap<String, Vec<UserRequest>> = HashMap::new();
+    let mut seen = HashSet::new();
+    let mut texts = Vec::new();
+    for turn in history(project, id, u32::MAX >> 1)?.into_iter().rev().filter(|row| row.event.is_none()).filter_map(|row| row.turn) {
+        if !seen.insert(turn.clone()) {
+            continue;
+        }
+        let Some((session, message)) = turn.rsplit_once(':') else { continue };
+        let all = sessions.entry(session.to_owned()).or_insert_with(|| session_requests(session).unwrap_or_default());
+        if let Some((_, _, text)) = all.iter().find(|(_, id, _)| id == message) {
+            texts.push(text.clone());
+        }
+    }
+    Ok(texts)
+}
+
+/// Una tavola di una versione: quanto basta per dire se e' cambiata.
+#[derive(Debug, Clone)]
+struct BoardStamp {
+    id: String,
+    name: String,
+    digest: String,
+}
+
+/// Contenuto di un livello senza id: una tavola riscritta uguale non e' cambiata.
+fn layer_content(nodes: &HashMap<&str, &serde_json::Value>, id: &str, top: bool) -> serde_json::Value {
+    let Some(node) = nodes.get(id).and_then(|node| node.as_object()) else { return serde_json::Value::Null };
+    let mut own = node.clone();
+    let children = own.remove("children");
+    own.remove("id");
+    own.remove("parentId");
+    if top {
+        // La posizione nella pagina non e' contenuto.
+        if let Some(styles) = own.get_mut("styles").and_then(|styles| styles.as_object_mut()) {
+            styles.remove("left");
+            styles.remove("top");
+        }
+    }
+    let inner: Vec<_> = children
+        .as_ref()
+        .and_then(|children| children.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|child| child.as_str())
+        .map(|child| layer_content(nodes, child, false))
+        .collect();
+    serde_json::json!([own, inner])
+}
+
+fn boards_at(archive: &Archive, rev: &str) -> Result<Arc<Vec<BoardStamp>>, String> {
+    // Un salvataggio non cambia mai: le sue tavole si calcolano una volta.
+    static CACHE: LazyLock<Mutex<HashMap<String, Arc<Vec<BoardStamp>>>>> = LazyLock::new(Default::default);
+    if let Some(found) = CACHE.lock().ok().and_then(|cache| cache.get(rev).cloned()) {
+        return Ok(found);
+    }
+    let files = files_at(archive, rev)?;
+    // Note e opzioni fanno parte della tavola.
+    let details: serde_json::Value = files.get(STUDIO_FILES[0]).and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
+    let mut boards = Vec::new();
+    for (path, text) in files.iter().filter(|(path, _)| path.starts_with("pages/")) {
+        let page: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("{path}: {e}"))?;
+        let nodes: HashMap<&str, &serde_json::Value> = page["nodes"].as_array().into_iter().flatten().filter_map(|node| Some((node["id"].as_str()?, node))).collect();
+        let Some(root) = nodes.values().find(|node| node["component"] == "PageRoot") else { continue };
+        for id in root["children"].as_array().into_iter().flatten().filter_map(|id| id.as_str()) {
+            let content = serde_json::json!([layer_content(&nodes, id, true), details["boards"][id]]).to_string();
+            let name = nodes.get(id).and_then(|node| node["label"].as_str()).unwrap_or(id).to_owned();
+            boards.push(BoardStamp { id: id.to_owned(), name, digest: format!("{:x}", Sha256::digest(content.as_bytes())) });
+        }
+    }
+    let boards = Arc::new(boards);
+    if let Ok(mut cache) = CACHE.lock() {
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(rev.to_owned(), boards.clone());
+    }
+    Ok(boards)
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct BoardChanges {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub changed: Vec<String>,
+}
+
+/// Cosa cambia fra due versioni. Le tavole si riconoscono per id e, per i
+/// salvataggi in cui riscriverne una le cambiava id, per nome.
+fn board_changes(before: &[BoardStamp], after: &[BoardStamp]) -> BoardChanges {
+    let twin = |board: &BoardStamp, others: &[BoardStamp]| others.iter().find(|o| o.id == board.id).or_else(|| others.iter().find(|o| o.name == board.name)).cloned();
+    let mut changes = BoardChanges::default();
+    for board in after {
+        match twin(board, before) {
+            None => changes.added.push(board.name.clone()),
+            Some(old) if old.digest != board.digest => changes.changed.push(board.name.clone()),
+            Some(_) => {}
+        }
+    }
+    changes.removed = before.iter().filter(|board| twin(board, after).is_none()).map(|board| board.name.clone()).collect();
+    changes
+}
+
+/// Una coppia da confrontare: `base` assente per la prima versione.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DesignPair {
+    pub base: Option<String>,
+    pub rev: String,
+}
+
+fn changes(project: &Path, id: &str, pairs: &[DesignPair]) -> Result<Vec<BoardChanges>, String> {
+    let (archive, tip) = open_design(project, id)?;
+    let read = |rev: &str| -> Result<Arc<Vec<BoardStamp>>, String> { boards_at(&archive, &own_version(&archive, id, &tip, rev)?) };
+    pairs
+        .iter()
+        .map(|pair| {
+            let before = pair.base.as_deref().map(&read).transpose()?.unwrap_or_default();
+            let after = read(&pair.rev)?;
+            Ok(board_changes(&before, &after))
+        })
+        .collect()
+}
+
+fn open_design(project: &Path, id: &str) -> Result<(Archive, String), String> {
     if !valid_design_id(id) {
         return Err(format!("Invalid design id: {id}"));
     }
     let archive = archive(project, false)?.ok_or("No design versions in this project yet")?;
-    let reference = format!("{REF_PREFIX}{id}");
-    let tip = run_text(in_archive(&archive), &["rev-parse", "--verify", "-q", &format!("{reference}^{{commit}}")])?;
+    let tip = commit_at(&archive, &format!("{REF_PREFIX}{id}")).ok_or_else(|| format!("Design not found: {id}"))?;
+    Ok((archive, tip))
+}
+
+/// Hash completo di una versione, solo se appartiene a questo design.
+fn own_version(archive: &Archive, id: &str, tip: &str, rev: &str) -> Result<String, String> {
+    if !is_hash(rev) {
+        return Err(format!("Invalid version: {rev}"));
+    }
+    let full = commit_at(archive, rev).ok_or_else(|| format!("Invalid version: {rev}"))?;
+    if !is_ancestor(archive, &full, tip) {
+        return Err(format!("Version {rev} isn't in the history of {id}"));
+    }
+    Ok(full)
+}
+
+/// Titolo, approvazione, scelte e specifica decisi dall'utente: un commit con
+/// lo stesso design, che viaggia con la storia fra le macchine. `spec` e' il
+/// testo nuovo di `studio/spec.json`; `spec_base` quello che l'utente stava
+/// guardando, perche' l'agente puo' averlo aggiornato intanto.
+fn mark(project: &Path, id: &str, event: &serde_json::Value, spec: Option<&str>, spec_base: Option<&str>) -> Result<String, String> {
+    let kind = event["kind"].as_str().unwrap_or_default();
+    if !["title", "approve", "unapprove", "choices", "spec"].contains(&kind) {
+        return Err(format!("Unknown design event: {kind}"));
+    }
+    let dir = studio_dir(project).ok_or("Cannot find Studio's data folder")?;
+    let _lock = StorageLock::acquire(&dir)?;
+    let (archive, tip) = open_design(project, id)?;
+    own_version(&archive, id, &tip, event["rev"].as_str().unwrap_or_default())?;
+    if let Some(spec) = spec {
+        serde_json::from_str::<serde_json::Value>(spec).map_err(|e| e.to_string())?;
+        if files_at(&archive, &tip)?.get(SPEC_FILE).map(String::as_str) != spec_base {
+            return Err(crate::tr!(
+                "L'agente ha aggiornato la specifica nel frattempo: rileggila e riprova.",
+                "The agent updated the specification in the meantime: read it again and retry."
+            )
+            .to_string());
+        }
+    }
+    let message = format!("Studio: {kind}\n\nStudio-Tool: studio\nStudio-Event: {event}\n");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
+    let mut stream = format!(
+        "commit {REF_PREFIX}{id}\ncommitter OMP Studio <studio-design@omp.local> {now} +0000\ndata {}\n{message}\nfrom {tip}\n",
+        message.len()
+    );
+    if let Some(spec) = spec {
+        stream.push_str(&format!("M 100644 inline {SPEC_FILE}\ndata {}\n{spec}\n", spec.len()));
+    }
+    stream.push_str("done\n");
+    run(in_archive(&archive), &["fast-import", "--quiet", "--done", "--date-format=raw"], Some(stream.as_bytes()))?;
+    let hash = commit_at(&archive, &format!("{REF_PREFIX}{id}")).ok_or("Design not found")?;
+    if spec.is_some() {
+        materialize_latest(&archive, id, &hash)?;
+    }
+    Ok(hash)
+}
+
+/// Tavola affidata a un agente a parte: stesso formato di `DesignClaim` nell'estensione.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Claim {
+    design_id: String,
+    board_id: String,
+    token: String,
+    /// Millisecondi dall'epoca: un lavoro interrotto senza chiudere non blocca la tavola per sempre.
+    expires: u64,
+}
+
+/// Chi lavora rinnova ogni pochi minuti: se la finestra si chiude, la tavola torna libera da sola.
+const CLAIM_MS: u64 = 10 * 60 * 1000;
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_millis() as u64)
+}
+
+fn read_claims(dir: &Path) -> Vec<Claim> {
+    let now = now_ms();
+    std::fs::read_to_string(dir.join("claims.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Vec<Claim>>(&text).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|claim| claim.expires > now)
+        .collect()
+}
+
+fn write_claims(dir: &Path, claims: &[Claim]) -> Result<(), String> {
+    let json = serde_json::to_string(claims).map_err(|e| e.to_string())?;
+    crate::fs_atomic::atomic_write(&dir.join("claims.json"), json.as_bytes()).map_err(|e| e.to_string())
+}
+
+fn claim(project: &Path, id: &str, board_id: &str, renew: Option<&str>) -> Result<String, String> {
+    let dir = studio_dir(project).ok_or("Cannot find Studio's data folder")?;
+    let _lock = StorageLock::acquire(&dir)?;
+    if let Some(token) = renew {
+        let mut claims = read_claims(&dir);
+        let own = claims.iter_mut().find(|claim| claim.token == token).ok_or("Claim expired")?;
+        own.expires = now_ms() + CLAIM_MS;
+        write_claims(&dir, &claims)?;
+        return Ok(token.to_owned());
+    }
+    let (archive, tip) = open_design(project, id)?;
+    if !boards_at(&archive, &tip)?.iter().any(|board| board.id == board_id) {
+        return Err(format!("Board not found: {board_id}"));
+    }
+    let mut claims = read_claims(&dir);
+    if claims.iter().any(|claim| claim.design_id == id && claim.board_id == board_id) {
+        return Err(crate::tr!("Un agente sta già lavorando su questa tavola.", "An agent is already working on this board.").to_string());
+    }
+    let token = uuid::Uuid::new_v4().to_string();
+    claims.push(Claim { design_id: id.to_owned(), board_id: board_id.to_owned(), token: token.clone(), expires: now_ms() + CLAIM_MS });
+    write_claims(&dir, &claims)?;
+    Ok(token)
+}
+
+fn release(project: &Path, token: &str) -> Result<(), String> {
+    let dir = studio_dir(project).ok_or("Cannot find Studio's data folder")?;
+    let _lock = StorageLock::acquire(&dir)?;
+    let claims: Vec<Claim> = read_claims(&dir).into_iter().filter(|claim| claim.token != token).collect();
+    write_claims(&dir, &claims)
+}
+
+/// Immagine dell'app salvata da `check_spec`, come data URL.
+fn shot(project: &Path, name: &str) -> Result<String, String> {
+    use base64::Engine;
+    let (stem, extension) = name.split_once('.').ok_or("Invalid image name")?;
+    let mime = match extension {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        _ => return Err("Invalid image name".into()),
+    };
+    if !is_hash(stem) {
+        return Err("Invalid image name".into());
+    }
+    let path = studio_dir(project).ok_or("Cannot find Studio's data folder")?.join("shots").join(name);
+    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(data)))
+}
+
+fn files(project: &Path, id: &str, rev: Option<&str>) -> Result<BTreeMap<String, String>, String> {
+    let (archive, tip) = open_design(project, id)?;
     let target = match rev {
         None => tip,
-        Some(rev) => {
-            if !is_hash(rev) {
-                return Err(format!("Invalid version: {rev}"));
-            }
-            let full = run_text(in_archive(&archive), &["rev-parse", "--verify", "-q", &format!("{rev}^{{commit}}")])?;
-            // Solo versioni di questo design.
-            run(in_archive(&archive), &["merge-base", "--is-ancestor", &full, &tip], None)
-                .map_err(|_| format!("Version {rev} isn't in the history of {id}"))?;
-            full
-        }
+        Some(rev) => own_version(&archive, id, &tip, rev)?,
     };
     files_at(&archive, &target)
 }
@@ -624,7 +999,7 @@ pub async fn design_overview(project_path: String) -> Result<DesignOverview, Str
 
 #[tauri::command]
 pub async fn design_history(project_path: String, design_id: String, limit: Option<u32>) -> Result<Vec<DesignVersion>, String> {
-    blocking(move || history(Path::new(&project_path), &design_id, limit.unwrap_or(200))).await
+    blocking(move || history(Path::new(&project_path), &design_id, limit.unwrap_or(u32::MAX >> 1))).await
 }
 
 #[tauri::command]
@@ -637,6 +1012,36 @@ pub async fn design_storage_set(project_path: String, mode: String, folder: Opti
     blocking(move || set_storage(Path::new(&project_path), &mode, folder.as_deref())).await
 }
 
+#[tauri::command]
+pub async fn design_changes(project_path: String, design_id: String, pairs: Vec<DesignPair>) -> Result<Vec<BoardChanges>, String> {
+    blocking(move || changes(Path::new(&project_path), &design_id, &pairs)).await
+}
+
+#[tauri::command]
+pub async fn design_mark(project_path: String, design_id: String, event: serde_json::Value, spec: Option<String>, spec_base: Option<String>) -> Result<String, String> {
+    blocking(move || mark(Path::new(&project_path), &design_id, &event, spec.as_deref(), spec_base.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn design_claim(project_path: String, design_id: String, board_id: String, renew: Option<String>) -> Result<String, String> {
+    blocking(move || claim(Path::new(&project_path), &design_id, &board_id, renew.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn design_requests(project_path: String, design_id: String) -> Result<Vec<String>, String> {
+    blocking(move || requests(Path::new(&project_path), &design_id)).await
+}
+
+#[tauri::command]
+pub async fn design_release(project_path: String, token: String) -> Result<(), String> {
+    blocking(move || release(Path::new(&project_path), &token)).await
+}
+
+#[tauri::command]
+pub async fn design_shot(project_path: String, name: String) -> Result<String, String> {
+    blocking(move || shot(Path::new(&project_path), &name)).await
+}
+
 /// Cosa mostra una finestra staccata di Studio Design (SD-014).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -644,6 +1049,9 @@ pub struct DesignWindowArgs {
     pub project_path: String,
     pub machine: Option<String>,
     pub design_id: Option<String>,
+    /// Chat a cui la finestra manda «Porta in chat».
+    pub project_id: Option<String>,
+    pub lane_id: Option<String>,
     pub title: String,
 }
 
@@ -854,6 +1262,46 @@ mod tests {
     }
 
     #[test]
+    fn i_salvataggi_vecchi_ritrovano_la_richiesta_dall_orario() {
+        let dir = std::env::temp_dir().join(format!("studio-design-turns-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let row = |hash: &str, date: &str, session: &str| DesignVersion {
+            hash: hash.into(), short: hash.into(), subject: String::new(), date: date.into(), tool: None,
+            session_id: Some(session.into()), tool_call_id: None, turn: None, prompt: None, title: None, dropped: None, event: None,
+        };
+        let mut rows = vec![
+            row("c", "2026-12-25T20:12:34Z", "chat"),
+            row("b", "2026-12-25T20:09:17Z", "chat"),
+            row("a", "2026-12-25T19:54:45Z", "chat"),
+            row("z", "2026-12-25T19:54:45Z", "assente-qui"),
+        ];
+        let requests = |id: &str| (id == "chat").then(|| vec![
+            ("2026-12-25T19:52:40".to_owned(), "m1".to_owned(), "prima".to_owned()),
+            ("2026-12-25T20:09:17".to_owned(), "m2".to_owned(), "seconda".to_owned()),
+        ]);
+        recover_turns(&dir, &mut rows, requests);
+        let turns: Vec<_> = rows.iter().map(|row| row.turn.as_deref()).collect();
+        assert_eq!(turns, [Some("chat:m2"), Some("chat:m2"), Some("chat:m1"), None]);
+        // Alla lettura dopo basta il file, che usa anche l'estensione.
+        let mut again = vec![row("a", "2026-12-25T19:54:45Z", "chat")];
+        recover_turns(&dir, &mut again, |_| panic!("la chat non si rilegge"));
+        assert_eq!(again[0].prompt.as_deref(), Some("prima"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tavole_cambiate_per_id_e_per_nome() {
+        let board = |id: &str, name: &str, digest: &str| BoardStamp { id: id.into(), name: name.into(), digest: digest.into() };
+        let before = [board("1", "Chat", "a"), board("2", "Barre", "b"), board("3", "Tern", "c")];
+        // «Chat» rinominata, «Barre» riscritta uguale con un altro id, «Tern» tolta.
+        let after = [board("1", "Chat nuova", "x"), board("9", "Barre", "b"), board("4", "Contenuti", "d")];
+        assert_eq!(
+            board_changes(&before, &after),
+            BoardChanges { added: vec!["Contenuti".into()], removed: vec!["Tern".into()], changed: vec!["Chat nuova".into()] }
+        );
+    }
+
+    #[test]
     fn panoramica_storia_file_e_cambio_di_archivio() {
         let home = std::env::temp_dir().join(format!("studio-design-home-{}", uuid::Uuid::new_v4()));
         let project = std::env::temp_dir().join(format!("studio-design-proj-{}", uuid::Uuid::new_v4()));
@@ -883,6 +1331,20 @@ mod tests {
         let read = files(&project, "coda", None).unwrap();
         assert_eq!(read.get(MANIFEST).map(String::as_str), Some(manifest));
         assert!(files(&project, "coda", Some("zzzz")).is_err());
+
+        // Eventi dell'utente: stesso contenuto, storia piu' lunga, specifica protetta dalle corse.
+        let rev = versions[0].hash.clone();
+        let event = |kind: &str| serde_json::json!({ "kind": kind, "rev": rev });
+        let approved = mark(&project, "coda", &event("approve"), None, None).unwrap();
+        assert_eq!(history(&project, "coda", 10).unwrap()[0].event, Some(event("approve")));
+        assert_eq!(files(&project, "coda", None).unwrap(), read);
+        mark(&project, "coda", &event("spec"), Some("{\"a\":\"è\"}"), None).unwrap();
+        assert!(mark(&project, "coda", &event("spec"), Some("{}"), None).is_err(), "la specifica era cambiata");
+        assert_eq!(files(&project, "coda", None).unwrap().get(SPEC_FILE).map(String::as_str), Some("{\"a\":\"è\"}"));
+        assert!(mark(&project, "coda", &event("altro"), None, None).is_err());
+        assert!(claim(&project, "coda", "nessuna", None).is_err());
+        let versions = history(&project, "coda", 10).unwrap();
+        assert_eq!(versions[1].hash, approved);
 
         // Passaggio all'archivio del progetto: versioni portate, ultima versione nella cartella.
         let storage = set_storage(&project, "project", Some("design")).unwrap();

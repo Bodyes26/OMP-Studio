@@ -840,10 +840,12 @@ export class AgentSession {
 		return () => this.composerInsertHandlers.delete(handler);
 	}
 
-	insertComposerText(text: string): void {
+	/** Falso se nessun composer e' montato: il testo non e' andato da nessuna parte. */
+	insertComposerText(text: string): boolean {
 		for (const handler of this.composerInsertHandlers) {
 			handler(text);
 		}
+		return this.composerInsertHandlers.size > 0;
 	}
 
 	/**

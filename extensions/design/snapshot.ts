@@ -12,7 +12,8 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { frameSource, pageFrames, topLevelOf } from "../../src/lib/design/document.ts";
 import type { LayoutMap, NodeRecord, PaperDocument } from "../../src/lib/design/core.ts";
-import type { DesignStore } from "./store.ts";
+import { BOARDS_FILE, parseBoards, type OptionValues } from "../../src/lib/design/boards.ts";
+import type { DesignState, DesignStore } from "./store.ts";
 
 export interface PreviewAck {
 	ok: boolean;
@@ -22,6 +23,8 @@ export interface PreviewAck {
 	snapshot?: { mimeType: string; data: string };
 	snapshotError?: string;
 	layout?: LayoutMap;
+	/** Opzioni dichiarate che il prototipo ascolta davvero (SD-019). */
+	optionsWired?: string[];
 }
 
 function writeAtomic(path: string, content: string): void {
@@ -74,17 +77,19 @@ export interface SnapshotResult {
 export async function snapshotFrame(
 	store: DesignStore,
 	id: string,
-	doc: PaperDocument,
+	state: DesignState,
 	nodeId: string,
 	origin: { title: string; sessionId: string; toolCallId: string },
-	opts: { timeoutMs?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv } = {}
+	opts: { timeoutMs?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; values?: OptionValues; draft?: boolean } = {}
 ): Promise<SnapshotResult> {
 	const env = opts.env ?? process.env;
+	const { doc } = state;
 	const frame = topLevelOf(doc, nodeId);
 	const dir = store.renderDir(id);
 	mkdirSync(dir, { recursive: true });
-	const fileName = `${frame.id.replace(/[^A-Za-z0-9_-]/g, "_")}.html`;
-	const html = frameSource(doc, frame.id);
+	// Una prova non sostituisce il render della tavola salvata.
+	const fileName = `${opts.draft || opts.values ? "draft-" : ""}${frame.id.replace(/[^A-Za-z0-9_-]/g, "_")}.html`;
+	const html = frameSource(doc, frame.id, parseBoards(state.studio.get(BOARDS_FILE))[frame.id], opts.values);
 	writeAtomic(join(dir, fileName), html);
 
 	const base = exchangeDir(env);
@@ -111,7 +116,7 @@ export async function snapshotFrame(
 	const ackPath = join(base, `${exchangeId}.ack.json`);
 	const ack = await waitForAck(ackPath, opts.timeoutMs ?? 15_000, opts.signal);
 	rmSync(ackPath, { force: true });
-	if (ack?.layout) writeAtomic(layoutFile(store, id, frame.id), JSON.stringify({ hash: hashOf(html), layout: ack.layout }));
+	if (ack?.layout && !opts.draft) writeAtomic(layoutFile(store, id, frame.id), JSON.stringify({ hash: hashOf(html), layout: ack.layout }));
 	return { ack, frame, renderPath: join(dir, fileName) };
 }
 

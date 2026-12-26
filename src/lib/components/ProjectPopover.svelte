@@ -18,6 +18,8 @@
 	import { revealItemInDir } from '@tauri-apps/plugin-opener';
 	import HuePicker from './HuePicker.svelte';
 	import ProjectQueueView from './ProjectQueueView.svelte';
+	import ProjectAssistantView from './ProjectAssistantView.svelte';
+	import { assistantSettings, assistantFeatureActive } from '#lib/stores/composerAssistant.svelte.ts';
 	import ProjectGitView from './ProjectGitView.svelte';
 	import ProjectLanesView from './ProjectLanesView.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
@@ -41,13 +43,15 @@
 	import {
 		IconArrowLeft, IconArrowRight, IconChevronLeft, IconChevronRight,
 		IconClose, IconCopy, IconGhost, IconLab, IconGitBranch, IconPlus,
-		IconQueue, IconFolderOpen, IconEyeOff, IconCheck, IconBell, IconBellOff
+		IconQueue, IconFolderOpen, IconEyeOff, IconCheck, IconBell, IconBellOff, IconSparkles
 	} from '#lib/icons.ts';
 
 	interface Props {
 		project: Project;
 		anchor: HTMLElement | null;
 		pinned?: boolean;
+		opening: { initialView: 'home' | 'assistant' };
+		onAssistantSettings: () => void;
 		autoHue: number;
 		onClose: () => void;
 		onHoverChange: (inside: boolean) => void;
@@ -61,11 +65,11 @@
 		/** Passaggio a un'altra copia del progetto mostrato (R-MI-85). */
 		onSwitchCopy: (projectId: string, laneId?: string) => void | Promise<void>;
 	}
-	let { project, anchor, pinned = false, autoHue, onClose, onHoverChange,
+	let { project, anchor, pinned = false, opening, onAssistantSettings, autoHue, onClose, onHoverChange,
 		onRunTask, onEditTask, onNewTask, onRequestCloseProject, onReviewLane,
 		canRunTask, runReason, onSwitchCopy }: Props = $props();
 
-	type View = 'home' | 'queue' | 'git' | 'lanes' | 'associate' | 'machines' | 'close';
+	type View = 'home' | 'assistant' | 'queue' | 'git' | 'lanes' | 'associate' | 'machines' | 'close';
 	let panelEl = $state<HTMLElement | null>(null);
 	let stageEl = $state<HTMLElement | null>(null);
 	let bodyEl = $state<HTMLElement | null>(null);
@@ -80,6 +84,7 @@
 	let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 	let navEpoch = 0;
 	let lastProjectId: string | null = null;
+	let lastOpening: Props['opening'] | undefined;
 	let contentEl = $state<HTMLElement | null>(null);
 	let prePinned = untrack(() => pinned);
 	let morphFrom: { width: number; height: number; clone: HTMLElement } | null = null;
@@ -221,7 +226,21 @@
 			default: return m.topbar_agent_state_idle();
 		}
 	});
-	const title = $derived(view === 'queue' ? m.project_tabs_core_queue() : view === 'git' ? m.project_tabs_core_git() : view === 'lanes' ? m.project_tabs_core_lanes() : view === 'machines' ? (prov.kind === 'copies' ? m.project_popover_machines() : m.project_popover_machine()) : view === 'close' ? m.project_popover_close_project() : m.lab_lane_associate_project());
+	const assistant = $derived(assistantSettings.forProject(project.id));
+	const rewriteLabels = $derived({
+		off: m.settings_assistant_rewrite_off(),
+		manual: m.settings_assistant_rewrite_manual(),
+		complex: m.settings_assistant_rewrite_complex(),
+		always: m.settings_assistant_rewrite_always()
+	});
+	const assistantStatus = $derived.by(() => {
+		switch (assistant.rewrite) {
+			case 'off': return assistant.classify ? m.assistant_menu_only_classify() : m.assistant_menu_disabled();
+			case 'complex': return m.assistant_menu_smart();
+			default: return rewriteLabels[assistant.rewrite];
+		}
+	});
+	const title = $derived(view === 'assistant' ? m.settings_nav_assistant() : view === 'queue' ? m.project_tabs_core_queue() : view === 'git' ? m.project_tabs_core_git() : view === 'lanes' ? m.project_tabs_core_lanes() : view === 'machines' ? (prov.kind === 'copies' ? m.project_popover_machines() : m.project_popover_machine()) : view === 'close' ? m.project_popover_close_project() : m.lab_lane_associate_project());
 	const displayPath = $derived.by(() => {
 		const path = project.canonicalProjectPath;
 		if (!path) return '';
@@ -272,10 +291,11 @@
 		const nextId = project.id;
 		const nextPinned = pinned;
 		const changedProject = nextId !== lastProjectId;
-		if (changedProject) {
+		if (changedProject || opening !== lastOpening) {
+			lastOpening = opening;
 			untrack(() => finishEdit(true));
 			lastProjectId = nextId;
-			view = 'home';
+			view = opening.initialView;
 			closeSelection = {};
 			colorOpen = false;
 			fixedPosition = null;
@@ -594,6 +614,20 @@
 						{#if hasWorkspace}<div class="divider"></div>{/if}
 						{#if canGit}<button class="menu-row" onclick={() => void navigate('git')}><IconGitBranch /><span>{m.project_tabs_core_git()}</span>{#if upstream && (upstream.behind || upstream.ahead)}<small>{upstream.behind ? `↓ ${upstream.behind}` : ''} {upstream.ahead ? `↑ ${upstream.ahead}` : ''}</small>{/if}<IconChevronRight /></button>{/if}
 						{#if hasWorkspace}<button class="menu-row" onclick={() => void navigate('lanes')}><IconLab /><span>{m.project_tabs_core_lanes()}</span>{#if lanes.length}<small>{lanes.length}</small>{/if}<IconChevronRight /></button><button class="menu-row" onclick={() => { const path = project.canonicalProjectPath; const machine = project.machineId ?? LOCAL_MACHINE; closePanel(); automationsStore.open(path ?? undefined, machine); }}><IconAutomation /><span>{m.l10n_cmp_project_automations()}</span></button>{/if}
+						{#if hasWorkspace}
+							<div class="assistant-row">
+								<Tooltip text={`${m.assistant_menu_classify()}: ${assistant.classify ? m.assistant_menu_on() : m.assistant_menu_off()} · ${m.assistant_menu_rewrite()}: ${rewriteLabels[assistant.rewrite]}`}>
+									<button class="menu-row" onclick={() => void navigate('assistant')}>
+										<IconSparkles /><span>{m.settings_nav_assistant()}</span>
+										<small class:enabled={assistantFeatureActive(assistant)}>
+											{#if assistantFeatureActive(assistant)}<IconCheck />{:else}<IconClose />{/if}
+											{assistantStatus}
+										</small>
+										<IconChevronRight />
+									</button>
+								</Tooltip>
+							</div>
+						{/if}
 						{#if isDraft}<button class="menu-row" onclick={() => void navigate('associate')}><IconFolderOpen /><span>{m.lab_lane_associate_project()}</span><IconChevronRight /></button>{/if}
 						{#if hasWorkspace}
 							{@const muted = notificationManager.isMuted(project.id)}
@@ -611,6 +645,8 @@
 							<button class="menu-row danger" onclick={() => void navigate('close')}><IconClose /><span>{m.project_popover_close_project_choose()}</span></button>
 						{/if}
 					</div>
+				{:else if view === 'assistant'}
+					<ProjectAssistantView projectId={project.id} {rewriteLabels} onSettings={() => { closePanel(); onAssistantSettings(); }} />
 				{:else if view === 'queue'}<div class="detail-content"><ProjectQueueView {project} {onRunTask} {onEditTask} {canRunTask} {runReason} onClose={closePanel} /></div>
 				{:else if view === 'git'}<div class="detail-content"><ProjectGitView {project} onClose={closePanel} /></div>
 				{:else if view === 'lanes'}<div class="detail-content"><ProjectLanesView {project} onClose={closePanel} {onReviewLane} /></div>
@@ -792,6 +828,9 @@
 	.view-stage { overflow: auto; overscroll-behavior: contain; max-height: min(65vh, calc(var(--anchored-space, 82vh) - 104px)); scrollbar-width: thin; }
 	.view-stage.moving { overflow: hidden; overflow: clip; }
 	.home-actions { padding: 6px; }
+	.assistant-row :global(.tooltip-wrapper) { width: 100%; }
+	.assistant-row small { display: inline-flex; align-items: center; gap: 4px; }
+	.assistant-row .menu-row small.enabled :global(svg) { color: var(--brand-ink); }
 	/* Righe a riposo in --ink-muted, come i menu contestuali: il testo sale
 	   a --ink sotto il puntatore o col fuoco, e le icone restano un gradino
 	   sotto. Il chevron di coda e' l'ultimo, il piu' discreto. */

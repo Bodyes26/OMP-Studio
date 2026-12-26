@@ -13,6 +13,9 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Added
 
+- **Design: Add to chat** — Try a prototype's options and, with one click, the version, board and full state of the options go into the composer, with room for your feedback. Nothing is sent until you send it (SD-019).
+- **Design: Make interactive** — Ask to try a still board: a separate agent works on it, reading the project without changing it, and the chat stays free (SD-021).
+- **Design: From approval to the app** — Once you approve a version, the agent lists what the app must have. You review it, exclude what you don't need and, when the work is done, see row by row what is there and what is missing (SD-009…011). It also suggests how to update `DESIGN.md` and `PRODUCT.md` (SD-023).
 - **Settings: Meter style** — Choose whether quota, context and statistics appear as characters or solid bars (GRA-012). <!-- mostra: settings/appearance -->
 - **Chat: Drawn SVGs** — An SVG block in a reply appears as a drawing; “Code” shows the source (GRA-017).
 - **Settings: Studio usage** — See which Studio features you use and which you never do, over 7, 30 or 90 days: projects, several branches at once, files opened from the tree or mentioned by the agent, previews and prototypes, answers from the Companion and phone. Counts stay on the computer, without text or paths; you can turn them off or copy the summary for the agent (USO-001…009). <!-- mostra: settings/usage -->
@@ -70,6 +73,10 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Changed
 
+- **Design: One version per request** — The version list is a menu with titles and changed boards, no longer a column with every save the agent makes. It also applies to existing designs (SD-017).
+- **Design: Boards in a grid** — You see all the boards together, with light, dark and variants next to each other. One click opens a board at a readable size and shows whether you can try it (SD-018).
+- **Design: What you are trying stays put** — When a new version arrives, the one you are trying does not reload: open the new one when you want or place it alongside (SD-020).
+- **Design: First choice for previews** — The agent uses Studio Design for mockups, prototypes and previews, following the current `DESIGN.md` and `PRODUCT.md` or the project's real style. Studio no longer creates `.omp/preview.md` (SD-022, SD-024).
 - **Chat: New look** — Fewer boxes, more character: each turn opens with the time and a line that wears away, finished work folds into “Worked for…” and a wave of characters marks work in progress. Steps, incoming text and closings are animated (GRA-001…005, GRA-013).
 - **Chat: Consistent cards and tags** — Code, changes, tables, diagrams, images and plans share one card; mentioned files, commits and tasks share one neutral tag (GRA-015, GRA-016).
 - **Composer: Context on the edge** — Used context reads on the top edge, with the percentage; click it for details. Controls are plain text and Plan has a dashed tab (GRA-006…009).
@@ -121,6 +128,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- **Projects: Assistant in the tab menu** — Right-clicking a project tab once again opens the same menu as the three dots. See the assistant’s mode, customize it for the project or switch back to global settings (TPR-043–046, CMP-054).
+- **Design: Two agents on one design** — Two chats writing at the same time no longer erase each other's work (SD-021).
 - **Git: Files changed in a branch no longer vanish** — When you close a branch opened in its own folder, local files copied there and then edited are listed and deleted only if you confirm. The same applies when you reject the work from the review (RAM-015, RAM-016).
 - **Queue: An unreadable file no longer empties the queue** — If `.omp/tasks.json` is damaged, Studio no longer overwrites it with an empty queue.
 - **Machines: Safe alignment with older Git** — With Git 2.38 and 2.39, aligning copies no longer drops changes silently: if a newer version is needed, it says so (R-MI-71).

@@ -809,6 +809,27 @@
 		trackUsage('design_open');
 	}
 
+	/** «Porta in chat» di Studio Design: il testo entra nella bozza della corsia, senza inviarlo (SD-019). */
+	async function designToChat(projectId: string, laneId: string, text: string) {
+		const project = projectStore.projects.find((candidate) => candidate.id === projectId);
+		const lane = project && laneOf(project, laneId);
+		if (project && lane?.surface === 'terminal') {
+			const terminal = terminalSessionFor(project, laneId);
+			if (terminal) return void (await terminal.paste(text));
+		} else if (project && registeredSessionFor(project, laneId)?.insertComposerText(text)) return;
+		throw new Error(m.design_chat_unavailable());
+	}
+
+	/** Dalla versione di un design alla richiesta che l'ha prodotta (SD-017). */
+	async function openDesignChat(projectId: string, laneId: string, sessionId: string, prompt: string | null) {
+		const project = projectStore.projects.find((candidate) => candidate.id === projectId);
+		if (!project) return;
+		if (registeredSessionFor(project, laneId)?.sessionId !== sessionId) await handleResumeSession(projectId, sessionId, laneId);
+		if (!prompt) return;
+		await tick();
+		window.dispatchEvent(new CustomEvent('studio-goto-prompt', { detail: { sessionId, prompt } }));
+	}
+
 	/** Torna al file: le schede di anteprime, design e diagrammi restano aperte. */
 	function showFileTab() {
 		const proj = projectStore.activeProject;
@@ -2785,6 +2806,20 @@
 		// vive la modale (S6-02).
 		register(listen<{ section?: SettingsSection | null }>('studio-open-settings', (event) => {
 			settingsStore.openSection(event.payload?.section ?? undefined);
+		}));
+
+		// «Porta in chat» dalla finestra staccata di Studio Design: la finestra
+		// principale torna davanti sulla chat giusta, pronta per il feedback.
+		register(listen<{ projectId: string; laneId: string; text: string }>('studio-design-to-chat', (event) => {
+			const { projectId, laneId, text } = event.payload;
+			void (async () => {
+				await notificationManager.handleNotificationClick(projectId);
+				await laneOrchestrator.switchLane(projectId as ProjectId, laneId as LaneId);
+				await tick();
+				await designToChat(projectId, laneId, text);
+			})().catch((error: unknown) => {
+				agentErrors[`${laneOrchestrator.runtimeKey(projectId, laneId)}`] = error instanceof Error ? error.message : String(error);
+			});
 		}));
 
 		// Companion 2.0 host: serve le richieste di snapshot conversazione e invio messaggi
@@ -6360,24 +6395,6 @@
 		}
 	});
 
-	// Assicura .omp/preview.md alla prima attivazione del progetto nella sessione (ANT-001)
-	const ensuredPreviewPaths = new Set<string>();
-	$effect(() => {
-		const project = settledProject;
-		const path = project?.canonicalProjectPath;
-		// Una copia remota ha le sue regole sulla macchina che la possiede: qui
-		// il percorso non esiste e il comando fallirebbe a ogni attivazione.
-		if (!path || !project || project.external || projectStore.isRemote(project)) return;
-		const key = path.toLowerCase();
-		if (ensuredPreviewPaths.has(key)) return;
-		ensuredPreviewPaths.add(key);
-		untrack(() => {
-			void rulesStore.ensurePreviewRules(path).catch((err) => {
-				console.error(`[preview-rules] Inizializzazione fallita per ${path}:`, err);
-			});
-		});
-	});
-
 	$effect(() => {
 		void geometryOwner;
 		untrack(() => stopPanelDrag?.());
@@ -7570,6 +7587,11 @@
 										<SurfaceBoundary name="design">
 											<DesignSurface
 												projectPath={lane.workspacePath ?? ''}
+												projectId={active.id}
+												laneId={lane.laneId}
+												sessionId={registeredSessionFor(active, lane.laneId)?.sessionId ?? null}
+												onToChat={(text: string) => designToChat(active.id, lane.laneId, text)}
+												onOpenChat={(id: string, prompt: string | null) => void openDesignChat(active.id, lane.laneId, id, prompt)}
 												designId={tab.designId}
 												revision={tab.revision}
 												active={shown}

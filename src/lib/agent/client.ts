@@ -226,6 +226,8 @@ export class OmpRpcClient {
 			maxCostUsd?: number | null;
 			preventPayg?: boolean;
 			executionId?: string | null;
+			/** Agente a parte di Studio Design (SD-021): sola lettura sul progetto. */
+			designClaim?: string | null;
 		}
 	): Promise<number> {
 		return this.openChannel('rpc_open', {
@@ -241,7 +243,8 @@ export class OmpRpcClient {
 			allowedRoots: opts?.allowedRoots ?? null,
 			maxCostUsd: opts?.maxCostUsd ?? null,
 			preventPayg: opts?.preventPayg ?? null,
-			executionId: opts?.executionId ?? null
+			executionId: opts?.executionId ?? null,
+			...(opts?.designClaim ? { designClaim: opts.designClaim } : {})
 		});
 	}
 

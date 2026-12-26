@@ -25,6 +25,7 @@
 		placement = 'top',
 		offset = 6,
 		openDelay = 300,
+		quickSwitch = true,
 		closeDelay = 80,
 		disabled = false,
 		id: customId,
@@ -34,6 +35,7 @@
 		placement?: AnchorPlacement;
 		offset?: number;
 		openDelay?: number;
+		quickSwitch?: boolean;
 		closeDelay?: number;
 		disabled?: boolean;
 		id?: string;
@@ -76,7 +78,7 @@
 
 		// Transizione rapida tra tooltip adiacenti (< 250ms dalla chiusura dell'ultimo)
 		const isQuickSwitch = anyTooltipOpen || (Date.now() - lastCloseTimestamp < 250);
-		const delay = isQuickSwitch ? 60 : openDelay;
+		const delay = quickSwitch && isQuickSwitch ? 60 : openDelay;
 
 		if (delay <= 0) {
 			cancelOpen();

@@ -92,10 +92,10 @@
 		if (rel) onOpenFile(rel);
 	}
 
-	async function initPreviewRules() {
-		actionError = null;
-		const rel = await rulesStore.initPreviewRules(projectPath);
-		if (rel) onOpenFile(rel);
+	function ruleDescription(rule: { rule_type: string; description?: string | null }): string {
+		if (rule.rule_type === 'design_rules') return m.rules_design_description();
+		if (rule.rule_type === 'preview_rules') return m.rules_preview_old();
+		return rule.description ?? '';
 	}
 
 	async function applySuggestion(suggestion: RuleSuggestion) {
@@ -200,11 +200,11 @@
 						</span>
 						<span class="row-body">
 							<span class="row-title">
-								{rule.rule_type === 'preview_rules' ? m.rules_preview_title() : rule.name}
+								{rule.rule_type === 'design_rules' ? m.rules_design_title() : rule.name}
 							</span>
-							{#if rule.description || rule.rule_type === 'preview_rules'}
+							{#if ruleDescription(rule)}
 								<span class="row-sub">
-									{rule.rule_type === 'preview_rules' ? m.rules_preview_description() : rule.description}
+									{ruleDescription(rule)}
 								</span>
 							{/if}
 						</span>
@@ -218,16 +218,6 @@
 					<button type="button" class="ui-button ui-button-primary" onclick={() => void initAgentsMd()}>
 						<IconPlus />
 						{m.rules_init_agents_md()}
-					</button>
-				</div>
-			{:else if rule.rule_type === 'preview_rules'}
-				<div class="missing">
-					<p class="missing-text">
-						{m.rules_preview_missing_text()} <code>.omp/preview.md</code>
-					</p>
-					<button type="button" class="ui-button ui-button-primary" onclick={() => void initPreviewRules()}>
-						<IconPlus />
-						{m.rules_init_preview_btn()}
 					</button>
 				</div>
 			{/if}

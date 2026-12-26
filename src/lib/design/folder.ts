@@ -262,6 +262,11 @@ export function isDesignPath(path: string): boolean {
 	return path === MANIFEST || path === TOKENS || path === COMMENTS || path === PAGES_DIR || path.startsWith(`${PAGES_DIR}/`);
 }
 
+/** Dati di Studio accanto al design (tavole, specifica): OpenPaper li ignora, Studio li conserva. */
+export function isStudioPath(path: string): boolean {
+	return /^studio\/[a-z][a-z-]*\.json$/.test(path);
+}
+
 /** Cosa e' un percorso cambiato, nei termini del design (per i messaggi di versione). */
 export function changeLabel(path: string, doc: PaperDocument | undefined): string {
 	if (path === MANIFEST) return 'Page list and file name';
@@ -269,6 +274,7 @@ export function changeLabel(path: string, doc: PaperDocument | undefined): strin
 	if (path === COMMENTS) return 'Comments';
 	if (path === README) return 'Readme';
 	if (path === GITATTRIBUTES) return 'Git settings';
+	if (isStudioPath(path)) return 'Board details';
 	if (path.startsWith(`${PAGES_DIR}/`)) {
 		const page = doc && Object.values(doc.pages).find((p) => pageFile(p.id) === path);
 		return page ? `Page “${page.name}”` : 'A page';

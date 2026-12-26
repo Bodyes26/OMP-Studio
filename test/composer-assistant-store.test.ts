@@ -17,6 +17,21 @@ import {
 } from '../src/lib/stores/composerAssistant.svelte.ts';
 
 describe('Assistente composer: eredita e precedenza', () => {
+	it('personalizzare prima di scegliere il modello conserva le preferenze senza attivarle in anticipo', () => {
+		const id = 'assistant-no-model';
+		try {
+			assistantSettings.patchGlobal({ mode: 'shared', sharedModel: '', classify: true, rewrite: 'complex' });
+			assistantSettings.customizeProject(id);
+			assert.equal(assistantFeatureActive(assistantSettings.forProject(id)), false);
+			assistantSettings.patchGlobal({ sharedModel: 'openai/gpt', classify: false, rewrite: 'off' });
+			assert.equal(assistantSettings.forProject(id).classify, true);
+			assert.equal(assistantSettings.forProject(id).rewrite, 'complex');
+		} finally {
+			assistantSettings.clearProjectOverride(id);
+			assistantSettings.resetGlobal();
+		}
+	});
+
 	it('senza modello utilizzabile non parte nessuna funzione remota', () => {
 		const effective = resolveEffectiveAssistant({
 			...DEFAULT_ASSISTANT_CONFIG,

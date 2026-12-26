@@ -1,0 +1,212 @@
+// Studio Design: una versione per richiesta, tavole stabili, scritture di piu'
+// chat, guida e specifica (SD-009…SD-011, SD-017…SD-022).
+import { after, before, beforeEach, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import studioDesign from '../extensions/studio-design.ts';
+import { buildGuide, documentAdvice, editRules } from '../extensions/design/guide.ts';
+import { openStore, studioProjectDir } from '../extensions/design/store.ts';
+import { acceptedValues, BOARDS_FILE, cleanOptions, optionsScript, parseBoards } from '../src/lib/design/boards.ts';
+import { frameSource, pageFrames } from '../src/lib/design/document.ts';
+import { latestRound, promptLine, roundsOf, type DesignSave } from '../src/lib/design/rounds.ts';
+
+type Part = { type: string; text?: string };
+type Result = { content: Part[]; isError?: boolean };
+type Tool = { execute: (id: string, params: unknown, signal: undefined, update: undefined, ctx: unknown) => Promise<Result> };
+const schema = (): Record<string, unknown> => ({ optional: schema, describe: schema });
+const zod = { object: schema, string: schema, number: schema, boolean: schema, array: schema, enum: schema };
+const tools = new Map<string, Tool>();
+studioDesign({ zod, registerTool: (def: { name: string }) => tools.set(def.name, def as unknown as Tool) } as never);
+
+const DESIGN = 'chat';
+const saved = new Map<string, string | undefined>();
+let home: string;
+let project: string;
+
+before(() => {
+	home = mkdtempSync(join(tmpdir(), 'studio-design-v-home-'));
+	for (const key of ['HOME', 'LOCALAPPDATA', 'OMP_DESIGN_CLAIM']) saved.set(key, process.env[key]);
+	process.env.HOME = home;
+	process.env.LOCALAPPDATA = home;
+	delete process.env.OMP_DESIGN_CLAIM;
+});
+after(() => {
+	for (const [key, value] of saved) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+	rmSync(home, { recursive: true, force: true });
+	rmSync(project, { recursive: true, force: true });
+});
+beforeEach(() => {
+	if (project) rmSync(project, { recursive: true, force: true });
+	project = mkdtempSync(join(tmpdir(), 'studio-design-v-'));
+	execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: project });
+});
+
+/** Una chat: `ask` e' il messaggio dell'utente a cui rispondono le chiamate dopo. */
+function chat(sessionId: string) {
+	const branch: unknown[] = [];
+	const ctx = { sessionManager: { getCwd: () => project, getSessionId: () => sessionId, getBranch: () => branch } };
+	return {
+		ask: (text: string) => void branch.push({ type: 'message', id: `m${branch.length}`, message: { role: 'user', attribution: 'user', content: text } }),
+		wake: () => void branch.push({ type: 'message', id: `m${branch.length}`, message: { role: 'user', attribution: 'agent', content: 'job finito' } }),
+		call: (name: string, params: Record<string, unknown>) => tools.get(name)!.execute('call', params, undefined, undefined, ctx)
+	};
+}
+const text = (r: Result) => r.content.map((part) => part.text ?? '').join('\n');
+const board = (name: string, label: string, more: Record<string, unknown> = {}) => ({ name, width: 400, height: 200, html: `<p style="color:#111">${label}</p>`, ...more });
+const publish = (c: ReturnType<typeof chat>, params: Record<string, unknown>) => c.call('publish_boards', { check: false, ...params });
+const versions = () => roundsOf(openStore(project).history(DESIGN, 1000));
+const frames = () => pageFrames(openStore(project).read(DESIGN));
+
+describe('una versione per richiesta', () => {
+	it('piu\' salvataggi della stessa richiesta sono una versione; un risveglio automatico non ne apre un\'altra', async () => {
+		const c = chat('s1');
+		c.ask('Fammi la chat');
+		assert.ok(!(await publish(c, { name: 'Chat', title: 'Prima proposta', boards: [board('A', 'uno')] })).isError);
+		c.wake();
+		await publish(c, { title: 'Prima proposta', boards: [board('B', 'due')] });
+		c.ask('[Modalità Discussione: x] Aggiungi le opzioni di Tern\n[Git Context]\nM file');
+		await c.call('write_html', { targetNodeId: frames()[0]!.id, mode: 'insert-children', html: '<p style="color:#222">tre</p>' });
+		const list = versions();
+		assert.deepEqual(list.map((r) => [r.number, r.title, r.titled]), [[2, 'Aggiungi le opzioni di Tern', false], [1, 'Prima proposta', true]]);
+		assert.equal(list[1]!.saves.length, 2);
+		assert.equal(list[0]!.base, list[1]!.hash);
+	});
+
+	it('titolo, approvazione e scelte valgono per la versione del salvataggio; un evento non e\' una versione', () => {
+		const save = (hash: string, turn: string, event: DesignSave['event'] = null): DesignSave => ({ hash, short: hash, subject: '', date: '2026-01-01', sessionId: 's', toolCallId: null, turn, prompt: turn, title: null, dropped: null, event });
+		const history = [
+			save('e3', 'x', { kind: 'choices', rev: 'a1', board: 'F', values: { T1: true } }),
+			save('e2', 'x', { kind: 'approve', rev: 'a1' }),
+			save('a2', 'uno'),
+			save('b1', 'due'),
+			save('a1', 'uno')
+		];
+		const rounds = roundsOf(history);
+		assert.deepEqual(rounds.map((r) => [r.number, r.hash, r.approved]), [[2, 'b1', false], [1, 'a2', true]]);
+		assert.deepEqual(rounds[1]!.choices, { F: { T1: true } });
+		// Due agenti insieme: l'ultima scrittura puo' appartenere alla versione col numero piu' basso.
+		assert.equal(latestRound(rounds, history)!.number, 1);
+	});
+
+	it('la richiesta in una riga perde il contesto aggiunto da Studio', () => {
+		assert.equal(promptLine('<system-reminder>x</system-reminder>[Modalita Discussione: NON modificare] Ciao\n\n[Source Hints]\nabc'), 'Ciao');
+	});
+});
+
+describe('tavole', () => {
+	it('stesso nome = stessa tavola, anche da ferma a interattiva; una variante torna da una versione vecchia', async () => {
+		const c = chat('s2');
+		c.ask('uno');
+		await publish(c, { name: 'Chat', title: 'V1', boards: [board('A', 'uno', { note: 'Compatta', group: 'x' }), board('B', 'due')] });
+		const [a, b] = frames();
+		c.ask('due');
+		const options = [{ id: 'T1', label: 'Titolo', type: 'toggle', value: 'true' }];
+		const r = await publish(c, { title: 'V2', boards: [board('A', '<input type="checkbox" data-option="T1">', { interactive: true, options })], remove: ['B'] });
+		assert.ok(!r.isError, text(r));
+		const now = frames();
+		assert.deepEqual(now.map((f) => [f.id, f.component, f.x, f.y]), [[a!.id, 'Embed', a!.x, a!.y]]);
+		const state = openStore(project).state(DESIGN);
+		assert.deepEqual(parseBoards(state.studio.get(BOARDS_FILE)), { [a!.id]: { options: [{ id: 'T1', label: 'Titolo', type: 'toggle', value: true }] } });
+		c.ask('tre');
+		const restored = await publish(c, { title: 'V3', restore: [{ version: 'V1', board: 'B' }] });
+		assert.ok(!restored.isError, text(restored));
+		const store = openStore(project);
+		const back = pageFrames(store.read(DESIGN)).find((f) => f.name === 'B')!;
+		assert.ok(frameSource(store.read(DESIGN), back.id).includes('due'));
+		const v1 = versions().at(-1)!;
+		assert.deepEqual(pageFrames(store.read(DESIGN, v1.hash)).map((f) => f.id), [a!.id, b!.id]);
+	});
+
+	it('opzioni incoerenti si rifiutano; una scelta salvata che non esiste piu\' torna al valore consigliato', () => {
+		assert.throws(() => cleanOptions([{ id: 'T1', label: 'a' }, { id: 'T1', label: 'b' }]), /used twice/);
+		assert.throws(() => cleanOptions([{ id: 'c', label: 'c', type: 'choice', choices: ['a', 'b'], value: 'z' }]), /isn't one of/);
+		const options = cleanOptions([{ id: 'T1', label: 'a', value: true }, { id: 'c', label: 'c', type: 'choice', choices: ['a', 'b'] }]);
+		assert.deepEqual(acceptedValues(options, { T1: false, c: 'sparita', vecchia: true }), { T1: false, c: 'a' });
+		const script = optionsScript([{ id: 'x', label: '</script><b>', type: 'toggle', value: true }]);
+		assert.equal(script.split('</script>').length, 2, 'un\'etichetta non chiude lo script');
+		assert.ok(!script.includes('\n'));
+	});
+});
+
+describe('piu\' agenti sullo stesso design', () => {
+	it('tavole diverse si sommano; chi non ha visto l\'ultima modifica della stessa tavola viene fermato', async () => {
+		const one = chat('uno');
+		const two = chat('due');
+		one.ask('a');
+		await publish(one, { name: 'Chat', title: 'V1', boards: [board('A', 'uno'), board('B', 'due')] });
+		const [a, b] = frames();
+		two.ask('b');
+		await publish(two, { title: 'V2', boards: [board('B', 'di due')] });
+		await publish(one, { title: 'V1', boards: [board('A', 'di uno')] });
+		const doc = openStore(project).read(DESIGN);
+		assert.ok(frameSource(doc, a!.id).includes('di uno') && frameSource(doc, b!.id).includes('di due'));
+		const stale = await publish(one, { title: 'V1', boards: [board('B', 'vecchio')] });
+		assert.equal(stale.isError, true);
+		assert.match(text(stale), /changed the board "B"/);
+		await one.call('get_tree_summary', { nodeId: b!.id });
+		assert.ok(!(await publish(one, { title: 'V1', boards: [board('B', 'dopo aver guardato')] })).isError);
+	});
+
+	it('una tavola affidata a un agente a parte la scrive solo lui, finche\' il lavoro non scade', async () => {
+		const c = chat('main');
+		c.ask('a');
+		await publish(c, { name: 'Chat', title: 'V1', boards: [board('A', 'uno'), board('B', 'due')] });
+		const claims = join(studioProjectDir(project), 'claims.json');
+		const claim = { designId: DESIGN, boardId: frames()[0]!.id, token: 'pass', expires: Date.now() + 60_000 };
+		writeFileSync(claims, JSON.stringify([claim]));
+		assert.match(text(await publish(c, { title: 'x', boards: [board('A', 'no')] })), /Another agent is working/);
+		assert.ok(!(await publish(c, { title: 'x', boards: [board('B', 'si')] })).isError);
+		process.env.OMP_DESIGN_CLAIM = 'pass';
+		assert.ok(!(await publish(chat('side'), { title: 'x', boards: [board('A', 'si')] })).isError);
+		delete process.env.OMP_DESIGN_CLAIM;
+		writeFileSync(claims, JSON.stringify([{ ...claim, expires: Date.now() - 1 }]));
+		await c.call('get_tree_summary', { nodeId: claim.boardId });
+		assert.ok(!(await publish(c, { title: 'x', boards: [board('A', 'di nuovo')] })).isError);
+	});
+});
+
+describe('guida di design', () => {
+	it('usa i documenti correnti, mai la vecchia copia; senza stile parte dalla base di Studio', () => {
+		assert.match(buildGuide(project, project), /No style found/);
+		writeFileSync(join(project, 'app.css'), ':root { --ink: #111 }');
+		const real = buildGuide(project, project);
+		assert.match(real, /match the existing interface exactly/);
+		assert.ok(real.includes('- app.css') && !real.includes('No style found'));
+		mkdirSync(join(project, 'docs'));
+		mkdirSync(join(project, '.omp'));
+		writeFileSync(join(project, '.omp', 'preview.md'), 'REGOLA VECCHIA');
+		writeFileSync(join(project, 'docs', 'DESIGN.md'), '# Design\nRaggio 6 px');
+		const guide = buildGuide(project, project);
+		assert.ok(guide.includes('Raggio 6 px') && !guide.includes('REGOLA VECCHIA'));
+		assert.match(documentAdvice(project, project), /update docs\/DESIGN\.md[\s\S]*create PRODUCT\.md[\s\S]*remove .*preview\.md/);
+	});
+
+	it('le regole tengono gli id e le sezioni', () => {
+		const path = join(project, '.omp', 'design-rules.md');
+		editRules(path, [{ section: 'preference', text: 'Targhette piene' }, { section: 'translation', text: 'Bottone = .ui-button' }, { section: 'preference', text: 'Niente ombre' }], []);
+		const next = editRules(path, [{ section: 'preference', text: 'Testo sobrio' }], ['P-01']);
+		assert.match(next, /## Preferences\n- \*\*P-02\*\* Niente ombre\n- \*\*P-03\*\* Testo sobrio\n\n## Translation to the app\n- \*\*T-01\*\* Bottone/);
+	});
+});
+
+describe('specifica', () => {
+	it('resta aperta finche\' ogni riga non ha una prova o non la esclude l\'utente; sopravvive alle scritture dopo', async () => {
+		const c = chat('spec');
+		c.ask('a');
+		await publish(c, { name: 'Chat', title: 'V1', boards: [board('A', 'uno')] });
+		const rows = [{ kind: 'size', text: 'Opzioni da 44 px' }, { kind: 'shortcut', text: 'Tasti 1-9 visibili' }];
+		assert.ok(!(await c.call('write_spec', { version: 'V1', rows })).isError);
+		assert.match(text(await c.call('get_spec', {})), /NOT confirmed/);
+		assert.match(text(await c.call('check_spec', { rows: [{ id: 'S-01', status: 'met' }] })), /without evidence/);
+		assert.match(text(await c.call('check_spec', { rows: [{ id: 'S-01', status: 'met', evidence: 'Ask.svelte:10' }] })), /1 rows are still open \(S-02\)/);
+		await publish(c, { title: 'V1', boards: [board('A', 'ritocco')] });
+		await c.call('write_spec', { version: 'V1', rows: [rows[1]!, rows[0]!, { kind: 'text', text: 'Riepilogo' }] });
+		const spec = JSON.parse(openStore(project).state(DESIGN).studio.get('studio/spec.json')!);
+		assert.deepEqual(spec.rows.map((r: { id: string; status: string }) => [r.id, r.status]), [['S-02', 'open'], ['S-01', 'met'], ['S-03', 'open']]);
+		assert.equal(versions().length, 1, 'la specifica non crea versioni');
+		assert.ok(!existsSync(join(project, '.omp')));
+	});
+});

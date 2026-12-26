@@ -247,6 +247,7 @@ export function buildPreviewHarnessScript(
       };
       if (snapshotData) payload.snapshot = snapshotData;
       if (layout) payload.layout = layout;
+      if (window.studioOptions && window.studioOptions.wired) payload.optionsWired = window.studioOptions.wired();
       if (snapshotError) payload.snapshotError = snapshotError;
       if (staticResult && staticResult.html) payload.staticHtml = staticResult.html;
       if (staticResult && staticResult.error) payload.staticHtmlError = staticResult.error;

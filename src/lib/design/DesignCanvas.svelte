@@ -1,27 +1,23 @@
 <!--
-  DesignCanvas.svelte — Tela minima di Studio Design (prova tecnica).
+  DesignCanvas.svelte — Le tavole di una versione (SD-018, SD-019, SD-020).
 
-  Mostra i livelli di primo piano di una pagina di un PaperDocument: ogni
-  tavola e' un iframe sandbox con il proprio documento HTML, mai HTML
+  Due viste sugli stessi iframe: la griglia con tutte le tavole e la lettura di
+  una sola, a dimensione leggibile e con lo scorrimento normale. Passando
+  dall'una all'altra gli iframe non cambiano posto nel DOM: si ricaricherebbero
+  e l'utente perderebbe cio' che sta provando.
+
+  Ogni tavola e' un iframe sandbox con il proprio documento HTML, mai HTML
   dell'agente nel DOM di Studio (Gate R15). Il documento si prepara e si
   pubblica dallo stesso percorso di studio_preview (vendor locali e CSP
-  StudioPreview) e si carica per URL: un `srcdoc` erediterebbe la CSP
-  dell'app e bloccherebbe script da CDN e risorse esterne. Le tavole statiche
-  girano con `sandbox=""` (niente script); i livelli Embed, cioe' prototipi
-  interattivi interi, con `allow-scripts` e senza `allow-same-origin`.
+  StudioPreview) e si carica per URL: un `srcdoc` erediterebbe la CSP dell'app.
+  Le tavole ferme girano con `sandbox=""` (niente script); i prototipi con
+  `allow-scripts` e senza `allow-same-origin`. Lo stato delle opzioni passa da
+  postMessage: vale solo il messaggio dell'iframe di quella tavola.
 
-  Gesti: rotella o trackpad spostano, Ctrl/Cmd + rotella (o pizzico) zooma sul
-  puntatore, trascinare lo sfondo sposta, clic seleziona, doppio clic su un
-  prototipo interattivo entra in prova; un clic sullo sfondo torna alla tela
-  (Esc no: in prova la tastiera e' del prototipo, che usa i suoi tasti).
+  Griglia: rotella sposta, Ctrl/Cmd + rotella (o pizzico) zooma, clic apre.
+  Lettura: il prototipo riceve subito puntatore e tastiera.
 -->
 <script lang="ts" module>
-	/** Zoom e spostamento: condivisi fra due tele per confrontarle alla stessa scala (SD-005). */
-	export interface CanvasView {
-		zoom: number;
-		x: number;
-		y: number;
-	}
 	let nextCanvasInstance = 0;
 </script>
 
@@ -32,47 +28,65 @@
 	import { ensurePreviewVendorPublished } from '#lib/prototype/vendor.ts';
 	import { precompilePrototype } from '#lib/prototype/precompile.ts';
 	import { preparePrototype, renderPreparedPrototype } from '#lib/prototype/wrapper.ts';
+	import { IconPlay } from '#lib/icons.ts';
+	import type { BoardChanges } from './archive.ts';
 	import type { PaperDocument } from './core.ts';
-	import { containsEmbed, frameSource, pageFrames, type FrameBox } from './document.ts';
+	import { containsEmbed, frameSource, pageFrames } from './document.ts';
+	import { acceptedValues, OPTIONS_MESSAGE, OPTIONS_SET_MESSAGE, type BoardsMeta, type OptionValues } from './boards.ts';
+	import { gridLayout } from './layout.ts';
 
 	let {
 		doc,
-		pageId,
-		selectedId = $bindable(null),
-		view = $bindable({ zoom: 1, x: 0, y: 0 }),
-		autoFit = true,
-		label
+		meta = {},
+		openId = $bindable(null),
+		zoom = $bindable(null),
+		initialValues = {},
+		busy = [],
+		changed = null,
+		label,
+		onValues
 	}: {
 		doc: PaperDocument;
-		pageId?: string;
-		selectedId?: string | null;
-		view?: CanvasView;
-		/** Adatta la vista alle tavole alla prima apertura. */
-		autoFit?: boolean;
+		meta?: BoardsMeta;
+		/** Tavola aperta in lettura; null: la griglia. */
+		openId?: string | null;
+		/** Scala della lettura; null: adattata alla larghezza. */
+		zoom?: number | null;
+		/** Scelte salvate con la versione, per tavola. */
+		initialValues?: Record<string, OptionValues>;
+		/** Tavole su cui lavora un agente a parte. */
+		busy?: readonly string[];
+		/** Cosa e' cambiato in questa versione, per nome della tavola. */
+		changed?: BoardChanges | null;
 		label?: string;
+		/** Stato delle opzioni di una tavola, a ogni cambiamento. */
+		onValues?: (boardId: string, values: OptionValues) => void;
 	} = $props();
 
-	const MIN_ZOOM = 0.05;
+	const MIN_ZOOM = 0.03;
 	const MAX_ZOOM = 4;
-	const FIT_PADDING = 48;
+	const FIT_PADDING = 32;
+	/** Altezza a schermo del nome sopra la tavola. */
+	const LABEL_SPACE = 28;
 
 	let viewport = $state<HTMLDivElement | null>(null);
-	const zoom = $derived(view.zoom);
-	const panX = $derived(view.x);
-	const panY = $derived(view.y);
+	let width = $state(0);
+	let height = $state(0);
+	let view = $state({ zoom: 1, x: 0, y: 0 });
 	let panning = $state(false);
-	/** Prototipo interattivo in prova: il suo iframe riceve puntatore e tastiera. */
-	let activeId = $state<string | null>(null);
-	// Solo la prima apertura conta: la vista resta poi quella dell'utente.
-	let fitted = untrack(() => !autoFit);
+	/** Vero finche' l'utente non sposta o ingrandisce: la griglia segue lo spazio. */
+	let autoFit = $state(true);
 
-	let frames = $derived(pageFrames(doc, pageId));
+	const frames = $derived(pageFrames(doc));
+	const grid = $derived(gridLayout(frames, meta, width > 0 && height > 0 ? width / height : 1.4));
+	const reading = $derived(openId === null ? null : (frames.find((f) => f.id === openId) ?? null));
+	const readScale = $derived(reading ? (zoom ?? Math.min(1, Math.max(0.1, (width - FIT_PADDING * 2) / reading.width))) : 1);
 	// Un documento per tavola, ricalcolato solo quando cambia il documento.
-	let sources = $derived(new Map(frames.map((f) => [f.id, frameSource(doc, f.id)])));
+	const sources = $derived(new Map(frames.map((f) => [f.id, frameSource(doc, f.id, meta[f.id])])));
 	// Una tavola con un Embed annidato deve poter eseguire lo script del
 	// prototipo, come nello snapshot; resta comunque isolata (niente
 	// allow-same-origin).
-	let interactiveFrames = $derived(new Set(frames.filter((f) => containsEmbed(doc, f.id)).map((f) => f.id)));
+	const interactiveFrames = $derived(new Set(frames.filter((f) => containsEmbed(doc, f.id)).map((f) => f.id)));
 	const canvasKey = `design-canvas-${++nextCanvasInstance}`;
 	const inTauri = isTauri();
 	let frameUrls = $state<Record<string, string>>({});
@@ -143,48 +157,94 @@
 		publishedKeys.clear();
 	});
 
+	// ---- opzioni del prototipo (SD-019) ---------------------------------------
+	const frameEls = $state<Record<string, HTMLIFrameElement | null>>({});
+	const ready = new Set<string>();
+
+	function sendValues(boardId: string) {
+		const options = meta[boardId]?.options;
+		if (!options?.length) return;
+		// Origine opaca: `*` e' l'unico bersaglio possibile, e il messaggio porta solo le opzioni.
+		frameEls[boardId]?.contentWindow?.postMessage({ type: OPTIONS_SET_MESSAGE, values: acceptedValues(options, initialValues[boardId]) }, '*');
+	}
+
+	function onMessage(event: MessageEvent) {
+		if (event.data?.type !== OPTIONS_MESSAGE) return;
+		const frame = frames.find((f) => frameEls[f.id]?.contentWindow === event.source);
+		const options = frame && meta[frame.id]?.options;
+		if (!frame || !options?.length) return;
+		if (event.data.ready === true) {
+			ready.add(frame.id);
+			sendValues(frame.id);
+		}
+		onValues?.(frame.id, acceptedValues(options, event.data.values));
+	}
+
+	// Cambiando versione una tavola identica non si ricarica: prende comunque le
+	// scelte salvate con la versione che si sta guardando.
+	$effect(() => {
+		void initialValues;
+		untrack(() => {
+			for (const id of ready) sendValues(id);
+		});
+	});
+
+	// ---- griglia ---------------------------------------------------------------
+	export function fit() {
+		if (!width || !height || !grid.width) return;
+		autoFit = true;
+		const scale = Math.min(1, Math.max(MIN_ZOOM, Math.min((width - FIT_PADDING * 2) / grid.width, (height - FIT_PADDING * 2 - LABEL_SPACE) / grid.height)));
+		view = { zoom: scale, x: (width - grid.width * scale) / 2, y: Math.max(FIT_PADDING + LABEL_SPACE, (height - grid.height * scale) / 2) };
+	}
+
 	function zoomAt(next: number, cx: number, cy: number) {
 		const target = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next));
-		// Oggetto nuovo a ogni passo: la vista puo' essere condivisa con un'altra tela.
-		view = { zoom: target, x: cx - (cx - panX) * (target / zoom), y: cy - (cy - panY) * (target / zoom) };
+		autoFit = false;
+		view = { zoom: target, x: cx - (cx - view.x) * (target / view.zoom), y: cy - (cy - view.y) * (target / view.zoom) };
 	}
 
-	export function fit() {
-		const rect = viewport?.getBoundingClientRect();
-		if (!rect || !frames.length) return;
-		const minX = Math.min(...frames.map((f) => f.x));
-		const minY = Math.min(...frames.map((f) => f.y));
-		const width = Math.max(...frames.map((f) => f.x + f.width)) - minX;
-		const height = Math.max(...frames.map((f) => f.y + f.height)) - minY;
-		const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.min((rect.width - FIT_PADDING * 2) / width, (rect.height - FIT_PADDING * 2) / height, 1)));
-		view = { zoom: next, x: (rect.width - width * next) / 2 - minX * next, y: (rect.height - height * next) / 2 - minY * next };
+	/** Zoom della vista corrente dai comandi della barra. */
+	export function zoomBy(factor: number) {
+		if (reading) zoom = Math.min(MAX_ZOOM, Math.max(0.1, readScale * factor));
+		else zoomAt(view.zoom * factor, width / 2, height / 2);
 	}
 
-	function zoomBy(factor: number) {
-		const rect = viewport?.getBoundingClientRect();
-		zoomAt(zoom * factor, (rect?.width ?? 0) / 2, (rect?.height ?? 0) / 2);
+	export function scale(): number {
+		return reading ? readScale : view.zoom;
 	}
+
+	$effect(() => {
+		void grid;
+		if (width && height && !reading && untrack(() => autoFit)) untrack(fit);
+	});
+
+	// Aprendo un'altra tavola si riparte dall'alto.
+	$effect(() => {
+		void openId;
+		if (viewport) viewport.scrollTo(0, 0);
+	});
 
 	function onWheel(event: WheelEvent) {
-		event.preventDefault();
 		if (event.ctrlKey || event.metaKey) {
+			event.preventDefault();
+			const factor = Math.exp(-event.deltaY * 0.01);
+			if (reading) return zoomBy(factor);
 			const rect = viewport!.getBoundingClientRect();
-			zoomAt(zoom * Math.exp(-event.deltaY * 0.01), event.clientX - rect.left, event.clientY - rect.top);
-		} else {
-			view = { zoom, x: panX - event.deltaX, y: panY - event.deltaY };
+			zoomAt(view.zoom * factor, event.clientX - rect.left, event.clientY - rect.top);
+		} else if (!reading) {
+			event.preventDefault();
+			autoFit = false;
+			view = { ...view, x: view.x - event.deltaX, y: view.y - event.deltaY };
 		}
 	}
 
 	let last: { x: number; y: number } | null = null;
 
 	function onPointerDown(event: PointerEvent) {
+		if (reading) return;
 		// Solo lo sfondo (o il tasto centrale ovunque) sposta la vista.
 		const onBackground = event.target === viewport || (event.target as HTMLElement).dataset.world !== undefined;
 		if (!(onBackground && event.button === 0) && event.button !== 1) return;
-		if (onBackground && event.button === 0) {
-			selectedId = null;
-			activeId = null;
-		}
 		panning = true;
 		last = { x: event.clientX, y: event.clientY };
 		viewport?.setPointerCapture(event.pointerId);
@@ -192,7 +252,8 @@
 
 	function onPointerMove(event: PointerEvent) {
 		if (!panning || !last) return;
-		view = { zoom, x: panX + event.clientX - last.x, y: panY + event.clientY - last.y };
+		autoFit = false;
+		view = { ...view, x: view.x + event.clientX - last.x, y: view.y + event.clientY - last.y };
 		last = { x: event.clientX, y: event.clientY };
 	}
 
@@ -201,158 +262,108 @@
 		last = null;
 	}
 
-	function select(frame: FrameBox) {
-		selectedId = frame.id;
-		if (activeId !== frame.id) activeId = null;
-	}
-
-	function onKeydown(event: KeyboardEvent) {
-		if (event.key === 'Escape' && activeId) activeId = null;
-		else if (event.key === 'Escape') selectedId = null;
-	}
-
 	// `wheel` non passivo per poter impedire lo scorrimento della pagina.
 	$effect(() => {
 		const node = viewport;
 		if (!node) return;
 		node.addEventListener('wheel', onWheel, { passive: false });
-		return () => node.removeEventListener('wheel', onWheel);
-	});
-
-	// Prima vista: tutte le tavole dentro l'area.
-	$effect(() => {
-		if (!viewport || fitted || !frames.length) return;
-		fitted = true;
-		fit();
+		window.addEventListener('message', onMessage);
+		return () => {
+			node.removeEventListener('wheel', onWheel);
+			window.removeEventListener('message', onMessage);
+		};
 	});
 </script>
 
-<div class="design-canvas">
-	<div class="toolbar" role="toolbar" aria-label={m.design_view()}>
-		<button class="ui-button ui-button-sm ui-button-ghost" type="button" onclick={() => zoomBy(1 / 1.25)} aria-label={m.design_zoom_out()}>−</button>
-		<span class="zoom ui-count" aria-live="polite">{Math.round(zoom * 100)}%</span>
-		<button class="ui-button ui-button-sm ui-button-ghost" type="button" onclick={() => zoomBy(1.25)} aria-label={m.design_zoom_in()}>+</button>
-		<button class="ui-button ui-button-sm ui-button-ghost" type="button" onclick={fit}>{m.design_fit()}</button>
-		<button
-			class="ui-button ui-button-sm ui-button-ghost"
-			type="button"
-			onclick={() => {
-				const rect = viewport?.getBoundingClientRect();
-				zoomAt(1, (rect?.width ?? 0) / 2, (rect?.height ?? 0) / 2);
-			}}>100%</button
-		>
-		{#if activeId}
-			<span class="mode">{m.design_in_trial()}</span>
-		{/if}
-	</div>
-
-	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<div
+	bind:this={viewport}
+	bind:clientWidth={width}
+	bind:clientHeight={height}
+	class="viewport"
+	class:panning
+	class:reading={reading !== null}
+	role="group"
+	aria-label={label ?? m.design_canvas_label()}
+	onpointerdown={onPointerDown}
+	onpointermove={onPointerMove}
+	onpointerup={onPointerUp}
+	onpointercancel={onPointerUp}
+>
 	<div
-		bind:this={viewport}
-		class="viewport"
-		class:panning
-		role="application"
-		aria-label={label ?? m.design_canvas_label()}
-		tabindex="-1"
-		onpointerdown={onPointerDown}
-		onpointermove={onPointerMove}
-		onpointerup={onPointerUp}
-		onpointercancel={onPointerUp}
-		onkeydown={onKeydown}
+		class="world"
+		data-world
+		style:transform={reading ? 'none' : `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`}
+		style:--zoom={reading ? 1 : view.zoom}
 	>
-		<div class="world" data-world style:transform="translate({panX}px, {panY}px) scale({zoom})" style:--zoom={zoom}>
-			{#each frames as frame (frame.id)}
-				{@const interactive = interactiveFrames.has(frame.id)}
-				<div
-					class="frame"
-					class:selected={selectedId === frame.id}
-					class:active={activeId === frame.id}
-					style:left="{frame.x}px"
-					style:top="{frame.y}px"
-					style:width="{frame.width}px"
-					style:height="{frame.height}px"
-				>
-					<div class="frame-label">
-						{frame.name}{#if interactive}<span class="kind">{m.design_trial_kind()}</span>{/if}
+		{#each grid.cells as cell (cell.id)}
+			{@const interactive = interactiveFrames.has(cell.id)}
+			{@const open = reading?.id === cell.id}
+			<div
+				class="slot"
+				class:away={reading !== null && !open}
+				style:left={open ? null : `${cell.x}px`}
+				style:top={open ? null : `${cell.y}px`}
+				style:width="{cell.width * (open ? readScale : 1)}px"
+				style:height="{cell.height * (open ? readScale : 1)}px"
+			>
+				{#if !reading}
+					<div class="frame-label" style:max-width="{cell.width}px">
+						{#if interactive}<span class="kind" title={m.design_kind_live()}><IconPlay aria-hidden="true" /></span>{/if}
+						<span class="name">{cell.name}</span>
+						{#if busy.includes(cell.id)}
+							<span class="tag working">{m.design_busy()}</span>
+						{:else if changed?.added.includes(cell.name)}
+							<span class="tag">{m.design_added_tag()}</span>
+						{:else if changed?.changed.includes(cell.name)}
+							<span class="tag">{m.design_changed_tag()}</span>
+						{/if}
 					</div>
-					{#if inTauri}
-						<iframe
-							title={frame.name}
-							src={frameUrls[frame.id]}
-							sandbox={interactive ? 'allow-scripts' : ''}
-							inert={activeId !== frame.id}
-						></iframe>
-					{:else}
-						<iframe
-							title={frame.name}
-							srcdoc={frameDocs[frame.id]}
-							sandbox={interactive ? 'allow-scripts' : ''}
-							inert={activeId !== frame.id}
-						></iframe>
-					{/if}
-					{#if activeId !== frame.id}
-						<button
-							type="button"
-							class="hit"
-							aria-label={frame.name}
-							aria-pressed={selectedId === frame.id}
-							onclick={() => select(frame)}
-							ondblclick={() => {
-								if (interactive) activeId = frame.id;
-							}}
-						></button>
-					{/if}
-				</div>
-			{/each}
-		</div>
+				{/if}
+				<iframe
+					bind:this={frameEls[cell.id]}
+					title={cell.name}
+					src={inTauri ? frameUrls[cell.id] : undefined}
+					srcdoc={inTauri ? undefined : frameDocs[cell.id]}
+					sandbox={interactive ? 'allow-scripts' : ''}
+					inert={!(open && interactive)}
+					style:width="{cell.width}px"
+					style:height="{cell.height}px"
+					style:transform={open ? `scale(${readScale})` : 'none'}
+				></iframe>
+				{#if !reading}
+					<button
+						type="button"
+						class="hit"
+						aria-label={interactive ? m.design_open_live({ name: cell.name }) : m.design_open_still({ name: cell.name })}
+						onclick={() => (openId = cell.id)}
+					></button>
+				{/if}
+			</div>
+		{/each}
 	</div>
 </div>
 
 <style>
-	.design-canvas {
-		display: flex;
-		flex-direction: column;
-		width: 100%;
-		height: 100%;
-		min-height: 0;
-		background: var(--bg-sunken);
-	}
-
-	.toolbar {
-		display: flex;
-		align-items: center;
-		gap: var(--space-1);
-		padding: var(--space-1) var(--space-2);
-		border-bottom: 1px solid var(--line);
-		flex: none;
-	}
-
-	.zoom {
-		min-width: 44px;
-		text-align: center;
-		font-size: var(--text-meta);
-		color: var(--ink-muted);
-		font-variant-numeric: tabular-nums;
-	}
-
-	.mode {
-		margin-left: auto;
-		font-size: var(--text-caption);
-		color: var(--brand-ink);
-	}
-
 	.viewport {
 		position: relative;
 		flex: 1;
+		min-width: 0;
 		min-height: 0;
 		overflow: hidden;
 		touch-action: none;
 		cursor: grab;
-		outline: none;
+		background: var(--bg-sunken);
 	}
 
 	.viewport.panning {
 		cursor: grabbing;
+	}
+
+	.viewport.reading {
+		overflow: auto;
+		touch-action: auto;
+		cursor: default;
 	}
 
 	.world {
@@ -360,45 +371,78 @@
 		left: 0;
 		top: 0;
 		transform-origin: 0 0;
-		will-change: transform;
 	}
 
-	.frame {
+	.reading .world {
+		position: static;
+		display: flex;
+		width: max-content;
+		min-width: 100%;
+		padding: var(--space-4) 32px;
+		box-sizing: border-box;
+	}
+
+	.slot {
 		position: absolute;
 	}
 
-	.frame iframe {
-		display: block;
-		width: 100%;
-		height: 100%;
-		border: 0;
-		background: transparent;
+	.reading .slot {
+		position: relative;
+		margin-inline: auto;
+		flex: none;
 	}
 
-	/* Contorno di spessore costante sullo schermo, qualunque sia lo zoom. */
-	.frame.selected,
-	.frame.active {
-		outline: calc(2px / var(--zoom)) solid var(--brand);
+	/* `display: none` nasconde l'iframe senza scaricarlo: la prova resta com'era. */
+	.slot.away {
+		display: none;
+	}
+
+	.slot iframe {
+		display: block;
+		border: 0;
+		background: transparent;
+		transform-origin: 0 0;
 	}
 
 	.frame-label {
 		position: absolute;
 		left: 0;
 		bottom: 100%;
-		padding-bottom: calc(6px / var(--zoom));
+		display: flex;
+		align-items: center;
+		gap: calc(5px / var(--zoom));
+		padding-bottom: calc(5px / var(--zoom));
 		font-size: calc(var(--text-caption) / var(--zoom));
+		line-height: 1.3;
 		color: var(--ink-muted);
 		white-space: nowrap;
 		pointer-events: none;
 	}
 
-	.frame.selected .frame-label {
-		color: var(--brand-ink);
+	.name {
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 
 	.kind {
-		margin-left: 0.5em;
-		color: var(--ink-faint);
+		display: inline-flex;
+		flex: none;
+		color: var(--brand-ink);
+		--icon-size: calc(11px / var(--zoom));
+	}
+
+	.kind :global(svg) {
+		width: calc(11px / var(--zoom));
+		height: calc(11px / var(--zoom));
+	}
+
+	.tag {
+		flex: none;
+		color: var(--brand-ink);
+	}
+
+	.tag.working {
+		color: var(--warn);
 	}
 
 	.hit {
@@ -407,7 +451,11 @@
 		padding: 0;
 		border: 0;
 		background: transparent;
-		cursor: default;
+		cursor: pointer;
+	}
+
+	.hit:hover {
+		outline: calc(1px / var(--zoom)) solid var(--line-strong);
 	}
 
 	.hit:focus-visible {

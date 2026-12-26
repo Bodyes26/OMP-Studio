@@ -28,10 +28,14 @@ import {
 	changeLabel,
 	designFiles,
 	isDesignPath,
+	isStudioPath,
 	parseDesign,
 	readmeFor
 } from "../../src/lib/design/folder.ts";
 import type { PaperDocument } from "../../src/lib/design/core.ts";
+import { BOARDS_FILE } from "../../src/lib/design/boards.ts";
+import { SPEC_FILE } from "../../src/lib/design/spec.ts";
+import { parseEvent, promptLine, type DesignEvent, type DesignSave } from "../../src/lib/design/rounds.ts";
 
 export type StorageMode = "studio" | "project";
 
@@ -47,15 +51,29 @@ export interface VersionOrigin {
 	sessionId?: string;
 	toolCallId?: string;
 	tool?: string;
+	/** Messaggio dell'utente a cui il salvataggio risponde (SD-017). */
+	turn?: string;
+	prompt?: string;
+	/** Titolo breve della versione. */
+	title?: string;
+	dropped?: string;
+	event?: DesignEvent;
 }
 
-export interface DesignVersion {
-	hash: string;
-	short: string;
-	subject: string;
-	date: string;
-	sessionId: string | null;
-	toolCallId: string | null;
+export type DesignVersion = DesignSave;
+
+/** Design e dati di Studio (`studio/*.json`) allo stesso salvataggio. */
+export interface DesignState {
+	doc: PaperDocument;
+	studio: Map<string, string>;
+}
+
+/** Tavola affidata a un agente a parte (SD-021): chi non ha il lasciapassare non la riscrive. */
+export interface DesignClaim {
+	designId: string;
+	boardId: string;
+	token: string;
+	expires: number;
 }
 
 export class StoreError extends Error {}
@@ -155,6 +173,12 @@ function projectKey(cwd: string, git: ProjectGit | null): string {
 	const root = git?.mainRoot ?? realpathSync(resolve(cwd));
 	const normalized = root.replace(/\\/g, "/").replace(/^\/\/\?\//, "").replace(/\/+$/, "").toLowerCase();
 	return `p-${createHash("sha256").update(normalized).digest("hex").slice(0, 16)}`;
+}
+
+/** Cartella di lavoro (corsia o Principale) e copia principale del progetto. */
+export function projectRoots(cwd: string): { root: string; mainRoot: string } {
+	const git = projectGit(cwd);
+	return { root: git?.worktree ?? resolve(cwd), mainRoot: git?.mainRoot ?? resolve(cwd) };
 }
 
 /** Cartella di Studio per questo progetto: configurazione, archivio C e render degli snapshot. */
@@ -285,8 +309,17 @@ export interface DesignStore {
 	exists(id: string): boolean;
 	/** Ultima versione, o quella a `rev` (hash) letta dalla storia, non dalla cartella. */
 	read(id: string, rev?: string): PaperDocument;
+	/** Come `read`, con i dati di Studio. */
+	state(id: string, rev?: string): DesignState;
 	/** Salva una versione; null se il design e' identico all'ultima. */
 	save(id: string, doc: PaperDocument, origin: VersionOrigin): string | null;
+	/**
+	 * Legge l'ultima versione, la cambia e la salva sotto lo stesso lock: due
+	 * chat che scrivono insieme non si cancellano a vicenda. `change` riceve
+	 * null se il design non esiste ancora.
+	 */
+	update<T>(id: string, change: (current: DesignState | null) => { state: DesignState; origin: VersionOrigin; result: T }): { version: string | null; state: DesignState; result: T };
+	claims(id: string): DesignClaim[];
 	history(id: string, limit?: number, skip?: number): DesignVersion[];
 	renderDir(id: string): string;
 }
@@ -297,20 +330,22 @@ function checkId(id: string): string {
 }
 
 /** Scrive l'ultima versione nella cartella scelta: solo i file cambiati, via le pagine tolte. */
-function writeLatest(dir: string, doc: PaperDocument): void {
+function writeLatest(dir: string, { doc, studio }: DesignState): void {
 	mkdirSync(join(dir, PAGES_DIR), { recursive: true });
-	const files = designFiles(doc);
+	const files = new Map([...designFiles(doc), ...studio]);
 	const readme = readText(join(dir, README));
 	if (readme === undefined || readme.includes(README_MARKER)) files.set(README, readmeFor(doc));
 	if (readText(join(dir, GITATTRIBUTES)) === undefined) files.set(GITATTRIBUTES, ATTRIBUTES);
 	for (const [rel, content] of files) {
 		const path = join(dir, ...rel.split("/"));
-		if (readText(path) !== content) writeAtomic(path, content);
+		if (readText(path) === content) continue;
+		mkdirSync(dirname(path), { recursive: true });
+		writeAtomic(path, content);
 	}
 	for (const name of readdirSync(join(dir, PAGES_DIR))) {
 		if (name.endsWith(".json") && !files.has(`${PAGES_DIR}/${name}`)) rmSync(join(dir, PAGES_DIR, name), { force: true });
 	}
-	for (const rel of [TOKENS, COMMENTS]) if (!files.has(rel)) rmSync(join(dir, rel), { force: true });
+	for (const rel of [TOKENS, COMMENTS, BOARDS_FILE, SPEC_FILE]) if (!files.has(rel)) rmSync(join(dir, rel), { force: true });
 }
 
 /** Lunghezza in byte UTF-8, come la chiede `data <n>` di fast-import. */
@@ -363,8 +398,8 @@ export function openStore(cwd: string, env: NodeJS.ProcessEnv = process.env): De
 				return null;
 			}
 		};
-		function readAt(rev: string): PaperDocument {
-			const paths = at("ls-tree", "-r", "-z", "--name-only", rev).toString("utf8").split("\0").filter(isDesignPath);
+		function readAt(rev: string): DesignState {
+			const paths = at("ls-tree", "-r", "-z", "--name-only", rev).toString("utf8").split("\0").filter((path) => isDesignPath(path) || isStudioPath(path));
 			// Un solo processo per tutti i file: `cat-file --batch` con `<rev>:<percorso>`.
 			const data = runGit(targetGitDir, studioDir, ["cat-file", "--batch"], paths.map((p) => `${rev}:${p}`).join("\n") + "\n");
 			const texts = new Map<string, string>();
@@ -378,7 +413,7 @@ export function openStore(cwd: string, env: NodeJS.ProcessEnv = process.env): De
 				texts.set(path, data.subarray(pos, pos + size).toString("utf8"));
 				pos += size + 1;
 			}
-			return parseDesign((path) => texts.get(path));
+			return { doc: parseDesign((path) => texts.get(path)), studio: new Map([...texts].filter(([path]) => isStudioPath(path))) };
 		}
 		return { at, ref, tip, readAt };
 	}
@@ -402,6 +437,9 @@ export function openStore(cwd: string, env: NodeJS.ProcessEnv = process.env): De
 			return initial.tip(id) !== null;
 		},
 		read(id, rev) {
+			return this.state(id, rev).doc;
+		},
+		state(id, rev) {
 			const head = initial.tip(id);
 			if (!head) throw new StoreError(`File not found: "${id}".`);
 			if (rev === undefined) return initial.readAt(head);
@@ -416,41 +454,65 @@ export function openStore(cwd: string, env: NodeJS.ProcessEnv = process.env): De
 			return initial.readAt(full);
 		},
 		save(id, doc, origin) {
+			return this.update(id, (current) => ({ state: { doc, studio: current?.studio ?? new Map() }, origin, result: null })).version;
+		},
+		update(id, change) {
 			const release = acquireStoreLock(studioDir);
 			try {
 				const current = resolveCurrent();
 				const archive = ops(current.gitDir);
 				const parent = archive.tip(id);
-				const files = designFiles(doc);
-				const before = parent ? designFiles(archive.readAt(parent)) : new Map<string, string>();
+				const old = parent ? archive.readAt(parent) : null;
+				const { state, origin, result } = change(old);
+				const files = new Map([...designFiles(state.doc), ...state.studio]);
+				const before = old ? new Map([...designFiles(old.doc), ...old.studio]) : new Map<string, string>();
 				const changed = [...new Set([...files.keys(), ...before.keys()])].filter((path) => files.get(path) !== before.get(path));
-				if (parent && !changed.length) return null;
-				const labels = [...new Set(changed.map((path) => changeLabel(path, doc)))];
+				// Un evento o un titolo contano anche a contenuto identico.
+				if (parent && !changed.length && !origin.event) return { version: null, state, result };
+				const labels = [...new Set(changed.map((path) => changeLabel(path, state.doc)))];
+				const line = (text: string) => text.replace(/\s+/g, " ").trim();
 				const trailers = [
 					origin.tool && `Studio-Tool: ${origin.tool}`,
 					origin.sessionId && `Studio-Session: ${origin.sessionId}`,
-					origin.toolCallId && `Studio-Tool-Call: ${origin.toolCallId}`
+					origin.toolCallId && `Studio-Tool-Call: ${origin.toolCallId}`,
+					origin.turn && `Studio-Turn: ${origin.turn}`,
+					origin.prompt && `Studio-Prompt: ${line(origin.prompt)}`,
+					origin.title && `Studio-Title: ${line(origin.title)}`,
+					origin.dropped && `Studio-Dropped: ${line(origin.dropped)}`,
+					origin.event && `Studio-Event: ${JSON.stringify(origin.event)}`
 				].filter(Boolean);
-				const message = [origin.summary, "", `Changed: ${labels.join(", ")}`, "", ...trailers, ""].join("\n");
+				const message = [line(origin.summary), "", ...(labels.length ? [`Changed: ${labels.join(", ")}`, ""] : []), ...trailers, ""].join("\n");
 				const now = Math.floor(Date.now() / 1000);
 				let stream = `commit ${archive.ref(id)}\ncommitter ${IDENTITY} ${now} +0000\ndata ${bytes(message)}\n${message}\n`;
 				if (parent) stream += `from ${parent}\n`;
 				stream += "deleteall\n";
 				for (const [path, text] of files) stream += `M 100644 inline ${path}\ndata ${bytes(text)}\n${text}\n`;
 				stream += "done\n";
-				// fast-import rifiuta un aggiornamento che non discende dal riferimento attuale:
-				// se un'altra corsia ha salvato nel frattempo, l'errore arriva all'agente.
 				runGit(current.gitDir, studioDir, ["fast-import", "--quiet", "--done", "--date-format=raw"], stream);
 				const hash = archive.tip(id)!;
-				if (current.latestDir) writeLatest(join(current.latestDir, id), doc);
-				return hash;
+				if (current.latestDir) writeLatest(join(current.latestDir, id), state);
+				return { version: hash, state, result };
 			} finally {
 				release();
 			}
 		},
+		claims(id) {
+			try {
+				const raw = JSON.parse(readText(join(studioDir, "claims.json")) ?? "[]") as DesignClaim[];
+				return raw.filter((claim) => claim.designId === id && claim.expires > Date.now());
+			} catch {
+				return [];
+			}
+		},
 		history(id, limit = 20, skip = 0) {
 			if (!initial.tip(id)) return [];
-			const format = "%H%x1f%h%x1f%s%x1f%cI%x1f%(trailers:key=Studio-Session,valueonly,separator=)%x1f%(trailers:key=Studio-Tool-Call,valueonly,separator=)%x1e";
+			const trailer = (key: string) => `%(trailers:key=Studio-${key},valueonly,separator=)`;
+			const format = ["%H", "%h", "%s", "%cI", ...["Session", "Tool-Call", "Turn", "Prompt", "Title", "Dropped", "Event"].map(trailer)].join("%x1f") + "%x1e";
+			// Salvataggi nati prima dei turni: Studio li ha ricavati dalle chat (design.rs).
+			let known: Record<string, { turn: string; prompt: string }> = {};
+			try {
+				known = JSON.parse(readText(join(studioDir, "turns.json")) ?? "{}");
+			} catch {}
 			return initial
 				.at("log", `--max-count=${limit}`, `--skip=${skip}`, `--format=${format}`, initial.ref(id))
 				.toString("utf8")
@@ -458,8 +520,22 @@ export function openStore(cwd: string, env: NodeJS.ProcessEnv = process.env): De
 				.map((row) => row.trim())
 				.filter(Boolean)
 				.map((row) => {
-					const [hash, short, subject, date, sessionId, toolCallId] = row.split("\x1f");
-					return { hash: hash!, short: short!, subject: subject!, date: date!, sessionId: sessionId?.trim() || null, toolCallId: toolCallId?.trim() || null };
+					const [hash, short, subject, date, ...rest] = row.split("\x1f");
+					const [sessionId, toolCallId, turn, prompt, title, dropped, event] = rest.map((value) => value.trim() || null);
+					const old = known[hash!];
+					return {
+						hash: hash!,
+						short: short!,
+						subject: subject!,
+						date: date!,
+						sessionId: sessionId ?? null,
+						toolCallId: toolCallId ?? null,
+						turn: turn ?? old?.turn ?? null,
+						prompt: prompt ?? (old?.prompt ? promptLine(old.prompt) : null),
+						title: title ?? null,
+						dropped: dropped ?? null,
+						event: parseEvent(event)
+					};
 				});
 		},
 		renderDir(id) {

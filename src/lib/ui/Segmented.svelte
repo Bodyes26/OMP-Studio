@@ -32,6 +32,8 @@
 		panelIdPrefix?: string;
 		/** Occupa tutta la larghezza con opzioni di pari misura (colonne strette). */
 		fill?: boolean;
+		/** Selettore a celle uguali con fondo scorrevole. */
+		sliding?: boolean;
 		onChange?: (val: P) => void;
 	}
 
@@ -46,6 +48,7 @@
 		tabIdPrefix = 'tab-',
 		panelIdPrefix = 'panel-',
 		fill = false,
+		sliding = false,
 		onChange
 	}: SegmentedProps<T> = $props();
 
@@ -120,14 +123,17 @@
 	class="segmented-group"
 	class:disabled
 	class:fill
+	class:sliding
+	style:--cells={sliding ? options.length : undefined}
+	style:--selected={sliding ? options.findIndex(opt => opt.value === value) : undefined}
 	aria-label={ariaLabel}
 	aria-labelledby={ariaLabelledBy}
 	aria-describedby={ariaDescribedBy}
 	aria-disabled={disabled}
 >
 	{#each options as opt, i (opt.value)}
-		{#if opt.icon}
-			<Tooltip text={opt.tooltip ?? opt.label}>
+		{#if opt.icon || (sliding && opt.tooltip)}
+			<Tooltip text={opt.tooltip ?? opt.label} openDelay={sliding ? 500 : 300} quickSwitch={!sliding}>
 				{@render option(opt, i)}
 			</Tooltip>
 		{:else}
@@ -186,6 +192,36 @@
 		display: flex;
 		width: 100%;
 	}
+
+	.segmented-group.sliding {
+		display: grid;
+		grid-template-columns: repeat(var(--cells), minmax(0, 1fr));
+		position: relative;
+		gap: 4px;
+		padding: 3px;
+		background: var(--bg-sunken);
+		border-radius: var(--radius-md);
+		overflow: hidden;
+	}
+	.sliding::before {
+		content: '';
+		position: absolute;
+		inset: 3px auto 3px 3px;
+		width: calc((100% - 6px - (var(--cells) - 1) * 4px) / var(--cells));
+		transform: translateX(calc(var(--selected) * (100% + 4px)));
+		background: var(--bg-active);
+		border-radius: var(--radius-sm);
+		pointer-events: none;
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		:global(:root:not([data-animations="false"])) .sliding::before {
+			transition: transform 210ms var(--ease-out);
+		}
+	}
+	.sliding .segmented-button { width: 100%; height: 30px; padding: 0 2px; font-size: var(--text-label); }
+	.sliding .segmented-button::after { display: none; }
+	.sliding .segmented-button:disabled { pointer-events: none; }
+	.sliding .segmented-button:active:not(:disabled) { background: transparent; }
 
 	/* Altezza fissa da 26 px come l'opzione iconica: con il solo padding il
 	   testo misurava 24 px e in un gruppo misto i pulsanti non combaciavano. */

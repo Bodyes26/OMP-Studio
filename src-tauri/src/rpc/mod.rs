@@ -92,7 +92,16 @@ pub struct RpcSession {
     adoptable: bool,
 }
 
+/// Corsia di un agente a parte di Studio Design (SD-021).
+const DESIGN_JOB_LANE: &str = "design-";
+
 impl RpcSession {
+    /// Non lavora sul ramo: non prende ne' libera l'ammissione interattiva del
+    /// progetto, che appartiene alla chat dell'utente.
+    fn is_design_job(&self) -> bool {
+        self.lane_id.as_deref().is_some_and(|lane| lane.starts_with(DESIGN_JOB_LANE))
+    }
+
     pub fn kill_tree(&self) {
         if self.killed.swap(true, Ordering::SeqCst) {
             return;
@@ -2099,6 +2108,7 @@ pub async fn rpc_open(
     max_cost_usd: Option<f64>,
     prevent_payg: Option<bool>,
     execution_id: Option<String>,
+    design_claim: Option<String>,
 ) -> Result<u64, String> {
     let manager = manager.inner().clone();
     let consumer = NewConsumer::channel(on_event, webview.label().to_string());
@@ -2120,6 +2130,7 @@ pub async fn rpc_open(
                 max_cost_usd,
                 prevent_payg,
                 execution_id,
+                design_claim,
             },
             consumer,
         )
@@ -2150,6 +2161,9 @@ pub(crate) struct OpenMainArgs {
     pub max_cost_usd: Option<f64>,
     pub prevent_payg: Option<bool>,
     pub execution_id: Option<String>,
+    /// Agente a parte di Studio Design (SD-021): legge il progetto, scrive solo
+    /// nell'archivio dei design. Non e' una seconda esecuzione sul ramo (R-MI-94).
+    pub design_claim: Option<String>,
 }
 
 type GuiExtensionSource = (&'static str, &'static str);
@@ -2252,9 +2266,10 @@ pub(crate) fn open_main_session(
         max_cost_usd,
         prevent_payg,
         execution_id,
+        design_claim,
     } = args;
     let arrival = resume.as_deref().map(|id| crate::session_move::moved_notice(id, &cwd)).transpose()?.flatten();
-    let is_read_only = read_only.unwrap_or(false);
+    let is_read_only = read_only.unwrap_or(false) || design_claim.is_some();
     let is_automation_session =
         is_read_only || execution_id.is_some() || automation_origin.is_some();
     let model_requested = model.as_deref().is_some_and(|m| !m.trim().is_empty());
@@ -2355,6 +2370,7 @@ pub(crate) fn open_main_session(
     };
 
     let extensions = gui_extensions(is_read_only);
+    let design_extension = design_claim.as_ref().and_then(|_| crate::pty::write_extension("studio-design.js", crate::pty::DESIGN_EXTENSION_JS));
 
     // Progetto senza cartella (chat temporanea): stesso trattamento del PTY,
     // sessione effimera e nessun `--cwd`.
@@ -2404,7 +2420,7 @@ pub(crate) fn open_main_session(
     if let Some(path) = &readonly_extension {
         command.arg("-e").arg(path);
     }
-    for path in extensions.iter().flatten() {
+    for path in extensions.iter().flatten().chain(design_extension.iter()) {
         command.arg("-e").arg(path);
     }
     // Applica resume (se sessione valida) oppure continue_last
@@ -2455,6 +2471,9 @@ pub(crate) fn open_main_session(
     }
     if is_read_only {
         command.env("OMP_AUTOMATION_READONLY", "1");
+    }
+    if let Some(claim) = &design_claim {
+        command.env("OMP_DESIGN_CLAIM", claim);
     }
     if let Some(origin) = &automation_origin {
         command.env("OMP_AUTOMATION_ORIGIN", origin);
@@ -3234,7 +3253,7 @@ pub async fn rpc_send(
     request: tauri::ipc::Request<'_>,
     manager: State<'_, RpcManager>,
 ) -> Result<(), serde_json::Value> {
-    let (stdin, abort_signal, stats, cwd, execution_id, project_id, hub) = {
+    let (stdin, abort_signal, stats, cwd, execution_id, project_id, hub, is_design_job) = {
         let sessions = manager.sessions.lock();
         let session = sessions.get(&rpc_id).ok_or_else(|| session_missing(rpc_id))?;
         (
@@ -3245,6 +3264,7 @@ pub async fn rpc_send(
             session.execution_id.clone(),
             session.project_id.clone(),
             session.hub.clone(),
+            session.is_design_job(),
         )
     };
 
@@ -3328,7 +3348,7 @@ pub async fn rpc_send(
                     )
                 ));
             }
-        } else if is_prompt_or_retry {
+        } else if is_prompt_or_retry && !is_design_job {
             // Sessione interattiva: richiede interactive_admission sulla canonical root
             crate::automations::interactive_admission(&canonical_root)?;
         }
@@ -3360,7 +3380,7 @@ pub async fn rpc_send(
     if result.is_err() {
         if let Some(eid) = &auto_admitted_eid {
             let _ = crate::automations::resume_release(eid);
-        } else if is_prompt_or_retry && execution_id.is_none() && !canonical_root.is_empty() {
+        } else if is_prompt_or_retry && execution_id.is_none() && !is_design_job && !canonical_root.is_empty() {
             crate::automations::release_interactive_admission(&canonical_root);
         }
     }
@@ -3398,7 +3418,7 @@ fn release_removed_session(session: &RpcSession) {
         .as_deref()
         .and_then(crate::automations::project_path_for_id)
         .unwrap_or_else(|| session.cwd.clone());
-    if session.execution_id.is_none() && !canonical_root.is_empty() {
+    if session.execution_id.is_none() && !session.is_design_job() && !canonical_root.is_empty() {
         crate::automations::release_interactive_admission(&canonical_root);
     }
     session.remove_config_file();
