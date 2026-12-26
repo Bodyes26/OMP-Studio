@@ -174,3 +174,5 @@ Browser: serve ancora un Chromium dentro Studio (BRW-001…005) ora che il panne
 Sito di presentazione: serve un indirizzo dell'utente al posto di omp-studio.pages.dev, usato ancora in `site/astro.config.mjs`, `robots.txt` e `sitemap.xml`. L'elenco dei modelli gratuiti non ne dipende più. [sessione 01a2a84a]
 
 - Grafica 2.0: quale barra (sobria o marcata), quali proposte C1–C10 e K1–K8, e se creare il tema facoltativo Pietra. Da decidere prima delle immagini delle novità della 2.0.0 (task 7b14007d). Anteprima: proto/studio-2-0-grafica.html. [sessione 01a2aeb7]
+
+Studio Design: il ritmo dedicato in una corsia propria (SD-001) non è implementato; valutare se serve ancora ora che c'è «Rendi interattiva» con un agente a parte. [sessione 01a2b191]
