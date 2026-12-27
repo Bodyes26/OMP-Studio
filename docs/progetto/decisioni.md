@@ -183,3 +183,5 @@ Per la stabile 2.0.0 il relay personale resta sul canale nightly per scelta dell
 2026-12-27 — Task GUI: Salva crea un task normale con i valori predefiniti, senza passaggi «Da rivedere» o «Pronto». Se attivo, l’auto-avvio può prenderlo subito. L’utente non usa l’auto-avvio e preferisce poter annotare al volo e perfezionare dopo. Risolve la domanda del 27/12 sul salvataggio rapido. [sessione 01a2b8a1]
 
 Task GUI, 27/12 — Priorità di modifica indicate dall’utente: testo, modello, direttive; programmazione rara. Durante la scrittura l’agente può aspettare e non deve prendere il focus. Composer progressivo da confrontare in prototipo, non ancora scelto. [sessione 01a2b8a1]
+
+Task GUI, 27/12 — Per il prototipo, in creazione e modifica: Invio va a capo, Ctrl+Invio salva, Esc salva e torna alla chat. Salvataggio diretto senza anteprima e seconda conferma (CMP-004: l’utente segnala una schermata vuota). Da distinguere dalla rimozione dell’ispezione facoltativa. Nessuna modifica all’app in questa fase. [sessione 01a2b8a1]
