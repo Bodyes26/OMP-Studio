@@ -176,3 +176,5 @@ Sito di presentazione: serve un indirizzo dell'utente al posto di omp-studio.pag
 - Grafica 2.0: quale barra (sobria o marcata), quali proposte C1–C10 e K1–K8, e se creare il tema facoltativo Pietra. Da decidere prima delle immagini delle novità della 2.0.0 (task 7b14007d). Anteprima: proto/studio-2-0-grafica.html. [sessione 01a2aeb7]
 
 Studio Design: il ritmo dedicato in una corsia propria (SD-001) non è implementato; valutare se serve ancora ora che c'è «Rendi interattiva» con un agente a parte. [sessione 01a2b191]
+
+2026-12-27 — Task nella GUI (CMP-003, 062, 066, 079). Discussione prima di anteprime interattive e codice. L’utente vuole mantenere il linguaggio naturale, creare con un clic anche a chat vuota e durante il lavoro, evitare il selettore Chat ambiguo e il campo in fondo senza coda, trovare le direttive con /. Da chiarire: nuovo task distinto dalla conversione del testo, modifica e ritorno alla chat, task lunghi e conseguenze del salvataggio con auto-avvio. [sessione 01a2b8a1]
