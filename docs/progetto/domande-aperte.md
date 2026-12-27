@@ -178,3 +178,5 @@ Sito di presentazione: serve un indirizzo dell'utente al posto di omp-studio.pag
 Studio Design: il ritmo dedicato in una corsia propria (SD-001) non è implementato; valutare se serve ancora ora che c'è «Rendi interattiva» con un agente a parte. [sessione 01a2b191]
 
 2026-12-27 — Task nella GUI (CMP-003, 062, 066, 079). Discussione prima di anteprime interattive e codice. L’utente vuole mantenere il linguaggio naturale, creare con un clic anche a chat vuota e durante il lavoro, evitare il selettore Chat ambiguo e il campo in fondo senza coda, trovare le direttive con /. Da chiarire: nuovo task distinto dalla conversione del testo, modifica e ritorno alla chat, task lunghi e conseguenze del salvataggio con auto-avvio. [sessione 01a2b8a1]
+
+2026-12-27 — Task GUI, precisazione utente: nel 90% dei casi sa prima di scrivere che vuole un task. Priorità a creazione diretta e appunto veloce con impostazioni predefinite, da rivedere prima di avviarlo. Conversione del testo chat disponibile ma discreta. Selettore sopra il campo vuoto da valutare, non approvato. Da chiarire se il salvataggio rapido consenta auto-avvio. [sessione 01a2b8a1]
