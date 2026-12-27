@@ -11,7 +11,7 @@ with several agents running in parallel in isolated Git worktrees: review their 
 [![Platform](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux-e3c06a?style=flat-square&labelColor=141412)](https://github.com/Bodyes26/OMP-Studio/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-e3c06a?style=flat-square&labelColor=141412)](LICENSE)
 
-<img src="assets/screenshots/screen_hero.png" alt="OMP Studio: project bar, lanes, editor and agent chat" width="100%" />
+<img src="assets/screenshots/screen_hero.png" alt="OMP Studio: demo project window with file tree, editor and agent chat" width="100%" />
 
 </div>
 
@@ -32,20 +32,20 @@ with several agents running in parallel in isolated Git worktrees: review their 
 2. The lane's agent works there with its own conversation; files, Git, editor and chat follow the lane you select.
 3. When it is done it leaves a summary. You review the diff, then integrate it into the target branch, return it to the lane for more work, or reject it.
 
-<img src="assets/screenshots/demo_lanes.gif" alt="A queued task starts in a new lane, then Review & Integrate lands it on main as one commit" width="100%" />
+<img src="assets/screenshots/screen_rami.webp" alt="Branch bar and a pull request with checks" width="100%" />
 
 ## Lab
 
 The Lab is a workspace for UI prototypes beside the project. The agent first explores the project and writes a short brief for your approval, then builds React 19 + Tailwind v4 prototypes with a live preview: one faithful version, divergent variants, or a flow. With **Point and draw** you click or sketch on the preview to say what to change; every request is a revision you can go back to. The approved prototype is handed over to the main agent, which implements it in the project's real stack.
 
-<img src="assets/screenshots/screen_lab.png" alt="Lab: React prototype with live preview beside the agent" width="100%" />
+<img src="assets/screenshots/screen_lab.png" alt="Lab: TaskDeck prototype with live preview beside the chat" width="100%" />
 
 ## Studio Remote and Companion
 
 - **Studio Remote** (off by default) pairs Studio with a relay you host yourself. From your phone or any browser you see every machine, read and write in each lane's chat, answer the agent's questions, attach files, start queued tasks and watch quotas. Setup is separate from Studio: see [Set up Studio Remote](#set-up-studio-remote-optional).
 - **Companion** is a small always-available window (`Alt+Space`): it collects the agent's answers and questions from every project, so you can reply or send a new task without bringing Studio to the front.
 
-<img src="assets/screenshots/screen_remote.png" alt="Studio Remote on a phone: projects and lanes, a lane's chat, starting new work" width="100%" />
+<img src="assets/screenshots/screen_remote.webp" alt="Studio Remote on a phone: projects and a chat" width="100%" />
 
 ## Install OMP Studio
 

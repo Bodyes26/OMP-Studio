@@ -11,6 +11,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-27
+
 ### Added
 
 - **Updates: From 1.11 to 2.0** — How you follow work has changed, from the first idea to the pull request. In Studio Design you can try and compare the agent’s proposals before approving them. Follow browser tests and check replies in chat, then switch between tasks from the branch bar. To keep working across computers, update all linked computers: they must run the same version of Studio. To use Studio Remote on your phone, update the relay too.
@@ -239,7 +241,6 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Editor: File tree** — A refresh error is visible with “Retry”, and results from a cancelled search do not come back.
 - **Agents: Automations** — The first commit of an empty repository triggers the rule, and a check error that has been resolved no longer lingers.
 - **Remote: Sheets and actions** — Esc closes one sheet at a time, history retries machines that did not answer, and a command cut off by the network no longer hangs.
-
 ## [1.11.0] - 2026-12-12
 
 ### Added

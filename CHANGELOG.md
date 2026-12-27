@@ -11,6 +11,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-27
+
 ### Added
 
 - **Aggiornamenti: Dalla 1.11 alla 2.0** — Cambia il modo di seguire un lavoro, dalla prima idea alla pull request. Con Studio Design puoi provare e confrontare le proposte dell’agente prima di approvarle. In chat segui le prove nel browser e controlli le risposte; dalla barra dei rami passi da un lavoro all’altro. Per continuare a lavorare fra computer, aggiorna tutti quelli collegati: devono avere la stessa versione di Studio. Per usare Studio Remote sul telefono, aggiorna anche il relay.
@@ -239,7 +241,6 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Editor: Albero dei file** — Un errore di aggiornamento è visibile con «Riprova», e i risultati di una ricerca annullata non ricompaiono.
 - **Agenti: Automazioni** — Il primo commit di un repository vuoto attiva la regola, e un errore di controllo già risolto non resta in vista.
 - **Remote: Fogli e azioni** — Esc chiude un foglio alla volta, lo storico riprova le macchine che non hanno risposto e un comando interrotto dalla rete non resta in attesa.
-
 ## [1.11.0] - 2026-12-12
 
 ### Added

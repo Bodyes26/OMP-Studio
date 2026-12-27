@@ -11,15 +11,16 @@ generata: `python3 scripts/generate-readme-media.py` (numpy, Pillow, ffmpeg, png
 | File | Contenuto |
 |---|---|
 | `banner.en.jpg`, `banner.it.jpg` | Apertura del README, una per lingua: il pi della rovina in caratteri ASCII sopra la foto da pellicola, titolo del sito in Geist Serif e sottotitolo in Geist Mono ocra. Nessuna cattura: escono dallo script. |
-| `screen_hero.png` | Finestra intera sul progetto demo: barra progetti, riga corsie con almeno due corsie worktree e un prototipo del Laboratorio, albero file, editor con un file modificato, chat con gruppo di tool e risposta finale. |
-| `demo_lanes.gif` | Animazione di circa 25 s: task in coda → «New lane» → riepilogo della corsia → Review & Integrate → commit nella cronologia Git. |
-| `screen_remote.png` | Tre schermate della PWA di Studio Remote dall'iPhone (elenco progetti con le corsie del demo, chat di una corsia, foglio «Nuovo lavoro»), affiancate su fondo trasparente. I nomi di progetti privati vanno pixelati; niente quote con email, niente impostazioni con i nomi delle macchine. |
-| `screen_lab.png` | Prototipo del Laboratorio: anteprima a sinistra, chat con il riepilogo dell'agente a destra. |
+| `screen_hero.png` | Finestra intera sul progetto demo (`omp-demo-app`), con albero file, editor e chat dell'agente. Cattura reale della Nightly installata. |
+| `screen_rami.webp` | Barra dei rami e scheda pull request con controlli. Immagine dimostrativa con dati inventati. |
+| `screen_remote.webp` | Studio Remote sul telefono: progetti e chat. Immagine dimostrativa con dati inventati. |
+| `screen_lab.png` | Laboratorio sul progetto demo: prototipo TaskDeck con anteprima dal vivo accanto alla chat. Cattura reale della Nightly installata. |
 
 Catture grezze in `ricerca/readme-media/` (fuori da git), con i nomi che lo script legge:
 `window-hero.png`, `window-lab.png` (sola finestra, angoli arrotondati trasparenti,
-1440×770 punti su Retina), `remote-1.png`…`remote-3.png` (schermate del telefono con
-angoli arrotondati trasparenti), `omp-studio-lanes.mp4` (registrazione montata, 1440×770).
+1440×770 punti su Retina). Le immagini dimostrative approvate (`screen_rami.webp`,
+`screen_remote.webp`) possono sostituire GIF o composizioni non più aggiornate, con
+didascalia coerente.
 
 Grafica (token di `site/src/styles/global.css`): fondo `#0e0e0c` con la foto della
 rovina (`assets/dmg/rovina.png`) sciolta in caratteri color pietra, vignettatura e grana;

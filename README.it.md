@@ -11,7 +11,7 @@ con più agenti in parallelo in worktree Git isolati: rivedi il loro lavoro e un
 [![Piattaforme](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux-e3c06a?style=flat-square&labelColor=141412)](https://github.com/Bodyes26/OMP-Studio/releases/latest)
 [![Licenza: MIT](https://img.shields.io/badge/License-MIT-e3c06a?style=flat-square&labelColor=141412)](LICENSE)
 
-<img src="assets/screenshots/screen_hero.png" alt="OMP Studio: barra dei progetti, corsie, editor e chat dell'agente" width="100%" />
+<img src="assets/screenshots/screen_hero.png" alt="OMP Studio: finestra del progetto demo con albero file, editor e chat dell'agente" width="100%" />
 
 </div>
 
@@ -32,20 +32,20 @@ con più agenti in parallelo in worktree Git isolati: rivedi il loro lavoro e un
 2. L'agente della corsia lavora lì con la sua conversazione; file, Git, editor e chat seguono la corsia selezionata.
 3. Quando ha finito lascia un riepilogo. Rivedi la diff, poi la integri nel branch di destinazione, la rimandi alla corsia per altro lavoro o la rifiuti.
 
-<img src="assets/screenshots/demo_lanes.gif" alt="Un task in coda parte in una nuova corsia, poi Revisione e integrazione lo porta su main in un solo commit" width="100%" />
+<img src="assets/screenshots/screen_rami.webp" alt="Barra dei rami e pull request con i controlli" width="100%" />
 
 ## Laboratorio
 
 Il Laboratorio è uno spazio per prototipi di interfaccia accanto al progetto. L'agente prima esplora il progetto e scrive un breve brief da approvare, poi costruisce prototipi React 19 + Tailwind v4 con anteprima dal vivo: una versione fedele, varianti divergenti o un flusso. Con **Indica e disegna** clicchi o disegni sull'anteprima per dire cosa cambiare; ogni richiesta è una revisione a cui puoi tornare. Il prototipo approvato passa all'agente principale, che lo implementa nello stack vero del progetto.
 
-<img src="assets/screenshots/screen_lab.png" alt="Laboratorio: prototipo React con anteprima dal vivo accanto all'agente" width="100%" />
+<img src="assets/screenshots/screen_lab.png" alt="Laboratorio: prototipo TaskDeck con anteprima dal vivo accanto alla chat" width="100%" />
 
 ## Studio Remote e Companion
 
 - **Studio Remote** (spento di default) collega Studio a un relay che ospiti tu. Dal telefono o da qualunque browser vedi tutte le macchine, leggi e scrivi nella chat di ogni corsia, rispondi alle domande dell'agente, alleghi file, avvii i task in coda e controlli le quote. Si configura a parte rispetto a Studio: vedi [Configurare Studio Remote](#configurare-studio-remote-facoltativo).
 - **Companion** è una piccola finestra sempre a portata (`Alt+Space`): raccoglie risposte e domande dell'agente da tutti i progetti, così rispondi o mandi un nuovo task senza riportare Studio in primo piano.
 
-<img src="assets/screenshots/screen_remote.png" alt="Studio Remote sul telefono: progetti e corsie, chat di una corsia, avvio di un nuovo lavoro" width="100%" />
+<img src="assets/screenshots/screen_remote.webp" alt="Studio Remote sul telefono: progetti e una chat" width="100%" />
 
 ## Installare OMP Studio
 
