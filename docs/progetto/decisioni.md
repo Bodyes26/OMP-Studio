@@ -189,3 +189,5 @@ Task GUI, 27/12 — Per il prototipo, in creazione e modifica: Invio va a capo, 
 Task GUI, 27/12 — L’utente sceglie B: direttive attive fuori dal testo, in una riga sotto il composer, rimovibili e selezionabili anche tramite /. [sessione 01a2b8a1]
 
 Task GUI, 27/12 — Preparazione intelligente: tre livelli selezionabili come per la riscrittura (Redattore, Ricercatore, Analista). Può recuperare contesto anche dalle conversazioni precedenti del progetto per risparmiare ricerca al modello principale. Inizialmente mostra sempre originale e proposta affiancati all’avvio manuale di un task preparato, con scelta della versione. Eventuali altre modalità di confronto da valutare dopo l’uso. [sessione 01a2b8a1]
+
+Task GUI, 27/12 — Un clic sulla riga del task apre la modifica; solo Avvia richiede la partenza. Se la riscrittura è pronta, proporla già in modifica per poterla salvare senza avviare. Per inserimenti consecutivi si riusa Nuovo task: nessuna azione dedicata Salva e crea un altro. [sessione 01a2b8a1]
