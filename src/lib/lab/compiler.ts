@@ -20,7 +20,6 @@ import {
 import type { LabFile, LabPreviewError } from './types.ts';
 import { LAB_JSX_DEV_SHIM } from './inspect/jsxDevShim.ts';
 import { m } from '#lib/paraglide/messages.js';
-import { perfSpan } from '#lib/perf.ts';
 
 export interface LabCompileResult {
 	ok: boolean;
@@ -61,8 +60,11 @@ export async function ensureEsbuildInitialized(wasmUrl = '/lab/esbuild.wasm'): P
 	if (esbuildInitPromise) return esbuildInitPromise;
 
 	esbuildInitPromise = (async () => {
-		// PF-0.4: l'avvio di esbuild-wasm e' la parte fissa del primo build.
-		const closeSpan = perfSpan('lab', 'esbuild initialize');
+		// Le misure usano l'IPC della finestra, che inizializza store Svelte.
+		// Il bundle del worker non trasforma le rune e non invia misure.
+		const closeSpan = typeof window === 'undefined'
+			? undefined
+			: (await import('#lib/perf.ts')).perfSpan('lab', 'esbuild initialize');
 		try {
 			const esbuild = await loadEsbuild();
 			const maybeGlobal: Record<string, unknown> = globalThis;
@@ -88,7 +90,7 @@ export async function ensureEsbuildInitialized(wasmUrl = '/lab/esbuild.wasm'): P
 			}
 			throw err;
 		} finally {
-			closeSpan();
+			closeSpan?.();
 		}
 	})();
 

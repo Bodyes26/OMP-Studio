@@ -39,4 +39,5 @@ Questo registro riguarda le funzioni di Studio. I consumi dei modelli (token, co
 | --- | --- | --- |
 | 2026-12-25 | USO-002, 003, 005, 006, 007 | `test/usage.test.ts`: un comando rifiutato, una lettura e una chiamata in secondo piano non contano; provenienza delle risposte; messaggi con più rami; `/btw testo` lascia solo `/btw`; periodo parziale dichiarato. Rust `usage_ops`: somma giornaliera, raccolta spenta, conservazione. |
 | 2026-12-25 | USO-006…009 | Vista reale in Chromium con IPC di prova, a 1000 e 640 px: un gesto fa salire il conteggio, a raccolta spenta resta fermo, computer spento dichiarato, filtro «Mai usate» e testo copiato corretti. |
-| — | USO-001, 004 | Da eseguire in Studio installato dopo la Nightly: gli agganci nella finestra principale (file dall'albero e dall'agente, Companion, telefono, anteprime) sono verificati solo dal controllo dei tipi. |
+| 2026-12-27 | USO-001, 004 | Studio installato, prova con l'utente: apertura dall'albero e poi dal badge in una risposta dell'agente. Entrambi i file visibili nell'editor. Prima nessun `file_open`; dopo, lettura in sola lettura dei totali di `usage_daily` per `feature`, `source`, `detail`: `main/tree` 1 e `main/chat_agent` 1. Superati il conteggio del gesto e la distinzione delle due origini. |
+| — | USO-001, 003 | Restano da provare nell'app Companion, telefono e anteprime. |

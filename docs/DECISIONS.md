@@ -2417,6 +2417,12 @@ Il modulo `ask` di Studio carica il parser `tools/html-form/*` introdotto da omp
 7. **PR complete solo su GitHub.** `gh` o il token di Studio; per GitLab, Bitbucket, Azure DevOps e Gitea Studio apre la pagina di nuova PR. Dopo ogni merge Studio chiede subito se eliminare il ramo.
 8. **Un solo ambiente per i processi git** (`src-tauri/src/git_env.rs`): niente `GIT_DIR` ereditato, niente prompt su terminale, timeout su hook e rete.
 
+## Studio 2.0.0 dopo la 1.11.0 (2026-12-25)
+
+L’utente ha scelto la 2.0.0 anziché la 1.12.0 per l’insieme dei cambiamenti nel lavoro quotidiano. Dalla richiesta si passa a un prototipo versionato in Studio Design, al confronto e all’approvazione; il lavoro sul codice si segue per ramo fino alla pull request. Cambiano anche la conversazione, le anteprime, il lavoro dal telefono e la gestione degli aggiornamenti. È una scelta esplicita sul passaggio di versione, non una regola basata sul numero di voci del changelog.
+
+Per lavorare fra computer occorre la stessa versione di Studio su tutte le macchine collegate. Chi usa Studio Remote deve aggiornare anche il relay. La scelta del numero non autorizza il tag o la pubblicazione (task `7b14007d`).
+
 ## Modelli gratuiti come ruolo `free`, senza proxy (FREE, 2026-12-13)
 
 **Data:** 2026-12-13

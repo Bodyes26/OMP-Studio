@@ -134,16 +134,17 @@ delle due è vuota o se la versione esiste già in uno dei due file.
    changelog e l'indicazione che Nightly non chiude `[Unreleased]`.
 4. Non fare mai commit, push o bump senza risposta esplicita. Se l'utente non
    risponde, il lavoro resta parcheggiato.
-### Criteri di numerazione (pre-1.0)
+### Criteri di numerazione delle versioni stabili
 
 | Tipo di lavoro | Bump |
 |---|---|
-| Bugfix, correzione rendering, tuning | patch (`0.1.0 → 0.1.1`) |
-| Nuova funzionalità, nuovo pannello/comando, cambio comportamento visibile | minor (`0.1.x → 0.2.0`) |
-| Riscrittura o cambio di paradigma dell'app | minor, con nota in `DECISIONS.md` |
+| Correzioni, prestazioni e ritocchi che non cambiano il modo di lavorare | patch (`2.0.0 → 2.0.1`) |
+| Nuove funzioni e cambiamenti compatibili | minor (`2.0.0 → 2.1.0`) |
+| Incompatibilità che richiedono una migrazione o trasformazione complessiva del modo di lavorare | major (`2.x → 3.0.0`), solo su scelta esplicita dell'utente, motivata in `docs/DECISIONS.md` |
 | Solo documentazione, tooling, script di build | nessun bump, nessuna voce di changelog |
 
-`1.0.0` è riservato alla prima pubblicazione stabile su GitHub.
+Il solo obbligo di allineare la versione sui computer collegati non giustifica una major.
+Le Nightly usano la minor successiva con un progressivo (AGG-009).
 
 ## 3. Pubblicazione
 
