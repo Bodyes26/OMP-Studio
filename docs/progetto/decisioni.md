@@ -179,3 +179,5 @@ Studio Design, revisione dopo il primo uso reale: una versione per richiesta del
 Regole di design per l'agente: prima richiesta e preferenze dell'utente, poi DESIGN.md e PRODUCT.md correnti, poi lo stile reale del progetto, infine una base di Studio dichiarata (shadcn/ui, linee guida Vercel, skill Anthropic quando serve carattere). Studio non crea più .omp/preview.md: era una copia che invecchiava. Dopo un'approvazione l'agente propone di aggiornare i documenti, senza farlo da solo. [sessione 01a2b191]
 
 Per la stabile 2.0.0 il relay personale resta sul canale nightly per scelta dell’utente. Il sito si verifica solo in locale: il nome omp-studio.pages.dev è occupato da un sito estraneo e non è configurato un progetto Pages di Studio. Hosting rinviato a un lavoro separato. [sessione 01a2b79c]
+
+2026-12-27 — Task GUI: Salva crea un task normale con i valori predefiniti, senza passaggi «Da rivedere» o «Pronto». Se attivo, l’auto-avvio può prenderlo subito. L’utente non usa l’auto-avvio e preferisce poter annotare al volo e perfezionare dopo. Risolve la domanda del 27/12 sul salvataggio rapido. [sessione 01a2b8a1]
