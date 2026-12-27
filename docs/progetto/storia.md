@@ -37,3 +37,5 @@ _Tappe e svolte del progetto, comprese le strade abbandonate._
 - 2026-12-12 — Rilasciata la stabile v1.11.0 (Accesso agenti, sincronizzazione multi-macchina, Studio Wrapped, /schedule e il resto di [Unreleased]). Il primo tentativo è fallito sulla build Windows: i test di Accesso agenti giravano anche su Windows, dove la funzione non esiste. Ora sono limitati a unix (commit 95c437f7). Il tag v1.11.0, mai pubblicato, è stato spostato sul commit con la correzione. [sessione 01a26bdb]
 
 2026-12-21 — Studio Design entra in main: i prototipi diventano design del progetto, con confronto tra versioni, finestra separata e sincronizzazione tra macchine. [commit a60cb3a]
+
+27 dicembre 2026: OMP Studio 2.0.0 pubblicato su GitHub per Windows x64, macOS universale e Linux x64 (deb e AppImage), con note bilingui e checksum verificati. [commit e12bebe]
