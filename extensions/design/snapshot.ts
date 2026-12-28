@@ -7,13 +7,14 @@
 // L'harness dell'anteprima restituisce anche le misure di ogni livello: si
 // tengono accanto al render e valgono finche' la tavola non cambia.
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { frameSource, pageFrames, topLevelOf } from "../../src/lib/design/document.ts";
 import type { LayoutMap, NodeRecord } from "../../src/lib/design/core.ts";
 import { BOARDS_FILE, parseBoards, type OptionValues } from "../../src/lib/design/boards.ts";
 import { docWithShared, parseShared, SHARED_FILE } from "../../src/lib/design/shared.ts";
+import { TRIAL_HOST_MS, withTrial, type TrialResult, type TrialStep } from "../../src/lib/design/trial.ts";
 import type { DesignState, DesignStore } from "./store.ts";
 
 export interface PreviewAck {
@@ -26,6 +27,8 @@ export interface PreviewAck {
 	layout?: LayoutMap;
 	/** Opzioni dichiarate che il prototipo ascolta davvero (SD-019). */
 	optionsWired?: string[];
+	/** Esito dei passi di `try_board` (SD-039). */
+	trial?: TrialResult;
 }
 
 function writeAtomic(path: string, content: string): void {
@@ -47,7 +50,7 @@ function exchangeDir(env: NodeJS.ProcessEnv): string | null {
 	return null;
 }
 
-async function waitForAck(path: string, timeoutMs: number, signal?: AbortSignal): Promise<PreviewAck | null> {
+async function waitForAck(path: string, timeoutMs: number, signal: AbortSignal | undefined, onWait: () => void): Promise<PreviewAck | null> {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline && !signal?.aborted) {
 		try {
@@ -55,6 +58,7 @@ async function waitForAck(path: string, timeoutMs: number, signal?: AbortSignal)
 		} catch {
 			// Assente o scritto a meta': si riprova al giro dopo.
 		}
+		onWait();
 		await sleep(150);
 	}
 	return null;
@@ -142,20 +146,21 @@ export async function snapshotFrame(
 	state: DesignState,
 	nodeId: string,
 	origin: { title: string; sessionId: string; toolCallId: string },
-	opts: { timeoutMs?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; values?: OptionValues; draft?: boolean } = {}
+	opts: { timeoutMs?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; values?: OptionValues; draft?: boolean; steps?: readonly TrialStep[] } = {}
 ): Promise<SnapshotResult> {
 	const env = opts.env ?? process.env;
 	const frame = topLevelOf(state.doc, nodeId);
 	const dir = store.renderDir(id);
 	mkdirSync(dir, { recursive: true });
 	// Una prova non sostituisce il render della tavola salvata.
-	const fileName = `${opts.draft || opts.values ? "draft-" : ""}${frame.id.replace(/[^A-Za-z0-9_-]/g, "_")}.html`;
-	const html = boardSource(state, frame.id, opts.values);
+	const fileName = `${opts.draft || opts.values || opts.steps ? "draft-" : ""}${frame.id.replace(/[^A-Za-z0-9_-]/g, "_")}.html`;
+	const source = boardSource(state, frame.id, opts.values);
+	const html = opts.steps ? withTrial(source, opts.steps) : source;
 
 	const base = exchangeDir(env);
 	if (!base) throw new Error("Cannot find Studio's preview exchange folder.");
 	mkdirSync(base, { recursive: true });
-	const timeoutMs = opts.timeoutMs ?? 15_000;
+	const timeoutMs = opts.timeoutMs ?? (opts.steps ? TRIAL_HOST_MS + 1_000 : 15_000);
 	const mark = join(base, "capture.unanswered");
 	const release = await captureTurn(base, mark, timeoutMs + 10_000, opts.signal);
 	if (!release) return { ack: null, frame, renderPath: join(dir, fileName) };
@@ -184,7 +189,14 @@ export async function snapshotFrame(
 		// Il segno puo' essere comparso mentre si prendeva il turno.
 		if (unanswered(mark)) return { ack: null, frame, renderPath: join(dir, fileName) };
 		writeAtomic(join(base, `${exchangeId}.json`), JSON.stringify(payload, null, 2));
-		ack = await waitForAck(ackPath, timeoutMs, opts.signal);
+		// Una prova dura piu' di quanto gli altri aspettino prima di dare il turno
+		// per abbandonato: chi lo tiene lo rinnova.
+		const lock = join(base, "capture.lock");
+		ack = await waitForAck(ackPath, timeoutMs, opts.signal, () => {
+			try {
+				utimesSync(lock, new Date(), new Date());
+			} catch {}
+		});
 		rmSync(ackPath, { force: true });
 		// Prima di lasciare il turno: chi e' in coda lo trova gia' scritto.
 		if (ack) rmSync(mark, { force: true });
@@ -192,7 +204,7 @@ export async function snapshotFrame(
 	} finally {
 		release();
 	}
-	if (ack?.layout && !opts.draft) writeAtomic(layoutFile(store, id, frame.id), JSON.stringify({ hash: hashOf(html), layout: ack.layout }));
+	if (ack?.layout && !opts.draft && !opts.steps) writeAtomic(layoutFile(store, id, frame.id), JSON.stringify({ hash: hashOf(html), layout: ack.layout }));
 	return { ack, frame, renderPath: join(dir, fileName) };
 }
 

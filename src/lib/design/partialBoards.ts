@@ -78,7 +78,7 @@ function publishFrom(
 		}
 	}
 	const sharedCss = isRecord(args.shared) ? whole(args.shared, 'css') : null;
-	return { fileId: whole(args, 'fileId'), name: text(args.name), title: text(args.title), sharedCss, boards };
+	return { fileId: whole(args, 'fileId'), name: whole(args, 'name'), title: text(args.title), sharedCss, boards };
 }
 
 /** Argomenti gia' interi, come li porta `toolcall_end`. */

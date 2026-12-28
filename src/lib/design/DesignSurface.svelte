@@ -63,7 +63,7 @@
 	import { IS_MAC } from '#lib/utils/platform.ts';
 	import { approvalMessage, implementMessage, optionsMessage, type DesignRef } from './chatMessage.ts';
 	import { boardStatus, nextStreams, progressOf, showsConstruction, showsStreams, streamBoards, type BoardStatus, type StreamBoard, type WorkingMark } from './construction.ts';
-	import { containsEmbed, pageFrames, type FrameBox } from './document.ts';
+	import { containsEmbed, newDesign, pageFrames, type FrameBox } from './document.ts';
 	import { liveBuilds } from './liveBuild.svelte.ts';
 	import { listParts, type Part } from './parts.ts';
 	import { designJobs } from './jobs.svelte.ts';
@@ -80,6 +80,7 @@
 		detached = false,
 		active = true,
 		onDetached,
+		onAbandoned,
 		onDesignChange,
 		openDesigns = [],
 		onOpenDesign,
@@ -101,6 +102,8 @@
 		active?: boolean;
 		/** La finestra staccata si e' aperta: la scheda si chiude. */
 		onDetached?: () => void;
+		/** La scrittura che creava questo design si e' interrotta: la scheda non ha niente da mostrare. */
+		onAbandoned?: () => void;
 		/** Il design mostrato e il suo nome, per la scheda o il titolo della finestra. */
 		onDesignChange?: (id: string, name: string) => void;
 		/** Design gia' aperti in una scheda: non si ripropongono. */
@@ -223,7 +226,7 @@
 	// ---- costruzione a vista (SD-031) ------------------------------------------
 	/** Le chiamate `publish_boards` in corso che riguardano questo design. */
 	const sources = $derived(
-		selected && projectId ? liveBuilds.forDesign({ projectKey: projectId, machine: backend.machine }, selected, overview?.designs.length === 1) : []
+		selected && projectId ? liveBuilds.forDesign({ projectKey: projectId, machine: backend.machine }, selected, overview?.designs.length === 1, overview !== null && current === null) : []
 	);
 	const progress = $derived(progressOf(selected ?? '', marks, rounds, sources));
 	const shownWorked = $derived(shown !== null && progress.keys.has(shown.key));
@@ -236,8 +239,11 @@
 			worked: shownWorked || (shown !== null && shown.key === builtRound)
 		})
 	);
-	const construction = $derived(following ? { live: shownWorked, names: stoneNames } : null);
-	const streaming = $derived(showsStreams({ construction: following, open: openId !== null, held, worked: shownWorked }));
+	/** Design ancora senza versioni: si vede la prima mentre l'agente la scrive (SD-040). */
+	const drafting = $derived(view === null && (sources.length > 0 || streams.length > 0));
+	const DRAFT = newDesign('');
+	const construction = $derived(following ? { live: shownWorked, names: stoneNames } : drafting ? { live: true, names: null } : null);
+	const streaming = $derived(drafting || showsStreams({ construction: following, open: openId !== null, held, worked: shownWorked }));
 	const agentAtWork = $derived(shownWorked || (streaming && progress.active));
 
 	// Spezzato: il preprocessore scambierebbe il tag scritto qui per lo stile del componente.
@@ -272,6 +278,18 @@
 
 	$effect(() => {
 		if (shownWorked) builtRound = shown!.key;
+	});
+
+	// Finita la scrittura senza un salvataggio (interrotta o rifiutata) la scheda
+	// aperta in anticipo si chiude; se il design c'e', `view` e' gia' arrivata.
+	let drafted = false;
+	$effect(() => {
+		if (drafting) drafted = true;
+		else if (view) drafted = false;
+		else if (drafted && active && missing) {
+			drafted = false;
+			onAbandoned?.();
+		}
 	});
 
 	// Le tavole del turno: solo quelle nuove o cambiate nelle versioni al lavoro.
@@ -1237,16 +1255,16 @@
 	{/if}
 
 	<div class="design-body">
-		{#if !view && (error || failure)}
+		{#if !view && !drafting && (error || failure)}
 			<div class="empty" role="alert">
 				<p>{failure?.message ?? m.design_error({ error: error! })}</p>
 				<button type="button" class="ui-button ui-button-sm ui-button-secondary" onclick={() => (failure ? failure.retry() : void refresh())}>{m.design_retry()}</button>
 			</div>
-		{:else if missing}
+		{:else if missing && !drafting}
 			<p class="empty" role="status">{m.design_missing()}</p>
 		{:else if !selected && overview && overview.designs.length === 0}
 			<p class="empty">{m.design_empty()}</p>
-		{:else if !view}
+		{:else if !view && !drafting}
 			<div class="empty loading" role="status">
 				<span class="loading-line"><StatusMark status="running" />{m.design_loading()}</span>
 				<GhostText width="100%" seed={3} />
@@ -1261,16 +1279,16 @@
 						<span>{Object.keys(initial).length || held ? m.design_yours() : shown.title}</span>
 					</header>
 				{/if}
-				{#if board && view.meta[board.id]?.note}<p class="note">{view.meta[board.id]!.note}</p>{/if}
+				{#if board && view?.meta[board.id]?.note}<p class="note">{view.meta[board.id]!.note}</p>{/if}
 				<div class="stage">
 					<!-- La finestra staccata cambia design: la tela riparte da capo. -->
 					{#key selected}
 						<!-- Nascosta, la scheda non tiene pronte le versioni vicine. -->
 						<DesignCanvas
 							bind:this={canvas}
-							doc={view.doc}
-							versionKey={view.hash}
-							meta={view.meta}
+							doc={view?.doc ?? DRAFT}
+							versionKey={view?.hash ?? 'draft'}
+							meta={view?.meta}
 							preload={active ? preload : []}
 							{flash}
 							{construction}

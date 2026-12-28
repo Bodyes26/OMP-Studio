@@ -10,9 +10,10 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { mainSession, type TurnSession } from "./turn.ts";
 import { projectRoots, writeAtomic } from "./store.ts";
+import { noteDesignWork } from "./browser.ts";
 
 const MAX_HTML_BYTES = 8 << 20;
 /** Le copie consegnate a sessioni finite da tempo si tolgono alla consegna successiva. */
@@ -77,6 +78,7 @@ function readAllowed(cwd: string, session: TurnSession | undefined, renders: str
 		throw new Error(`htmlPath: ${path} is the rendered page, with the shared styles already in it: publishing it would duplicate them. Edit the file get_tree_summary returns as htmlPath.`);
 	}
 	if (found.size > MAX_HTML_BYTES) throw new Error(`htmlPath: ${path} is larger than ${MAX_HTML_BYTES >> 20} MB.`);
+	noteDesignWork(within(root) || within(mainRoot) ? undefined : dirname(real));
 	return readFileSync(real, "utf8");
 }
 

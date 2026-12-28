@@ -59,6 +59,13 @@ describe('versione in lavorazione', () => {
 		assert.equal(buildsFor({ ...target, only: false }, [implicit, build({ fileId: null, name: 'Nuovo' }), build({ fileId: 'x' })]).length, 0);
 	});
 
+	it('il design che sta nascendo vede la chiamata che lo crea, solo finche non e in archivio', () => {
+		const target = { projectKey: 'p', machine: 'local', designId: 'idea-nuova', only: false };
+		const creating = build({ fileId: null, name: 'Idea nuova!' });
+		assert.equal(buildsFor({ ...target, draft: true }, [creating, build({ fileId: null, name: 'Altra' }), build({ fileId: null })]).length, 1);
+		assert.equal(buildsFor({ ...target, draft: false }, [creating]).length, 0);
+	});
+
 	it('design omonimi di altri progetti o macchine non si vedono, le corsie dello stesso si', () => {
 		const target = { projectKey: 'p', machine: 'local', designId: 'd', only: true };
 		const lanes = [build({}), build({ sessionId: 'b' })];

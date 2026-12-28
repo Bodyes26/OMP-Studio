@@ -2261,7 +2261,7 @@ var require_kiwi = __commonJS({
 // extensions/studio-design.ts
 import { existsSync as existsSync3, mkdirSync as mkdirSync6, readFileSync as readFileSync5, writeFileSync as writeFileSync4 } from "node:fs";
 import { createHash as createHash5 } from "node:crypto";
-import { extname as extname2, isAbsolute as isAbsolute3, join as join6, resolve as resolve3 } from "node:path";
+import { extname as extname2, isAbsolute as isAbsolute4, join as join6, resolve as resolve4 } from "node:path";
 
 // vendor/openpaper-core/src/styles/css.ts
 var UNITLESS = /* @__PURE__ */ new Set([
@@ -11696,11 +11696,11 @@ function uniqueSort(nodes) {
     }
   }
   nodes.sort((a, b) => {
-    const relative3 = compareDocumentPosition(a, b);
-    if (relative3 & DocumentPosition.PRECEDING) {
+    const relative4 = compareDocumentPosition(a, b);
+    if (relative4 & DocumentPosition.PRECEDING) {
       return -1;
     }
-    if (relative3 & DocumentPosition.FOLLOWING) {
+    if (relative4 & DocumentPosition.FOLLOWING) {
       return 1;
     }
     return 0;
@@ -12233,7 +12233,7 @@ var NOT_A_NAME = /* @__PURE__ */ new Set([
   "paused",
   "auto"
 ]);
-function splitTop(value, sep2) {
+function splitTop(value, sep3) {
   const out = [];
   let depth = 0;
   let quote = null;
@@ -12247,7 +12247,7 @@ function splitTop(value, sep2) {
     if (ch === '"' || ch === "'") quote = ch;
     else if (ch === "(") depth++;
     else if (ch === ")") depth = Math.max(0, depth - 1);
-    const splits = depth === 0 && (sep2 === " " ? /\s/.test(ch) : ch === sep2);
+    const splits = depth === 0 && (sep3 === " " ? /\s/.test(ch) : ch === sep3);
     if (splits) {
       if (current.trim()) out.push(current.trim());
       current = "";
@@ -17325,7 +17325,7 @@ function parseEvent(text2) {
   }
 }
 function promptLine(text2, max = 80) {
-  const clean2 = text2.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, " ").replace(/\n\s*\[(?:Git Context|Source Hints)\][\s\S]*$/, "").replace(/^\s*\[Modalit[aà] [^\]]*\]/, "").replace(/^\s*\[[A-Z][\w ]* mode:[^\]]*\]/, "").replace(/\s+/g, " ").trim();
+  const clean2 = text2.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, " ").replace(/\n\s*\[(?:Git Context|Source Hints|Merged Requests)\][\s\S]*$/, "").replace(/^\s*\[Modalit[aà] [^\]]*\]/, "").replace(/^\s*\[[A-Z][\w ]* mode:[^\]]*\]/, "").replace(/\s+/g, " ").trim();
   return clean2.length > max ? `${clean2.slice(0, max - 1).trimEnd()}\u2026` : clean2;
 }
 function roundsOf(history) {
@@ -17383,6 +17383,684 @@ function roundsOf(history) {
     else if (event.kind === "choices") round2.choices[event.board] = event.values;
   }
   return rounds.reverse();
+}
+
+// src/lib/design/names.ts
+function designSlug(name) {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "design";
+}
+
+// src/lib/design/trial.ts
+var TRIAL_ACTIONS = ["click", "dblclick", "hover", "fill", "type", "press", "select", "scroll", "drag", "wait", "shot", "read", "eval"];
+var TRIAL_BUDGET_MS = 2e4;
+var TRIAL_HOST_MS = 32e3;
+var TRIAL_META = "studio-design-trial";
+var MAX_STEPS = 40;
+var MAX_SHOTS = 6;
+var MAX_WAIT_MS = 1e4;
+var AsyncFunction = (async () => {
+}).constructor;
+function functionBody(code) {
+  try {
+    new AsyncFunction(`return (${code}
+)`);
+    return `return (${code}
+)`;
+  } catch {
+    new AsyncFunction(code);
+    return code;
+  }
+}
+function cleanSteps(raw) {
+  if (!Array.isArray(raw) || !raw.length) throw new Error('steps needs at least one step, e.g. [{"do":"click","target":"text=Save"},{"do":"shot"}].');
+  if (raw.length > MAX_STEPS) throw new Error(`At most ${MAX_STEPS} steps per trial.`);
+  const steps = raw.map((item, index) => {
+    const fail = (message) => {
+      throw new Error(`Step ${index + 1}: ${message}`);
+    };
+    const action = item?.do;
+    if (!TRIAL_ACTIONS.includes(action)) fail(`"do" must be one of ${TRIAL_ACTIONS.join(", ")}.`);
+    const step = { do: action };
+    for (const key of ["target", "to", "text", "key", "code"]) if (item[key] !== void 0) step[key] = String(item[key]);
+    for (const key of ["ms", "at", "by"]) {
+      if (item[key] === void 0) continue;
+      const value = Number(item[key]);
+      if (!Number.isFinite(value) || key !== "by" && value < 0) fail(`${key} must be a number${key === "by" ? "" : " of at least 0"}.`);
+      step[key] = value;
+    }
+    const need = (key) => {
+      if (step[key] === void 0 || step[key] === "" && key !== "text") fail(`${action} needs "${key}".`);
+    };
+    if (["click", "dblclick", "hover", "fill", "select", "drag"].includes(action)) need("target");
+    if (["fill", "type", "select"].includes(action)) need("text");
+    if (action === "press") need("key");
+    if (action === "drag") need("to");
+    if (action === "scroll") need("by");
+    if (action === "wait" && step.ms === void 0 && !step.target) fail('wait needs "ms" or a "target" to appear.');
+    if (action === "eval") {
+      need("code");
+      try {
+        functionBody(step.code);
+      } catch (error) {
+        fail(`the code does not parse: ${error.message}`);
+      }
+    }
+    return step;
+  });
+  if (steps.filter((step) => step.do === "shot").length > MAX_SHOTS) throw new Error(`At most ${MAX_SHOTS} shots per trial.`);
+  if (steps.reduce((sum, step) => sum + (step.ms ?? 0), 0) > MAX_WAIT_MS) throw new Error(`The waits add up to more than ${MAX_WAIT_MS / 1e3} s.`);
+  return steps;
+}
+function trialRuntime(steps, budget) {
+  const HOVER = "data-studio-hover";
+  const FOCUS = "data-studio-focus";
+  const RING = "data-studio-focus-visible";
+  const WITHIN = "data-studio-focus-within";
+  const ACTIVE = "data-studio-active";
+  const FOCUSABLE = 'a[href], area[href], button, input:not([type="hidden"]), select, textarea, summary, dialog, [tabindex], [contenteditable]:not([contenteditable="false"])';
+  const TEXTUAL = /^(text|search|url|tel|email|password|number|date|month|week|time|datetime-local|)$/;
+  let focused = null;
+  let hovered = null;
+  let captured = null;
+  let keyboard = false;
+  let lastChange = 0;
+  const dirty = /* @__PURE__ */ new Set();
+  const setTimer = window.setTimeout.bind(window);
+  const clock = () => performance.now();
+  const sleep2 = (ms) => new Promise((resolve5) => {
+    if (!document.hidden || ms > 300) return void setTimer(resolve5, ms);
+    const end = clock() + ms;
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      if (clock() < end) return channel.port2.postMessage(0);
+      channel.port1.close();
+      resolve5();
+    };
+    channel.port2.postMessage(0);
+  });
+  const shown = (el) => {
+    if (!el.checkVisibility({ visibilityProperty: true })) return false;
+    const box = el.getBoundingClientRect();
+    return box.width > 0 && box.height > 0;
+  };
+  const squash = (text2) => (text2 || "").replace(/\s+/g, " ").trim();
+  const describe2 = (el) => {
+    const text2 = squash(el.getAttribute("aria-label") || el.innerText).slice(0, 40);
+    const name = el.classList[0];
+    return `<${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : name ? `.${name}` : ""}>${text2 ? ` \u201C${text2}\u201D` : ""}`;
+  };
+  const isField = (el) => el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement && TEXTUAL.test(el.type);
+  const isRich = (el) => el instanceof HTMLElement && (el.isContentEditable || el.matches('[contenteditable]:not([contenteditable="false"])'));
+  const isOff = (el) => el.matches(":disabled") || el.closest("[inert]") !== null;
+  const PSEUDO = [
+    [/:hover(?![-\w])/g, ":hover", HOVER],
+    [/:focus-visible(?![-\w])/g, ":focus-visible", RING],
+    [/:focus-within(?![-\w])/g, ":focus-within", WITHIN],
+    [/:focus(?![-\w])/g, ":focus", FOCUS],
+    [/:active(?![-\w])/g, ":active", ACTIVE]
+  ];
+  const patched = /* @__PURE__ */ new WeakSet();
+  const patchRules = (rules) => {
+    for (const rule of Array.from(rules)) {
+      if (!patched.has(rule)) {
+        patched.add(rule);
+        const style = rule;
+        if (style.selectorText && /:(hover|focus|active)/.test(style.selectorText)) {
+          let next = style.selectorText;
+          for (const [pattern, pseudo, attribute] of PSEUDO) next = next.replace(pattern, `:is(${pseudo}, [${attribute}])`);
+          try {
+            style.selectorText = next;
+          } catch {
+          }
+        }
+      }
+      const inner = rule.cssRules;
+      if (inner && inner.length) patchRules(inner);
+    }
+  };
+  const patchStyles2 = () => {
+    for (const sheet of Array.from(document.styleSheets)) {
+      try {
+        patchRules(sheet.cssRules);
+      } catch {
+      }
+    }
+  };
+  const mark = (attribute, on) => {
+    for (const el of Array.from(document.querySelectorAll(`[${attribute}]`))) if (!on.has(el)) el.removeAttribute(attribute);
+    for (const el of on) if (!el.hasAttribute(attribute)) el.setAttribute(attribute, "");
+  };
+  const lineage = (el) => {
+    const out = /* @__PURE__ */ new Set();
+    for (let at = el; at; at = at.parentElement) out.add(at);
+    return out;
+  };
+  const canFocus = (el) => el.matches(FOCUSABLE) && !isOff(el) && el.checkVisibility();
+  const commitChange = (el) => {
+    if (dirty.delete(el)) el.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const setFocus = (el) => {
+    const old = focused && focused.isConnected ? focused : null;
+    if (old === el) return;
+    focused = el;
+    mark(FOCUS, new Set(el ? [el] : []));
+    mark(RING, new Set(el && (keyboard || isField(el) || isRich(el)) ? [el] : []));
+    mark(WITHIN, lineage(el));
+    if (old) {
+      commitChange(old);
+      old.dispatchEvent(new FocusEvent("blur", { relatedTarget: el, composed: true }));
+      old.dispatchEvent(new FocusEvent("focusout", { relatedTarget: el, bubbles: true, composed: true }));
+    }
+    if (el && focused === el) {
+      el.dispatchEvent(new FocusEvent("focus", { relatedTarget: old, composed: true }));
+      el.dispatchEvent(new FocusEvent("focusin", { relatedTarget: old, bubbles: true, composed: true }));
+    }
+  };
+  for (const proto of [HTMLElement.prototype, SVGElement.prototype]) {
+    proto.focus = function() {
+      if (canFocus(this)) setFocus(this);
+    };
+    proto.blur = function() {
+      if (focused === this) setFocus(null);
+    };
+  }
+  Object.defineProperty(document, "activeElement", { configurable: true, get: () => focused && focused.isConnected ? focused : document.body });
+  document.hasFocus = () => true;
+  Element.prototype.setPointerCapture = function() {
+    captured = this;
+  };
+  Element.prototype.releasePointerCapture = function() {
+    if (captured === this) captured = null;
+  };
+  Element.prototype.hasPointerCapture = function() {
+    return captured === this;
+  };
+  const labelOf = (el) => squash(el.getAttribute("aria-label") || el.getAttribute("placeholder") || (el instanceof HTMLInputElement && /^(button|submit|reset)$/.test(el.type) ? el.value : "") || el.innerText || el.getAttribute("title")).toLowerCase();
+  const matches = (target) => {
+    if (!/^text=/i.test(target)) {
+      try {
+        return Array.from(document.querySelectorAll(target));
+      } catch {
+        throw new Error(`"${target}" is not a valid CSS selector. Use CSS, or text=Visible text.`);
+      }
+    }
+    const wanted = squash(target.slice(5)).toLowerCase();
+    const all = Array.from(document.body.querySelectorAll("*")).filter((el) => !/^(SCRIPT|STYLE|TEMPLATE)$/.test(el.tagName));
+    const exact = all.filter((el) => labelOf(el) === wanted);
+    const found = exact.length ? exact : all.filter((el) => labelOf(el).includes(wanted));
+    const deepest = found.filter((el) => !found.some((other) => other !== el && el.contains(other)));
+    return Array.from(new Set(deepest.map((el) => el.closest('button, a, label, [role="button"], [role="option"], [role="tab"], [role="menuitem"]') || el)));
+  };
+  let note = "";
+  const find2 = (target) => {
+    const all = matches(target);
+    const seen2 = all.filter(shown);
+    if (!seen2.length) throw new Error(all.length ? `"${target}" matches ${all.length} hidden element(s), none visible.` : `Nothing matches "${target}".`);
+    note = seen2.length > 1 ? ` (first of ${seen2.length})` : "";
+    return seen2[0];
+  };
+  const fire = (el, type, x, y, more = {}) => {
+    const quiet = /(enter|leave)$/.test(type);
+    const init = { bubbles: !quiet, cancelable: !quiet, composed: true, view: window, clientX: x, clientY: y, ...more };
+    return el.dispatchEvent(type.startsWith("pointer") ? new PointerEvent(type, { ...init, pointerId: 1, pointerType: "mouse", isPrimary: true }) : new MouseEvent(type, init));
+  };
+  const pointOf = (el) => {
+    el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    const box = Array.from(el.getClientRects()).find((r2) => r2.width > 0 && r2.height > 0) || el.getBoundingClientRect();
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+  };
+  const aim = (el) => {
+    const { x, y } = pointOf(el);
+    const hit = document.elementFromPoint(x, y);
+    if (!hit) throw new Error(`${describe2(el)} is outside the board.`);
+    const label = hit.closest("label");
+    if (hit !== el && !el.contains(hit) && !(label && label.control === el)) throw new Error(`${describe2(el)} is covered by ${describe2(hit)}.`);
+    return { x, y, hit };
+  };
+  const moveTo = (hit, x, y, buttons = 0) => {
+    const old = hovered && hovered.isConnected ? hovered : null;
+    if (old !== hit) {
+      const before = lineage(old);
+      const after = lineage(hit);
+      hovered = hit;
+      mark(HOVER, after);
+      if (old) {
+        for (const kind of ["pointer", "mouse"]) {
+          fire(old, `${kind}out`, x, y, { relatedTarget: hit, buttons });
+          for (const el of before) if (!after.has(el)) fire(el, `${kind}leave`, x, y, { relatedTarget: hit, buttons });
+        }
+      }
+      for (const kind of ["pointer", "mouse"]) {
+        fire(hit, `${kind}over`, x, y, { relatedTarget: old, buttons });
+        for (const el of Array.from(after).reverse()) if (!before.has(el)) fire(el, `${kind}enter`, x, y, { relatedTarget: old, buttons });
+      }
+    }
+    const receiver = captured || hit;
+    fire(receiver, "pointermove", x, y, { buttons });
+    fire(receiver, "mousemove", x, y, { buttons });
+  };
+  const press = (hit, x, y, detail) => {
+    keyboard = false;
+    mark(ACTIVE, lineage(hit));
+    fire(hit, "pointerdown", x, y, { buttons: 1, detail: 0 });
+    if (!fire(hit, "mousedown", x, y, { buttons: 1, detail })) return;
+    let at = hit;
+    while (at && !canFocus(at)) at = at.parentElement;
+    const label = hit.closest("label");
+    const control = label && label.control;
+    if (!control || at !== null) setFocus(at);
+  };
+  const dismiss = (hit) => {
+    const open = Array.from(document.querySelectorAll("[popover]:popover-open"));
+    for (const el of open.reverse()) {
+      if (el.popover !== "auto" || el.contains(hit)) continue;
+      const source = hit.closest("[popovertarget]");
+      if (source && source.getAttribute("popovertarget") === el.id) continue;
+      el.hidePopover();
+    }
+  };
+  const release = (hit, x, y, detail) => {
+    const receiver = captured || hit;
+    fire(receiver, "pointerup", x, y, { detail: 0 });
+    fire(receiver, "mouseup", x, y, { detail });
+    captured = null;
+    mark(ACTIVE, /* @__PURE__ */ new Set());
+  };
+  const click = (el, times = 1) => {
+    if (el instanceof HTMLSelectElement) throw new Error('A native menu cannot be clicked open: use {"do":"select"}.');
+    if (isOff(el)) throw new Error(`${describe2(el)} is disabled.`);
+    for (let n = 1; n <= times; n++) {
+      if (!el.isConnected) break;
+      const { x, y, hit } = aim(el);
+      moveTo(hit, x, y);
+      press(hit, x, y, n);
+      release(hit, x, y, n);
+      dismiss(hit);
+      if (hit.isConnected) fire(hit, "click", x, y, { detail: n });
+      if (n === 2 && hit.isConnected) fire(hit, "dblclick", x, y, { detail: 2 });
+    }
+  };
+  const drag = async (from, to) => {
+    const start = aim(from);
+    const end = pointOf(to);
+    const source = from.closest('[draggable="true"]');
+    const data = source ? new DataTransfer() : null;
+    const send = (el, type, x, y) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, dataTransfer: data }));
+    moveTo(start.hit, start.x, start.y);
+    press(start.hit, start.x, start.y, 1);
+    if (source && !send(source, "dragstart", start.x, start.y)) return;
+    let over = null;
+    const moves = 8;
+    for (let n = 1; n <= moves; n++) {
+      const x = start.x + (end.x - start.x) * n / moves;
+      const y = start.y + (end.y - start.y) * n / moves;
+      const hit = document.elementFromPoint(x, y) || document.documentElement;
+      if (source) {
+        if (over !== hit) {
+          send(hit, "dragenter", x, y);
+          if (over) send(over, "dragleave", x, y);
+        }
+        over = hit;
+        send(hit, "dragover", x, y);
+      } else moveTo(hit, x, y, 1);
+      await sleep2(16);
+    }
+    const last2 = document.elementFromPoint(end.x, end.y) || document.documentElement;
+    if (source) {
+      send(last2, "drop", end.x, end.y);
+      send(source, "dragend", end.x, end.y);
+    }
+    release(last2, end.x, end.y, 1);
+  };
+  const setValue = (el, value) => {
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
+  };
+  const caret = (el) => {
+    const end = el.value.length;
+    try {
+      return [el.selectionStart ?? end, el.selectionEnd ?? end];
+    } catch {
+      return [end, end];
+    }
+  };
+  const setCaret = (el, start, end = start) => {
+    try {
+      el.setSelectionRange(start, end);
+    } catch {
+    }
+  };
+  const edit = (el, inputType, data) => {
+    if (!el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType, data }))) return;
+    if (isField(el)) {
+      if (el.readOnly) return;
+      let [start, end] = caret(el);
+      if (data === null && start === end) {
+        if (inputType === "deleteContentBackward") start = Math.max(0, start - 1);
+        else end = Math.min(el.value.length, end + 1);
+      }
+      const next = el.value.slice(0, start) + (data || "") + el.value.slice(end);
+      if (data && el.maxLength >= 0 && next.length > el.maxLength) return;
+      setValue(el, next);
+      setCaret(el, start + (data || "").length);
+      dirty.add(el);
+    } else if (data === null) el.textContent = (el.textContent || "").slice(0, -1);
+    else el.append(document.createTextNode(data));
+    el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType, data }));
+  };
+  const editable = (target) => {
+    const el = target ? find2(target) : document.activeElement;
+    if (!isField(el) && !isRich(el) && !(el instanceof HTMLInputElement)) throw new Error(`${el ? describe2(el) : "The page"} is not a text field.`);
+    if (isOff(el) || isField(el) && el.readOnly) throw new Error(`${describe2(el)} is disabled or read-only.`);
+    return el;
+  };
+  const fill = (el, text2) => {
+    keyboard = false;
+    setFocus(el);
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      setValue(el, text2);
+      if (el.value !== text2) throw new Error(`${describe2(el)} does not accept \u201C${text2}\u201D.`);
+      if (isField(el)) setCaret(el, text2.length);
+    } else el.textContent = text2;
+    el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertReplacementText", data: text2 }));
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      dirty.delete(el);
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  };
+  const tabStops = () => {
+    const modal = Array.from(document.querySelectorAll("dialog:modal")).pop();
+    return Array.from((modal || document).querySelectorAll(FOCUSABLE)).filter((el) => canFocus(el) && el.tabIndex >= 0 && el.tagName !== "DIALOG");
+  };
+  const activate = (el) => {
+    const { x, y } = pointOf(el);
+    fire(el, "click", x, y, { detail: 0 });
+  };
+  const changed = (el) => {
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const keyDefault = (el, key, held) => {
+    const textual = isField(el) || isRich(el);
+    if (key === "Tab") {
+      const stops = tabStops();
+      const at = stops.indexOf(el);
+      const next = at < 0 ? held.shift ? stops.length - 1 : 0 : (at + (held.shift ? -1 : 1) + stops.length) % stops.length;
+      return setFocus(stops[next] || null);
+    }
+    if (key === "Escape") {
+      const popover = Array.from(document.querySelectorAll("[popover]:popover-open")).filter((p4) => p4.popover === "auto").pop();
+      if (popover) return popover.hidePopover();
+      const modal = Array.from(document.querySelectorAll("dialog:modal")).pop();
+      if (modal && modal.dispatchEvent(new Event("cancel", { cancelable: true }))) modal.close();
+      return;
+    }
+    if (held.ctrl || held.alt) {
+      if (held.ctrl && key.toLowerCase() === "a" && isField(el)) setCaret(el, 0, el.value.length);
+      return;
+    }
+    if (key === "Enter") {
+      if (el instanceof HTMLTextAreaElement || isRich(el)) return edit(el, "insertLineBreak", "\n");
+      if (el instanceof HTMLInputElement) {
+        commitChange(el);
+        const form = el.form;
+        if (!form) return;
+        const button = Array.from(form.elements).find((item) => (item instanceof HTMLButtonElement || item instanceof HTMLInputElement) && item.type === "submit");
+        if (button) activate(button);
+        else form.requestSubmit();
+        return;
+      }
+      if (el.matches("a[href], button, summary")) activate(el);
+      return;
+    }
+    if (textual) {
+      if (key.length === 1) return edit(el, "insertText", key);
+      if (key === "Backspace") return edit(el, "deleteContentBackward", null);
+      if (key === "Delete") return edit(el, "deleteContentForward", null);
+      if (!isField(el)) return;
+      const [start, end] = caret(el);
+      if (key === "ArrowLeft") setCaret(el, start === end ? Math.max(0, start - 1) : start);
+      if (key === "ArrowRight") setCaret(el, start === end ? end + 1 : end);
+      if (key === "Home") setCaret(el, 0);
+      if (key === "End") setCaret(el, el.value.length);
+      return;
+    }
+    if (key === " " && el.matches('button, summary, input[type="checkbox"], input[type="radio"]')) return activate(el);
+    const step = /^Arrow(Down|Right)$/.test(key) ? 1 : /^Arrow(Up|Left)$/.test(key) ? -1 : 0;
+    if (!step) return;
+    if (el instanceof HTMLSelectElement) {
+      const next = Math.min(el.options.length - 1, Math.max(0, el.selectedIndex + step));
+      if (next === el.selectedIndex) return;
+      el.selectedIndex = next;
+      changed(el);
+    } else if (el instanceof HTMLInputElement && el.type === "range") {
+      const before = el.value;
+      const up = key === "ArrowRight" || key === "ArrowUp";
+      if (up) el.stepUp();
+      else el.stepDown();
+      if (el.value !== before) changed(el);
+    } else if (el instanceof HTMLInputElement && el.type === "radio") {
+      const group = tabStops().filter((item) => item instanceof HTMLInputElement && item.type === "radio" && item.name === el.name && item.form === el.form);
+      const next = group[(group.indexOf(el) + step + group.length) % group.length];
+      if (!next || next === el) return;
+      setFocus(next);
+      activate(next);
+    }
+  };
+  const pressKey = (combo) => {
+    const parts = combo === "+" ? ["+"] : combo.split(/\+(?!$)/);
+    const raw = parts.pop();
+    const key = raw === "Space" ? " " : raw;
+    const has = (name) => parts.some((part) => name.test(part));
+    const init = {
+      key,
+      code: /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : /^\d$/.test(key) ? `Digit${key}` : key === " " ? "Space" : key,
+      ctrlKey: has(/^(ctrl|control)$/i),
+      metaKey: has(/^(cmd|command|meta)$/i),
+      altKey: has(/^(alt|option)$/i),
+      shiftKey: has(/^shift$/i),
+      bubbles: true,
+      cancelable: true,
+      composed: true
+    };
+    keyboard = true;
+    const el = document.activeElement || document.body;
+    if (el.dispatchEvent(new KeyboardEvent("keydown", init))) keyDefault(el, key, { ctrl: init.ctrlKey || init.metaKey, shift: init.shiftKey, alt: init.altKey });
+    (document.activeElement || document.body).dispatchEvent(new KeyboardEvent("keyup", init));
+  };
+  const moving = () => document.getAnimations().filter((a) => {
+    const end = a.effect ? a.effect.getComputedTiming().endTime : 0;
+    return a.playState === "running" && Number.isFinite(Number(end));
+  });
+  const settle = async () => {
+    const end = clock() + 1e3;
+    await sleep2(20);
+    while (clock() < end && (!document.hidden && moving().length || clock() - lastChange < 50)) await sleep2(20);
+    for (const animation of moving()) {
+      try {
+        animation.finish();
+      } catch {
+      }
+    }
+    await sleep2(0);
+  };
+  const freeze = async (at) => {
+    const end = clock() + 120;
+    while (!moving().length && clock() < end) await sleep2(10);
+    const list = moving();
+    for (const animation of list) {
+      animation.pause();
+      animation.currentTime = at;
+    }
+    return () => {
+      for (const animation of list) animation.play();
+    };
+  };
+  const cut = (text2, size) => text2.length > size ? `${text2.slice(0, size)}\u2026 (${text2.length} characters)` : text2;
+  const read = (target) => {
+    const el = target ? find2(target) : document.body;
+    const box = el.getBoundingClientRect();
+    const out = { element: describe2(el), box: [box.left, box.top, box.width, box.height].map(Math.round), text: cut(squash(el.innerText), 1500) };
+    if ("value" in el && el.tagName !== "LI") out.value = el.value;
+    if (el instanceof HTMLInputElement && /^(checkbox|radio)$/.test(el.type)) out.checked = el.checked;
+    for (const name of ["aria-checked", "aria-selected", "aria-expanded", "aria-pressed", "aria-activedescendant"]) if (el.hasAttribute(name)) out[name] = el.getAttribute(name);
+    if (isOff(el)) out.disabled = true;
+    const active = document.activeElement;
+    if (active && active !== document.body && (el === active || el.contains(active))) out.focus = describe2(active);
+    return JSON.stringify(out);
+  };
+  const scroll = async (target, by) => {
+    let el = target ? find2(target) : document.scrollingElement;
+    while (target && el && !(el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY))) el = el.parentElement;
+    const box = el || document.scrollingElement || document.documentElement;
+    const before = box.scrollTop;
+    const root = box === document.scrollingElement;
+    let heard = false;
+    const listener = () => heard = true;
+    (root ? document : box).addEventListener("scroll", listener, { once: true });
+    box.scrollBy({ top: by, behavior: "instant" });
+    await sleep2(80);
+    if (!heard && box.scrollTop !== before) (root ? document : box).dispatchEvent(new Event("scroll", { bubbles: root }));
+    return `scrolled from ${Math.round(before)} to ${Math.round(box.scrollTop)} of ${box.scrollHeight - box.clientHeight}`;
+  };
+  const pick = (el, text2) => {
+    if (!(el instanceof HTMLSelectElement)) throw new Error(`${describe2(el)} is not a native select: click it instead.`);
+    const option = Array.from(el.options).find((o) => o.value === text2) || Array.from(el.options).find((o) => squash(o.text) === squash(text2));
+    if (!option) throw new Error(`No option \u201C${text2}\u201D. Options: ${Array.from(el.options).map((o) => squash(o.text)).join(", ")}.`);
+    setFocus(el);
+    el.value = option.value;
+    changed(el);
+  };
+  const shots = [];
+  const trial = { fns: [], run };
+  async function perform(step, index, api) {
+    const { target } = step;
+    switch (step.do) {
+      case "click":
+      case "dblclick": {
+        const el = find2(target);
+        const name = describe2(el);
+        click(el, step.do === "click" ? 1 : 2);
+        return name + note;
+      }
+      case "hover": {
+        const el = find2(target);
+        const { x, y, hit } = aim(el);
+        moveTo(hit, x, y);
+        return describe2(el) + note;
+      }
+      case "fill": {
+        const el = editable(target);
+        fill(el, step.text);
+        return describe2(el) + note;
+      }
+      case "type": {
+        const el = editable(target);
+        keyboard = false;
+        setFocus(el);
+        for (const char of step.text) {
+          pressKey(char);
+          await sleep2(15);
+        }
+        return describe2(el) + note;
+      }
+      case "press":
+        if (target) setFocus(find2(target));
+        pressKey(step.key);
+        return `${step.key}, focus on ${describe2(document.activeElement || document.body)}`;
+      case "select": {
+        const el = find2(target);
+        pick(el, step.text);
+        return `${describe2(el)} = ${el.value}${note}`;
+      }
+      case "scroll":
+        return scroll(target, step.by);
+      case "drag": {
+        const from = find2(target);
+        const to = find2(step.to);
+        const names = `${describe2(from)} to ${describe2(to)}`;
+        await drag(from, to);
+        return names;
+      }
+      case "wait": {
+        if (!target) {
+          await sleep2(step.ms);
+          return `${step.ms} ms`;
+        }
+        const start = clock();
+        const end = start + (step.ms ?? 3e3);
+        while (!matches(target).some(shown)) {
+          if (clock() > end) throw new Error(`"${target}" did not appear in ${step.ms ?? 3e3} ms.`);
+          await sleep2(20);
+        }
+        return `${target} appeared after ${Math.round(clock() - start)} ms`;
+      }
+      case "shot": {
+        const image2 = await api.capture(target ? find2(target) : null);
+        shots.push({ ...image2, step: index });
+        return `image ${shots.length}${step.at === void 0 ? "" : ` at ${step.at} ms`}`;
+      }
+      case "read":
+        return read(target);
+      case "eval": {
+        const fn5 = trial.fns[index];
+        if (!fn5) throw new Error("The code did not load: is a tag left open in the board?");
+        const value = await fn5();
+        const text2 = value instanceof Element ? describe2(value) : JSON.stringify(value);
+        return cut(text2 === void 0 ? "undefined" : text2, 4e3);
+      }
+    }
+  }
+  async function run(api) {
+    const out = [];
+    const end = clock() + budget;
+    new MutationObserver(() => lastChange = clock()).observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true });
+    const first = document.querySelector("[autofocus]");
+    if (first && !focused && canFocus(first)) setFocus(first);
+    for (const [index, step] of steps.entries()) {
+      const known = api.errors().length;
+      let ok = true;
+      let detail;
+      try {
+        if (clock() > end) throw new Error("Not run: the trial reached its time limit. Split it in two.");
+        patchStyles2();
+        if (step.do !== "wait" && step.at === void 0) await settle();
+        const resume = step.at === void 0 ? null : await freeze(step.at);
+        note = "";
+        try {
+          detail = await perform(step, index, api);
+        } finally {
+          if (resume) resume();
+        }
+        await sleep2(0);
+      } catch (error) {
+        ok = false;
+        detail = String(error && error.message || error);
+      }
+      const fresh = api.errors().slice(known);
+      if (fresh.length) detail += ` [page error: ${fresh.join("; ")}]`;
+      out.push({ ok, detail });
+      if (!ok) break;
+    }
+    if (steps[steps.length - 1].at === void 0) await settle();
+    return { steps: out, shots };
+  }
+  window.__studioTrial = trial;
+}
+function stepFunctions(steps) {
+  if (!steps.some((step) => step.code)) return "";
+  const list = steps.map((step) => step.code ? `async function(){${functionBody(step.code)}
+}` : "null").join(",");
+  return `<script>window.__studioTrial.fns=[${list.replace(/<\/(script)/gi, "<\\/$1").replace(/<!--/g, "<\\!--")}];</script>`;
+}
+function withTrial(source, steps) {
+  const plain2 = steps.map(({ code: _code, ...step }) => step);
+  const data = JSON.stringify(plain2).replace(/</g, "\\u003c");
+  const head = `<meta name="${TRIAL_META}" content="${TRIAL_HOST_MS}"><script>(${inline(trialRuntime)})(${data},${TRIAL_BUDGET_MS});</script>`;
+  const anchor = '<meta name="studio-design-frame"';
+  const at = source.indexOf(anchor);
+  if (at < 0) throw new Error("This board cannot be tried.");
+  return source.slice(0, at) + head + source.slice(at) + stepFunctions(steps);
 }
 
 // src/lib/design/spec.ts
@@ -17534,12 +18212,20 @@ function projectStyle(root) {
   const android = files.some((file) => /AndroidManifest\.xml$/.test(file));
   return { sources: [...named2, ...sheets].slice(0, MAX_SOURCES), hasUi: named2.length + sheets.length + screens.length > 0, platform: apple ? "apple" : android ? "android" : "web" };
 }
-var BASE = `## Always
+var BASE = `## Working with the user
+Studio Design is where you and the user talk by showing, from the first sketch: not where you deliver finished work.
+- First boards at once. Read what the request touches, then publish; no complete version elsewhere, no polishing in private.
+- Variants to choose from: rough and comparable, the same data, only what tells them apart. Then stop and ask which one. Interaction, extra states, phone and dark theme come after, only on the chosen one. If the choice is about a movement, make just that piece interactive.
+- App code waits for the choice. If one message asks for both boards and code, publish the boards first; before a wide code change say how many files it touches and wait for a yes, even when the request sounds like an order.
+- Once the user chooses, call write_spec, then implement from it and close with check_spec.
+- Everything about a board happens here: try_board clicks, types, presses keys, scrolls, drags, measures and takes images, also halfway through an animation. Your browser is only for the real app and for websites; opening a board there is blocked.
+
+## Always
 - Start from the real interface. When the request touches an existing screen, first list from its sources every control, state and hint it has; the design keeps them all, or you pass the ones you remove in \`dropped\`.
 - Realistic data in the language of the interface, real characters (\xE0, \u20AC), never lorem ipsum.
 - Show the states that matter: empty, loading, error, long text, disabled, focus.
 - No decorative gradients, glassmorphism, emoji as icons, colored side borders or generic pill buttons unless the project or the user asks for them.
-- Look at your render (get_screenshot, or the images publish_boards returns) and compare it with these rules and the request before presenting it. Never open a browser or a server.
+- Look at your render (get_screenshot, or the images publish_boards returns) and compare it with these rules and the request before presenting it. When a behavior matters, try it with try_board.
 
 ## Boards
 - One request = one version, with a short \`title\` in the user's language (2-6 words saying what changed). Fix small things with write_html in the same turn.
@@ -17552,6 +18238,8 @@ var BASE = `## Always
 - To check a state or try an idea without touching the design, use get_screenshot with \`options\` or \`html\`: nothing is saved.
 
 ## Building fast
+- New boards: write their html directly in publish_boards, so the user sees them being built. HTML prepared in a file or generated by a script stays invisible until the end.
+- Variants of one screen: put the css, data and js they have in common in \`shared\`; each board then holds only its difference.
 - Small board or touch-up: one publish_boards call with every board it changes. Never split a touch-up into parts.
 - Several boards: publish \`shared\` (the css/js they have in common) with the first board, then one subagent per board. \`shared\` replaces the css or js you pass and goes into interactive boards before their own <head>; a board opts out with \`shared: false\`. Shared js runs in <head>: wait for DOMContentLoaded to touch the page.
 - One large interactive board, new or mostly redone: publish its skeleton with \`<!--part:ID Label--><!--/part:ID-->\` markers (ids a-z, 0-9, "-"; not nested), each inside an element that already has the part's final size; then write_part one part at a time, or one subagent per part. Each part wraps its own <script> in a function and puts on window only what onclick attributes need.
@@ -18307,7 +18995,7 @@ ${text2}
 
 // extensions/design/snapshot.ts
 import { createHash as createHash2 } from "node:crypto";
-import { mkdirSync as mkdirSync3, readFileSync as readFileSync3, renameSync as renameSync3, rmdirSync as rmdirSync2, rmSync as rmSync2, statSync as statSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { mkdirSync as mkdirSync3, readFileSync as readFileSync3, renameSync as renameSync3, rmdirSync as rmdirSync2, rmSync as rmSync2, statSync as statSync2, unlinkSync as unlinkSync2, utimesSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { join as join3 } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 function writeAtomic2(path, content) {
@@ -18328,13 +19016,14 @@ function exchangeDir(env) {
   if (env.HOME) return join3(env.HOME, ".omp-studio", "previews");
   return null;
 }
-async function waitForAck(path, timeoutMs, signal) {
+async function waitForAck(path, timeoutMs, signal, onWait) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline && !signal?.aborted) {
     try {
       return JSON.parse(readFileSync3(path, "utf8"));
     } catch {
     }
+    onWait();
     await sleep(150);
   }
   return null;
@@ -18387,12 +19076,13 @@ async function snapshotFrame(store, id, state, nodeId, origin, opts = {}) {
   const frame = topLevelOf(state.doc, nodeId);
   const dir = store.renderDir(id);
   mkdirSync3(dir, { recursive: true });
-  const fileName = `${opts.draft || opts.values ? "draft-" : ""}${frame.id.replace(/[^A-Za-z0-9_-]/g, "_")}.html`;
-  const html = boardSource(state, frame.id, opts.values);
+  const fileName = `${opts.draft || opts.values || opts.steps ? "draft-" : ""}${frame.id.replace(/[^A-Za-z0-9_-]/g, "_")}.html`;
+  const source = boardSource(state, frame.id, opts.values);
+  const html = opts.steps ? withTrial(source, opts.steps) : source;
   const base = exchangeDir(env);
   if (!base) throw new Error("Cannot find Studio's preview exchange folder.");
   mkdirSync3(base, { recursive: true });
-  const timeoutMs = opts.timeoutMs ?? 15e3;
+  const timeoutMs = opts.timeoutMs ?? (opts.steps ? TRIAL_HOST_MS + 1e3 : 15e3);
   const mark = join3(base, "capture.unanswered");
   const release = await captureTurn(base, mark, timeoutMs + 1e4, opts.signal);
   if (!release) return { ack: null, frame, renderPath: join3(dir, fileName) };
@@ -18419,14 +19109,20 @@ async function snapshotFrame(store, id, state, nodeId, origin, opts = {}) {
   try {
     if (unanswered(mark)) return { ack: null, frame, renderPath: join3(dir, fileName) };
     writeAtomic2(join3(base, `${exchangeId}.json`), JSON.stringify(payload, null, 2));
-    ack = await waitForAck(ackPath, timeoutMs, opts.signal);
+    const lock = join3(base, "capture.lock");
+    ack = await waitForAck(ackPath, timeoutMs, opts.signal, () => {
+      try {
+        utimesSync(lock, /* @__PURE__ */ new Date(), /* @__PURE__ */ new Date());
+      } catch {
+      }
+    });
     rmSync2(ackPath, { force: true });
     if (ack) rmSync2(mark, { force: true });
     else if (!opts.signal?.aborted) writeFileSync3(mark, "");
   } finally {
     release();
   }
-  if (ack?.layout && !opts.draft) writeAtomic2(layoutFile(store, id, frame.id), JSON.stringify({ hash: hashOf(html), layout: ack.layout }));
+  if (ack?.layout && !opts.draft && !opts.steps) writeAtomic2(layoutFile(store, id, frame.id), JSON.stringify({ hash: hashOf(html), layout: ack.layout }));
   return { ack, frame, renderPath: join3(dir, fileName) };
 }
 function knownLayout(store, id, state, pageId) {
@@ -18449,8 +19145,56 @@ function knownLayout(store, id, state, pageId) {
 // extensions/design/source.ts
 import { createHash as createHash3 } from "node:crypto";
 import { mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync4, realpathSync as realpathSync2, rmSync as rmSync3, statSync as statSync3 } from "node:fs";
+import { tmpdir as tmpdir2 } from "node:os";
+import { basename as basename2, dirname as dirname3, isAbsolute as isAbsolute3, join as join4, relative as relative3, resolve as resolve3, sep as sep2 } from "node:path";
+
+// extensions/design/browser.ts
 import { tmpdir } from "node:os";
-import { basename as basename2, isAbsolute as isAbsolute2, join as join4, relative as relative2, resolve as resolve2, sep } from "node:path";
+import { isAbsolute as isAbsolute2, relative as relative2, resolve as resolve2, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+var boardDirs = /* @__PURE__ */ new Set();
+var designing = false;
+function noteDesignWork(dir) {
+  designing = true;
+  if (dir) boardDirs.add(dir);
+}
+var within = (dir, path) => {
+  const rel2 = relative2(dir, path);
+  return rel2 === "" || rel2 !== ".." && !rel2.startsWith(`..${sep}`) && !isAbsolute2(rel2);
+};
+var plain = (path) => resolve2(path).replace(/^\/private(?=\/(tmp|var)\/)/, "");
+var OPENS = {
+  eval: /\bbrowser\s*\.\s*open\b|\.\s*goto\s*\(|\b(playwright|puppeteer)\b/,
+  bash: /\b(playwright|puppeteer|chrome|chromium|webkit|firefox|safari|xdg-open)\b|(^|[;&|]\s*)open\s/im
+};
+function filesIn(tool, code) {
+  const found = [...code.matchAll(/file:\/\/[^\s"'`)]*/g)].map(([url]) => {
+    try {
+      return fileURLToPath(url);
+    } catch {
+      return "";
+    }
+  });
+  if (tool === "bash") found.push(...[...code.matchAll(/(?:^|[\s"'=])(\/[^\s"'`;|&]+\.html?)\b/g)].map((match) => match[1]));
+  return found.filter((path) => /\.html?$/i.test(path) || path.includes("${") || path.includes("{"));
+}
+function boardInBrowser(event, studioDir) {
+  const tool = String(event.toolName ?? "");
+  const input = event.input ?? {};
+  const code = String((tool === "eval" ? input.code : input.command) ?? "");
+  if (!designing || !OPENS[tool]?.test(code)) return void 0;
+  const files = filesIn(tool, code).map(plain);
+  if (!files.length) return void 0;
+  const roots = [studioDir(), ...boardDirs, tmpdir(), "/tmp"].map(plain);
+  const board = files.find((path) => roots.some((root) => within(root, path)));
+  if (!board) return void 0;
+  return {
+    block: true,
+    reason: `${board} is a design board: work on it in Studio Design, where the user follows you, instead of your own browser. Publish it with publish_boards, then use try_board to click, type, press keys, scroll, drag, measure and take images, also halfway through an animation. Nothing was opened.`
+  };
+}
+
+// extensions/design/source.ts
 var MAX_HTML_BYTES = 8 << 20;
 var SOURCE_AGE_MS = 7 * 24 * 60 * 60 * 1e3;
 var SOURCE_PREFIX = "source-";
@@ -18486,24 +19230,25 @@ function readAllowed(cwd, session, renders, path) {
     const base = main ?? own;
     if (!base) throw new Error("htmlPath: this session has no local:// folder. Pass a file path.");
     target = join4(base, "local", path.slice("local://".length));
-  } else target = isAbsolute2(path) ? path : resolve2(cwd, path);
+  } else target = isAbsolute3(path) ? path : resolve3(cwd, path);
   const real = realOrNull(target);
   const found = real ? statSync3(real) : null;
   if (!real || !found?.isFile()) throw new Error(`htmlPath: there is no file at ${target}`);
   const { root, mainRoot, gitDir } = projectRoots(cwd);
-  const within = (dir) => {
+  const within2 = (dir) => {
     const base = dir && realOrNull(dir);
     if (!base) return false;
-    const rel2 = relative2(base, real);
-    return rel2 !== "" && rel2 !== ".." && !rel2.startsWith(`..${sep}`) && !isAbsolute2(rel2);
+    const rel2 = relative3(base, real);
+    return rel2 !== "" && rel2 !== ".." && !rel2.startsWith(`..${sep2}`) && !isAbsolute3(rel2);
   };
-  if (within(gitDir) || real.split(sep).some((part) => part.toLowerCase() === ".git")) throw new Error(`htmlPath: ${path} is inside a Git directory.`);
-  const roots = [root, mainRoot, own, main, renders, tmpdir(), process.platform === "win32" ? void 0 : "/tmp"];
-  if (!roots.some(within)) throw new Error(`htmlPath: ${path} is outside the project, the session folder, the temp folder and the design renders.`);
-  if (basename2(real).startsWith(RENDERED_PREFIX) && within(renders)) {
+  if (within2(gitDir) || real.split(sep2).some((part) => part.toLowerCase() === ".git")) throw new Error(`htmlPath: ${path} is inside a Git directory.`);
+  const roots = [root, mainRoot, own, main, renders, tmpdir2(), process.platform === "win32" ? void 0 : "/tmp"];
+  if (!roots.some(within2)) throw new Error(`htmlPath: ${path} is outside the project, the session folder, the temp folder and the design renders.`);
+  if (basename2(real).startsWith(RENDERED_PREFIX) && within2(renders)) {
     throw new Error(`htmlPath: ${path} is the rendered page, with the shared styles already in it: publishing it would duplicate them. Edit the file get_tree_summary returns as htmlPath.`);
   }
   if (found.size > MAX_HTML_BYTES) throw new Error(`htmlPath: ${path} is larger than ${MAX_HTML_BYTES >> 20} MB.`);
+  noteDesignWork(within2(root) || within2(mainRoot) ? void 0 : dirname3(real));
   return readFileSync4(real, "utf8");
 }
 function htmlFrom(cwd, session, renders, input, what) {
@@ -18816,6 +19561,7 @@ var guided = /* @__PURE__ */ new Set();
 function guideText(ctx) {
   const { root, mainRoot } = projectRoots(cwdOf(ctx));
   guided.add(ctx?.sessionManager?.getSessionId?.() ?? "");
+  noteDesignWork();
   return buildGuide(root, mainRoot);
 }
 function withGuide(ctx, result) {
@@ -18863,7 +19609,7 @@ var INLINE_HTML_BYTES = 4096;
 var FILE_ID_OPTIONAL = "The file to operate on. Defaults to the only design in this project.";
 var NAME_TAKEN = /* @__PURE__ */ Symbol("name taken");
 function updateNamed(ctx, store, name, change) {
-  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "design";
+  const base = designSlug(name);
   const { turn } = currentTurn(ctx?.sessionManager);
   for (let n = 1; ; n++) {
     const id = n === 1 ? base : `${base}-${n}`;
@@ -18896,7 +19642,9 @@ function studioDesignExtension(pi) {
       if (ctx?.agent?.kind !== "sub") endWorking();
     });
   }
+  pi.on?.("tool_call", (event, ctx) => boardInBrowser(event, () => openStore(cwdOf(ctx)).studioDir));
   registerBoardTools(pi);
+  registerTrialTool(pi);
   registerGuideTools(pi);
   registerSpecTools(pi);
   pi.registerTool({
@@ -19192,7 +19940,8 @@ function registerBoardTools(pi) {
     // Le spiegazioni stanno nella guida: questa descrizione e' in ogni chat.
     loadMode: "essential",
     description: `First choice whenever the user wants to see an interface (mockup, prototype, preview, component, dialog, dashboard, flow, redesign, variants), also when they say "prototype" or "preview"; studio_preview is only the fallback.
-Creates or updates boards in one call, as one version per user request, shows them to the user and returns images. Call get_design_guide first, once per session. New design: pass name; existing: fileId. A board with the same name or id is rewritten.`,
+Creates or updates boards in one call, as one version per user request, shows them to the user while you write them and returns images. Call get_design_guide first, once per session. New design: pass name; existing: fileId. A board with the same name or id is rewritten.
+This is the visual conversation with the user, not a report at the end: publish rough boards at once, before any app code, and refine what they choose. To click, type or measure in a board use try_board, never a browser.`,
     parameters: z.object({
       title: z.string().optional().describe("What changed, 2-6 words in the user's language. Required unless you are a subagent."),
       name: z.string().optional().describe("Name of a new design."),
@@ -19206,8 +19955,8 @@ Creates or updates boards in one call, as one version per user request, shows th
           id: z.string().optional().describe("Board to rewrite, when the name changes."),
           width: z.number().describe("px"),
           height: z.number().describe("px, no inner scrolling."),
-          html: z.string().optional().describe("Page HTML with its <style>."),
-          htmlPath: z.string().optional().describe("File to read instead of html."),
+          html: z.string().optional().describe("Page HTML with its <style>. Default for new boards: the user watches it arrive."),
+          htmlPath: z.string().optional().describe("File to read instead of html, only to touch up a board already published."),
           interactive: z.boolean().optional().describe("Page with scripts and real controls. Otherwise HTML/CSS layers (flexbox)."),
           shared: z.boolean().optional().describe("false: without the shared styles."),
           note: z.string().optional().describe("Why this board or variant exists."),
@@ -19328,6 +20077,7 @@ Creates or updates boards in one call, as one version per user request, shows th
           warnings.push(...partWarnings(boardHtml(saved.state.doc, id)).map((warning) => `${displayName(saved.state.doc.nodes[id])}: ${warning}`));
         }
         const round2 = versionsOf(savesOf({ id: fileId, store })).find((r2) => r2.saves.includes(saved.version ?? ""));
+        const variants = !isSub(ctx) && hasVariants(boards.map((board) => board.group));
         const output = {
           fileId,
           version: round2 ? `V${round2.number}` : "unchanged",
@@ -19339,7 +20089,8 @@ Creates or updates boards in one call, as one version per user request, shows th
           }),
           ...warnings.length ? { warnings } : {},
           ...problems.length ? { problems } : {},
-          ...affected.length > looked.length && params.check !== false ? { notChecked: affected.slice(looked.length).map((id) => displayName(saved.state.doc.nodes[id])) } : {}
+          ...affected.length > looked.length && params.check !== false ? { notChecked: affected.slice(looked.length).map((id) => displayName(saved.state.doc.nodes[id])) } : {},
+          ...variants ? { next: "These are variants: fix only what is broken, then stop and ask the user which one they prefer. No refinements, no app code before their answer." } : {}
         };
         const result = dataResult(fileId, saved.state.doc, output, { version: saved.version });
         return withGuide(ctx, { ...result, content: [...result.content, ...images], ...problems.length ? { isError: images.length === 0 } : {} });
@@ -19401,6 +20152,74 @@ Creates or updates boards in one call, as one version per user request, shows th
         return withGuide(ctx, { ...result, content: [...result.content, ...images] });
       } catch (error) {
         return errorResult(error instanceof Error ? error.message : String(error));
+      }
+    }
+  });
+}
+function hasVariants(groups) {
+  const named2 = groups.map((group) => group?.trim()).filter(Boolean);
+  return new Set(named2).size < named2.length;
+}
+function registerTrialTool(pi) {
+  const z = pi.zod;
+  pi.registerTool({
+    name: "try_board",
+    label: "Studio Design",
+    description: `Use an interactive board like a user and see what happens: click, type, press keys, hover, scroll, drag, measure, take images. It runs in Studio, on the published board, without a browser and without taking the user's keyboard. Every trial starts from a fresh page and changes nothing in the design.
+Steps run in order and stop at the first that fails; each waits for the page and its animations to be still. Example: {"board":"A","steps":[{"do":"fill","target":".search input","text":"gpt 6"},{"do":"shot","at":90},{"do":"press","key":"ArrowDown"},{"do":"read","target":"[role=option][aria-selected=true]"},{"do":"eval","code":"document.querySelectorAll('.row').length"}]}`,
+    parameters: z.object({
+      board: z.string().describe("Board name or id."),
+      steps: z.array(
+        z.object({
+          do: z.enum(TRIAL_ACTIONS).describe("fill replaces the text at once, type writes it key by key, select picks in a native select, read returns text, box and state."),
+          target: z.string().optional().describe('CSS selector or "text=Visible text"; the first visible match. In shot it crops the image to that element; in wait it is what must appear.'),
+          to: z.string().optional().describe("drag: where to drop, same syntax."),
+          text: z.string().optional().describe("fill, type, select."),
+          key: z.string().optional().describe('press: "Enter", "ArrowDown", "Shift+Tab", "Meta+K".'),
+          by: z.number().optional().describe("scroll: px down, negative up."),
+          ms: z.number().optional().describe("wait: duration, or the limit for target."),
+          at: z.number().optional().describe("shot, read, eval: freeze the animations started by the previous step at this many ms, instead of waiting for them to end."),
+          code: z.string().optional().describe("eval: JavaScript run in the page, an expression or a body with return; await works.")
+        })
+      ).describe("At most 40 steps, 6 shots and 20 seconds. A final image always comes back."),
+      options: z.array(z.string()).optional().describe(`Values of the board's declared options to start with, e.g. ["theme=dark"].`),
+      version: z.string().optional().describe('Version to try, e.g. "V2". Defaults to the latest.'),
+      fileId: z.string().optional().describe(FILE_ID_OPTIONAL)
+    }),
+    approval: "read",
+    async execute(toolCallId, params, signal, _onUpdate, ctx) {
+      const file = attempt(() => {
+        const open = openFile(ctx, params?.fileId);
+        if (!params.version) return open;
+        const state = open.store.state(open.id, resolveVersion(savesOf(open), params.version));
+        return { ...open, state, doc: state.doc };
+      });
+      if (isResult(file)) return file;
+      try {
+        const id = boardId(file.doc, String(params.board ?? ""));
+        if (file.doc.nodes[id].component !== "Embed") throw new Error("This board is still: there is nothing to operate. Look at it with get_screenshot, or publish it with interactive: true.");
+        const steps = cleanSteps(params.steps);
+        const values = params.options?.length ? valuesFrom(parseBoards(file.state.studio.get(BOARDS_FILE))[id]?.options ?? [], params.options) : void 0;
+        const { ack } = await snapshotFrame(file.store, file.id, file.state, id, { title: `Studio Design \xB7 ${file.doc.name}`, sessionId: ctx?.sessionManager?.getSessionId?.() ?? "unknown", toolCallId }, { signal, values, steps });
+        if (!ack) throw new Error("Studio did not answer in time (is it running?). The trial has no result.");
+        const trial = ack.trial;
+        if (!trial || trial.error) throw new Error(`The trial did not run: ${trial?.error ?? ack.errors?.map((e4) => e4.message).join("; ") ?? "this Studio is older than the tool"}.`);
+        if (!params.version) markSeen(ctx, file.store, file.id, file.state, [id]);
+        const lines = steps.map((step, index) => {
+          const done = trial.steps[index];
+          const name = `${index + 1}. ${step.do}`;
+          return done ? `${name}: ${done.ok ? "" : "FAILED, "}${done.detail}` : `${name}: not run`;
+        });
+        const failed = trial.steps.some((step) => !step.ok);
+        const errors = (ack.errors ?? []).map((e4) => e4.message);
+        const content = [header(file.id, file.doc), { type: "text", text: [...lines, ...errors.length ? [`Page errors: ${errors.join("; ")}`] : []].join("\n") }];
+        for (const [index, shot] of trial.shots.entries()) content.push({ type: "text", text: `Image ${index + 1}, step ${shot.step + 1}:` }, { type: "image", data: shot.data, mimeType: shot.mimeType });
+        const last2 = steps.at(-1);
+        const repeated = !failed && last2.do === "shot" && last2.at === void 0 && !last2.target;
+        if (ack.snapshot?.data && !repeated) content.push({ type: "text", text: failed ? "Where it stopped:" : "At the end:" }, { type: "image", data: ack.snapshot.data, mimeType: ack.snapshot.mimeType || "image/png" });
+        return { content, ...failed ? { isError: true } : {} };
+      } catch (error) {
+        return errorResult(error instanceof Error ? error.message : String(error), file);
       }
     }
   });
@@ -19549,7 +20368,7 @@ ${documentAdvice(projectRoot, main)}` });
 var SHOT_TYPES = /* @__PURE__ */ new Set([".png", ".jpg", ".jpeg", ".webp"]);
 var MAX_SHOT_BYTES = 12 << 20;
 function resolvePath(cwd, path) {
-  return isAbsolute3(path) ? path : resolve3(cwd, path);
+  return isAbsolute4(path) ? path : resolve4(cwd, path);
 }
 function keepShot(store, path) {
   const extension = extname2(path).toLowerCase();

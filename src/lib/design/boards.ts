@@ -343,7 +343,7 @@ function keysRuntime(decide: typeof boardKey, owners: string, messageType: strin
 }
 
 /** La sorgente di una funzione su una riga: le righe degli errori restano quelle dell'agente. */
-const inline = (fn: (...args: never[]) => unknown) =>
+export const inline = (fn: (...args: never[]) => unknown) =>
 	fn
 		.toString()
 		.replace(/^\s*\/\/.*$/gm, '')

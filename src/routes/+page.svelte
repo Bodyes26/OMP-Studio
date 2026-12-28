@@ -268,6 +268,8 @@
 	import type { TerminalSessionInfo } from '#lib/terminal/terminal.ts';
 	import { emit, invoke, listen, routeErrorText } from '#lib/backend/ipc.ts';
 	import { flushSync, onMount, tick, untrack } from 'svelte';
+	import { liveBuilds } from '#lib/design/liveBuild.svelte.ts';
+	import { designSlug } from '#lib/design/names.ts';
 	import { resolveTaskBranchLane, deleteCreatedTaskBranch } from '#lib/lanes/taskBranchLaunch.ts';
 	import { registerSnapshotProvider, studioLog } from '#lib/diagnostics/studioLog.ts';
 	import { pendingRestore, recoverPendingRestore } from '#lib/stores/pendingRestore.svelte.ts';
@@ -1401,12 +1403,28 @@
 			if (!mapped) return;
 			handleSurfaceEvent(incoming.event, mapped, incoming.machine);
 		});
+		// SD-040: la scheda si apre quando l'agente comincia a scrivere le tavole,
+		// anche per un design che nell'archivio non c'e' ancora. Stesse regole di
+		// una versione annunciata; una volta per chiamata.
+		const openedBuilds = new Set<string>();
+		const stopLiveOpen = $effect.root(() => {
+			$effect(() => {
+				for (const build of liveBuilds.all()) {
+					const designId = build.fileId ?? (build.name ? designSlug(build.name) : null);
+					if (!build.toolCallId || !designId || !build.boards.length || openedBuilds.has(build.toolCallId)) continue;
+					openedBuilds.add(build.toolCallId);
+					const payload: SurfacePayload = { id: build.toolCallId, title: build.name ?? '', session_id: build.sessionId, design_id: designId, render: false };
+					untrack(() => handleSurfaceEvent('preview://new', payload, build.machine));
+				}
+			});
+		});
 		const unlistenBridge = listen<CorsieBridgePayload>('lane-bridge://request', (e) => {
 			if (!e.payload) return;
 			void agentLanes.handleBridgeRequest(e.payload);
 		});
 
 		return () => {
+			stopLiveOpen();
 			void unlistenDiagram.then((un) => un());
 			void unlistenPreview.then((un) => un());
 			void unlistenSurface.then((un) => un());
@@ -7780,6 +7798,7 @@
 												revision={tab.revision}
 												active={shown}
 												onDetached={() => laneSurfaceStore.closeSurface(active.id, lane.laneId, tab.key)}
+												onAbandoned={() => laneSurfaceStore.closeSurface(active.id, lane.laneId, tab.key)}
 												onDesignChange={(id: string, name: string) =>
 													laneSurfaceStore.rememberLaneDesign(active.id, lane.laneId, tab.key, id, name)}
 												openDesigns={openDesignIds}

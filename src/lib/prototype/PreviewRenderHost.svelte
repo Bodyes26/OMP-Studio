@@ -22,6 +22,7 @@
 	import { ensurePreviewVendorPublished } from './vendor.ts';
 	import { precompilePrototype, disposePrecompileWorker } from './precompile.ts';
 	import { perfSpan } from '#lib/perf.ts';
+	import { TRIAL_HOST_MS, TRIAL_META } from '#lib/design/trial.ts';
 	import { m } from '#lib/paraglide/messages.js';
 
 	interface GitRevContent {
@@ -59,6 +60,8 @@
 	let processing = false;
 	let currentItem = $state<QueueItem | null>(null);
 	let currentFrameUrl = $state('');
+	/** Una tavola di Studio Design si disegna alla sua misura, come la vede l'utente. */
+	let frameSize = $state({ width: 1280, height: 800 });
 	let iframeEl = $state<HTMLIFrameElement | null>(null);
 	let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
 	let unlistenPreview: UnlistenFn | null = null;
@@ -127,15 +130,18 @@
 		// Resta sotto l'attesa dello strumento (8s, 15s con snapshot): allo scadere non si
 		// scrive alcun ack, cosi' l'agente riceve "non confermato" e non un falso errore
 		// del suo codice quando la rete o le CDN sono lente.
-		const timeoutMs = item.snapshot ? 14000 : 7000;
-		timeoutTimer = setTimeout(() => {
-			if (currentItem?.id === item.id) {
-				item.finish('timeout');
-				item.ackSpan?.('timeout');
-				item.settle?.(null);
-				cleanupAndNext();
-			}
-		}, timeoutMs);
+		const expireAfter = (ms: number) => {
+			if (timeoutTimer) clearTimeout(timeoutTimer);
+			timeoutTimer = setTimeout(() => {
+				if (currentItem?.id === item.id) {
+					item.finish('timeout');
+					item.ackSpan?.('timeout');
+					item.settle?.(null);
+					cleanupAndNext();
+				}
+			}, ms);
+		};
+		expireAfter(item.snapshot ? 14000 : 7000);
 
 		const publishKey = `studio-render-host:${item.id}`;
 
@@ -160,6 +166,11 @@
 				cleanupAndNext();
 				return;
 			}
+
+			const size = /<meta name="studio-design-frame" content="(\d+)(?:\.\d+)? (\d+)(?:\.\d+)?">/.exec(rev.content);
+			frameSize = size ? { width: Number(size[1]), height: Number(size[2]) } : { width: 1280, height: 800 };
+			// Le prove di una tavola (SD-039) durano piu' di uno snapshot.
+			if (rev.content.includes(`<meta name="${TRIAL_META}"`)) expireAfter(TRIAL_HOST_MS);
 
 			// Librerie locali (D-P2) e precompilazione (PF-P3): il documento
 			// pubblicato non nomina la rete e non carica Babel quando il codice
@@ -258,8 +269,23 @@
 		});
 	}
 
+	/**
+	 * Una finestra modale o un prototipo che si prende il fuoco dentro l'iframe
+	 * nascosto toglierebbe la tastiera a chi scrive: il fuoco torna dov'era.
+	 */
+	let lastFocused: HTMLElement | null = null;
+	function rememberFocus(event: FocusEvent) {
+		if (event.target instanceof HTMLElement && event.target !== iframeEl) lastFocused = event.target;
+	}
+	function keepFocus() {
+		if (iframeEl && document.activeElement === iframeEl) lastFocused?.focus({ preventScroll: true });
+	}
+
 	onMount(() => {
 		if (!isTauri()) return;
+
+		window.addEventListener('focusin', rememberFocus);
+		window.addEventListener('blur', keepFocus);
 
 		window.addEventListener('message', handleWindowMessage);
 		registerPreviewRenderer(requestRender);
@@ -277,6 +303,8 @@
 		disposePrecompileWorker();
 		if (typeof window !== 'undefined') {
 			window.removeEventListener('message', handleWindowMessage);
+			window.removeEventListener('focusin', rememberFocus);
+			window.removeEventListener('blur', keepFocus);
 		}
 		if (unlistenPreview) {
 			unlistenPreview();
@@ -310,6 +338,6 @@
 		tabindex="-1"
 		aria-hidden="true"
 		title={m.l10n_lab_remote_render_host_title()}
-		style="position: fixed; left: 0; top: 0; width: 1280px; height: 800px; opacity: 0; pointer-events: none; z-index: -1; border: 0;"
+		style="position: fixed; left: 0; top: 0; width: {frameSize.width}px; height: {frameSize.height}px; opacity: 0; pointer-events: none; z-index: -1; border: 0;"
 	></iframe>
 {/if}

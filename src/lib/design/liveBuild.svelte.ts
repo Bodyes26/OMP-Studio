@@ -37,8 +37,12 @@ class LiveBuilds {
 	}
 
 	/** Le chiamate delle chat di quel progetto e di quella macchina sul design: le corsie condividono l'archivio. */
-	forDesign(owner: BuildOwner, designId: string, only: boolean): LiveBuild[] {
-		return buildsFor({ ...owner, designId, only }, [...this.#bySession.values()]);
+	forDesign(owner: BuildOwner, designId: string, only: boolean, draft = false): LiveBuild[] {
+		return buildsFor({ ...owner, designId, only, draft }, [...this.#bySession.values()]);
+	}
+
+	all(): Iterable<LiveBuild> {
+		return this.#bySession.values();
 	}
 
 	set(sessionId: string, build: LiveBuild | null): void {

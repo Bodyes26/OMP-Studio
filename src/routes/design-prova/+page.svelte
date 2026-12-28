@@ -47,6 +47,8 @@
 	let count = 0;
 	let working: DesignOverview['working'] = [];
 	let revision = $state(0);
+	/** Design chiesto dalla scheda; null: il piu' recente. */
+	let asked = $state<string | null>(null);
 	let shownTab = $state(true);
 
 	function save(entry: Entry, turn: string, title: string | null, doc: PaperDocument, minutesAgo: number, meta?: BoardsMeta, event: DesignEvent | null = null, spec?: string) {
@@ -143,6 +145,40 @@
 
 	async function build() {
 		const load = (name: string) => fixtures[`../../../test/fixtures/design/${name}`]!();
+		if (new URLSearchParams(location.search).has('nuovo')) {
+			// SD-040: un design che nell'archivio non c'e' ancora, scritto e poi salvato.
+			const html = page('Bozza');
+			const write = (share: number, phase: 'writing' | 'saving' = 'writing') =>
+				liveBuilds.set('prova', {
+					projectKey: 'prova',
+					machine: LOCAL_MACHINE,
+					sessionId: 'prova',
+					toolCallId: 'nuovo',
+					tool: 'publish_boards',
+					phase,
+					fileId: null,
+					name: 'Idea nuova',
+					title: null,
+					sharedCss: null,
+					boards: [{ id: null, name: 'Bozza', html: html.slice(0, Math.round(html.length * share)), width: 420, height: 640, interactive: true, shared: null, complete: share === 1 }]
+				});
+			Object.assign(window, {
+				nuovo: {
+					meta: () => write(0.6),
+					intera: () => write(1, 'saving'),
+					salvata: () => {
+						const entry: Entry = { name: 'Idea nuova', saves: [] };
+						archive.set('idea-nuova', entry);
+						save(entry, 'nuovo', 'Prima bozza', putBoard(newDesign('Idea nuova'), { name: 'Bozza', html, width: 420, height: 640, interactive: true }).doc, 0);
+						liveBuilds.set('prova', null);
+					},
+					interrotta: () => liveBuilds.set('prova', null)
+				}
+			});
+			asked = 'idea-nuova';
+			ready = true;
+			return;
+		}
 		const mode = new URLSearchParams(location.search).get('scavo');
 		if (mode !== null) {
 			const entry: Entry = { name: 'Scavo', saves: [] };
@@ -264,7 +300,7 @@
 
 <main class="design-prova">
 	{#if ready}
-		<DesignSurface projectPath="/prova" projectId="prova" sessionId="prova" {revision} active={shownTab} detached onToChat={(text) => void (sent = text)} onOpenChat={(id, prompt) => void (sent = `${id}: ${prompt}`)} />
+		<DesignSurface projectPath="/prova" projectId="prova" sessionId="prova" designId={asked} onAbandoned={() => (sent = 'scheda chiusa')} {revision} active={shownTab} detached onToChat={(text) => void (sent = text)} onOpenChat={(id, prompt) => void (sent = `${id}: ${prompt}`)} />
 		{#if sent}<pre class="sent" data-testid="composer">{sent}</pre>{/if}
 	{:else}
 		<p class="empty">{error ?? 'Importazione dei prototipi…'}</p>

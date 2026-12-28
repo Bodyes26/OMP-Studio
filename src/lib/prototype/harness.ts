@@ -71,6 +71,9 @@ export function buildPreviewHarnessScript(
   var finished = false;
   var lastSnapshot = null;
   var lastSnapshotError = null;
+  var framesReady = false;
+  var trialStarted = false;
+  var trialResult = null;
   var pendingNetwork = 0;
   var SETTLE_QUIET_MS = ${String(SETTLE_QUIET_MS)};
   var SETTLE_CAP_MS = ${String(SETTLE_CAP_MS)};
@@ -127,11 +130,16 @@ export function buildPreviewHarnessScript(
     } catch {}
   }
 
-  function finishAck() {
-    if (finished) return;
-    checkErrorBoundary();
-    finished = true;
+  /* Misura dichiarata da una tavola di Studio Design, altrimenti null. */
+  function boardSize() {
+    var meta = document.querySelector('meta[name="studio-design-frame"]');
+    var size = meta ? String(meta.getAttribute('content') || '').split(' ') : [];
+    return size.length === 2 && Number(size[0]) > 0 && Number(size[1]) > 0 ? { width: Number(size[0]), height: Number(size[1]) } : null;
+  }
 
+  function pageSize() {
+    var board = boardSize();
+    if (board) return board;
     var width = Math.max(
       document.documentElement ? document.documentElement.scrollWidth : 0,
       document.body ? document.body.scrollWidth : 0,
@@ -142,18 +150,22 @@ export function buildPreviewHarnessScript(
       document.body ? document.body.scrollHeight : 0,
       window.innerHeight || 800
     );
+    return { width: width, height: height };
+  }
+
+  function finishAck() {
+    if (finished) return;
+    checkErrorBoundary();
+    finished = true;
+    var size = pageSize();
+    var width = size.width;
+    var height = size.height;
 
     /* Tavola di Studio Design: misura dichiarata dal documento (la cattura e'
        grande quanto la tavola, non quanto la finestra) e misure di ogni livello
        [data-op-id], come il measureScript di OpenPaper. */
     var layout = null;
-    var frameMeta = document.querySelector('meta[name="studio-design-frame"]');
-    var frameSize = frameMeta ? String(frameMeta.getAttribute('content') || '').split(' ') : [];
-    if (frameSize.length === 2 && Number(frameSize[0]) > 0 && Number(frameSize[1]) > 0) {
-      width = Number(frameSize[0]);
-      height = Number(frameSize[1]);
-      layout = measureDesign();
-    }
+    if (boardSize()) layout = measureDesign();
 
     function measureDesign() {
       try {
@@ -249,6 +261,7 @@ export function buildPreviewHarnessScript(
       if (layout) payload.layout = layout;
       if (window.studioOptions && window.studioOptions.wired) payload.optionsWired = window.studioOptions.wired();
       if (snapshotError) payload.snapshotError = snapshotError;
+      if (trialResult) payload.trial = trialResult;
       if (staticResult && staticResult.html) payload.staticHtml = staticResult.html;
       if (staticResult && staticResult.error) payload.staticHtmlError = staticResult.error;
       try {
@@ -264,7 +277,12 @@ export function buildPreviewHarnessScript(
       sendAck(null, null);
       return;
     }
+    takeSnapshot(null, sendAck);
+  }
 
+  /* Le prove di una tavola (SD-039) chiedono piu' immagini: la cattura non
+     dipende dalla conferma e lascia il documento com'era. */
+  function takeSnapshot(target, deliver) {
     function describeError(err) {
       if (err && typeof err === 'object' && err.type && !err.message) {
         var target = err.target;
@@ -308,7 +326,10 @@ export function buildPreviewHarnessScript(
       }
       var styles = root.querySelectorAll('style');
       for (var s = 0; s < styles.length; s++) {
-        styles[s].textContent = styles[s].textContent.replace(/url\(\s*['"]?https?:[^)]+\)/gi, 'none');
+        /* Solo se serve: riscrivere un foglio fa ripartire le sue animazioni. */
+        var css = styles[s].textContent;
+        var local = css.replace(/url\(\s*['"]?https?:[^)]+\)/gi, 'none');
+        if (local !== css) styles[s].textContent = local;
       }
       var nodes = root.querySelectorAll('*');
       for (var n = 0; n < nodes.length; n++) {
@@ -325,16 +346,58 @@ export function buildPreviewHarnessScript(
       }
     }
 
+    /* Il clone della libreria perde lo scorrimento dei riquadri e lo stato dei
+       controlli: lo scorrimento diventa uno spostamento dei figli, tolto dopo. */
+    function holdState(root) {
+      var undo = [];
+      var fields = root.querySelectorAll('input[type="checkbox"], input[type="radio"], option');
+      for (var f = 0; f < fields.length; f++) {
+        var name = fields[f].tagName === 'OPTION' ? 'selected' : 'checked';
+        if (fields[f][name] !== fields[f].hasAttribute(name)) {
+          var on = fields[f][name];
+          fields[f].toggleAttribute(name, on);
+          fields[f][name] = on;
+        }
+      }
+      var all = root.querySelectorAll('*');
+      for (var i = 0; i < all.length; i++) {
+        var left = all[i].scrollLeft;
+        var top = all[i].scrollTop;
+        if ((!left && !top) || /^(TEXTAREA|INPUT|SELECT)$/.test(all[i].tagName)) continue;
+        for (var c = 0; c < all[i].children.length; c++) {
+          var child = all[i].children[c];
+          if (!child.style || /^(fixed|sticky)$/.test(getComputedStyle(child).position)) continue;
+          undo.push([child, child.getAttribute('style')]);
+          child.style.setProperty('transition', 'none', 'important');
+          child.style.setProperty('translate', -left + 'px ' + -top + 'px', 'important');
+        }
+      }
+      return function() {
+        for (var u = undo.length - 1; u >= 0; u--) {
+          if (undo[u][1] === null) undo[u][0].removeAttribute('style');
+          else undo[u][0].setAttribute('style', undo[u][1]);
+        }
+      };
+    }
+
     function capture() {
+      var restore = null;
       try {
         var lib = window.htmlToImage;
         if (!lib || !document.body) {
-          sendAck(null, 'html-to-image unavailable or document.body missing');
+          deliver(null, 'html-to-image unavailable or document.body missing');
           return;
         }
         prepareSnapshotDom(document.body);
-        var shotWidth = Math.min(width, 1280);
-        var shotHeight = Math.min(height, 2400);
+        var size = pageSize();
+        var crop = null;
+        if (target) {
+          var box = target.getBoundingClientRect();
+          crop = { x: Math.max(0, Math.floor(box.left + window.scrollX - 12)), y: Math.max(0, Math.floor(box.top + window.scrollY - 12)), width: Math.ceil(box.width + 24), height: Math.ceil(box.height + 24) };
+        }
+        restore = holdState(document.body);
+        var shotWidth = Math.min(size.width, 1280);
+        var shotHeight = Math.min(size.height, 2400);
         var bg = getComputedStyle(document.body).backgroundColor;
         if (!bg || bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent') bg = getComputedStyle(document.documentElement).backgroundColor;
         if (!bg || bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent') bg = '#ffffff';
@@ -348,6 +411,14 @@ export function buildPreviewHarnessScript(
           onImageErrorHandler: function() {},
           filter: function(node) { return node.nodeType !== 8; }
         }).then(function(canvas) {
+          restore();
+          if (crop && crop.x < canvas.width && crop.y < canvas.height) {
+            var part = document.createElement('canvas');
+            part.width = Math.min(crop.width, canvas.width - crop.x);
+            part.height = Math.min(crop.height, canvas.height - crop.y);
+            part.getContext('2d').drawImage(canvas, -crop.x, -crop.y);
+            canvas = part;
+          }
           var dataUrl = canvas.toDataURL('image/png');
           var mimeType = 'image/png';
           if (dataUrl.length > 500000) {
@@ -355,12 +426,14 @@ export function buildPreviewHarnessScript(
             mimeType = 'image/jpeg';
           }
           var commaIdx = dataUrl.indexOf(',');
-          sendAck({ mimeType: mimeType, data: commaIdx !== -1 ? dataUrl.slice(commaIdx + 1) : dataUrl }, null);
+          deliver({ mimeType: mimeType, data: commaIdx !== -1 ? dataUrl.slice(commaIdx + 1) : dataUrl }, null);
         }).catch(function(err) {
-          sendAck(null, 'Snapshot capture error: ' + describeError(err));
+          restore();
+          deliver(null, 'Snapshot capture error: ' + describeError(err));
         });
       } catch (e) {
-        sendAck(null, 'Snapshot exception: ' + describeError(e));
+        if (restore) restore();
+        deliver(null, 'Snapshot exception: ' + describeError(e));
       }
     }
 
@@ -368,6 +441,8 @@ export function buildPreviewHarnessScript(
        WebKit sospende i frame di una finestra non visibile (Studio dietro altre
        finestre mentre un agente chiede lo snapshot): la cattura restava appesa
        fino al timeout. Il frame vero vince se arriva; altrimenti basta un timer. */
+    if (!framesReady) {
+    framesReady = true;
     var nativeFrame = window.requestAnimationFrame ? window.requestAnimationFrame.bind(window) : null;
     window.requestAnimationFrame = function(callback) {
       var fired = false;
@@ -378,6 +453,7 @@ export function buildPreviewHarnessScript(
         if (!fired) { fired = true; nativeClearTimeout(fallback); callback(time); }
       }) : fallback;
     };
+    }
 
     if (window.htmlToImage) {
       capture();
@@ -386,7 +462,7 @@ export function buildPreviewHarnessScript(
       script.src = ${htmlToImage};
       script.onload = capture;
       script.onerror = function() {
-        sendAck(null, 'Failed to load html-to-image from ' + ${htmlToImage});
+        deliver(null, 'Failed to load html-to-image from ' + ${htmlToImage});
       };
       (document.head || document.documentElement).appendChild(script);
     }
@@ -542,12 +618,35 @@ export function buildPreviewHarnessScript(
     }
 
     function done() {
+      if (trialStarted) return;
       if (settleTimer) nativeClearTimeout(settleTimer);
       if (maxTimeout) nativeClearTimeout(maxTimeout);
       if (observer) {
         try { observer.disconnect(); } catch {}
       }
-      finishAck();
+      var trial = window.__studioTrial;
+      if (!trial || typeof trial.run !== 'function') {
+        finishAck();
+        return;
+      }
+      trialStarted = true;
+      trial.run({
+        capture: function(target) {
+          return new Promise(function(resolve, reject) {
+            takeSnapshot(target, function(data, error) {
+              if (data) resolve(data);
+              else reject(new Error(error));
+            });
+          });
+        },
+        errors: function() {
+          return errors.map(function(e) { return e.message; });
+        }
+      }).then(function(result) {
+        trialResult = result;
+      }, function(error) {
+        trialResult = { steps: [], shots: [], error: String((error && error.message) || error) };
+      }).then(finishAck);
     }
 
     settlePump = pump;

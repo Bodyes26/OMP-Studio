@@ -28,6 +28,8 @@ import { hasPartMarkers, listParts, partContents, partProblems, replacePart } fr
 import { parseShared, SHARED_FILE, sharedFor, sharedText, withShared, type SharedStyles } from "../src/lib/design/shared.ts";
 import { acceptedValues, BOARDS_FILE, boardsText, cleanOptions, parseBoards, type BoardOption, type OptionValues } from "../src/lib/design/boards.ts";
 import { roundsOf, type DesignRound } from "../src/lib/design/rounds.ts";
+import { designSlug } from "../src/lib/design/names.ts";
+import { cleanSteps, TRIAL_ACTIONS } from "../src/lib/design/trial.ts";
 import { mergeRows, openRows, parseSpec, SPEC_FILE, SPEC_KINDS, specText, type DesignSpec } from "../src/lib/design/spec.ts";
 import { buildGuide, documentAdvice, editRules, readRules, rulesPath, type RuleSection } from "./design/guide.ts";
 import { currentTurn, rememberMainSession, type TurnSession } from "./design/turn.ts";
@@ -35,6 +37,7 @@ import { endWorking, followWorking, openStore, projectRoots, StoreError, type Ch
 import { knownLayout, snapshotFrame } from "./design/snapshot.ts";
 import { htmlFrom, writeSource } from "./design/source.ts";
 import { partWarnings } from "./design/lint.ts";
+import { boardInBrowser, noteDesignWork, type BrowserCall } from "./design/browser.ts";
 import { boardHtml, guardedUpdate, markPartSeen, markSeen, markSharedSeen } from "./design/guard.ts";
 
 // ---- tipi dell'API delle estensioni omp (vedi studio-diagram.ts) ------------
@@ -83,6 +86,7 @@ export interface StudioDesignApi {
 		event: "before_agent_start" | "message_start" | "agent_end" | "session_switch" | "session_shutdown",
 		handler: (event: { willContinue?: boolean; message?: { role?: string } }, ctx: ToolContext | undefined) => void
 	): void;
+	on?(event: "tool_call", handler: (event: BrowserCall, ctx: ToolContext | undefined) => { block: true; reason: string } | undefined): void;
 }
 
 // ---- risultati nella forma di OpenPaper ------------------------------------
@@ -183,6 +187,7 @@ const guided = new Set<string>();
 function guideText(ctx: ToolContext | undefined): string {
 	const { root, mainRoot } = projectRoots(cwdOf(ctx));
 	guided.add(ctx?.sessionManager?.getSessionId?.() ?? "");
+	noteDesignWork();
 	return buildGuide(root, mainRoot);
 }
 
@@ -255,7 +260,7 @@ const NAME_TAKEN = Symbol("name taken");
  * La scelta avviene sotto il lock dell'archivio, quindi vale fra processi.
  */
 function updateNamed<T>(ctx: ToolContext | undefined, store: DesignStore, name: string, change: (id: string, current: DesignState | null, archive: LockedArchive) => Change<T>) {
-	const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "design";
+	const base = designSlug(name);
 	const { turn } = currentTurn(ctx?.sessionManager);
 	for (let n = 1; ; n++) {
 		const id = n === 1 ? base : `${base}-${n}`;
@@ -297,7 +302,10 @@ export default function studioDesignExtension(pi: StudioDesignApi): void {
 		});
 	}
 
+	pi.on?.("tool_call", (event, ctx) => boardInBrowser(event, () => openStore(cwdOf(ctx)).studioDir));
+
 	registerBoardTools(pi);
+	registerTrialTool(pi);
 	registerGuideTools(pi);
 	registerSpecTools(pi);
 
@@ -640,7 +648,8 @@ function registerBoardTools(pi: StudioDesignApi): void {
 		// Le spiegazioni stanno nella guida: questa descrizione e' in ogni chat.
 		loadMode: "essential",
 		description: `First choice whenever the user wants to see an interface (mockup, prototype, preview, component, dialog, dashboard, flow, redesign, variants), also when they say "prototype" or "preview"; studio_preview is only the fallback.
-Creates or updates boards in one call, as one version per user request, shows them to the user and returns images. Call get_design_guide first, once per session. New design: pass name; existing: fileId. A board with the same name or id is rewritten.`,
+Creates or updates boards in one call, as one version per user request, shows them to the user while you write them and returns images. Call get_design_guide first, once per session. New design: pass name; existing: fileId. A board with the same name or id is rewritten.
+This is the visual conversation with the user, not a report at the end: publish rough boards at once, before any app code, and refine what they choose. To click, type or measure in a board use try_board, never a browser.`,
 		parameters: z.object({
 			title: z.string().optional().describe("What changed, 2-6 words in the user's language. Required unless you are a subagent."),
 			name: z.string().optional().describe("Name of a new design."),
@@ -655,8 +664,8 @@ Creates or updates boards in one call, as one version per user request, shows th
 						id: z.string().optional().describe("Board to rewrite, when the name changes."),
 						width: z.number().describe("px"),
 						height: z.number().describe("px, no inner scrolling."),
-						html: z.string().optional().describe("Page HTML with its <style>."),
-						htmlPath: z.string().optional().describe("File to read instead of html."),
+						html: z.string().optional().describe("Page HTML with its <style>. Default for new boards: the user watches it arrive."),
+						htmlPath: z.string().optional().describe("File to read instead of html, only to touch up a board already published."),
 						interactive: z.boolean().optional().describe("Page with scripts and real controls. Otherwise HTML/CSS layers (flexbox)."),
 						shared: z.boolean().optional().describe("false: without the shared styles."),
 						note: z.string().optional().describe("Why this board or variant exists."),
@@ -790,6 +799,7 @@ Creates or updates boards in one call, as one version per user request, shows th
 					warnings.push(...partWarnings(boardHtml(saved.state.doc, id)).map((warning) => `${displayName(saved.state.doc.nodes[id]!)}: ${warning}`));
 				}
 				const round = versionsOf(savesOf({ id: fileId, store })).find((r) => r.saves.includes(saved.version ?? ""));
+				const variants = !isSub(ctx) && hasVariants(boards.map((board) => board.group));
 				const output = {
 					fileId,
 					version: round ? `V${round.number}` : "unchanged",
@@ -801,7 +811,8 @@ Creates or updates boards in one call, as one version per user request, shows th
 					}),
 					...(warnings.length ? { warnings } : {}),
 					...(problems.length ? { problems } : {}),
-					...(affected.length > looked.length && params.check !== false ? { notChecked: affected.slice(looked.length).map((id) => displayName(saved.state.doc.nodes[id]!)) } : {})
+					...(affected.length > looked.length && params.check !== false ? { notChecked: affected.slice(looked.length).map((id) => displayName(saved.state.doc.nodes[id]!)) } : {}),
+					...(variants ? { next: "These are variants: fix only what is broken, then stop and ask the user which one they prefer. No refinements, no app code before their answer." } : {})
 				};
 				const result = dataResult(fileId, saved.state.doc, output, { version: saved.version });
 				return withGuide(ctx, { ...result, content: [...result.content, ...images], ...(problems.length ? { isError: images.length === 0 } : {}) });
@@ -867,6 +878,80 @@ Creates or updates boards in one call, as one version per user request, shows th
 				return withGuide(ctx, { ...result, content: [...result.content, ...images] });
 			} catch (error) {
 				return errorResult(error instanceof Error ? error.message : String(error));
+			}
+		}
+	});
+}
+
+/** Due tavole nello stesso gruppo sono alternative fra cui l'utente deve scegliere (SD-037). */
+function hasVariants(groups: ReadonlyArray<string | undefined>): boolean {
+	const named = groups.map((group) => group?.trim()).filter(Boolean);
+	return new Set(named).size < named.length;
+}
+
+function registerTrialTool(pi: StudioDesignApi): void {
+	const z = pi.zod;
+	pi.registerTool<{ board: string; steps: unknown; options?: string[]; version?: string; fileId?: string }>({
+		name: "try_board",
+		label: "Studio Design",
+		description: `Use an interactive board like a user and see what happens: click, type, press keys, hover, scroll, drag, measure, take images. It runs in Studio, on the published board, without a browser and without taking the user's keyboard. Every trial starts from a fresh page and changes nothing in the design.
+Steps run in order and stop at the first that fails; each waits for the page and its animations to be still. Example: {"board":"A","steps":[{"do":"fill","target":".search input","text":"gpt 6"},{"do":"shot","at":90},{"do":"press","key":"ArrowDown"},{"do":"read","target":"[role=option][aria-selected=true]"},{"do":"eval","code":"document.querySelectorAll('.row').length"}]}`,
+		parameters: z.object({
+			board: z.string().describe("Board name or id."),
+			steps: z
+				.array(
+					z.object({
+						do: z.enum(TRIAL_ACTIONS).describe("fill replaces the text at once, type writes it key by key, select picks in a native select, read returns text, box and state."),
+						target: z.string().optional().describe('CSS selector or "text=Visible text"; the first visible match. In shot it crops the image to that element; in wait it is what must appear.'),
+						to: z.string().optional().describe("drag: where to drop, same syntax."),
+						text: z.string().optional().describe("fill, type, select."),
+						key: z.string().optional().describe('press: "Enter", "ArrowDown", "Shift+Tab", "Meta+K".'),
+						by: z.number().optional().describe("scroll: px down, negative up."),
+						ms: z.number().optional().describe("wait: duration, or the limit for target."),
+						at: z.number().optional().describe("shot, read, eval: freeze the animations started by the previous step at this many ms, instead of waiting for them to end."),
+						code: z.string().optional().describe("eval: JavaScript run in the page, an expression or a body with return; await works.")
+					})
+				)
+				.describe("At most 40 steps, 6 shots and 20 seconds. A final image always comes back."),
+			options: z.array(z.string()).optional().describe('Values of the board\'s declared options to start with, e.g. ["theme=dark"].'),
+			version: z.string().optional().describe('Version to try, e.g. "V2". Defaults to the latest.'),
+			fileId: z.string().optional().describe(FILE_ID_OPTIONAL)
+		}),
+		approval: "read",
+		async execute(toolCallId, params, signal, _onUpdate, ctx) {
+			const file = attempt(() => {
+				const open = openFile(ctx, params?.fileId);
+				if (!params.version) return open;
+				const state = open.store.state(open.id, resolveVersion(savesOf(open), params.version));
+				return { ...open, state, doc: state.doc };
+			});
+			if (isResult(file)) return file;
+			try {
+				const id = boardId(file.doc, String(params.board ?? ""));
+				if (file.doc.nodes[id]!.component !== "Embed") throw new Error("This board is still: there is nothing to operate. Look at it with get_screenshot, or publish it with interactive: true.");
+				const steps = cleanSteps(params.steps);
+				const values = params.options?.length ? valuesFrom(parseBoards(file.state.studio.get(BOARDS_FILE))[id]?.options ?? [], params.options) : undefined;
+				const { ack } = await snapshotFrame(file.store, file.id, file.state, id, { title: `Studio Design · ${file.doc.name}`, sessionId: ctx?.sessionManager?.getSessionId?.() ?? "unknown", toolCallId }, { signal, values, steps });
+				if (!ack) throw new Error("Studio did not answer in time (is it running?). The trial has no result.");
+				const trial = ack.trial;
+				if (!trial || trial.error) throw new Error(`The trial did not run: ${trial?.error ?? ack.errors?.map((e) => e.message).join("; ") ?? "this Studio is older than the tool"}.`);
+				if (!params.version) markSeen(ctx, file.store, file.id, file.state, [id]);
+				const lines = steps.map((step, index) => {
+					const done = trial.steps[index];
+					const name = `${index + 1}. ${step.do}`;
+					return done ? `${name}: ${done.ok ? "" : "FAILED, "}${done.detail}` : `${name}: not run`;
+				});
+				const failed = trial.steps.some((step) => !step.ok);
+				const errors = (ack.errors ?? []).map((e) => e.message);
+				const content: ToolContentPart[] = [header(file.id, file.doc), { type: "text", text: [...lines, ...(errors.length ? [`Page errors: ${errors.join("; ")}`] : [])].join("\n") }];
+				for (const [index, shot] of trial.shots.entries()) content.push({ type: "text", text: `Image ${index + 1}, step ${shot.step + 1}:` }, { type: "image", data: shot.data, mimeType: shot.mimeType });
+				// L'ultimo passo e' gia' l'immagine finale, se mostrava la pagina intera e ferma.
+				const last = steps.at(-1)!;
+				const repeated = !failed && last.do === "shot" && last.at === undefined && !last.target;
+				if (ack.snapshot?.data && !repeated) content.push({ type: "text", text: failed ? "Where it stopped:" : "At the end:" }, { type: "image", data: ack.snapshot.data, mimeType: ack.snapshot.mimeType || "image/png" });
+				return { content, ...(failed ? { isError: true } : {}) };
+			} catch (error) {
+				return errorResult(error instanceof Error ? error.message : String(error), file);
 			}
 		}
 	});

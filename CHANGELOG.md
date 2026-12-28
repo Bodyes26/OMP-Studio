@@ -16,6 +16,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Domande: Rispondi più tardi** — Se chiudi Studio con una domanda in attesa, alla ripresa della sessione il modulo si riapre da solo. L'ultima domanda rimasta senza risposta ha anche il pulsante «Rispondi ora» (ASK-033, ASK-034).
 - **Design: La tavola si vede nascere** — Mentre l'agente lavora, le parti ancora da scrivere sono pietra in caratteri nella loro posizione vera e si scoprono quando arrivano davvero. Vedi quale parte sta scrivendo e quando la versione è finita; fino ad allora non si può approvare (SD-031).
 - **Design: Più agenti sulla stessa tavola** — L'agente può affidare tavole diverse, o parti diverse della stessa tavola, a più subagenti insieme: tutto finisce nella stessa versione. Chi scriverebbe sopra il lavoro di un altro viene fermato (SD-035).
+- **Design: L'agente prova le tavole in Studio** — L'agente clicca, scrive, trascina e misura dentro la tavola e ne cattura le immagini, anche a metà di un'animazione, senza aprire il suo browser e senza toglierti la tastiera mentre scrivi (SD-039, SD-041).
 - **Design: Ricomincia e scorciatoie** — «Ricomincia» riporta un prototipo allo stato iniziale. Ctrl+PagSu e Ctrl+PagGiù passano da una tavola all'altra anche mentre scrivi; il doppio clic fuori dalla tavola torna alla lavagna completa (SD-026, SD-034).
 
 ### Changed
@@ -25,6 +26,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Modelli: Nuovo selettore** — I provider stanno in una colonna di loghi e si aprono con un clic o con ← e →, senza scorrere tutto l'elenco. Il modello in uso ha la riga colorata, la legenda in fondo non c'è più e i risultati entrano ed escono in modo fluido mentre scrivi. Vale ovunque scegli un modello, anche da Remote (GRA-023).
 - **Progetti: Ricerche con testo evidenziato** — In tutte le ricerche le lettere trovate hanno un fondo nel colore del tema, che le copre mentre scrivi e si ritira quando cancelli (GRA-024).
 - **Progetti: Niente più contorni colorati** — Ricerche, campi, pulsanti e righe non mostrano più il riquadro colorato quando li selezioni, su desktop e Remote. Con la tastiera il controllo attivo si riconosce da un velo neutro (GRA-022).
+- **Design: Prima le bozze, poi il codice** — Quando chiedi delle varianti l'agente ha l'indicazione di mostrarti subito bozze semplici, fermarsi e aspettare la tua scelta prima di rifinire o toccare il codice. La scheda si apre appena comincia a scrivere, anche per un design nuovo (SD-037, SD-038, SD-040).
 - **Design: Una scheda per ogni design** — Ogni design ha la propria scheda accanto ai file, col suo nome. Gli altri si aprono dal menu «…» o con `/design` (SD-033).
 - **Design: Barra riordinata** — A sinistra la versione, al centro la tavola, a destra le azioni, con Affianca e Approva sempre in vista. Lo zoom sta sulla tela (SD-032).
 - **Design: Cambio di versione immediato** — Tornare a una versione già vista non ricarica nulla e ritrovi il prototipo come l'avevi lasciato. Si muovono solo le tavole cambiate, e una tavola si apre crescendo dal suo posto (SD-025, SD-026, SD-027, SD-029).

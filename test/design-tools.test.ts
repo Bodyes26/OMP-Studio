@@ -121,6 +121,7 @@ describe('Studio Design: strumenti e versioni', () => {
 			'get_tree_summary',
 			'get_version_history',
 			'publish_boards',
+			'try_board',
 			'write_html',
 			'write_part',
 			'write_spec'

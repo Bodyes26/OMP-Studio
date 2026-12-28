@@ -3,6 +3,7 @@
 // pietra e quali tavole stanno arrivando in streaming. La usano la superficie e
 // la tela; si prova da sola.
 import type { Rect } from './excavation.ts';
+import { designSlug } from './names.ts';
 import { safePartialHtml } from './partialBoards.ts';
 import { withShared } from './shared.ts';
 import type { PartialBoard } from './partialBoards.ts';
@@ -38,17 +39,20 @@ export interface Progress {
 
 /**
  * Le chiamate che parlano di questo design, dello stesso progetto e della stessa
- * macchina. Senza file ne' nome e' «l'unico del progetto».
+ * macchina. Senza file ne' nome e' «l'unico del progetto». `draft`: il design
+ * non e' ancora nell'archivio, quindi vale la chiamata che lo sta creando (SD-040).
  */
 export function buildsFor<T extends BuildSource>(
-	target: { projectKey: string; machine: string; designId: string; only: boolean },
+	target: { projectKey: string; machine: string; designId: string; only: boolean; draft?: boolean },
 	builds: readonly T[]
 ): T[] {
 	return builds.filter(
 		(build) =>
 			build.projectKey === target.projectKey &&
 			build.machine === target.machine &&
-			(build.fileId === target.designId || (target.only && build.fileId === null && build.name === null))
+			(build.fileId === target.designId || 
+				(target.only && build.fileId === null && build.name === null) ||
+				(target.draft === true && build.fileId === null && build.name !== null && designSlug(build.name) === target.designId))
 	);
 }
 
