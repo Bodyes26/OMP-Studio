@@ -20,7 +20,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Changed
 
-- **Design: Interruttori uguali ovunque** — Tutti gli interruttori, compreso quello che compare quando unisci più task, hanno la stessa forma a pillola del menu Assistente del progetto (GRA-021).
+- **Coda: Unione dei task più pulita** — Quando unisci più task, il nuovo contiene i testi numerati e le foto, senza codici. Al salvataggio gli originali escono dalla coda, anche su Remote e sugli altri computer, e «Annulla» li rimette. Se la preparazione è «Al salvataggio», la riscrittura parte da sola, tiene conto dell'unione e propone anche il titolo. Non ci sono più «Unisci con…» e l'interruttore per eliminare gli originali (CMP-088).
+- **Design: Interruttori uguali ovunque** — Tutti gli interruttori hanno la stessa forma a pillola del menu Assistente del progetto (GRA-021).
 - **Modelli: Nuovo selettore** — I provider stanno in una colonna di loghi e si aprono con un clic o con ← e →, senza scorrere tutto l'elenco. Il modello in uso ha la riga colorata, la legenda in fondo non c'è più e i risultati entrano ed escono in modo fluido mentre scrivi. Vale ovunque scegli un modello, anche da Remote (GRA-023).
 - **Progetti: Ricerche con testo evidenziato** — In tutte le ricerche le lettere trovate hanno un fondo nel colore del tema, che le copre mentre scrivi e si ritira quando cancelli (GRA-024).
 - **Progetti: Niente più contorni colorati** — Ricerche, campi, pulsanti e righe non mostrano più il riquadro colorato quando li selezioni, su desktop e Remote. Con la tastiera il controllo attivo si riconosce da un velo neutro (GRA-022).

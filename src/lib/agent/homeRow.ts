@@ -76,7 +76,7 @@ function makeText(title: string, preview: string): HomeRowText {
  * prompt e' il titolo e le righe successive sono l'estratto. Non duplica il
  * titolo nel testo sotto.
  */
-export function homeRowText(task: Pick<StudioTask, 'prompt' | 'title' | 'titleHash'>): HomeRowText {
+export function homeRowText(task: Pick<StudioTask, 'prompt' | 'title' | 'titleHash' | 'mergedFrom'>): HomeRowText {
 	const split = splitTaskText(task);
 	if (split.headline) return makeText(split.headline, split.body);
 

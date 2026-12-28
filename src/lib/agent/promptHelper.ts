@@ -10,7 +10,7 @@
 import { invoke, LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
 import { assistantSettings } from '#lib/stores/composerAssistant.svelte.ts';
 
-export type PromptHelperKind = 'classify' | 'rewrite' | 'merge' | 'prepare';
+export type PromptHelperKind = 'classify' | 'rewrite' | 'prepare';
 export type PromptHelperLevel = 'A' | 'B' | 'C';
 
 export interface PromptHelperArgs {

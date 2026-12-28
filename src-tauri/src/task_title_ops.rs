@@ -6,7 +6,7 @@
 //! questo non arriva, quindi un errore qui non deve mai raggiungere l'utente.
 
 use crate::directives_ops::EphemeralOutcome;
-use crate::lane_naming_ops::clean_short_label;
+use crate::lane_naming_ops::{clean_label, clean_short_label};
 use std::path::PathBuf;
 use std::time::Duration;
 use tauri::command;
@@ -17,13 +17,22 @@ const TITLE_TIMEOUT_SECS: u64 = 25;
 /// Oltre questa soglia il prompt non aggiunge informazione utile al titolo.
 const TITLE_PROMPT_MAX_CHARS: usize = 2000;
 
-fn system_prompt(lang: &str) -> String {
+/// Un task unito raccoglie piu' richieste: tre parole non bastano a dirlo.
+const MERGED_TITLE_WORDS: usize = 9;
+const MERGED_TITLE_CHARS: usize = 50;
+
+fn system_prompt(lang: &str, merged: bool) -> String {
+    let length = if merged {
+        format!("da 3 a 7 parole, MASSIMO {MERGED_TITLE_CHARS} caratteri totali. Il testo riunisce piu' richieste: indica l'area comune e i punti principali, non solo il primo")
+    } else {
+        "da 1 a 3 parole, MASSIMO 24 caratteri totali".to_string()
+    };
     format!(r#"Sei un assistente che assegna un'etichetta brevissima a un task di sviluppo software in coda.
 Ricevi il testo del task scritto dall'utente.
 
 Regole TASSATIVE:
 1. Rispondi con ESCLUSIVAMENTE l'etichetta, su una sola riga. Nessun testo introduttivo, nessun commento, nessun blocco markdown o virgolette.
-2. Lunghezza: da 1 a 3 parole, MASSIMO 24 caratteri totali.
+2. Lunghezza: {length}.
 3. Contenuto: l'intento del task, cioe' cosa cambia e dove (es. "Ordina quote popover", "Fix overlay anteprima", "Elimina prototipi Lab").
 4. Lingua: la stessa del testo del task; se il testo non ne suggerisce una, usa la lingua dell'interfaccia ({lang}).
 5. Nessuna frase completa, nessuna punteggiatura finale."#, lang = lang)
@@ -45,7 +54,9 @@ pub async fn generate_task_title(
     model: Option<String>,
     job_id: Option<String>,
     project_path: Option<String>,
+    merged: Option<bool>,
 ) -> Result<Option<String>, String> {
+    let merged = merged.unwrap_or(false);
     let trimmed = prompt.trim();
     if trimmed.is_empty() {
         return Ok(None);
@@ -64,7 +75,7 @@ pub async fn generate_task_title(
     let spawned = tokio::task::spawn_blocking(move || {
         crate::directives_ops::run_ephemeral_omp_in_project(
             project.as_deref(),
-            &system_prompt(crate::i18n::code()),
+            &system_prompt(crate::i18n::code(), merged),
             Some(&context_md),
             "Genera l'etichetta rispettando rigorosamente le regole indicate.",
             resolved_model.as_deref(),
@@ -76,7 +87,11 @@ pub async fn generate_task_title(
 
     match spawned {
         Ok(Ok(EphemeralOutcome::Cancelled)) => Err("cancelled".to_string()),
-        Ok(Ok(EphemeralOutcome::Ok(text))) => Ok(clean_short_label(&text)),
+        Ok(Ok(EphemeralOutcome::Ok(text))) => Ok(if merged {
+            clean_label(&text, MERGED_TITLE_WORDS, MERGED_TITLE_CHARS)
+        } else {
+            clean_short_label(&text)
+        }),
         _ => Ok(None),
     }
 }

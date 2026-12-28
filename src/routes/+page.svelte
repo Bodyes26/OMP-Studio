@@ -168,7 +168,8 @@
 	import { runTaskStart, taskStartPending } from '#lib/stores/taskStartPending.svelte.ts';
 	import { mergeRemoved, parseReplicatedQueue, type RemovedTasks } from '#lib/stores/queueReplication.ts';
 	import type { RemoteDispatchAnswer, RemoteDispatchOutcome } from '$remote-protocol';
-	import { taskLabel } from '#lib/stores/taskTitle.ts';
+	import { promptHash, taskLabel } from '#lib/stores/taskTitle.ts';
+	import { requestTaskTitle } from '#lib/stores/backgroundJobs.svelte.ts';
 	import { nextAutoDispatchTask } from '#lib/quota/scheduleQueue.ts';
 	import { parkSessionUntilReset, scheduleRunner } from '#lib/stores/scheduleRunner.svelte.ts';
 	import { scheduleStore } from '#lib/stores/schedule.svelte.ts';
@@ -3459,7 +3460,21 @@
 		const skills = registeredSessionFor(project)?.availableCommands
 			.filter(cmd => cmd.source === 'skill' || cmd.name.startsWith('skill:'))
 			.map(cmd => cmd.name.replace(/^skill:/, '')) ?? [];
-		void taskPreparation.prepare(task, context, settingsStore.taskDirectives, skills, manual);
+		const { id, projectPath, mergedFrom } = task;
+		void taskPreparation.prepare(task, context, settingsStore.taskDirectives, skills, manual).then(() => {
+			if (!mergedFrom) return;
+			// Il titolo dell'unione arriva con la proposta; se manca torna al generatore.
+			const latest = taskStore.taskInProject(projectPath, id);
+			const state = latest && taskPreparation.state(latest);
+			if (state?.status === 'ready') applyProposalTitle(latest, state.proposal);
+			requestTaskTitle(id, projectPath);
+		});
+	}
+
+	function applyProposalTitle(task: StudioTask | undefined, proposal: TaskProposal) {
+		if (task && proposal.title) {
+			taskStore.setTaskTitle(task.id, proposal.title, promptHash(task.prompt), task.projectPath);
+		}
 	}
 
 	function askProposal(task: StudioTask, proposal: TaskProposal, launch: boolean) {
@@ -3489,7 +3504,9 @@
 		}
 		acceptingProposal = true;
 		try {
-			await editor.applyPrepared(answer.prompt, answer.directives);
+			if (await editor.applyPrepared(answer.prompt, answer.directives)) {
+				applyProposalTitle(taskStore.taskInProject(task.projectPath, task.id), proposal);
+			}
 		} finally {
 			acceptingProposal = false;
 		}
@@ -3533,7 +3550,7 @@
 		if (request !== taskRequest || projectStore.activeId !== active.id || active.lane.laneId !== laneId) return;
 		const task = taskId ? taskStore.taskInProject(path, taskId) : taskStore.prepareTask(projectPath);
 		if (!task) return;
-		if (seed?.merge) prepareMergedTask(task);
+		if (seed?.merge) prepareMergedTask(task, seed.merge.from);
 		if (!taskId) preparedTask = { task, seed: seed ?? { text: '', attachments: [] } };
 		const parked = suspend ? port?.parkedDraft() : activeTaskEditor ? taskEditorTarget?.parked : undefined;
 		taskHandoff.session = session ?? null;
@@ -3813,6 +3830,7 @@
 					const state = taskPreparation.state(latest);
 					if (state?.status !== 'ready' || state.proposal !== proposal) return { kind: 'blocked', reason: m.prep_changed() };
 					taskStore.updateTask(taskId, answer.prompt, undefined, { ...latest.options, directives: answer.directives }, context.projectPath);
+					applyProposalTitle(latest, state.proposal);
 					if (!await taskStore.saveProjectImmediate(context.projectPath)) return { kind: 'failed', message: m.prep_write_failed() };
 					taskPreparation.accept(latest, context);
 				}

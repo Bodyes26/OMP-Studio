@@ -167,7 +167,7 @@ class TaskPreparation {
 				if (this.cache.size > 12) this.cache.delete(this.cache.keys().next().value!);
 			}
 			const choices = catalog.filter(d => !d.hidden && !task.options?.directives?.some(active => active.id === d.id));
-			const result = await prepareTaskPrompt({ prompt, sources, targetModel: project.targetModel, level: c.level,
+			const result = await prepareTaskPrompt({ prompt, merged: !!task.mergedFrom, sources, targetModel: project.targetModel, level: c.level,
 				model: c.model || settings.rewriter, fallback: c.model ? '' : settings.rewriterFallback,
 				directives: choices.map(({ id, name }) => ({ id, name })), skills, machineId: project.machineId, signal });
 			signal.throwIfAborted();

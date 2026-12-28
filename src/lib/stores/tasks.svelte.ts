@@ -42,6 +42,7 @@ import { resolveDroppedTask, type InFlightTask } from './taskRecovery';
 import { windowLabel } from './windowBridge';
 import { m as msg } from '#lib/paraglide/messages.js';
 import { taskLabel, promptHash } from './taskTitle';
+import { mergedRequestsBlock } from './mergedTasks.ts';
 import type { QueueReplicationBridge, RemoteQueueBridge } from './queueReplicationBridge.ts';
 import { deliveryRetryDelay, holdOverdueSchedules, mergeHostQueue, queueIsOrphaned } from './remoteQueue.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
@@ -70,6 +71,12 @@ export { parsePersistedState, sanitizeLoadedTasks };
 export type TaskEditorUndo = Partial<Pick<StudioTask,
 	'prompt' | 'images' | 'title' | 'titleHash' | 'options' | 'schedule' | 'machineId' | 'branch'
 >>;
+
+/** Originali tolti dalla coda da un'unione, con l'ordine da ripristinare. */
+export interface AbsorbedTasks {
+	tasks: StudioTask[];
+	order: string[];
+}
 
 /**
  * La macchina dei task di una coda scritta da `writerId` (RV-F3). Un `local`
@@ -113,8 +120,11 @@ export interface TaskRunLaneContext {
  * `includeEditorContext` false toglie anche il contesto gia' presente.
  */
 export function formatTaskPrompt(task: StudioTask, _projectPath?: string): string {
-	const body = task.options?.includeEditorContext === false ? stripEditorContext(task.prompt) : task.prompt;
-	return applyTaskModeDirectives(body, task.options);
+	const includeContext = task.options?.includeEditorContext !== false;
+	const body = includeContext ? task.prompt : stripEditorContext(task.prompt);
+	const text = applyTaskModeDirectives(body, task.options);
+	const originals = mergedRequestsBlock(body, task.mergedFrom, includeContext);
+	return originals ? `${text}\n\n${originals}` : text;
 }
 
 function projectKey(path: string): string {
@@ -1771,11 +1781,66 @@ class TaskStore {
 		return sameFieldValue(current, expected);
 	}
 
-	undoEditorSave(saved: StudioTask, previous: TaskEditorUndo | null): boolean {
+	/**
+	 * L'unione prende il posto degli originali (CMP-088): escono dalla coda
+	 * nello stesso salvataggio che scrive il task unito, che va al posto del
+	 * primo. Un originale cambiato o partito dopo la selezione resta dov'e':
+	 * il testo unito non contiene quella modifica.
+	 */
+	absorbTasks(
+		mergedId: string,
+		originals: readonly { id: string; prompt: string; images: ImageContent[] }[],
+		projectPath: string
+	): AbsorbedTasks | null {
+		const merged = this.findTask(mergedId, projectPath);
+		if (!merged) return null;
+		const queue = this.tasksFor(merged.projectPath);
+		const absorbed = new Set(originals.flatMap(({ id, prompt, images }) => {
+			const task = this.findTask(id, merged.projectPath);
+			return task?.status === 'queued' && task.prompt === prompt && sameFieldValue(task.images ?? [], images)
+				? [id] : [];
+		}));
+		if (absorbed.size === 0) return null;
+		const result: AbsorbedTasks = {
+			tasks: $state.snapshot(queue.filter((task) => absorbed.has(task.id))) as StudioTask[],
+			order: queue.map((task) => task.id)
+		};
+		const next = queue.flatMap((task) => {
+			if (task.id === result.tasks[0].id) return [merged];
+			return task === merged || absorbed.has(task.id) ? [] : [task];
+		});
+		const path = merged.projectPath;
+		this.tasks = this.tasks.filter((task) => task.projectPath !== path || !absorbed.has(task.id));
+		next.forEach((task, index) => (task.position = index));
+		this.touch([merged], ['position']);
+		this.noteRemoved(path, [...absorbed]);
+		this.saveProject(path);
+		return result;
+	}
+
+	private restoreAbsorbed(projectPath: string, absorbed: AbsorbedTasks): void {
+		const at = logicalClock.now();
+		for (const original of absorbed.tasks) {
+			if (this.findTask(original.id, projectPath)) continue;
+			const task = structuredClone(original);
+			// Transizione di vita esplicita: e' l'unica che annulla la rimozione
+			// gia' replicata alle altre copie (S11-Q3).
+			stampTaskFields(task, ['state'], at);
+			this.tasks.push(task);
+		}
+		const rank = new Map(absorbed.order.map((id, index) => [id, index]));
+		this.tasksFor(projectPath)
+			.sort((a, b) => (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size))
+			.forEach((task, index) => (task.position = index));
+		this.saveProject(projectPath);
+	}
+
+	undoEditorSave(saved: StudioTask, previous: TaskEditorUndo | null, absorbed?: AbsorbedTasks | null): boolean {
 		if (!this.canUndoEditorSave(saved)) return false;
 		const task = this.taskInProject(saved.projectPath, saved.id)!;
 		if (!previous) {
 			this.deleteTask(task.id, task.projectPath);
+			if (absorbed) this.restoreAbsorbed(task.projectPath, absorbed);
 			return true;
 		}
 		const groups: TaskFieldGroup[] = [];

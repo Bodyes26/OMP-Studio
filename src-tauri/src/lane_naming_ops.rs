@@ -55,6 +55,11 @@ Regole TASSATIVE:
 ///    per parole (fino a un massimo di 3 parole) entro la soglia di 24 caratteri.
 /// 5. Se la prima parola da sola supera i 24 caratteri o la stringa e' vuota, restituisce None.
 pub fn clean_short_label(raw: &str) -> Option<String> {
+    clean_label(raw, 3, 24)
+}
+
+/// Come `clean_short_label`, con il limite di parole e caratteri del chiamante.
+pub fn clean_label(raw: &str, max_words: usize, max_chars: usize) -> Option<String> {
     let first_line = raw
         .lines()
         .map(|l| l.trim())
@@ -102,16 +107,16 @@ pub fn clean_short_label(raw: &str) -> Option<String> {
         return None;
     }
 
-    // Se la prima parola supera gia' 24 caratteri, non e' un nome valido
-    if words[0].chars().count() > 24 {
+    // Se la prima parola supera gia' il limite, non e' un nome valido
+    if words[0].chars().count() > max_chars {
         return None;
     }
 
-    // Prova ad accumulare fino a 3 parole restando entro 24 caratteri
+    // Accumula parole finche' stanno nei limiti
     let mut selected_words = Vec::new();
     let mut current_len = 0;
 
-    for &word in words.iter().take(3) {
+    for &word in words.iter().take(max_words) {
         let word_len = word.chars().count();
         let needed = if selected_words.is_empty() {
             word_len
@@ -119,7 +124,7 @@ pub fn clean_short_label(raw: &str) -> Option<String> {
             current_len + 1 + word_len
         };
 
-        if needed <= 24 {
+        if needed <= max_chars {
             selected_words.push(word);
             current_len = needed;
         } else {

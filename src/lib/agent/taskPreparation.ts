@@ -5,6 +5,8 @@ import type { AssistantLevel, AssistantEffectiveSettings } from '../stores/compo
 
 export interface TaskProposal {
 	prompt: string;
+	/** Solo per un task unito: arriva con la riscrittura, senza altre chiamate. */
+	title?: string;
 	analysis: string;
 	skills: string[];
 	directives: TaskDirectiveSnapshot[];

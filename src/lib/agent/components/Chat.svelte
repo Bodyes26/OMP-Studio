@@ -49,7 +49,7 @@
 	import { sessionRegistry } from '../sessionRegistry';
 	import { detectInterruptedSession, type InterruptedSessionInfo } from '../interruptedSession.ts';
 	import { taskStore } from '#lib/stores/tasks.svelte.ts';
-	import { taskHomeRequest, withMergeCleanup } from '../taskHomeRequest.ts';
+	import { mergeTasksRequest, taskHomeRequest } from '../taskHomeRequest.ts';
 	import { formatReference, taskReference } from '../referenceSyntax.ts';
 	import { composerFor } from '../taskHandoff.svelte.ts';
 	import { attachmentsFromImages } from '#lib/components/taskEditorDraft.ts';
@@ -1736,24 +1736,26 @@
 	async function prepareFromQueue(kind: 'discuss' | 'merge' | 'compare', ids: string[]) {
 		if (!taskHome || !home || !visible || !composerRef) return;
 		const imageLabel = (index: number) => m.task_editor_image_name({ index });
-		const request = taskHomeRequest(homeTasks, ids, imageLabel);
-		if (!request) {
-			session.flashNotice('warning', m.home_sources_changed());
-			return;
-		}
 		if (kind === 'merge') {
-			const model = session.model;
-			if (!model?.provider || !model.id) {
-				session.flashNotice('warning', m.home_choose_model());
+			const request = mergeTasksRequest(homeTasks, ids, imageLabel, (first, others) =>
+				!first ? m.home_merged_title_plain({ count: others + 1 })
+					: others === 1 ? m.home_merged_title_one({ title: first })
+						: m.home_merged_title({ title: first, count: others }));
+			if (!request) {
+				session.flashNotice('warning', m.home_sources_changed());
 				return;
 			}
-			const cleanup = m.home_merge_cleanup_prompt({ ids: request.sources.map(source => source.id).join(', ') });
 			taskHome.merge({
-				text: withMergeCleanup(request.text, cleanup, true),
+				text: request.text,
 				attachments: attachmentsFromImages(request.images, index => imageLabel(index + 1)),
-				merge: { model: `${model.provider}/${model.id}`, sources: request.sources, cleanup }
+				merge: request.merge
 			});
 		} else {
+			const request = taskHomeRequest(homeTasks, ids, imageLabel);
+			if (!request) {
+				session.flashNotice('warning', m.home_sources_changed());
+				return;
+			}
 			if (hasDraft) {
 				const target = session;
 				try {

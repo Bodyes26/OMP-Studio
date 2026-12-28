@@ -66,7 +66,7 @@ export function parseEvent(text: string | null | undefined): DesignEvent | null 
 export function promptLine(text: string, max = 80): string {
 	const clean = text
 		.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, ' ')
-		.replace(/\n\s*\[(?:Git Context|Source Hints)\][\s\S]*$/, '')
+		.replace(/\n\s*\[(?:Git Context|Source Hints|Merged Requests)\][\s\S]*$/, '')
 		.replace(/^\s*\[Modalit[aà] [^\]]*\]/, '')
 		.replace(/^\s*\[[A-Z][\w ]* mode:[^\]]*\]/, '')
 		.replace(/\s+/g, ' ')

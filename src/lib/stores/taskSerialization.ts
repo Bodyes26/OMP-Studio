@@ -6,6 +6,7 @@
 
 import type { ImageContent } from '../agent/wire';
 import type { FieldMergeSpec } from './queueReplication.ts';
+import { parseMergedFrom, type MergedFrom } from './mergedTasks.ts';
 import {
 	type TaskDirectiveSnapshot,
 	createDirectiveSnapshot,
@@ -137,6 +138,8 @@ export interface StudioTask {
 	stateAt?: number;
 	/** Consegna idempotente da cui nasce la voce (R-MI-15, R-REM-22). */
 	deliveryId?: string;
+	/** Task unito (CMP-088): originali per l'agente, fuori da ogni vista. */
+	mergedFrom?: MergedFrom;
 }
 
 /**
@@ -754,6 +757,7 @@ export function sanitizeLoadedTasks(tasks: StudioTask[], defaultProjectPath?: st
 				fieldVersions: rawVersions,
 				stateAt: rawStateAt,
 				deliveryId: rawDelivery,
+				mergedFrom: rawMerged,
 				...rest
 			} = task;
 			const sanitized: StudioTask = {
@@ -785,6 +789,8 @@ export function sanitizeLoadedTasks(tasks: StudioTask[], defaultProjectPath?: st
 				sanitized.stateAt = rawStateAt;
 			}
 			if (typeof rawDelivery === 'string' && rawDelivery.trim()) sanitized.deliveryId = rawDelivery.trim();
+			const mergedFrom = parseMergedFrom(rawMerged);
+			if (mergedFrom) sanitized.mergedFrom = mergedFrom;
 			return sanitized;
 		});
 }
@@ -986,6 +992,8 @@ export function mergeTaskMetadata(local: StudioTask, remote: StudioTask, merged:
 	if (stateAt > 0) next.stateAt = stateAt;
 	if (!next.createdAt && remote.createdAt) next.createdAt = remote.createdAt;
 	if (!next.deliveryId && remote.deliveryId) next.deliveryId = remote.deliveryId;
+	// Nasce con il task e non cambia: chi lo ha perso lo riprende dall'altra copia.
+	if (!next.mergedFrom && remote.mergedFrom) next.mergedFrom = remote.mergedFrom;
 	return next;
 }
 

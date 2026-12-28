@@ -1,6 +1,7 @@
 import type { AgentSession } from './session.svelte.ts';
 import type { ComposerAttachment } from './components/AttachmentThumb.svelte';
 import type { ProjectDraft } from './projectDrafts.svelte.ts';
+import type { TaskMerge } from './taskHomeRequest.ts';
 
 export interface TaskSeed {
 	text: string;
@@ -11,9 +12,9 @@ export interface TaskSeed {
 	branch?: string;
 	/** La bozza preparata e' stata modificata nella chat del task. */
 	edited?: boolean;
-	/** Una preparazione dalla coda non consuma il messaggio sospeso.
-	 *  `cleanup` e' la riga che chiede all'agente di eliminare gli originali. */
-	merge?: { model: string; sources: { id: string; text: string }[]; cleanup: string };
+	/** Unione dalla coda: non consuma il messaggio sospeso e al salvataggio
+	 *  toglie dalla coda gli originali. */
+	merge?: TaskMerge;
 }
 
 interface ComposerPort {

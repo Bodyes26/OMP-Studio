@@ -46,14 +46,15 @@ export function freshGeneratedTitle(task: Pick<StudioTask, 'prompt' | 'title' | 
 }
 
 /**
- * Separa titolo e corpo. Priorita': etichetta generata valida, poi intestazione
- * markdown o prima riga breve seguita da altro testo, poi nessun titolo.
+ * Separa titolo e corpo. Priorita': etichetta generata valida, titolo
+ * provvisorio di un'unione, poi intestazione markdown o prima riga breve
+ * seguita da altro testo, poi nessun titolo.
  */
-export function splitTaskText(task: Pick<StudioTask, 'prompt' | 'title' | 'titleHash'>): TaskText {
+export function splitTaskText(task: Pick<StudioTask, 'prompt' | 'title' | 'titleHash' | 'mergedFrom'>): TaskText {
 	// Il contesto editor serve al dispatch ma non e' testo del task: titoli e
 	// anteprime mostrano solo cio' che l'utente ha scritto (CMP-063, CMP-064).
 	const prompt = stripEditorContext(task.prompt).trim();
-	const generated = freshGeneratedTitle(task);
+	const generated = freshGeneratedTitle(task) || task.mergedFrom?.title;
 	if (generated) return { headline: generated, headlineSource: 'generated', body: prompt };
 
 	const lines = prompt.split(/\r?\n/);
@@ -76,7 +77,7 @@ export function splitTaskText(task: Pick<StudioTask, 'prompt' | 'title' | 'title
  * Nome breve del task per aria-label, titoli di dialog e corsie: il titolo
  * se c'e', altrimenti la prima riga del prompt. `null` per prompt vuoto.
  */
-export function taskLabel(task: Pick<StudioTask, 'prompt' | 'title' | 'titleHash'>): string | null {
+export function taskLabel(task: Pick<StudioTask, 'prompt' | 'title' | 'titleHash' | 'mergedFrom'>): string | null {
 	const { headline, body } = splitTaskText(task);
 	if (headline) return headline;
 	return body.split(/\r?\n/).find((line) => line.trim())?.trim() || null;

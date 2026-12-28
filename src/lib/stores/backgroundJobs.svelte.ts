@@ -22,6 +22,7 @@ import { ompUpdater } from './ompUpdater.svelte';
 import { quotaStore } from './quota.svelte';
 import { windowLabel, broadcastToWindows, listenFromWindows } from './windowBridge';
 import { freshGeneratedTitle, promptHash } from './taskTitle';
+import { taskPreparation } from './taskPreparation.svelte';
 import { normalizeProjectPath } from '../utils/paths';
 import { stripEditorContext } from '../editor/editorContextParsing';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
@@ -228,6 +229,8 @@ function wantsTaskTitle(taskId: string, projectPath?: string): boolean {
 	if (task.title && (!task.titleHash || task.titleHash === 'manual')) {
 		return false;
 	}
+	// La riscrittura di un'unione restituisce anche il titolo: niente doppia chiamata.
+	if (task.mergedFrom && taskPreparation.state(task)?.status === 'pending') return false;
 	const hash = promptHash(task.prompt);
 	return (
 		freshGeneratedTitle(task) === null &&
@@ -582,7 +585,8 @@ async function executeTaskTitles(): Promise<boolean> {
 			prompt,
 			model: modelSelector || null,
 			jobId,
-			projectPath: projectForTitle
+			projectPath: projectForTitle,
+			merged: !!task.mergedFrom
 		});
 	} catch (err) {
 		if (String(err).toLowerCase().includes('cancel')) {

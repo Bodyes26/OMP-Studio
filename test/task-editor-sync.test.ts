@@ -10,6 +10,8 @@ import { taskStore } from '../src/lib/stores/tasks.svelte.ts';
 import {
 	STUDIO_TASK_FIELD_SPEC,
 	initializeTaskFields,
+	parseProjectTasksFile,
+	serializeProjectTasksFile,
 	stampTaskFields,
 	type StudioTask
 } from '../src/lib/stores/taskSerialization.ts';
@@ -38,6 +40,8 @@ function studioTask(
 	initializeTaskFields(task, at);
 	return task;
 }
+
+const $plain = (task: StudioTask | undefined): StudioTask => JSON.parse(JSON.stringify(task));
 
 async function withFakeWindow<T>(run: () => T | Promise<T>, failWrite?: () => boolean): Promise<T> {
 	const globals = globalThis as unknown as { window?: unknown };
@@ -86,6 +90,39 @@ describe('CMP-082: salvataggio e annullamento', () => {
 			}, () => full);
 		} finally {
 			await taskStore.saveProjectImmediate(path);
+			taskStore.tasks = savedTasks;
+		}
+	});
+
+	it('CMP-088: l’unione toglie gli originali invariati, sopravvive alla rilettura e si annulla', async () => {
+		const path = normalizeProjectPath('c:/progetti/editor-merge').toLowerCase();
+		const savedTasks = taskStore.tasks;
+		taskStore.tasks = [];
+		try {
+			await withFakeWindow(async () => {
+				await taskStore.loadProject(path);
+				for (const id of ['prima', 'a', 'mezzo', 'b', 'c']) taskStore.enqueuePreparedTask(studioTask(id, path));
+				const originals = ['a', 'b', 'c'].map((id) => ({ id, prompt: `testo ${id}`, images: [] }));
+				taskStore.updatePrompt('c', 'cambiato altrove', path);
+				const mergedFrom = { title: 'a e altre 2', sources: [{ text: 'testo a' }] };
+				taskStore.enqueuePreparedTask(studioTask('unito', path, 100, { mergedFrom }));
+				const absorbed = taskStore.absorbTasks('unito', originals, path);
+				assert.ok(absorbed);
+				assert.deepEqual(taskStore.tasksFor(path).map((task) => task.id), ['prima', 'unito', 'mezzo', 'c']);
+				assert.ok('a' in taskStore.removedFor(path) && 'b' in taskStore.removedFor(path));
+				assert.equal(await taskStore.saveProjectImmediate(path), true);
+				assert.deepEqual(
+					parseProjectTasksFile(serializeProjectTasksFile(taskStore.tasksFor(path))).find((task) => task.id === 'unito')?.mergedFrom,
+					mergedFrom
+				);
+				const saved = structuredClone($plain(taskStore.taskInProject(path, 'unito')));
+				assert.equal(taskStore.undoEditorSave(saved, null, absorbed), true);
+				assert.deepEqual(taskStore.tasksFor(path).map((task) => task.id), ['prima', 'a', 'mezzo', 'b', 'c']);
+				const restored = taskStore.taskInProject(path, 'a');
+				assert.ok((restored?.stateAt ?? 0) > taskStore.removedFor(path)['a']);
+				assert.equal(await taskStore.saveProjectImmediate(path), true);
+			});
+		} finally {
 			taskStore.tasks = savedTasks;
 		}
 	});

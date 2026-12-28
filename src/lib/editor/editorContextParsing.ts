@@ -1,7 +1,10 @@
 export const SOURCE_HINTS_MARKER = '[Source Hints]';
 export const GIT_CONTEXT_MARKER = '[Git Context]';
 export const EDITOR_CONTEXT_MARKER = '[Editor Context]';
+/** Testi di partenza di un task unito: li legge l'agente, la chat non li mostra. */
+export const MERGED_REQUESTS_MARKER = '[Merged Requests]';
 export const PREFLIGHT_MARKERS = [
+	MERGED_REQUESTS_MARKER,
 	SOURCE_HINTS_MARKER,
 	GIT_CONTEXT_MARKER,
 	EDITOR_CONTEXT_MARKER
