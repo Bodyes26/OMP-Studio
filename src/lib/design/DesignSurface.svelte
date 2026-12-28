@@ -12,6 +12,10 @@
   ogni pochi secondi. La griglia segue l'agente dal vivo; da quando l'utente
   apre una tavola, la versione che ha davanti resta ferma finche' non sceglie
   lui di passare a quella nuova.
+
+  Le versioni gia' lette stanno in un lettore per progetto (SD-025): il numero
+  cambia al clic e la tavola vecchia resta a video finche' la nuova non c'e'.
+  Il controllo periodico non annulla mai un cambio chiesto dall'utente.
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
@@ -20,12 +24,15 @@
 	import { invoke as invokeLocal } from '#lib/backend/ipc.ts';
 	import MenuButton from '#lib/ui/MenuButton.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
-	import { IconChevronLeft, IconChevronRight, IconClose, IconLayoutGrid, IconMore, IconPlay } from '#lib/icons.ts';
+	import StatusMark from '#lib/ui/StatusMark.svelte';
+	import GhostText from '#lib/ui/GhostText.svelte';
+	import { rvLift, trayFold } from '#lib/agent/motion.ts';
+	import { IconChevronLeft, IconChevronRight, IconClose, IconLayoutGrid, IconMore, IconPlay, IconRefresh } from '#lib/icons.ts';
 	import DesignCanvas from './DesignCanvas.svelte';
 	import SpecPanel from './SpecPanel.svelte';
 	import VersionsMenu from './VersionsMenu.svelte';
 	import {
-		designAt,
+		createDesignReader,
 		designChanges,
 		designHistory,
 		designOverview,
@@ -82,6 +89,20 @@
 
 	const backend = useProjectBackend();
 	const POLL_MS = 2500;
+	/** Sotto questa soglia il cambio di versione pare immediato: nessun segno di attesa. */
+	const SLOW_MS = 150;
+	/** Quanto resta a video l'esito riuscito sul controllo usato. */
+	const DONE_MS = 1600;
+
+	type Side = { view: DesignView; round: DesignRound; initial: Record<string, OptionValues> };
+	type Action = 'approve' | 'chat' | 'implement' | 'storage' | 'live' | 'detach';
+	interface Task {
+		status: 'running' | 'done' | 'failed';
+		/** Il nome del controllo usato, per dire in barra cosa non e' riuscito. */
+		label: string;
+		error: string;
+		retry: () => void;
+	}
 
 	let overview = $state<DesignOverview | null>(null);
 	let selected = $state<string | null>(null);
@@ -98,35 +119,52 @@
 	let initial = $state.raw<Record<string, OptionValues>>({});
 	let values = $state<Record<string, OptionValues>>({});
 	let changed = $state.raw<BoardChanges | null>(null);
-	let side = $state.raw<{ view: DesignView; round: DesignRound; initial: Record<string, OptionValues> } | null>(null);
+	let side = $state.raw<Side | null>(null);
 	let sideId = $state<string | null>(null);
 	let spec = $state.raw<{ spec: DesignSpec; text: string } | null>(null);
 	let specOpen = $state(false);
 	let specBusy = $state(false);
-	let shotUrl = $state<string | null>(null);
+	let shot = $state.raw<{ name: string; url: string } | null>(null);
 	let error = $state<string | null>(null);
-	let notice = $state<string | null>(null);
+	/** Versione o confronto che non si e' aperto. */
+	let failure = $state.raw<{ message: string; retry: () => void } | null>(null);
+	let tasks = $state.raw<Partial<Record<Action, Task>>>({});
 	let canvas = $state<DesignCanvas | null>(null);
 	let moreOpen = $state(false);
 	let liveOpen = $state(false);
 	let liveNote = $state('');
-	let liveBusy = $state(false);
 	let storageOpen = $state(false);
 	let storageDraft = $state<DesignStorage>({ mode: 'studio' });
-	let storageError = $state<string | null>(null);
-	let storageBusy = $state(false);
+	/** Versione chiesta dall'utente e non ancora a video. */
+	let wanted = $state.raw<DesignRound | null>(null);
+	let slow = $state(false);
+	let preload = $state.raw<Array<{ key: string; doc: DesignView['doc']; meta: DesignView['meta'] }>>([]);
+	let flash = $state.raw<{ token: number; ids: string[] } | null>(null);
 	// Ogni richiesta asincrona ha un numero: una risposta arrivata dopo un'
 	// altra scelta non deve sostituire la versione che l'utente sta vedendo.
-	let request = 0;
+	// `epoch` cambia con il design o il progetto e scarta le letture di prima.
+	let epoch = 0;
+	let showRequest = 0;
 	let sideRequest = 0;
+	let flashToken = 0;
+	let slowTimer: ReturnType<typeof setTimeout> | undefined;
+	/** Cima del design a cui corrisponde la storia letta. */
+	let loadedTip: string | null = null;
+	let refreshing: Promise<void> | null = null;
+	let refreshAgain = false;
 	/** Le differenze fra due salvataggi non cambiano mai. */
 	const changes = new Map<string, BoardChanges>();
 
+	const reader = $derived(createDesignReader(backend.invoke, projectPath));
 	const current = $derived(overview?.designs.find((d) => d.id === selected) ?? null);
 	const rounds = $derived(roundsOf(history));
 	const latest = $derived(latestRound(rounds, history));
 	const shown = $derived(rounds.find((round) => view !== null && round.saves.includes(view.hash)) ?? null);
 	const shownIndex = $derived(shown ? rounds.indexOf(shown) : -1);
+	/** Il numero in barra: cambia al clic, prima del contenuto. */
+	const picked = $derived(wanted ? (rounds.find((round) => round.key === wanted!.key) ?? wanted) : shown);
+	const pickedIndex = $derived(picked ? rounds.indexOf(picked) : -1);
+	const neighbours = $derived(shownIndex < 0 ? '' : [rounds[shownIndex + 1]?.hash, rounds[shownIndex - 1]?.hash].filter(Boolean).join(' '));
 	const pending = $derived(latest && view && latest.hash !== view.hash ? latest : null);
 	const frames = $derived(view ? pageFrames(view.doc) : []);
 	const board = $derived(frames.find((f) => f.id === openId) ?? null);
@@ -136,6 +174,12 @@
 	const jobs = $derived(selected ? designJobs.for(projectPath, backend.machine, selected) : []);
 	const busyBoards = $derived((overview?.busy ?? []).filter((b) => b.designId === selected).map((b) => b.boardId));
 	const specRound = $derived(spec ? (rounds.find((round) => round.saves.includes(spec!.spec.rev)) ?? null) : null);
+	const shotUrl = $derived(shot && shot.name === spec?.spec.shot ? shot.url : null);
+
+	// Il confronto che sta uscendo continua a leggere la sua versione fino alla
+	// fine del movimento, anche se `side` e' gia' vuoto.
+	let lastSide: Side | null = null;
+	const sideShown = $derived.by(() => (side ? (lastSide = side) : lastSide));
 
 	const describe = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -146,30 +190,62 @@
 		return (list.find((f) => f.id === from.id) ?? list.find((f) => f.name === from.name))?.id ?? null;
 	}
 
+	/** Un controllo per volta; chi chiede nel frattempo ne ottiene uno in coda. */
+	function refresh(): Promise<void> {
+		if (refreshing) {
+			refreshAgain = true;
+			return refreshing;
+		}
+		refreshing = (async () => {
+			try {
+				do {
+					refreshAgain = false;
+					await poll();
+				} while (refreshAgain);
+			} finally {
+				refreshing = null;
+			}
+		})();
+		return refreshing;
+	}
+
+	/** Vero se la griglia deve raggiungere l'ultima versione da sola. */
+	const behind = () => !wanted && !pinned && !held && !!latest && view?.hash !== latest.hash;
+
 	/** Rilegge le cime; se il design seguito e' cambiato rilegge la storia. */
-	async function refresh() {
+	async function poll() {
+		const path = projectPath;
 		try {
-			const next = await designOverview(backend.invoke, projectPath);
-			const before = current?.tip ?? null;
+			const next = await designOverview(backend.invoke, path);
+			if (path !== projectPath) return;
 			overview = next;
 			error = null;
 			if (!selected || !next.designs.some((d) => d.id === selected)) {
-				const wanted = designId && next.designs.some((d) => d.id === designId) ? designId : (next.designs[0]?.id ?? null);
-				if (wanted !== selected) {
-					reset(wanted);
+				const asked = designId && next.designs.some((d) => d.id === designId) ? designId : (next.designs[0]?.id ?? null);
+				if (asked !== selected) {
+					reset(asked);
 					await load();
 				}
 				return;
 			}
-			if ((next.designs.find((d) => d.id === selected)?.tip ?? null) !== before || !view) await load();
+			if ((current?.tip ?? null) !== loadedTip || !view || behind()) await load();
 		} catch (err) {
-			error = describe(err);
+			if (path === projectPath) error = describe(err);
 		}
 	}
 
 	function reset(id: string | null) {
-		request++;
+		epoch++;
+		showRequest++;
 		sideRequest++;
+		clearTimeout(slowTimer);
+		slow = false;
+		wanted = null;
+		loadedTip = null;
+		preload = [];
+		flash = null;
+		failure = null;
+		tasks = {};
 		selected = id;
 		history = [];
 		view = null;
@@ -180,49 +256,105 @@
 		side = null;
 		spec = null;
 		specOpen = false;
-		shotUrl = null;
+		shot = null;
 		values = {};
 		changed = null;
-		notice = null;
 	}
+
+	const isSpec = (save: DesignSave) => save.event?.kind === 'spec';
 
 	async function load() {
 		const id = selected;
 		if (!id) return;
-		const mine = ++request;
+		const at = epoch;
+		const tip = current?.tip ?? null;
 		try {
-			const saves = await designHistory(backend.invoke, projectPath, id);
-			const nextSpec = saves.some((save) => save.event?.kind === 'spec') ? await designSpec(backend.invoke, projectPath, id) : null;
-			if (id !== selected || mine !== request) return;
+			// Se una specifica c'e' gia', storia e specifica si leggono insieme.
+			const [saves, early] = await Promise.all([
+				designHistory(backend.invoke, projectPath, id),
+				spec || history.some(isSpec) ? designSpec(backend.invoke, projectPath, id) : undefined
+			]);
+			const nextSpec = early !== undefined ? early : saves.some(isSpec) ? await designSpec(backend.invoke, projectPath, id) : null;
+			if (at !== epoch) return;
 			history = saves;
 			spec = nextSpec;
-			if (latest && (!view || (!pinned && !held && view.hash !== latest.hash))) await show(latest);
+			loadedTip = tip;
+			if (latest && (!view || behind()) && !wanted) await show(latest, true);
 		} catch (err) {
-			if (id === selected && mine === request) error = describe(err);
+			if (at === epoch) error = describe(err);
 		}
 	}
 
-	async function show(round: DesignRound) {
+	/**
+	 * Mette a video una versione. `auto`: arriva da sola, non l'ha scelta
+	 * l'utente. Vince l'ultima richiesta. Risponde se la versione e' a video.
+	 */
+	async function show(round: DesignRound, auto = false): Promise<boolean> {
 		const id = selected;
-		if (!id) return;
-		const mine = ++request;
+		if (!id) return false;
+		const mine = ++showRequest;
+		const old = round.key !== latest?.key;
+		clearTimeout(slowTimer);
+		slow = false;
+		failure = null;
+		if (!auto) wanted = round;
 		try {
-			const next = await designAt(backend.invoke, projectPath, id, round.hash);
-			if (id !== selected || mine !== request) return;
-			const target = sameBoard(next, board);
+			let next = reader.peek(id, round.hash);
+			if (!next) {
+				slowTimer = setTimeout(() => (slow = true), SLOW_MS);
+				next = await reader.at(id, round.hash);
+				if (mine !== showRequest) return false;
+			}
+			// Durante la lettura l'utente puo' aver aperto una tavola: non si cambia sotto.
+			if (auto && view && (pinned || held)) return false;
+			apply(next, round, auto, old, mine);
+			return true;
+		} catch (err) {
+			if (mine !== showRequest) return false;
+			wanted = null;
+			failure = { message: m.design_show_failed({ number: round.number, error: describe(err) }), retry: () => void show(round) };
+			return false;
+		} finally {
+			if (mine === showRequest) {
+				clearTimeout(slowTimer);
+				slow = false;
+			}
+		}
+	}
+
+	// Tutto in un passo sincrono: la tela deve vedere insieme vista, scelte e chiave.
+	function apply(next: DesignView, round: DesignRound, auto: boolean, old: boolean, mine: number) {
+		const arrived = auto && view !== null;
+		const target = sameBoard(next, board);
+		openId = target;
+		held = target !== null;
+		pinned = !auto && old;
+		wanted = null;
+		flash = null;
+		error = null;
+		if (side?.round.key === round.key) side = null;
+		// La stessa versione scelta di nuovo tiene le scelte fatte sulla tavola.
+		if (next !== view) {
 			view = next;
-			openId = target;
-			held = target !== null;
-			pinned = round.key !== latest?.key;
 			initial = round.choices;
 			values = {};
-			error = null;
 			changed = null;
-			if (side?.round.key === round.key) side = null;
+		}
+		void annotate(next, round, arrived, mine);
+	}
+
+	async function annotate(next: DesignView, round: DesignRound, arrived: boolean, mine: number) {
+		try {
 			const diff = (await loadChanges([round])).get(round.hash);
-			if (mine === request && diff && round.base) changed = diff;
+			if (mine !== showRequest || !diff || !round.base) return;
+			changed = diff;
+			if (!arrived || openId !== null) return;
+			const ids = pageFrames(next.doc)
+				.filter((f) => diff.added.includes(f.name) || diff.changed.includes(f.name))
+				.map((f) => f.id);
+			if (ids.length) flash = { token: ++flashToken, ids };
 		} catch (err) {
-			if (id === selected && mine === request) error = describe(err);
+			if (mine === showRequest) error = describe(err);
 		}
 	}
 
@@ -242,8 +374,9 @@
 		const id = selected;
 		if (!id || !view) return;
 		const mine = ++sideRequest;
+		failure = null;
 		try {
-			const next = await designAt(backend.invoke, projectPath, id, round.hash);
+			const next = reader.peek(id, round.hash) ?? (await reader.at(id, round.hash));
 			if (id !== selected || mine !== sideRequest) return;
 			// Dalla griglia si parte dalla prima tavola cambiata: e' quella da giudicare.
 			if (!board) {
@@ -255,7 +388,7 @@
 			side = { view: next, round, initial: round.choices };
 			specOpen = false;
 		} catch (err) {
-			if (mine === sideRequest) error = describe(err);
+			if (mine === sideRequest) failure = { message: m.design_show_failed({ number: round.number, error: describe(err) }), retry: () => void beside(round, wanted) };
 		}
 	}
 
@@ -273,7 +406,7 @@
 	function pickDesign(id: string) {
 		reset(id);
 		onDesignChange?.(id);
-		void load();
+		void refresh();
 	}
 
 	const refFor = (round: DesignRound, target: FrameBox | null): DesignRef => ({
@@ -289,101 +422,150 @@
 		await refresh();
 	}
 
-	async function run(work: () => Promise<void>) {
-		notice = null;
+	function setTask(key: Action, task: Task | null) {
+		const next = { ...tasks };
+		if (task) next[key] = task;
+		else delete next[key];
+		tasks = next;
+	}
+
+	/**
+	 * Un'azione per controllo alla volta, con attesa ed esito (SD-030). Riprova
+	 * rilancia lo stesso lavoro, che ricorda i passi gia' riusciti.
+	 */
+	async function act(key: Action, label: string, work: () => Promise<unknown>) {
+		if (tasks[key]?.status === 'running') return;
+		const retry = () => void act(key, label, work);
+		setTask(key, { label, status: 'running', error: '', retry });
+		// Cambiato design, `tasks` e' vuoto e l'esito non riguarda piu' nessuno.
+		const mine = () => tasks[key]?.retry === retry;
 		try {
 			await work();
+			if (!mine()) return;
+			setTask(key, { label, status: 'done', error: '', retry });
+			setTimeout(() => {
+				if (mine() && tasks[key]?.status === 'done') setTask(key, null);
+			}, DONE_MS);
 		} catch (err) {
-			notice = describe(err);
+			if (mine()) setTask(key, { label, status: 'failed', error: describe(err), retry });
 		}
 	}
 
+	const markOf = (task: Task) => (task.status === 'done' ? 'completed' : task.status);
+	// L'errore di un pannello aperto si legge li' dentro: in barra solo se e' chiuso.
+	const failedTasks = $derived(
+		(Object.entries(tasks) as Array<[Action, Task]>).filter(
+			([key, task]) => task.status === 'failed' && !(key === 'storage' && storageOpen) && !(key === 'live' && liveOpen)
+		)
+	);
+
 	/** Versione, tavola e stato completo delle opzioni nel composer (SD-019). */
-	const toChat = () =>
-		run(async () => {
-			if (!shown || !board || !view || !onToChat) return;
-			const state = values[board.id] ?? defaultValues(options);
-			const event: DesignEvent = { kind: 'choices', rev: view.hash, board: board.id, values: $state.snapshot(state) };
-			await onToChat(optionsMessage(refFor(shown, board), options, state));
+	function toChat() {
+		if (!shown || !board || !view || !onToChat) return;
+		const state = $state.snapshot(values[board.id] ?? defaultValues(options));
+		const event: DesignEvent = { kind: 'choices', rev: view.hash, board: board.id, values: state };
+		const text = optionsMessage(refFor(shown, board), options, state);
+		let sent = false;
+		void act('chat', m.design_to_chat(), async () => {
+			if (!sent) await onToChat(text);
+			sent = true;
 			await mark(event);
 		});
+	}
 
-	const approve = () =>
-		run(async () => {
-			moreOpen = false;
-			if (!shown || !view) return;
-			const undo = shown.approved;
-			await mark({ kind: undo ? 'unapprove' : 'approve', rev: view.hash });
-			if (!undo) await onToChat?.(approvalMessage(refFor(shown, null)));
+	function approve() {
+		if (!shown || !view) return;
+		const undo = shown.approved;
+		const rev = view.hash;
+		const ref = refFor(shown, null);
+		const label = undo ? m.design_unapprove() : m.design_approve({ number: shown.number });
+		let marked = false;
+		void act('approve', label, async () => {
+			if (!marked) await mark({ kind: undo ? 'unapprove' : 'approve', rev });
+			marked = true;
+			if (!undo) await onToChat?.(approvalMessage(ref));
 		});
+	}
 
-	const changeSpec = (next: DesignSpec) =>
-		run(async () => {
-			if (!spec) return;
-			specBusy = true;
-			try {
-				const confirming = next.confirmed && !spec.spec.confirmed;
-				await mark({ kind: 'spec', rev: next.rev }, { text: specText(next), base: spec.text });
-				// Confermare la specifica e' approvare la versione a cui si riferisce.
-				if (confirming && specRound && !specRound.approved) await mark({ kind: 'approve', rev: next.rev });
-			} finally {
-				specBusy = false;
-				await refresh();
-			}
-		});
+	function implement() {
+		const round = specRound;
+		if (!round || !onToChat) return;
+		const text = implementMessage(refFor(round, null));
+		void act('implement', m.design_spec_to_chat(), async () => onToChat(text));
+	}
+
+	/** Rifiuta se la scrittura non riesce: l'errore lo mostra il pannello. */
+	async function changeSpec(next: DesignSpec) {
+		if (!spec) return;
+		specBusy = true;
+		try {
+			const confirming = next.confirmed && !spec.spec.confirmed;
+			const round = specRound;
+			await mark({ kind: 'spec', rev: next.rev }, { text: specText(next), base: spec.text });
+			// Confermare la specifica e' approvare la versione a cui si riferisce.
+			// La specifica ormai e' scritta: se fallisce solo questo, si riprova da qui.
+			if (confirming && round && !round.approved) await act('approve', m.design_approve({ number: round.number }), () => mark({ kind: 'approve', rev: next.rev }));
+		} catch (err) {
+			// La specifica potrebbe essere cambiata altrove: si rilegge per riprovare.
+			loadedTip = null;
+			void refresh();
+			throw err;
+		} finally {
+			specBusy = false;
+		}
+	}
 
 	async function pickSpecBoard(name: string) {
-		if (specRound && view && !specRound.saves.includes(view.hash)) await show(specRound);
+		if (specRound && view && !specRound.saves.includes(view.hash) && !(await show(specRound))) return;
 		const target = (view ? pageFrames(view.doc) : []).find((f) => f.name === name || f.id === name);
 		if (target) openBoard(target.id);
 	}
 
-	const makeLive = () =>
-		run(async () => {
-			if (!shown || !board) return;
-			liveBusy = true;
+	function makeLive() {
+		if (!shown || !board) return;
+		const ref = { ...refFor(shown, board), boardId: board.id, boardName: board.name };
+		const note = liveNote;
+		void act('live', m.design_make_live(), async () => {
 			try {
-				await designJobs.start(backend, projectPath, { ...refFor(shown, board), boardId: board.id, boardName: board.name }, liveNote, () => void refresh());
+				await designJobs.start(backend, projectPath, ref, note, () => void refresh());
 				liveOpen = false;
 				liveNote = '';
 			} finally {
-				liveBusy = false;
-				await refresh();
+				void refresh();
 			}
 		});
+	}
 
-	async function detach() {
+	function detach() {
 		moreOpen = false;
-		try {
+		void act('detach', m.design_detach(), async () => {
 			await invokeLocal('design_window_open', {
 				args: { projectPath, machine: backend.machine, designId: selected, projectId, laneId, title: current?.name ?? 'Studio Design' }
 			});
 			onDetached?.();
-		} catch (err) {
-			error = describe(err);
-		}
+		});
 	}
 
 	function openStorage() {
 		moreOpen = false;
 		storageDraft = { mode: overview?.storage.mode ?? 'studio', folder: overview?.storage.folder ?? 'design' };
-		storageError = null;
+		setTask('storage', null);
 		storageOpen = true;
 	}
 
-	async function applyStorage() {
-		storageBusy = true;
-		storageError = null;
-		try {
-			const next = await setDesignStorage(backend.invoke, projectPath, storageDraft);
+	function applyStorage() {
+		const draft = $state.snapshot(storageDraft);
+		void act('storage', m.design_storage(), async () => {
+			const next = await setDesignStorage(backend.invoke, projectPath, draft);
+			// L'archivio e' un altro: cio' che si e' letto non vale piu'.
+			reader.clear();
+			changes.clear();
+			preload = [];
+			loadedTip = null;
 			if (overview) overview = { ...overview, storage: next };
 			storageOpen = false;
 			await refresh();
-		} catch (err) {
-			storageError = describe(err);
-		} finally {
-			storageBusy = false;
-		}
+		});
 	}
 
 	function onKeydown(event: KeyboardEvent) {
@@ -396,15 +578,56 @@
 		event.preventDefault();
 	}
 
+	// Un altro progetto e' un altro archivio: il lettore di prima si svuota.
+	$effect(() => {
+		const opened = reader;
+		return () => opened.clear();
+	});
+
+	let shownProject = untrack(() => projectPath);
+	$effect.pre(() => {
+		const path = projectPath;
+		if (path === shownProject) return;
+		shownProject = path;
+		untrack(() => {
+			reset(null);
+			overview = null;
+			error = null;
+			changes.clear();
+		});
+	});
+
+	// Precedente e successiva si leggono e si preparano dopo quella davanti.
+	$effect(() => {
+		const hashes = neighbours ? neighbours.split(' ') : [];
+		const id = selected;
+		const source = reader;
+		if (!id || !hashes.length) return;
+		let alive = true;
+		void (async () => {
+			const ready: typeof preload = [];
+			for (const hash of hashes) {
+				try {
+					const next = await source.at(id, hash);
+					ready.push({ key: next.hash, doc: next.doc, meta: next.meta });
+				} catch {
+					// In anticipo: se non si legge, l'errore compare quando la si apre.
+				}
+				if (!alive) return;
+			}
+			preload = ready;
+		})();
+		return () => (alive = false);
+	});
+
 	// Immagine dell'app da mettere accanto al prototipo congelato (SD-011).
 	$effect(() => {
 		const name = specOpen ? spec?.spec.shot : undefined;
-		shotUrl = null;
 		if (!name) return;
 		let alive = true;
 		void designShot(backend.invoke, projectPath, name).then(
 			(url) => {
-				if (alive) shotUrl = url;
+				if (alive) shot = { name, url };
 			},
 			() => {}
 		);
@@ -457,21 +680,22 @@
 				{/each}
 			</select>
 		{/if}
-		{#if shown}
-			<span class="group">
-				<button type="button" class="ui-button ui-button-ghost" disabled={shownIndex >= rounds.length - 1} aria-label={m.design_previous_version()} onclick={() => void show(rounds[shownIndex + 1]!)}><IconChevronLeft /></button>
+		{#if picked}
+			<span class="group" aria-busy={slow}>
+				<button type="button" class="ui-button ui-button-ghost" disabled={pickedIndex >= rounds.length - 1} aria-label={m.design_previous_version()} onclick={() => void show(rounds[pickedIndex + 1]!)}><IconChevronLeft /></button>
 				<VersionsMenu
 					{rounds}
-					{shown}
+					shown={picked}
 					{latest}
 					{sessionId}
 					{loadChanges}
 					onShow={(round) => void show(round)}
 					onCompare={(round) => void beside(round)}
-					onRename={(round, title) => void run(() => mark({ kind: 'title', rev: round.hash, title }))}
+					onRename={(round, title) => mark({ kind: 'title', rev: round.hash, title })}
 					onOpenChat={onOpenChat ? (round) => onOpenChat(round.sessionId!, history.find((save) => save.hash === round.hash)?.prompt ?? null) : undefined}
 				/>
-				<button type="button" class="ui-button ui-button-ghost" disabled={shownIndex <= 0} aria-label={m.design_next_version()} onclick={() => void show(rounds[shownIndex - 1]!)}><IconChevronRight /></button>
+				{#if slow}<StatusMark status="running" label={m.design_loading()} />{/if}
+				<button type="button" class="ui-button ui-button-ghost" disabled={pickedIndex <= 0} aria-label={m.design_next_version()} onclick={() => void show(rounds[pickedIndex - 1]!)}><IconChevronRight /></button>
 			</span>
 		{/if}
 		{#if board}
@@ -488,10 +712,19 @@
 				<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_next_board()} onclick={() => step(1)}><IconChevronRight /></button>
 			</span>
 			<span class="kind" class:live>{live ? m.design_kind_live() : m.design_kind_still()}</span>
+			{#if live}
+				<Tooltip text={m.design_restart()} placement="bottom">
+					<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_restart()} onclick={() => canvas?.restart(openId!)}><IconRefresh /></button>
+				</Tooltip>
+			{/if}
 		{/if}
 		<span class="toolbar-spacer"></span>
 		{#if board && options.length && onToChat}
-			<button type="button" class="ui-button ui-button-primary" onclick={() => void toChat()}>{m.design_to_chat()}</button>
+			{@const task = tasks.chat}
+			<button type="button" class="ui-button ui-button-primary" disabled={task?.status === 'running'} aria-busy={task?.status === 'running'} onclick={toChat}>
+				{#if task}<StatusMark status={markOf(task)} />{/if}
+				{m.design_to_chat()}
+			</button>
 		{:else if board && !live}
 			{#if busyBoards.includes(board.id)}
 				<span class="kind">{m.design_busy()}</span>
@@ -503,13 +736,17 @@
 							class="live-form"
 							onsubmit={(event) => {
 								event.preventDefault();
-								void makeLive();
+								makeLive();
 							}}
 						>
 							<label for="design-live-note">{m.design_make_live_question()}</label>
 							<textarea id="design-live-note" class="ui-input" rows="3" bind:value={liveNote} placeholder={m.design_make_live_hint()}></textarea>
 							<p>{m.design_make_live_info()}</p>
-							<button type="submit" class="ui-button ui-button-primary" disabled={liveBusy}>{liveBusy ? m.design_make_live_starting() : m.design_make_live_start()}</button>
+							{#if tasks.live?.status === 'failed'}<p class="error" role="alert">{tasks.live.error}</p>{/if}
+							<button type="submit" class="ui-button ui-button-primary" disabled={tasks.live?.status === 'running'}>
+								{#if tasks.live}<StatusMark status={markOf(tasks.live)} />{/if}
+								{tasks.live?.status === 'running' ? m.design_make_live_starting() : tasks.live?.status === 'failed' ? m.design_retry() : m.design_make_live_start()}
+							</button>
 						</form>
 					{/snippet}
 				</MenuButton>
@@ -524,7 +761,9 @@
 		{#if view}
 			<span class="group zoom">
 				<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_zoom_out()} onclick={() => canvas?.zoomBy(1 / 1.25)}>−</button>
-				<button type="button" class="ui-button ui-button-ghost percent" title={m.design_fit()} aria-label={m.design_fit()} onclick={() => (board ? (zoom = null) : canvas?.fit())}>{Math.round((canvas?.scale() ?? 1) * 100)}%</button>
+				<Tooltip text={m.design_fit()} placement="bottom">
+					<button type="button" class="ui-button ui-button-ghost percent" aria-label={m.design_fit()} onclick={() => canvas?.fit()}>{Math.round((canvas?.scale() ?? 1) * 100)}%</button>
+				</Tooltip>
 				<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_zoom_in()} onclick={() => canvas?.zoomBy(1.25)}>+</button>
 			</span>
 		{/if}
@@ -534,11 +773,15 @@
 				{#snippet children()}
 					<div class="more">
 						{#if shown}
-							<button type="button" role="menuitem" onclick={() => void approve()}>{shown.approved ? m.design_unapprove() : m.design_approve({ number: shown.number })}</button>
+							{@const task = tasks.approve}
+							<button type="button" role="menuitem" disabled={task?.status === 'running'} aria-busy={task?.status === 'running'} onclick={approve}>
+								{#if task}<StatusMark status={markOf(task)} />{/if}
+								{shown.approved ? m.design_unapprove() : m.design_approve({ number: shown.number })}
+							</button>
 							<button type="button" role="menuitem" onclick={() => { moreOpen = false; void beside(rounds[shownIndex + 1] ?? shown); }}>{m.design_mode_compare()}</button>
 						{/if}
 						{#if !detached}
-							<button type="button" role="menuitem" onclick={() => void detach()}>{m.design_detach()}</button>
+							<button type="button" role="menuitem" disabled={tasks.detach?.status === 'running'} onclick={detach}>{m.design_detach()}</button>
 						{/if}
 						<button type="button" role="menuitem" onclick={openStorage}>{m.design_storage()} · {overview?.storage.mode === 'project' ? overview.storage.folder : m.design_storage_studio_short()}</button>
 					</div>
@@ -548,7 +791,7 @@
 	</div>
 
 	{#if pending && !pinned && held && side?.round.key !== pending.key}
-		<div class="bar" role="status">
+		<div class="bar" role="status" transition:trayFold>
 			<span>
 				{#if pending.key === shown?.key}{m.design_version_updated({ number: pending.number })}
 				{:else if pending.titled}{m.design_version_ready({ number: pending.number, title: pending.title })}
@@ -558,30 +801,53 @@
 			<button type="button" class="ui-button ui-button-sm ui-button-secondary" onclick={() => void beside(pending)}>{m.design_beside()}</button>
 		</div>
 	{:else if pinned && shown && latest}
-		<div class="bar" role="status">
+		<div class="bar" role="status" transition:trayFold>
 			<span>{m.design_viewing_old({ number: shown.number })}</span>
 			<button type="button" class="ui-button ui-button-sm ui-button-secondary" onclick={() => void show(latest)}>{m.design_follow_latest()}</button>
 		</div>
 	{/if}
 	{#each jobs as job (job.token)}
-		<div class="bar" class:failed={job.error} role="status">
+		<div class="bar" class:failed={job.error} role="status" transition:trayFold>
 			<span>{job.error ? m.design_job_error({ name: job.boardName, error: job.error }) : m.design_job_running({ name: job.boardName })}</span>
 			<button type="button" class="ui-button ui-button-sm ui-button-ghost" onclick={() => (job.error ? designJobs.dismiss(job.token) : job.stop())}>{job.error ? m.design_dismiss() : m.design_job_stop()}</button>
 		</div>
 	{/each}
-	{#if notice || (error && view)}
-		<div class="bar failed" role="alert">
-			<span>{notice ?? error}</span>
-			<button type="button" class="ui-button ui-button-sm ui-button-ghost" onclick={() => { notice = null; error = null; }}>{m.design_dismiss()}</button>
+	<!-- Il pulsante del pannello della specifica non ha un posto suo per l'esito. -->
+	{#if tasks.implement && tasks.implement.status !== 'failed'}
+		<div class="bar" role="status" transition:trayFold>
+			<StatusMark status={markOf(tasks.implement)} />
+			<span>{m.design_spec_to_chat()}</span>
+		</div>
+	{/if}
+	{#each failedTasks as [key, task] (key)}
+		<div class="bar failed" role="alert" transition:trayFold>
+			<span>{task.label}: {task.error}</span>
+			<button type="button" class="ui-button ui-button-sm ui-button-secondary" onclick={task.retry}>{m.design_retry()}</button>
+			<button type="button" class="ui-button ui-button-sm ui-button-ghost" onclick={() => setTask(key, null)}>{m.design_dismiss()}</button>
+		</div>
+	{/each}
+	{#if failure && view}
+		<div class="bar failed" role="alert" transition:trayFold>
+			<span>{failure.message}</span>
+			<button type="button" class="ui-button ui-button-sm ui-button-secondary" onclick={failure.retry}>{m.design_retry()}</button>
+			<button type="button" class="ui-button ui-button-sm ui-button-ghost" onclick={() => (failure = null)}>{m.design_dismiss()}</button>
+		</div>
+	{/if}
+	{#if error && view}
+		<div class="bar failed" role="alert" transition:trayFold>
+			<span>{error}</span>
+			<button type="button" class="ui-button ui-button-sm ui-button-ghost" onclick={() => (error = null)}>{m.design_dismiss()}</button>
 		</div>
 	{/if}
 
 	{#if storageOpen}
+		{@const task = tasks.storage}
 		<form
 			class="storage-panel"
+			transition:trayFold
 			onsubmit={(e) => {
 				e.preventDefault();
-				void applyStorage();
+				applyStorage();
 			}}
 		>
 			<fieldset>
@@ -613,23 +879,31 @@
 					</label>
 				{/if}
 			</fieldset>
-			{#if storageError}<p class="error" role="alert">{storageError}</p>{/if}
+			{#if task?.status === 'failed'}<p class="error" role="alert">{task.error}</p>{/if}
 			<div class="actions">
-				<button type="button" class="ui-button ui-button-ghost" onclick={() => (storageOpen = false)}>{m.design_cancel()}</button>
-				<button type="submit" class="ui-button ui-button-primary" disabled={storageBusy}>{m.design_storage_apply()}</button>
+				<button type="button" class="ui-button ui-button-ghost" disabled={task?.status === 'running'} onclick={() => { storageOpen = false; setTask('storage', null); }}>{m.design_cancel()}</button>
+				<button type="submit" class="ui-button ui-button-primary" disabled={task?.status === 'running'} aria-busy={task?.status === 'running'}>
+					{#if task}<StatusMark status={markOf(task)} />{/if}
+					{task?.status === 'failed' ? m.design_retry() : m.design_storage_apply()}
+				</button>
 			</div>
 		</form>
 	{/if}
 
 	<div class="design-body">
-		{#if error && !view}
-			<p class="empty" role="alert">{m.design_error({ error })}</p>
-		{:else if !overview}
-			<p class="empty">{m.design_loading()}</p>
-		{:else if overview.designs.length === 0}
+		{#if !view && (error || failure)}
+			<div class="empty" role="alert">
+				<p>{failure?.message ?? m.design_error({ error: error! })}</p>
+				<button type="button" class="ui-button ui-button-sm ui-button-secondary" onclick={() => (failure ? failure.retry() : void refresh())}>{m.design_retry()}</button>
+			</div>
+		{:else if overview && overview.designs.length === 0}
 			<p class="empty">{m.design_empty()}</p>
 		{:else if !view}
-			<p class="empty">{m.design_loading()}</p>
+			<div class="empty loading" role="status">
+				<span class="loading-line"><StatusMark status="running" />{m.design_loading()}</span>
+				<GhostText width="100%" seed={3} />
+				<GhostText width="70%" seed={7} />
+			</div>
 		{:else}
 			<!-- La tela principale resta sempre la stessa: affiancare non ricarica la prova. -->
 			<section class="pane" aria-label={m.design_canvas_label()}>
@@ -644,7 +918,10 @@
 					<DesignCanvas
 						bind:this={canvas}
 						doc={view.doc}
+						versionKey={view.hash}
 						meta={view.meta}
+						{preload}
+						{flash}
 						bind:openId={() => openId, openBoard}
 						bind:zoom
 						initialValues={initial}
@@ -655,8 +932,8 @@
 				{/key}
 			</section>
 			{#if side}
-				{@const other = side}
-				<section class="pane second" aria-label={m.design_compare_right()}>
+				{@const other = sideShown!}
+				<section class="pane second" aria-label={m.design_compare_right()} transition:rvLift={{ x: 16, distance: 0 }}>
 					<header class="pane-head">
 						<select class="ui-select pick" aria-label={m.design_compare_right()} value={other.round.key} onchange={(e) => { const next = rounds.find((r) => r.key === e.currentTarget.value); if (next) void beside(next); }}>
 							{#each rounds as round (round.key)}
@@ -672,23 +949,26 @@
 						<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_beside_close()} onclick={() => (side = null)}><IconClose /></button>
 					</header>
 					{#if sideId && other.view.meta[sideId]?.note}<p class="note">{other.view.meta[sideId]!.note}</p>{/if}
-					<DesignCanvas doc={other.view.doc} meta={other.view.meta} bind:openId={sideId} bind:zoom initialValues={other.initial} label={m.design_compare_right()} />
+					<DesignCanvas doc={other.view.doc} versionKey={other.view.hash} meta={other.view.meta} bind:openId={sideId} bind:zoom initialValues={other.initial} label={m.design_compare_right()} />
 				</section>
-			{:else if specOpen && spec}
-				{#if shotUrl}
-					<section class="pane second shot" aria-label={m.design_app_shot()}>
-						<header class="pane-head"><strong>{m.design_app_shot()}</strong></header>
-						<div><img src={shotUrl} alt={m.design_app_shot()} /></div>
-					</section>
-				{/if}
-				<SpecPanel
-					spec={spec.spec}
-					version={specRound?.number ?? null}
-					busy={specBusy}
-					onPick={(name) => void pickSpecBoard(name)}
-					onChange={(next) => void changeSpec(next)}
-					onImplement={onToChat && specRound ? () => void run(async () => onToChat(implementMessage(refFor(specRound!, null)))) : undefined}
-				/>
+			{/if}
+			{#if !side && specOpen && spec && shotUrl}
+				<section class="pane second shot" aria-label={m.design_app_shot()} transition:rvLift={{ x: 16, distance: 0 }}>
+					<header class="pane-head"><strong>{m.design_app_shot()}</strong></header>
+					<div><img src={shotUrl} alt={m.design_app_shot()} /></div>
+				</section>
+			{/if}
+			{#if !side && specOpen && spec}
+				<div class="spec-slot" transition:rvLift={{ x: 16, distance: 0 }}>
+					<SpecPanel
+						spec={spec.spec}
+						version={specRound?.number ?? null}
+						busy={specBusy}
+						onPick={(name) => void pickSpecBoard(name)}
+						onChange={changeSpec}
+						onImplement={onToChat && specRound ? implement : undefined}
+					/>
+				</div>
 			{/if}
 		{/if}
 	</div>
@@ -820,6 +1100,31 @@
 		text-align: center;
 		color: var(--ink-muted);
 		font-size: var(--text-label);
+	}
+
+	.loading {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: var(--space-2);
+		width: 32ch;
+	}
+
+	.loading-line {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2);
+	}
+
+	.spec-slot {
+		display: flex;
+		flex: none;
+		width: min(360px, 45%);
+		min-height: 0;
+	}
+
+	.spec-slot > :global(.spec) {
+		width: 100%;
 	}
 
 	.group {
@@ -956,6 +1261,9 @@
 	}
 
 	.more button {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
 		padding: var(--space-2);
 		border: 0;
 		border-radius: var(--radius-md);

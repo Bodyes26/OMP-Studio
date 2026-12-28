@@ -29,6 +29,9 @@ Citazioni di Maurizio, 2026-12-21 (sessione di questa chat, moduli `ask`):
 - **F19 — Tutto insieme, Studio Design per primo:** «fai tutto insieme»; «sconsiglierei altamente all'agente di usare i prototipi normali [...] venga sempre scelto per primo, anche se l'utente parla esplicitamente di prototipo o anteprima».
 - **F20 — Regole di design:** «se c'è un design.md e/o product.md studio design dovrebbe rispettarlo, se non c'è deve partire con regole di design fedeli al progetto aperto esatto salvo esplicita richiesta. Se proprio non c'è nulla [...] regole di fallback».
 - **F21 — Documenti di design:** «dovrebbe poi aiutare l'utente ad aggiornare o creare dei riferimenti design.md [...] mi proponesse come opzione di rimuovere preview.md e aggiornare product.md per il nuovo design 2.0». Via libera all'implementazione: «Direi che puoi procedere».
+- **F22 — Rifinitura (2026-12-28, chat):** «c'è da fare un po' di polish, principalmente mancano animazioni, micro-interazioni, feedback e lo trovo un po' lento, tipo a passare da una versione all'altra su tavole abbastanza leggere». Scelte nei moduli `ask` dello stesso giorno: dissolvenza solo dove cambia; ultime 3 versioni viste tenute vive, con «Ricomincia»; in griglia la versione nuova si aggiorna da sola e si segnala; la tavola cresce dal suo posto; avvio «tutto insieme».
+- **F23 — Lavoro dell'agente visibile (2026-12-28, modulo `ask`):** «potessi vedere in tempo reale che costruisce i componenti top ma anche solo vedere che una determinata tavola è ancora in sua lavorazione sarebbe comodo [...] mi si è aggiornato per passare alla v5 [...] ma in realtà l'agente non aveva ancora finito di lavorare, ho capito che ha finito solo quando ha scritto in chat».
+- **F24 — Barra strumenti (2026-12-28, modulo `ask`):** «ora è troppo "grezza" con pulsanti e comandi che sembrano buttati lì senza criterio».
 
 ## Evidenze
 
@@ -65,6 +68,14 @@ Citazioni di Maurizio, 2026-12-21 (sessione di questa chat, moduli `ask`):
 | SD-022 | attivo, approvato (F20) | La guida di design arriva all'agente dagli strumenti. Priorità: richiesta e preferenze dell'utente; `DESIGN.md` e `PRODUCT.md` correnti; stile reale del progetto; fallback di Studio (base neutra ispirata a shadcn/ui, qualità dalle linee guida di Vercel, carattere dalla skill di Anthropic quando serve; convenzioni native per app native). Il fallback si dichiara. | Progetto con `DESIGN.md`: l'agente ne riceve percorso e indice, mai la copia vecchia; progetto vuoto: base neutra dichiarata. |
 | SD-023 | attivo, approvato (F21) | Dopo un'approvazione l'agente propone, senza farlo da solo, di aggiornare o creare `DESIGN.md` e `PRODUCT.md` e di rimuovere `.omp/preview.md` se è superato, salvandone le modifiche dell'utente. | Approvata la grafica 2.0: proposta con cosa cambierebbe in ciascun file. |
 | SD-024 | attivo, approvato (F19); sostituisce la scelta predefinita di ANT-001 e ANT-003 | Studio Design è la prima scelta per mockup, prototipi e anteprime. Un design completo si crea con una sola chiamata. `studio_preview` resta come riserva e segue la stessa guida. | «Fammi un'anteprima della card»: l'agente usa Studio Design. |
+| SD-025 | attivo, approvato (F22) | Una versione già letta non si rilegge dall'archivio; precedente e successiva si preparano in anticipo. Il numero di versione cambia al clic. La tavola vecchia resta visibile finché la nuova è disegnata. | V5 → V4 → V5 su un design da 2,6 MB: nessuna tavola vuota e il ritorno è immediato. |
+| SD-026 | attivo, approvato (F22); precisa SD-007 e SD-020 | Le tavole delle ultime 3 versioni guardate restano vive: tornandoci campi, menu, scorrimento e opzioni sono come lasciati. «Ricomincia» riporta la tavola interattiva allo stato iniziale. | Due campi compilati sulla V3, si guarda la V2, si torna: i campi sono compilati; «Ricomincia» li svuota. |
+| SD-027 | attivo, approvato (F22) | Fra due versioni le tavole uguali restano ferme, le cambiate sfumano (circa 180 ms), le nuove entrano, le tolte escono, le altre scivolano al loro posto. Cambi in rapida successione e movimento ridotto: scambio netto. | V4 → V5 con una tavola cambiata su cinque: si muove solo quella. |
+| SD-028 | attivo, approvato (F22) | In griglia la versione nuova dell'agente arriva da sola e si segnala: il bordo delle tavole cambiate si accende per un momento, lo zoom regolato dall'utente non cambia. Con una tavola aperta vale SD-020. | Griglia sulla V3 ingrandita dall'utente, arriva la V4: stessa inquadratura, tavole cambiate riconoscibili. |
+| SD-029 | attivo, approvato (F22); precisa SD-018 | Una tavola si apre crescendo dal suo posto nella griglia (circa 240 ms) e vi torna alla chiusura; fra tavole solo una dissolvenza breve. «Adatta» e pulsanti di zoom sono morbidi, rotella e trascinamento diretti. | Clic su una tavola in basso a destra: cresce da lì; chiudendo torna lì. |
+| SD-030 | attivo, approvato (F22) | Approva, rinomina, specifica, archivio e «Porta in chat» mostrano attesa ed esito sul controllo usato; un errore resta visibile e si può riprovare. | Rinomina non riuscita: il testo scritto resta nel campo con l'errore accanto. |
+| SD-031 | attivo, chiesto dall'utente (F23); forma da definire | Studio distingue una versione su cui l'agente sta ancora lavorando da una finita e indica le tavole in lavorazione. | La V5 compare in griglia mentre il turno è in corso: si vede che non è finita. |
+| SD-032 | attivo, chiesto dall'utente (F24); forma da definire | La barra strumenti ha gruppi con un criterio riconoscibile, senza comandi ambigui. | Le frecce delle versioni non si confondono con quelle delle tavole. |
 
 ## Cutover
 
@@ -153,3 +164,14 @@ Implementati, **da verificare in Studio installato**: SD-003, SD-005, SD-007…S
 | SD-022, SD-023 | Documenti correnti usati, copia vecchia ignorata, progetto vuoto → base di Studio. Superato. | `test/design-versions.test.ts` |
 
 **R-MI-94:** l'agente a parte di SD-021 non è una seconda esecuzione sul ramo. Legge il progetto senza poterlo modificare, scrive solo nell'archivio dei design e non prende né libera il blocco del progetto.
+
+### Rifinitura (2026-12-28, Principale, non committata)
+
+Nessun requisito chiuso: manca la prova in Studio installato, con il server di anteprima e un archivio vero.
+
+| Requisiti | Scenario e risultato | Prova |
+|---|---|---|
+| SD-025, SD-026 | Superficie vera in WebKit su archivio in memoria (tre versioni, dieci tavole): testo e opzione cambiati nel Composer sulla V3, V2 e ritorno. Zero iframe ricaricati, nessuna tavola vuota in alcun fotogramma, testo e opzione conservati; «Ricomincia» ricarica solo quella tavola e la azzera. Superato. | `/design-prova`; `test/design-layers.test.ts`, `test/design-reader.test.ts` |
+| SD-027 | Sei cambi di versione a 45 ms l'uno dall'altro: arriva sull'ultima scelta, nessuna tavola vuota. Superato. Aspetto della dissolvenza da giudicare a occhio. | `/design-prova` |
+| SD-029 | Apertura di una tavola dalla griglia: cresce dal suo posto senza ricaricarsi. Superato. | `/design-prova` |
+| SD-031 | Segnale di turno in corso e lettura degli argomenti in arrivo: solo test. Non ancora mostrati nella superficie. | `test/design-working.test.ts`, `test/design-live-build.test.ts`, Rust `design::tests` |

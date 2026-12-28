@@ -7,6 +7,7 @@
 -->
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
+	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import { openRows, type DesignSpec, type SpecRow } from './spec.ts';
 
 	let {
@@ -21,12 +22,17 @@
 		version: number | null;
 		busy?: boolean;
 		onPick: (board: string) => void;
-		onChange: (next: DesignSpec) => void;
+		/** Risolve a modifica salvata; rifiuta se non riesce. */
+		onChange: (next: DesignSpec) => Promise<void>;
 		onImplement?: () => void;
 	} = $props();
 
 	const open = $derived(openRows(spec).length);
 	const counted = $derived(spec.rows.filter((row) => !row.excluded).length);
+
+	const rowKey = (row: SpecRow) => `row:${row.id}`;
+	let pending = $state<string | null>(null);
+	let errors = $state<Record<string, boolean>>({});
 
 	const STATUS: Record<SpecRow['status'], () => string> = {
 		open: m.design_spec_open,
@@ -35,8 +41,48 @@
 		unverified: m.design_spec_unverified
 	};
 
+	async function submit(key: string, next: DesignSpec) {
+		// Una modifica per volta: evita doppie scritture sulla stessa specifica.
+		if (pending !== null || busy) return;
+		pending = key;
+		if (errors[key]) {
+			const { [key]: _cleared, ...rest } = errors;
+			errors = rest;
+		}
+		try {
+			await onChange(next);
+			if (errors[key]) {
+				const { [key]: _done, ...rest } = errors;
+				errors = rest;
+			}
+		} catch {
+			errors = { ...errors, [key]: true };
+		} finally {
+			if (pending === key) pending = null;
+		}
+	}
+
 	function toggle(row: SpecRow) {
-		onChange({ ...spec, rows: spec.rows.map((entry) => (entry.id === row.id ? { ...entry, excluded: !entry.excluded } : entry)) });
+		const next: DesignSpec = {
+			...spec,
+			rows: spec.rows.map((entry) => (entry.id === row.id ? { ...entry, excluded: !entry.excluded } : entry))
+		};
+		return submit(rowKey(row), next);
+	}
+
+	function confirmSpec() {
+		return submit('confirm', { ...spec, confirmed: true });
+	}
+
+	function retry(key: string) {
+		if (key === 'confirm') {
+			void confirmSpec();
+			return;
+		}
+		if (!key.startsWith('row:')) return;
+		const id = key.slice(4);
+		const row = spec.rows.find((entry) => entry.id === id);
+		if (row) void toggle(row);
 	}
 </script>
 
@@ -47,23 +93,42 @@
 	</header>
 	<ol>
 		{#each spec.rows as row (row.id)}
-			<li class:excluded={row.excluded}>
+			{@const key = rowKey(row)}
+			{@const waiting = pending === key}
+			{@const failed = Boolean(errors[key])}
+			<li class:excluded={row.excluded} class:waiting class:failed>
 				<button type="button" class="row" disabled={!row.board} onclick={() => row.board && onPick(row.board)}>
 					<span class="id">{row.id}</span>
 					<span class="text">{row.text}</span>
 					<span class="status {row.excluded ? 'excluded' : row.status}">{row.excluded ? m.design_spec_excluded() : STATUS[row.status]()}</span>
 					{#if row.evidence}<span class="evidence">{row.evidence}</span>{/if}
 				</button>
-				<button type="button" class="ui-button ui-button-sm ui-button-ghost" disabled={busy} onclick={() => toggle(row)}>
+				<button type="button" class="ui-button ui-button-sm ui-button-ghost" disabled={busy || pending !== null} onclick={() => void toggle(row)}>
+					{#if waiting}<StatusMark status="running" />{/if}
 					{row.excluded ? m.design_spec_include() : m.design_spec_exclude()}
 				</button>
+				{#if failed}
+					<div class="row-error" role="alert">
+						<span>{m.design_spec_failed()}</span>
+						<button type="button" class="ui-button ui-button-sm ui-button-ghost" disabled={busy || pending !== null} onclick={() => retry(key)}>{m.design_retry()}</button>
+					</div>
+				{/if}
 			</li>
 		{/each}
 	</ol>
 	<footer>
 		{#if !spec.confirmed}
 			<p>{m.design_spec_review()}</p>
-			<button type="button" class="ui-button ui-button-primary" disabled={busy || counted === 0} onclick={() => onChange({ ...spec, confirmed: true })}>{m.design_spec_confirm()}</button>
+			<button type="button" class="ui-button ui-button-primary" disabled={busy || pending !== null || counted === 0} onclick={() => void confirmSpec()}>
+				{#if pending === 'confirm'}<StatusMark status="running" />{/if}
+				{m.design_spec_confirm()}
+			</button>
+			{#if errors['confirm']}
+				<div class="row-error footer-error" role="alert">
+					<span>{m.design_spec_failed()}</span>
+					<button type="button" class="ui-button ui-button-sm ui-button-ghost" disabled={busy || pending !== null} onclick={() => retry('confirm')}>{m.design_retry()}</button>
+				</div>
+			{/if}
 		{:else if open === 0}
 			<p>{m.design_spec_done()}</p>
 		{:else}
@@ -130,13 +195,30 @@
 
 	li {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: flex-start;
 		gap: var(--space-1);
 		border-radius: var(--radius-md);
+		transition: background-color var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
 	}
 
 	li:hover {
 		background: var(--bg-hover);
+	}
+
+	.row-error {
+		flex: 1 0 100%;
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: var(--space-2);
+		padding: 0 var(--space-2) var(--space-2);
+		color: var(--danger);
+		font-size: var(--text-caption);
+	}
+
+	.footer-error {
+		padding: 0;
 	}
 
 	.row {
@@ -153,20 +235,33 @@
 		font: inherit;
 		text-align: left;
 		cursor: pointer;
+		transition: color var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
 	}
 
 	.row:disabled {
 		cursor: default;
 	}
 
+	.text,
+	.status,
+	.evidence {
+		transition: color var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
+	}
+
 	.excluded .text {
 		color: var(--ink-muted);
+		opacity: 0.7;
 		text-decoration: line-through;
 	}
 
 	.status {
 		font-size: var(--text-caption);
 		color: var(--ink-muted);
+	}
+
+	.status.excluded {
+		color: var(--ink-faint);
+		opacity: 0.7;
 	}
 
 	.status.met {

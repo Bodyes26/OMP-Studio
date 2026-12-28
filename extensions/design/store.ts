@@ -53,6 +53,8 @@ export interface VersionOrigin {
 	tool?: string;
 	/** Messaggio dell'utente a cui il salvataggio risponde (SD-017). */
 	turn?: string;
+	/** Chat principale di quel messaggio: per un subagente non e' `sessionId`. */
+	turnSession?: string;
 	prompt?: string;
 	/** Titolo breve della versione. */
 	title?: string;
@@ -248,6 +250,114 @@ function acquireStoreLock(dir: string): () => void {
 			if (Date.now() >= deadline) throw new StoreError("The design archive is busy. Try again in a moment.");
 			Atomics.wait(lockSleeper, 0, 0, 25);
 		}
+	}
+}
+
+// ---- turni ancora al lavoro (SD-031) ----------------------------------------
+//
+// `working.json`, accanto a `claims.json`: stato di esecuzione, fuori dal
+// progetto e dalla storia delle versioni. La prova di vita e' la scadenza,
+// rinnovata finche' il processo vive: un processo caduto smette di rinnovare,
+// senza confronti di pid che cambiano fra macOS e Windows. La legge
+// src-tauri/src/design.rs.
+
+const WORKING_FILE = "working.json";
+const WORKING_TTL_MS = 90_000;
+const WORKING_BEAT_MS = 30_000;
+
+interface WorkingEntry {
+	designId: string;
+	sessionId: string;
+	turn: string;
+	expires: number;
+}
+
+interface Working {
+	/** Per chat principale: turno in corso e design salvati, per cartella di Studio. */
+	sessions: Map<string, { turn: string; dirs: Map<string, Set<string>> }>;
+	timer?: NodeJS.Timeout;
+}
+
+// Sul globale: i subagenti salvano nello stesso processo, anche con una copia
+// del modulo loro, e la fine del giro principale deve vedere anche quei segni.
+const WORKING = Symbol.for("omp-studio.design-working");
+type WorkingHolder = typeof globalThis & { [WORKING]?: Working };
+const workingState = (): Working => ((globalThis as WorkingHolder)[WORKING] ??= { sessions: new Map() });
+
+/** Riscrive le voci di una chat; va chiamata con il lock dell'archivio preso. */
+function writeWorking(dir: string, sessionId: string): void {
+	const path = join(dir, WORKING_FILE);
+	const now = Date.now();
+	let others: WorkingEntry[] = [];
+	try {
+		others = (JSON.parse(readText(path) ?? "[]") as WorkingEntry[]).filter((entry) => entry.sessionId !== sessionId && entry.expires > now);
+	} catch {
+		// File illeggibile: si riparte dalle voci di questa chat, le altre tornano al loro rinnovo.
+	}
+	const own = workingState().sessions.get(sessionId);
+	const mine = [...(own?.dirs.get(dir) ?? [])].map((designId) => ({ designId, sessionId, turn: own!.turn, expires: now + WORKING_TTL_MS }));
+	writeAtomic(path, JSON.stringify([...others, ...mine]));
+}
+
+function rewriteWorking(dirs: Iterable<string>, sessionId: string): void {
+	for (const dir of dirs) {
+		try {
+			const release = acquireStoreLock(dir);
+			try {
+				writeWorking(dir, sessionId);
+			} finally {
+				release();
+			}
+		} catch {
+			// Archivio occupato o sparito: ci pensano il prossimo rinnovo o la scadenza.
+		}
+	}
+}
+
+/** Con il lock preso, prima del commit: chi vede la versione nuova vede anche il segno. */
+function markWorking(dir: string, designId: string, sessionId: string, turn: string): void {
+	const state = workingState();
+	let own = state.sessions.get(sessionId);
+	if (!own) state.sessions.set(sessionId, (own = { turn, dirs: new Map() }));
+	own.turn = turn;
+	let designs = own.dirs.get(dir);
+	if (!designs) own.dirs.set(dir, (designs = new Set()));
+	designs.add(designId);
+	try {
+		writeWorking(dir, sessionId);
+	} catch {
+		// Il segno e' un di piu': non deve far fallire il salvataggio.
+	}
+	if (!state.timer) {
+		state.timer = setInterval(() => {
+			for (const [id, session] of state.sessions) rewriteWorking(session.dirs.keys(), id);
+		}, WORKING_BEAT_MS);
+		state.timer.unref?.();
+	}
+}
+
+/** Messaggio nuovo nella stessa chat: il segno passa al turno nuovo. */
+export function followWorking(sessionId: string, turnNow: () => string | undefined): void {
+	const own = workingState().sessions.get(sessionId);
+	if (!own) return;
+	const turn = turnNow();
+	if (!turn || turn === own.turn) return;
+	own.turn = turn;
+	rewriteWorking(own.dirs.keys(), sessionId);
+}
+
+/** Fine del giro di una chat; senza argomento, di tutte quelle di questo processo. */
+export function endWorking(sessionId?: string): void {
+	const state = workingState();
+	for (const id of sessionId === undefined ? [...state.sessions.keys()] : [sessionId]) {
+		const own = state.sessions.get(id);
+		if (!own) continue;
+		state.sessions.delete(id);
+		rewriteWorking(own.dirs.keys(), id);
+	}
+	if (state.sessions.size === 0 && state.timer) {
+		clearInterval(state.timer);
+		state.timer = undefined;
 	}
 }
 
@@ -469,6 +579,7 @@ export function openStore(cwd: string, env: NodeJS.ProcessEnv = process.env): De
 				const changed = [...new Set([...files.keys(), ...before.keys()])].filter((path) => files.get(path) !== before.get(path));
 				// Un evento o un titolo contano anche a contenuto identico.
 				if (parent && !changed.length && !origin.event) return { version: null, state, result };
+				if (origin.turn && origin.turnSession) markWorking(studioDir, id, origin.turnSession, origin.turn);
 				const labels = [...new Set(changed.map((path) => changeLabel(path, state.doc)))];
 				const line = (text: string) => text.replace(/\s+/g, " ").trim();
 				const trailers = [

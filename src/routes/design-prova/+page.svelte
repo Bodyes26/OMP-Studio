@@ -132,6 +132,7 @@
 					return {
 						storage,
 						busy: [],
+						working: [],
 						designs: [...archive].map(([id, e]) => ({ id, name: e.name, tip: e.saves[0]!.hash, updated: e.saves[0]!.date, subject: e.saves[0]!.subject }))
 					} as T;
 				case 'design_history':

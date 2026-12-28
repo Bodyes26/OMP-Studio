@@ -23,7 +23,7 @@ export function rememberMainSession(session: TurnSession | undefined): void {
 	if (session) (globalThis as Holder)[MAIN] = session;
 }
 
-export function currentTurn(own: TurnSession | undefined): { turn?: string; prompt?: string } {
+export function currentTurn(own: TurnSession | undefined): { turn?: string; turnSession?: string; prompt?: string } {
 	const session = (globalThis as Holder)[MAIN] ?? own;
 	const entries = (session?.getBranch?.() ?? []) as SessionEntry[];
 	for (let index = entries.length - 1; index >= 0; index--) {
@@ -32,7 +32,8 @@ export function currentTurn(own: TurnSession | undefined): { turn?: string; prom
 		if (entry.type !== "message" || message?.role !== "user" || (message.attribution && message.attribution !== "user")) continue;
 		const content = message.content;
 		const text = typeof content === "string" ? content : Array.isArray(content) ? content.map((part: { text?: string }) => part?.text ?? "").join(" ") : "";
-		return { turn: `${session?.getSessionId?.() ?? ""}:${entry.id ?? index}`, prompt: promptLine(text) || undefined };
+		const turnSession = session?.getSessionId?.() ?? "";
+		return { turn: `${turnSession}:${entry.id ?? index}`, turnSession, prompt: promptLine(text) || undefined };
 	}
 	return {};
 }

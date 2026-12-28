@@ -97,6 +97,7 @@ import {
 	ASK_FORM_TITLE_PREFIX
 } from './askForm';
 import { AskStreamTracker, type StreamAskState } from './askStream';
+import { LiveBuildFeed } from '#lib/design/liveBuild.svelte.ts';
 import { isAskReopenable, reopenedAskAnswer } from './askHistory';
 import { queueChips } from './queueRestore';
 import { isExpectedTransportError } from './transportErrors';
@@ -1281,6 +1282,8 @@ export class AgentSession {
 	streamAsk = $state<{ toolCallId: string | null; state: StreamAskState } | null>(null);
 	private deferredFormUiRequest: { id: string; formRequest: AskFormRequest; timeout?: number } | null = null;
 	private readonly askTracker = new AskStreamTracker();
+	/** SD-031: la tavola di `publish_boards` che il modello sta scrivendo. */
+	private readonly liveBuild = new LiveBuildFeed();
 	/**
 	 * Voci di stato delle estensioni (`setStatus`), per `statusKey`. Nella TUI
 	 * stanno nel piede; qui nella riga di stato del composer.
@@ -2053,6 +2056,7 @@ export class AgentSession {
 		this.deltaBatcher.flush();
 		this.flushPendingToolUpdates();
 		this.flushRefreshWaitContexts();
+		this.liveBuild.clear();
 		// La chiusura e' osservabile dagli effetti: si marca la sessione non
 		// pronta prima di invalidare l'analisi, altrimenti per un frame la coda
 		// risulterebbe libera e l'auto-dispatch potrebbe correre contro close().
@@ -2139,6 +2143,8 @@ export class AgentSession {
 		const generation = ++this.attachGeneration;
 		this.isAttaching = true;
 		this.attachEventQueue = [];
+		// Lo storico si rilegge: cio' che era a meta' non ha piu' un seguito certo.
+		this.liveBuild.clear();
 		const projectName = projectStore.projects.find((p) => p.id === this.projectKey)?.name ?? this.projectKey;
 		const lane = this.laneId ?? 'main';
 		const endAttachSpan = perfSpan('session', `attach ${projectName} ${lane}`);
@@ -3875,6 +3881,8 @@ export class AgentSession {
 					this.publishRemoteEntry(createdUser);
 				} else if (message.role === 'assistant') {
 					if (!this.isStreaming || this.isAborting) return;
+					// Un messaggio nuovo (anche un ritentativo) riparte da indice 0.
+					this.liveBuild.dropWriting();
 					// `push` restituisce l'istanza dentro l'array reattivo: tenere
 					// l'oggetto grezzo significherebbe mutarlo fuori dal proxy di
 					// Svelte e non far mai comparire il testo in streaming.
@@ -3916,6 +3924,8 @@ export class AgentSession {
 			case 'message_end': {
 				const message = this.asMessage(event.message);
 				if (!message || message.role !== 'assistant') return;
+				// Argomenti lasciati a meta': il tool non partira'.
+				if (message.stopReason === 'error' || message.stopReason === 'aborted') this.liveBuild.dropWriting();
 				// Un fallback puo' differire dal modello selezionato nella UI.
 				if (message.provider && !message.synthetic) {
 					const provider = message.provider;
@@ -4039,6 +4049,7 @@ export class AgentSession {
 			}
 
 			case 'tool_execution_end': {
+				if (typeof event.toolCallId === 'string') this.liveBuild.result(event.toolCallId);
 				this.flushPendingToolUpdates();
 				// PERF-020: una wait chiusa nello stesso giro di un progresso
 				// deve ricevere l'ultimo contesto prima di essere chiusa.
@@ -4120,6 +4131,7 @@ export class AgentSession {
 				// progressi dei subagenti anche se un altro consumatore li ha spenti.
 				if (backgroundYield) this.ensureSubagentSubscription('lavoro in background');
 				this.clearStreamAsk();
+				this.liveBuild.clear();
 				this.isStreaming = false;
 				this.turnStartedAt = null;
 				this.setLocalCompacting(false);
@@ -4189,6 +4201,7 @@ export class AgentSession {
 				this.markWorking();
 				return;
 			case 'turn_end':
+				this.liveBuild.clear();
 				this.flushPendingToolUpdates();
 				this.isStreaming = false;
 				this.turnStartedAt = null;
@@ -4601,6 +4614,7 @@ export class AgentSession {
 				this.flushRefreshWaitContexts();
 				this.stopDictationCapture();
 				this.clearStreamAsk();
+				this.liveBuild.clear();
 				const msg = typeof event.message === 'string' ? event.message : messages.ui_ts_session_errore_del_trasporto_rpc_b9d7();
 				this.endAborting();
 				this.isStreaming = false;
@@ -4639,6 +4653,7 @@ export class AgentSession {
 				this.flushPendingToolUpdates();
 				this.flushRefreshWaitContexts();
 				this.clearStreamAsk();
+				this.liveBuild.clear();
 				const msg =
 					typeof event.error === 'string'
 						? event.error
@@ -4702,6 +4717,7 @@ export class AgentSession {
 				this.activeAssistantId = null;
 				this.assistantEntry = null;
 				this.clearStreamAsk();
+				this.liveBuild.clear();
 				this.clearQueueState();
 				this.resetProcessScopedState();
 				this.exited = true;
@@ -5343,6 +5359,7 @@ export class AgentSession {
 		if (!inner) return;
 		const wireIndex = inner.contentIndex ?? 0;
 		if (inner.type === 'toolcall_start' || inner.type === 'toolcall_delta' || inner.type === 'toolcall_end') {
+			this.liveBuild.event(this.sessionId, inner);
 			this.applyAskToolDelta(inner);
 			return;
 		}
@@ -5400,6 +5417,7 @@ export class AgentSession {
 		// questo ramo l'anteprima di `ask` restava vuota fino a `toolcall_end`.
 		// Non apre una bolla: la card arriva da `tool_execution_start`.
 		if (kind === 'toolcall') {
+			this.liveBuild.delta(this.sessionId, index, delta);
 			if (this.askTracker.delta(index, delta)) this.streamAsk = this.askTracker.current;
 			return;
 		}
@@ -7376,6 +7394,7 @@ export class AgentSession {
 		this.turnStartedAt = null;
 		this.setLocalCompacting(false);
 		this.clearStreamAsk();
+		this.liveBuild.clear();
 
 		if (this.assistantEntry) {
 			if (!this.assistantEntry.stopReason) {
@@ -7467,6 +7486,7 @@ export class AgentSession {
 		this.agentState = 'idle';
 		this.suggestions.invalidate();
 		this.clearStreamAsk();
+		this.liveBuild.clear();
 
 		if (this.assistantEntry) {
 			if (!this.assistantEntry.stopReason) {
@@ -7782,6 +7802,7 @@ export class AgentSession {
 		this.toolEntries.clear();
 		this.discardPendingToolUpdates();
 		this.clearStreamAsk();
+		this.liveBuild.clear();
 		this.assistantEntry = null;
 		this.activeAssistantId = null;
 		this.liveAssistantTs = undefined;
@@ -8369,6 +8390,7 @@ export class AgentSession {
 				this.clearGuidedGoal();
 				this.clearNativeLoop();
 				this.clearStreamAsk();
+				this.liveBuild.clear();
 				this.assistantEntry = null;
 				this.activeAssistantId = null;
 				this.activityLine = null;

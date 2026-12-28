@@ -29,7 +29,7 @@ import { roundsOf, type DesignRound } from "../src/lib/design/rounds.ts";
 import { mergeRows, openRows, parseSpec, SPEC_FILE, SPEC_KINDS, specText, type DesignSpec } from "../src/lib/design/spec.ts";
 import { buildGuide, documentAdvice, editRules, readRules, rulesPath, type RuleSection } from "./design/guide.ts";
 import { currentTurn, rememberMainSession, type TurnSession } from "./design/turn.ts";
-import { openStore, projectRoots, StoreError, type DesignState, type DesignStore } from "./design/store.ts";
+import { endWorking, followWorking, openStore, projectRoots, StoreError, type DesignState, type DesignStore } from "./design/store.ts";
 import { knownLayout, snapshotFrame } from "./design/snapshot.ts";
 
 // ---- tipi dell'API delle estensioni omp (vedi studio-diagram.ts) ------------
@@ -67,13 +67,17 @@ interface ToolDefinition<TParams> {
 	description: string;
 	parameters: ZodType;
 	approval: "read" | "write" | "exec";
+	loadMode?: "essential" | "discoverable";
 	execute(toolCallId: string, params: TParams, signal: AbortSignal | undefined, onUpdate: unknown, ctx: ToolContext | undefined): Promise<ToolResult>;
 }
 
 export interface StudioDesignApi {
 	zod: ZodBuilder;
 	registerTool<TParams>(definition: ToolDefinition<TParams>): void;
-	on?(event: "before_agent_start", handler: (event: unknown, ctx: ToolContext | undefined) => void): void;
+	on?(
+		event: "before_agent_start" | "message_start" | "agent_end" | "session_switch" | "session_shutdown",
+		handler: (event: { willContinue?: boolean; message?: { role?: string } }, ctx: ToolContext | undefined) => void
+	): void;
 }
 
 // ---- risultati nella forma di OpenPaper ------------------------------------
@@ -245,6 +249,24 @@ export default function studioDesignExtension(pi: StudioDesignApi): void {
 	pi.on?.("before_agent_start", (_event, ctx) => {
 		if (ctx?.agent?.kind !== "sub") rememberMainSession(ctx?.sessionManager);
 	});
+
+	// Il turno al lavoro (SD-031). Un messaggio arrivato a giro aperto e' gia'
+	// nella storia quando il modello inizia a rispondergli.
+	pi.on?.("message_start", (event, ctx) => {
+		const id = ctx?.sessionManager?.getSessionId?.();
+		if (id && ctx?.agent?.kind !== "sub" && event.message?.role === "assistant") followWorking(id, () => currentTurn(ctx?.sessionManager).turn);
+	});
+	// Un `agent_end` chiude anche i giri annullati o in errore; con
+	// `willContinue` la stessa richiesta va avanti (continuazioni, job in attesa).
+	pi.on?.("agent_end", (event, ctx) => {
+		const id = ctx?.sessionManager?.getSessionId?.();
+		if (id && ctx?.agent?.kind !== "sub" && event.willContinue !== true) endWorking(id);
+	});
+	for (const name of ["session_switch", "session_shutdown"] as const) {
+		pi.on?.(name, (_event, ctx) => {
+			if (ctx?.agent?.kind !== "sub") endWorking();
+		});
+	}
 
 	registerBoardTools(pi);
 	registerGuideTools(pi);
@@ -503,6 +525,9 @@ function registerBoardTools(pi: StudioDesignApi): void {
 	pi.registerTool<PublishParams>({
 		name: "publish_boards",
 		label: "Studio Design",
+		// Montato come comando bash, i suoi argomenti non arrivano in streaming e
+		// la tavola non si puo' mostrare mentre l'agente la scrive (SD-031).
+		loadMode: "essential",
 		description: `First choice whenever the user wants to see an interface: mockup, prototype, preview, component, card, dialog, dashboard, flow, redesign, variants. Use it also when they say "prototype" or "preview"; studio_preview is only the fallback for React/JSX code or when Studio Design fails.
 Creates or updates all the boards of one request in one call, saves them as one version, shows them to the user in Studio Design and returns images to check.
 - Call get_design_guide first, once per session: it carries the project's design rules and how boards, variants and options work.

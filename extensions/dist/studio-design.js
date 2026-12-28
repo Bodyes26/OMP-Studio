@@ -17234,7 +17234,8 @@ function currentTurn(own) {
     if (entry.type !== "message" || message?.role !== "user" || message.attribution && message.attribution !== "user") continue;
     const content = message.content;
     const text2 = typeof content === "string" ? content : Array.isArray(content) ? content.map((part) => part?.text ?? "").join(" ") : "";
-    return { turn: `${session?.getSessionId?.() ?? ""}:${entry.id ?? index}`, prompt: promptLine(text2) || void 0 };
+    const turnSession = session?.getSessionId?.() ?? "";
+    return { turn: `${turnSession}:${entry.id ?? index}`, turnSession, prompt: promptLine(text2) || void 0 };
   }
   return {};
 }
@@ -17569,6 +17570,76 @@ function acquireStoreLock(dir) {
     }
   }
 }
+var WORKING_FILE = "working.json";
+var WORKING_TTL_MS = 9e4;
+var WORKING_BEAT_MS = 3e4;
+var WORKING = /* @__PURE__ */ Symbol.for("omp-studio.design-working");
+var workingState = () => globalThis[WORKING] ??= { sessions: /* @__PURE__ */ new Map() };
+function writeWorking(dir, sessionId) {
+  const path = join2(dir, WORKING_FILE);
+  const now = Date.now();
+  let others = [];
+  try {
+    others = JSON.parse(readText(path) ?? "[]").filter((entry) => entry.sessionId !== sessionId && entry.expires > now);
+  } catch {
+  }
+  const own = workingState().sessions.get(sessionId);
+  const mine = [...own?.dirs.get(dir) ?? []].map((designId) => ({ designId, sessionId, turn: own.turn, expires: now + WORKING_TTL_MS }));
+  writeAtomic(path, JSON.stringify([...others, ...mine]));
+}
+function rewriteWorking(dirs, sessionId) {
+  for (const dir of dirs) {
+    try {
+      const release = acquireStoreLock(dir);
+      try {
+        writeWorking(dir, sessionId);
+      } finally {
+        release();
+      }
+    } catch {
+    }
+  }
+}
+function markWorking(dir, designId, sessionId, turn) {
+  const state = workingState();
+  let own = state.sessions.get(sessionId);
+  if (!own) state.sessions.set(sessionId, own = { turn, dirs: /* @__PURE__ */ new Map() });
+  own.turn = turn;
+  let designs = own.dirs.get(dir);
+  if (!designs) own.dirs.set(dir, designs = /* @__PURE__ */ new Set());
+  designs.add(designId);
+  try {
+    writeWorking(dir, sessionId);
+  } catch {
+  }
+  if (!state.timer) {
+    state.timer = setInterval(() => {
+      for (const [id, session] of state.sessions) rewriteWorking(session.dirs.keys(), id);
+    }, WORKING_BEAT_MS);
+    state.timer.unref?.();
+  }
+}
+function followWorking(sessionId, turnNow) {
+  const own = workingState().sessions.get(sessionId);
+  if (!own) return;
+  const turn = turnNow();
+  if (!turn || turn === own.turn) return;
+  own.turn = turn;
+  rewriteWorking(own.dirs.keys(), sessionId);
+}
+function endWorking(sessionId) {
+  const state = workingState();
+  for (const id of sessionId === void 0 ? [...state.sessions.keys()] : [sessionId]) {
+    const own = state.sessions.get(id);
+    if (!own) continue;
+    state.sessions.delete(id);
+    rewriteWorking(own.dirs.keys(), id);
+  }
+  if (state.sessions.size === 0 && state.timer) {
+    clearInterval(state.timer);
+    state.timer = void 0;
+  }
+}
 function resolveWithSymlinks(target) {
   let current = target;
   const missing = [];
@@ -17737,6 +17808,7 @@ function openStore(cwd, env = process.env) {
         const before = old ? new Map([...designFiles(old.doc), ...old.studio]) : /* @__PURE__ */ new Map();
         const changed = [.../* @__PURE__ */ new Set([...files.keys(), ...before.keys()])].filter((path) => files.get(path) !== before.get(path));
         if (parent && !changed.length && !origin.event) return { version: null, state, result };
+        if (origin.turn && origin.turnSession) markWorking(studioDir, id, origin.turnSession, origin.turn);
         const labels = [...new Set(changed.map((path) => changeLabel(path, state.doc)))];
         const line = (text2) => text2.replace(/\s+/g, " ").trim();
         const trailers = [
@@ -18024,6 +18096,19 @@ function studioDesignExtension(pi) {
   pi.on?.("before_agent_start", (_event, ctx) => {
     if (ctx?.agent?.kind !== "sub") rememberMainSession(ctx?.sessionManager);
   });
+  pi.on?.("message_start", (event, ctx) => {
+    const id = ctx?.sessionManager?.getSessionId?.();
+    if (id && ctx?.agent?.kind !== "sub" && event.message?.role === "assistant") followWorking(id, () => currentTurn(ctx?.sessionManager).turn);
+  });
+  pi.on?.("agent_end", (event, ctx) => {
+    const id = ctx?.sessionManager?.getSessionId?.();
+    if (id && ctx?.agent?.kind !== "sub" && event.willContinue !== true) endWorking(id);
+  });
+  for (const name of ["session_switch", "session_shutdown"]) {
+    pi.on?.(name, (_event, ctx) => {
+      if (ctx?.agent?.kind !== "sub") endWorking();
+    });
+  }
   registerBoardTools(pi);
   registerGuideTools(pi);
   registerSpecTools(pi);
@@ -18245,6 +18330,9 @@ function registerBoardTools(pi) {
   pi.registerTool({
     name: "publish_boards",
     label: "Studio Design",
+    // Montato come comando bash, i suoi argomenti non arrivano in streaming e
+    // la tavola non si puo' mostrare mentre l'agente la scrive (SD-031).
+    loadMode: "essential",
     description: `First choice whenever the user wants to see an interface: mockup, prototype, preview, component, card, dialog, dashboard, flow, redesign, variants. Use it also when they say "prototype" or "preview"; studio_preview is only the fallback for React/JSX code or when Studio Design fails.
 Creates or updates all the boards of one request in one call, saves them as one version, shows them to the user in Studio Design and returns images to check.
 - Call get_design_guide first, once per session: it carries the project's design rules and how boards, variants and options work.

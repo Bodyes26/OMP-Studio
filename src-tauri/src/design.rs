@@ -142,18 +142,27 @@ fn normalized(path: &Path) -> String {
 }
 
 /// Chiave del progetto: `p-` + 16 cifre di SHA-256 della cartella principale.
-fn project_key(project: &Path) -> String {
-    let root = match project_git(project) {
-        Some(git) => git.key_root,
+fn project_key_of(git: Option<&ProjectGit>, project: &Path) -> String {
+    let root = match git {
+        Some(git) => git.key_root.clone(),
         None => std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf()),
     };
     let digest = Sha256::digest(normalized(&root).as_bytes());
     format!("p-{}", &format!("{digest:x}")[..16])
 }
 
+#[cfg(test)]
+fn project_key(project: &Path) -> String {
+    project_key_of(project_git(project).as_ref(), project)
+}
+
+fn studio_dir_with(git: Option<&ProjectGit>, project: &Path) -> Option<PathBuf> {
+    Some(studio_home()?.join("design").join(project_key_of(git, project)))
+}
+
 /// Cartella di Studio Design per il progetto (configurazione, archivio C, render).
 pub(crate) fn studio_dir(project: &Path) -> Option<PathBuf> {
-    Some(studio_home()?.join("design").join(project_key(project)))
+    studio_dir_with(project_git(project).as_ref(), project)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -165,13 +174,23 @@ pub struct DesignStorage {
     pub folder: Option<String>,
 }
 
-fn read_storage(project: &Path) -> DesignStorage {
-    let fallback = DesignStorage { mode: "studio".into(), folder: None };
-    let Some(dir) = studio_dir(project) else { return fallback };
+fn default_storage() -> DesignStorage {
+    DesignStorage { mode: "studio".into(), folder: None }
+}
+
+fn read_storage_at(dir: &Path) -> DesignStorage {
+    let fallback = default_storage();
     let Ok(text) = std::fs::read_to_string(dir.join("config.json")) else { return fallback };
     match serde_json::from_str::<DesignStorage>(&text) {
         Ok(cfg) if cfg.mode == "project" && cfg.folder.as_deref().is_some_and(|f| !f.trim().is_empty()) => cfg,
         _ => fallback,
+    }
+}
+
+fn read_storage(project: &Path) -> DesignStorage {
+    match studio_dir(project) {
+        Some(dir) => read_storage_at(&dir),
+        None => default_storage(),
     }
 }
 
@@ -253,9 +272,15 @@ pub(crate) struct Archive {
 
 /// L'archivio corrispondente a una configurazione esplicita (serve a
 /// `set_storage` per preparare il nuovo archivio prima di attivarlo).
-fn archive_for_storage(project: &Path, storage: &DesignStorage, create: bool) -> Result<Option<Archive>, String> {
+/// `git` e `studio` sono gia' risolti dal chiamante per non ripetere i processi.
+fn archive_for_storage(
+    storage: &DesignStorage,
+    create: bool,
+    git: Option<&ProjectGit>,
+    studio: Option<&Path>,
+) -> Result<Option<Archive>, String> {
     if storage.mode == "project" {
-        let git = project_git(project).ok_or_else(|| {
+        let git = git.ok_or_else(|| {
             crate::tr!(
                 "Il progetto è impostato per tenere le versioni nel suo repository, ma non ha Git.",
                 "This project keeps design versions in its Git repository, but it has none."
@@ -263,24 +288,34 @@ fn archive_for_storage(project: &Path, storage: &DesignStorage, create: bool) ->
             .to_string()
         })?;
         let latest = checked_folder(&git.worktree, storage.folder.as_deref().unwrap_or(""))?;
-        return Ok(Some(Archive { git_dir: git.common_dir, latest_dir: Some(latest) }));
+        return Ok(Some(Archive { git_dir: git.common_dir.clone(), latest_dir: Some(latest) }));
     }
-    let dir = studio_dir(project).ok_or("Cannot find Studio's data folder")?;
+    let dir = studio.ok_or("Cannot find Studio's data folder")?;
     let git_dir = dir.join("versions.git");
     if !git_dir.join("HEAD").is_file() {
         if !create {
             return Ok(None);
         }
         std::fs::create_dir_all(&git_dir).map_err(|e| e.to_string())?;
-        run(git_cmd(&dir, None), &["init", "--bare", "-q", &git_dir.to_string_lossy()], None)?;
+        run(git_cmd(dir, None), &["init", "--bare", "-q", &git_dir.to_string_lossy()], None)?;
     }
     Ok(Some(Archive { git_dir, latest_dir: None }))
+}
+
+fn archive_with(create: bool, git: Option<&ProjectGit>, studio: Option<&Path>) -> Result<Option<Archive>, String> {
+    let storage = match studio {
+        Some(dir) => read_storage_at(dir),
+        None => default_storage(),
+    };
+    archive_for_storage(&storage, create, git, studio)
 }
 
 /// L'archivio del progetto. `create`: inizializza il repository nudo di Studio
 /// se manca (scrittura); senza, un archivio mai usato e' `None`.
 pub(crate) fn archive(project: &Path, create: bool) -> Result<Option<Archive>, String> {
-    archive_for_storage(project, &read_storage(project), create)
+    let git = project_git(project);
+    let studio = studio_dir_with(git.as_ref(), project);
+    archive_with(create, git.as_ref(), studio.as_deref())
 }
 
 /// Lock fra processi nella cartella di Studio (stessa directory `store.lock`
@@ -331,9 +366,63 @@ fn commit_at(archive: &Archive, reference: &str) -> Option<String> {
         .filter(|hash| is_hash(hash))
 }
 
+/// Risolve piu' riferimenti a commit con un solo processo: `None` se il
+/// riferimento manca o non e' un commit.
+fn commits_at(archive: &Archive, names: &[&str]) -> Vec<Option<String>> {
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let input: String = names.iter().map(|name| format!("{name}^{{commit}}\n")).collect();
+    let Ok(data) = run(in_archive(archive), &["cat-file", "--batch-check"], Some(input.as_bytes())) else {
+        return vec![None; names.len()];
+    };
+    let text = String::from_utf8_lossy(&data);
+    let mut lines = text.lines();
+    names
+        .iter()
+        .map(|_| {
+            let line = lines.next()?;
+            let mut fields = line.split_whitespace();
+            let hash = fields.next()?;
+            let kind = fields.next()?;
+            (kind == "commit" && is_hash(hash)).then(|| hash.to_owned())
+        })
+        .collect()
+}
+
+fn is_full_hash(value: &str) -> bool {
+    (value.len() == 40 || value.len() == 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Risposte positive gia' date per (repository, versione, cima): i commit non
+/// cambiano, ma la mappa resta limitata e non conserva le risposte negative
+/// (che possono diventare vere quando arriva una versione nuova).
+static ANCESTOR_TRUE: LazyLock<Mutex<HashSet<(PathBuf, String, String)>>> = LazyLock::new(Default::default);
+const ANCESTOR_LIMIT: usize = 512;
+
 fn is_ancestor(archive: &Archive, ancestor: &str, descendant: &str) -> bool {
-    ancestor == descendant
-        || run(in_archive(archive), &["merge-base", "--is-ancestor", ancestor, descendant], None).is_ok()
+    if ancestor == descendant {
+        return true;
+    }
+    let cacheable = is_full_hash(ancestor) && is_full_hash(descendant);
+    let key = (archive.git_dir.clone(), ancestor.to_owned(), descendant.to_owned());
+    if cacheable {
+        if let Ok(cache) = ANCESTOR_TRUE.lock() {
+            if cache.contains(&key) {
+                return true;
+            }
+        }
+    }
+    let answer = run(in_archive(archive), &["merge-base", "--is-ancestor", ancestor, descendant], None).is_ok();
+    if answer && cacheable {
+        if let Ok(mut cache) = ANCESTOR_TRUE.lock() {
+            if cache.len() >= ANCESTOR_LIMIT {
+                cache.clear();
+            }
+            cache.insert(key);
+        }
+    }
+    answer
 }
 
 /// Porta le versioni da un archivio all'altro senza sovrascrivere una cima
@@ -476,6 +565,16 @@ pub struct DesignOverview {
     pub designs: Vec<DesignSummary>,
     /// Tavole affidate a un agente a parte (SD-021).
     pub busy: Vec<BusyBoard>,
+    /// Turni che hanno salvato un design e non sono ancora finiti (SD-031).
+    pub working: Vec<WorkingDesign>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkingDesign {
+    pub design_id: String,
+    pub session_id: String,
+    pub turn: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -506,7 +605,7 @@ pub struct DesignVersion {
 fn overview(project: &Path) -> Result<DesignOverview, String> {
     let storage = read_storage(project);
     let Some(archive) = archive(project, false)? else {
-        return Ok(DesignOverview { storage, designs: Vec::new(), busy: Vec::new() });
+        return Ok(DesignOverview { storage, designs: Vec::new(), busy: Vec::new(), working: Vec::new() });
     };
     let format = "%(refname)%00%(objectname)%00%(committerdate:iso-strict)%00%(contents:subject)";
     let out = run_text(in_archive(&archive), &["for-each-ref", "--sort=-committerdate", &format!("--format={format}"), REF_PREFIX])?;
@@ -547,13 +646,18 @@ fn overview(project: &Path) -> Result<DesignOverview, String> {
         .zip(names)
         .map(|((id, tip, updated, subject), name)| DesignSummary { name: name.unwrap_or_else(|| id.clone()), id, tip, updated, subject })
         .collect();
-    let busy = studio_dir(project)
-        .map(|dir| read_claims(&dir))
+    // Dopo le cime: l'estensione scrive il segno prima del commit, quindi una
+    // versione in corso non compare mai come finita.
+    let dir = studio_dir(project);
+    let busy = dir
+        .as_deref()
+        .map(read_claims)
         .unwrap_or_default()
         .into_iter()
         .map(|claim| BusyBoard { design_id: claim.design_id, board_id: claim.board_id })
         .collect();
-    Ok(DesignOverview { storage, designs, busy })
+    let working = dir.as_deref().map(read_working).unwrap_or_default();
+    Ok(DesignOverview { storage, designs, busy, working })
 }
 
 fn history(project: &Path, id: &str, limit: u32) -> Result<Vec<DesignVersion>, String> {
@@ -874,6 +978,29 @@ struct Claim {
     expires: u64,
 }
 
+/// Voce di `working.json`, scritta dall'estensione (extensions/design/store.ts).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Working {
+    design_id: String,
+    session_id: String,
+    turn: String,
+    /// Rinnovata finche' il processo che lavora vive: scaduta, non conta.
+    expires: u64,
+}
+
+fn read_working(dir: &Path) -> Vec<WorkingDesign> {
+    let now = now_ms();
+    std::fs::read_to_string(dir.join("working.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Vec<Working>>(&text).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| entry.expires > now)
+        .map(|entry| WorkingDesign { design_id: entry.design_id, session_id: entry.session_id, turn: entry.turn })
+        .collect()
+}
+
 /// Chi lavora rinnova ogni pochi minuti: se la finestra si chiude, la tavola torna libera da sola.
 const CLAIM_MS: u64 = 10 * 60 * 1000;
 
@@ -947,20 +1074,44 @@ fn shot(project: &Path, name: &str) -> Result<String, String> {
 }
 
 fn files(project: &Path, id: &str, rev: Option<&str>) -> Result<BTreeMap<String, String>, String> {
-    let (archive, tip) = open_design(project, id)?;
+    if !valid_design_id(id) {
+        return Err(format!("Invalid design id: {id}"));
+    }
+    let archive = archive(project, false)?.ok_or("No design versions in this project yet")?;
+    let reference = format!("{REF_PREFIX}{id}");
+    // Cima e versione risolte insieme; una rev che non e' esadecimale non
+    // arriva a Git, come prima della fusione dei processi.
+    let checked_rev = rev.filter(|value| is_hash(value));
+    let mut names = vec![reference.as_str()];
+    if let Some(checked) = checked_rev {
+        names.push(checked);
+    }
+    let resolved = commits_at(&archive, &names);
+    let tip = resolved.first().and_then(Clone::clone).ok_or_else(|| format!("Design not found: {id}"))?;
     let target = match rev {
         None => tip,
-        Some(rev) => own_version(&archive, id, &tip, rev)?,
+        Some(value) => {
+            if checked_rev.is_none() {
+                return Err(format!("Invalid version: {value}"));
+            }
+            let full = resolved.get(1).and_then(Clone::clone).ok_or_else(|| format!("Invalid version: {value}"))?;
+            if !is_ancestor(&archive, &full, &tip) {
+                return Err(format!("Version {value} isn't in the history of {id}"));
+            }
+            full
+        }
     };
     files_at(&archive, &target)
 }
 
 /// Cambia la posizione dell'archivio e porta con se' le versioni gia' salvate.
 fn set_storage(project: &Path, mode: &str, folder: Option<&str>) -> Result<DesignStorage, String> {
+    let git = project_git(project);
+    let studio = studio_dir_with(git.as_ref(), project);
     let next = match mode {
         "studio" => DesignStorage { mode: "studio".into(), folder: None },
         "project" => {
-            let git = project_git(project).ok_or_else(|| {
+            let git = git.as_ref().ok_or_else(|| {
                 crate::tr!("Serve un repository Git nel progetto.", "The project needs a Git repository.").to_string()
             })?;
             let (dir, rel) = checked_folder_rel(&git.worktree, folder.unwrap_or(""))?;
@@ -969,11 +1120,11 @@ fn set_storage(project: &Path, mode: &str, folder: Option<&str>) -> Result<Desig
         }
         _ => return Err(format!("Unknown storage mode: {mode}")),
     };
-    let dir = studio_dir(project).ok_or("Cannot find Studio's data folder")?;
+    let dir = studio.ok_or("Cannot find Studio's data folder")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let _lock = StorageLock::acquire(&dir)?;
-    let previous = archive(project, false)?;
-    let target = archive_for_storage(project, &next, true)?.ok_or("Cannot open the design archive")?;
+    let previous = archive_with(false, git.as_ref(), Some(&dir))?;
+    let target = archive_for_storage(&next, true, git.as_ref(), Some(&dir))?.ok_or("Cannot open the design archive")?;
     // Le versioni gia' salvate seguono l'archivio: si copiano i riferimenti
     // (gli oggetti arrivano con loro), nessun commit nuovo. Una copia fallita
     // lascia la configurazione precedente attiva.
@@ -1343,6 +1494,14 @@ mod tests {
         assert_eq!(files(&project, "coda", None).unwrap().get(SPEC_FILE).map(String::as_str), Some("{\"a\":\"è\"}"));
         assert!(mark(&project, "coda", &event("altro"), None, None).is_err());
         assert!(claim(&project, "coda", "nessuna", None).is_err());
+
+        // Segno di lavoro (SD-031): vale finche' non scade.
+        let marker = |session: &str, expires: u64| serde_json::json!({ "designId": "coda", "sessionId": session, "turn": format!("{session}:m0"), "expires": expires });
+        let markers = serde_json::json!([marker("viva", now_ms() + 60_000), marker("caduta", now_ms() - 1)]);
+        std::fs::write(studio_dir(&project).unwrap().join("working.json"), markers.to_string()).unwrap();
+        let working = overview(&project).unwrap().working;
+        assert_eq!(working.len(), 1);
+        assert_eq!((working[0].design_id.as_str(), working[0].session_id.as_str(), working[0].turn.as_str()), ("coda", "viva", "viva:m0"));
         let versions = history(&project, "coda", 10).unwrap();
         assert_eq!(versions[1].hash, approved);
 
