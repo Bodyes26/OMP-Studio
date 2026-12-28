@@ -24,6 +24,10 @@
 	import { computeCaretAnchorLeft } from '#lib/agent/fileMention.ts';
 	import { referenceSuggestions } from '#lib/agent/referencePalette.ts';
 	import AttachmentThumb from '#lib/agent/components/AttachmentThumb.svelte';
+	import SuggestionChips from '#lib/agent/components/SuggestionChips.svelte';
+	import { composerChord } from '#lib/agent/composerShortcuts.ts';
+	import { composeSuggestionChips, visibleSuggestions, type SuggestionChipItem } from '#lib/stores/promptSuggestions.ts';
+	import { IS_MAC } from '#lib/utils/platform.ts';
 	import { SUGGEST_WIDTH, commandSuggestions, suggestKeyAction } from '#lib/agent/suggestItems.ts';
 	import { STUDIO_SLASH_COMMANDS, mergeCommands } from '#lib/agent/commands.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
@@ -43,6 +47,7 @@
 		viewMode,
 		convState,
 		attention = null,
+		agentState,
 		queuedCount = 0,
 		previousProjectName = null,
 		ask,
@@ -62,6 +67,7 @@
 		viewMode: 'answer' | 'question';
 		convState: ConversationViewState;
 		attention?: AttentionRequest | null;
+		agentState: Project['lane']['agentState'];
 		queuedCount?: number;
 		previousProjectName?: string | null;
 		ask: CompanionAskHandlers;
@@ -282,7 +288,7 @@
 		onCloseCard();
 	}
 
-	const isWorking = $derived(project.lane.agentState === 'working');
+	const isWorking = $derived(agentState === 'working');
 	const isAsking = $derived(viewMode === 'question' && Boolean(attention));
 	const runtime = $derived(
 		companionStore.projectRuntimes.find(
@@ -295,7 +301,7 @@
 	const activeProvider = $derived(runtime?.provider || null);
 
 	const agentStatus = $derived.by<{ mark: StatusMarkType; label: string }>(() => {
-		switch (project.lane.agentState) {
+		switch (agentState) {
 			case 'attention':
 				return { mark: 'attention', label: m.ui_companionview_chiede_risposta_de18() };
 			case 'working':
@@ -313,6 +319,38 @@
 		const text = convState.snapshot?.message?.text;
 		return text ? lexMarkdown(text) : [];
 	});
+
+	// Gli stessi suggerimenti che la chat mostra sopra il composer (CPN-007):
+	// riempiono la risposta, non la inviano.
+	const suggestionChips = $derived.by<SuggestionChipItem[]>(() => {
+		const { snapshot } = convState;
+		if (isWorking || !snapshot?.message || !snapshot.canSend || convState.isSending) return [];
+		if (convState.draft.trim() || convState.images.length > 0) return [];
+		// Generati su un'altra sessione o su una risposta successiva: non valgono qui.
+		const latest = runtime?.latestAssistant;
+		const current = latest?.sessionId === snapshot.sessionId && latest.messageId === snapshot.message.id;
+		return composeSuggestionChips(
+			visibleSuggestions(settingsStore.promptSuggestions),
+			current ? runtime?.suggestions ?? [] : [],
+			settingsStore.suggestions.maxDynamic
+		);
+	});
+
+	function applySuggestion(prompt: string) {
+		if (!replyEditor) return;
+		replyEditor.setPlainText(prompt);
+		onDraftChange(replyEditor.getWireText());
+		replyEditor.focusEnd();
+	}
+
+	function handleSuggestionKey(e: KeyboardEvent) {
+		if (e.defaultPrevented || viewMode !== 'answer' || !convState.expanded || composerChord(e, IS_MAC) !== 'letter') return;
+		const digit = /^(?:Digit|Numpad)([1-6])$/.exec(e.code)?.[1];
+		const chip = digit ? suggestionChips[Number(digit) - 1] : undefined;
+		if (!chip) return;
+		e.preventDefault();
+		applySuggestion(chip.prompt);
+	}
 
 	const canSendReply = $derived.by(() => {
 		if (convState.isSending || convState.isLoading || convState.loadError) return false;
@@ -358,6 +396,8 @@
 		return action !== null;
 	}
 </script>
+
+<svelte:window onkeydown={handleSuggestionKey} />
 
 <div class="priority-main">
 	<p class="focus-section-label">
@@ -578,6 +618,12 @@
 									{convState.snapshot.sendBlockReason || m.companion_reason_blocked_default()}
 									<button type="button" class="ui-button ui-button-ghost" onclick={onReload}>{m.companion_conversation_reload()}</button>
 								</p>
+							{/if}
+
+							{#if suggestionChips.length > 0}
+								<div class="reply-suggestions" transition:trayFold>
+									<SuggestionChips chips={suggestionChips} onSelect={applySuggestion} />
+								</div>
 							{/if}
 
 							<div class="composer-area">

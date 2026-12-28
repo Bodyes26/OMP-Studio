@@ -1597,7 +1597,7 @@ $effect(() => {
 				if (quote && session.btw.quote === quote) session.btw.clearQuote();
 				sentNotes?.clear();
 			};
-			const result = await session.prompt(wireText, imagesToSend, behavior, gate ? { gate, onShown: clearSent } : {});
+			const result = await session.prompt(wireText, imagesToSend, behavior, { gate, onShown: clearSent });
 			if (result === 'sent' || result === 'deferred') {
 				trackMessage({ attachments: sent.length > 0 });
 				// L'istantanea fissata ha accompagnato questo invio: si toglie solo

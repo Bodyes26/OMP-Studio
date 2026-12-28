@@ -249,7 +249,7 @@ import {
 	classifyFailureReason,
 	recommendRecoveryModel
 } from './quotaRecovery';
-import { classifySystemMessage, noticeDedupKey, type JobResult } from './notices';
+import { classifySystemMessage, noticeDedupKey, skillPromptText, type JobResult } from './notices';
 import {
 	OmpEntryCache,
 	activePath,
@@ -4785,6 +4785,27 @@ export class AgentSession {
 			return null;
 		}
 
+		const skillPrompt = skillPromptText(message);
+		if (skillPrompt !== null) {
+			if (dedupKey) this.renderedCustomKeys.add(dedupKey);
+			const pending = live ? this.optimisticUser : null;
+			if (pending) {
+				this.optimisticUser = null;
+				pending.messageTs = message.timestamp;
+				pending.attribution = message.attribution;
+				return null;
+			}
+			return {
+				id: this.nextEntryId++,
+				kind: 'user',
+				content: skillPrompt,
+				images: imagesOf(message.content),
+				attribution: message.attribution,
+				origin: live ? this.machineId : undefined,
+				messageTs: message.timestamp
+			};
+		}
+
 		const text = textOf(message.content);
 		const classified = classifySystemMessage({
 			role: message.role,
@@ -6663,7 +6684,16 @@ export class AgentSession {
 		this.suggestions.invalidate();
 		const gated = options.gate ? await this.runPromptGate(message, trimmed, images, options.gate, options.onShown) : null;
 		if (gated === false) return 'failed';
-		const shown = gated ?? null;
+		// L'Invio si vede subito (CMP-085): il controllo del ramo sulle altre
+		// macchine, il contesto del progetto e la risposta di omp arrivano dopo.
+		// A turno in corso la bolla non c'e' (il chip lo pubblica la coda di omp),
+		// ma il composer si libera lo stesso.
+		let shown: UserEntry | null = gated;
+		const released = shown !== null || options.onShown !== undefined;
+		if (!shown && options.onShown) {
+			if (!this.isStreaming && !this.seededPrompt) shown = this.showPromptBubble(trimmed, images);
+			options.onShown();
+		}
 		const isLab = Boolean(this.labConfig);
 		if (isLab && !this.plan.briefApproved) {
 			this.plan.notePlanPrompt(trimmed);
@@ -6671,23 +6701,30 @@ export class AgentSession {
 		}
 		const linkedProjectPath = this.labConfig?.projectPath?.trim() || null;
 		const preflightPath = isLab ? (linkedProjectPath ?? undefined) : this.cwd;
-		// S69, R-MI-94: un solo agente per progetto e ramo fra le copie. Il
-		// controllo sta subito prima del preflight; un prompt nella sessione
-		// gia' al lavoro e' riuso, uno nuovo deposita il reclamo o aspetta.
-		const guard = await guardSessionStart(this);
-		if (!guard.allow) {
-			if (shown) {
-				this.removeEntry(shown.id);
-				this.restoreQueueToComposer([{ text: message, images }]);
-			}
-			if (guard.notice) this.pushNotice('warning', guard.notice, 'studio');
-			return 'failed';
-		}
-		const enriched = await orchestratePromptPreflight(
+		// Il contesto del progetto e' una sola lettura con un tetto di tempo:
+		// corre insieme al controllo del ramo invece di sommarsi.
+		const preflight = orchestratePromptPreflight(
 			trimmed,
 			{ images, projectPath: preflightPath, machine: this.machineId },
 			this.preflightDeps ?? undefined
 		);
+		// S69, R-MI-94: un solo agente per progetto e ramo fra le copie. Un
+		// prompt nella sessione gia' al lavoro e' riuso, uno nuovo deposita il
+		// reclamo o aspetta; niente parte prima del via.
+		const guard = await guardSessionStart(this);
+		if (!guard.allow) {
+			if (shown) this.removeEntry(shown.id);
+			if (released) this.restoreQueueToComposer([{ text: message, images }]);
+			if (guard.notice) this.pushNotice('warning', guard.notice, 'studio');
+			return 'failed';
+		}
+		const enriched = await preflight;
+		// L'insediamento della sessione puo' aver ricostruito il transcript
+		// durante l'attesa: la bolla gia' mostrata torna al suo posto.
+		if (shown && !this.isStreaming) {
+			const id = shown.id;
+			if (!this.entries.some((entry) => entry.id === id)) shown = this.push(shown) as UserEntry;
+		}
 		const fullMessage = options.skipEditorContext ? enriched : this.withEditorContext(enriched);
 		const seed = this.seededPrompt;
 		const entryId = shown ? shown.id : seed ? seed.id : this.nextEntryId++;
@@ -6832,6 +6869,8 @@ export class AgentSession {
 					entry.deliveryState = 'uncertain';
 					this.watchDelivery(entry, deliveryId);
 				}
+				// Senza una bolla che dica «da verificare» il testo resta nel composer.
+				if (!entry && released) this.restoreQueueToComposer([{ text: message, images }]);
 				if (feedback !== null) machineFeedback.release(feedback);
 				void this.receipts.markUncertain(deliveryId, this.reason(error)).catch((markError) => {
 					studioLog.warn('receipts', `bozza ${deliveryId} resta incerta: ${this.reason(markError)}`);
@@ -6844,7 +6883,7 @@ export class AgentSession {
 			}
 			this.dropOptimisticUser();
 			// Il composer si era gia' svuotato alla bolla: il testo torna li'.
-			if (shown) this.restoreQueueToComposer([{ text: message, images }]);
+			if (released) this.restoreQueueToComposer([{ text: message, images }]);
 			if (feedback !== null) machineFeedback.fail(feedback, this.reason(error));
 			this.pushNotice('error', messages.l10n_agent_prompt_not_accepted({ error: this.reason(error) }));
 			return 'failed';
@@ -6854,6 +6893,18 @@ export class AgentSession {
 		void guard.release?.();
 		if (streaming) void this.reconcile();
 		return 'sent';
+	}
+
+	/** La bolla del messaggio, disegnata prima che omp lo riceva. */
+	private showPromptBubble(content: string, images: ImageContent[]): UserEntry {
+		return this.push({
+			id: this.nextEntryId++,
+			kind: 'user',
+			content,
+			images: images.map((image) => ({ data: image.data, mimeType: image.mimeType })),
+			origin: this.machineId,
+			messageTs: Date.now()
+		}) as UserEntry;
 	}
 
 	/**
@@ -6868,13 +6919,7 @@ export class AgentSession {
 		gate: (report: OriginProgress) => Promise<boolean>,
 		onShown?: () => void
 	): Promise<UserEntry | false> {
-		const shown = this.push({
-			id: this.nextEntryId++,
-			kind: 'user',
-			content: trimmed,
-			images: images.map((image) => ({ data: image.data, mimeType: image.mimeType })),
-			messageTs: Date.now()
-		}) as UserEntry;
+		const shown = this.showPromptBubble(trimmed, images);
 		onShown?.();
 		let proceed = false;
 		try {

@@ -11,6 +11,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-28
+
 ### Added
 
 - **Queue: Smart task preparation** — Choose a model and one of three preparation levels per project, on demand or on save. Allow access to files and conversations, compare the proposal with the original and choose suggestions before saving or running the task (CMP-083, CMP-084). <!-- mostra: settings/assistant -->
@@ -22,6 +24,10 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Updates: Versions and news separated** — In the bottom bar, the versions always open the updates window; “N new” is a separate button that opens What's new (AGG-010).
 - **Updates: Nightly numbering** — Nightlies now count from the latest stable: after 2.0.0 come 2.0.0.4, 2.0.0.5 and so on. If you have a 2.1.0.x, you first get 2.1.0.3, then the new ones, with no reinstall (AGG-011).
 - **Queue: Confirmation in the menu** — When you delete a task with a right click, the confirmation appears in the menu itself, in place of the item (COM-019).
+- **Companion: Real questions only** — An answer that ends with a question now appears among those to read, as finished work. Reply with free text or with the same suggestions you find above the chat composer (CPN-007).
+- **Git: Clearer commands** — Below the main button you see what Git is doing, for how many seconds and how it ended. Arrows, counters, files and commits animate when they change, and errors can be dismissed (RAM-028).
+- **Updates: Search in What's new** — You can type as soon as it opens, and the active field has a colored line below it instead of a ring (AGG-014).
+- **Chat: Invoked skills** — The “Skill invoked” row is gone: only your message with the skill name remains, even when you reopen the chat (CMP-086).
 
 ### Fixed
 
@@ -34,7 +40,10 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Queue: Save notice** — “Task saved” closes by itself after 6 seconds; it stays open while the pointer is over it (CMP-082).
 - **Queue: Task highlight** — On the home screen only the whole row is highlighted, not the text as well (CMP-081).
 - **Composer: Menu margins** — In the “…”, role and model menus, items have equal side margins, stay on one line, and only one list scrolls.
-
+- **Chat: Instant send** — When you press Enter the message appears right away and the field clears, without waiting for checks on the project and your other computers. If sending fails, the text returns to the field (CMP-085).
+- **Git: Running commands after switching projects** — If you start a push, pull or another command and move to another project, you find it still running, or its result, when you come back. The commit message you were writing stays too (RAM-028).
+- **Updates: Check again** — You can check for updates again even when one is already waiting, for Studio or omp. If a version newer than the downloaded one is out, Studio offers the new one (AGG-012).
+- **Updates: Progress on other computers** — While Studio downloads on another computer you see its progress bar. That computer needs this version too (AGG-013).
 ## [2.0.0] - 2026-12-27
 
 ### Added

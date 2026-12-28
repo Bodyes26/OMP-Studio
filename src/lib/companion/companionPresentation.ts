@@ -275,6 +275,22 @@ export function setSendReplyError(
 	// Draft remains untouched!
 }
 
+/**
+ * Le domande che la companion mostra: solo quelle poste davvero (ask, blocco
+ * quota). Una risposta che si chiude con una domanda e' un turno finito
+ * (CPN-007): `finished` elenca quei progetti, che altrove risultano in attesa.
+ */
+export function companionAttention<T extends { projectId: string; pendingUi: { kind: string } }>(
+	requests: readonly T[]
+): { questions: T[]; finished: Set<string> } {
+	const questions = requests.filter((request) => request.pendingUi.kind !== 'inferred_input');
+	const asking = new Set(questions.map((request) => request.projectId.toLowerCase()));
+	const finished = new Set(
+		requests.map((request) => request.projectId.toLowerCase()).filter((id) => !asking.has(id))
+	);
+	return { questions, finished };
+}
+
 export function isProjectUnread(
 	state: CompanionPresentationState,
 	projectId: string,

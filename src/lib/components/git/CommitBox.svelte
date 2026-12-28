@@ -12,6 +12,7 @@
 	import GitStatusMark from '#lib/ui/GitStatusMark.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import type { CommitFileRow } from './types.ts';
+	import { chatReveal } from '#lib/agent/motion.ts';
 
 	let {
 		files,
@@ -51,6 +52,9 @@
 	} = $props();
 
 	let hookOpen = $state(false);
+	/** Oltre questa quantita' le righe cambiano senza animazione: ogni ingresso misura il layout. */
+	const ANIMATED_ROWS = 40;
+	const rowMotion = $derived({ blur: 2, duration: files.length > ANIMATED_ROWS ? 0 : undefined });
 
 	function baseName(path: string): string {
 		return path.split('/').pop() || path;
@@ -75,7 +79,7 @@
 		<div class="exclude-hint">{m.gitcol_commit_exclude_hint()}</div>
 		<div class="file-list">
 			{#each files as file (file.path)}
-				<div class="file-row" class:excluded={excluded.includes(file.path)}>
+				<div class="file-row" class:excluded={excluded.includes(file.path)} transition:chatReveal={rowMotion}>
 					<label class="file-check" title={m.gitcol_commit_exclude({ path: file.path })}>
 						<input
 							type="checkbox"
@@ -232,6 +236,12 @@
 	.file-row.excluded .file-status,
 	.file-row.excluded .nums {
 		opacity: 0.45;
+	}
+
+	.file-open,
+	.file-status,
+	.nums {
+		transition: opacity var(--dur-fast) var(--ease-out);
 	}
 
 	.file-check {

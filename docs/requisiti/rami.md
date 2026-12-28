@@ -64,6 +64,8 @@ Fonte: sessione 01a292af, «Sì, sono d'accordo con te su C» e «un prototipo i
 
 **RAM-027 · attivo · 2026-12-20.** Utente: «Ok, si, ci sta, mi piace» sulla colonna completa di `proto/git-storico.html` (sessione 01a292af). Approvata la navigazione File / Git e storico / Coda. Scenario: aprire la coda in un clic, ritrovare le sessioni nello storico, accedere a Regole e skill e a Progetto (Diario e documenti) dal menu `…`. Una proposta di regola in attesa è segnalata sul menu anche quando è chiuso. Approvazione del prototipo, non verifica nell’app.
 
+**RAM-028 · attivo · 2026-12-28.** Utente: «i comandi push, pull o altri che lancio manualmente dalla colonna git e storico sembrano non continuare se mi sposto su un altro progetto […] serve in generale aggiungere più feedback, microinterazioni e animazioni». Comando, esito e bozza del commit appartengono alla cartella, non alla colonna montata. Scenario: push su A, passaggio a B, ritorno su A: il push è ancora in corso e non si può rilanciare; se è finito, si vede l'esito.
+
 **Implementazione autorizzata, 2026-12-20 (RAM-023…027):** «Si procedi pure e usa subagenti per lo sviluppo». Per RAM-025, la scelta D registrata in `docs/progetto/decisioni.md` comprende avvisi facoltativi su Companion e Remote. La scelta C iniziale riguarda solo OMP Studio. Per RAM-023 l’agente riusa il titolo esplicito `[lavoro …]` nel diario per continuare un obiettivo incompiuto; assegna un titolo distinto alla correzione di un lavoro concluso. Le sole date non dimostrano un legame.
 
 ## Rimozioni confermate
@@ -82,6 +84,7 @@ Utente, 2026-12-13, domanda dedicata via `ask` (punto 8), tutte confermate:
 
 | Data | Requisiti | Scenario | Esito | Prova |
 |---|---|---|---|
+| 2026-12-28 | RAM-028 | Push su un progetto, passaggio a un altro e ritorno: pulsanti fermi e «Push in corso», poi esito; push concluso altrove; pull fallito con dettaglio | superata nel browser con IPC simulato; non eseguito un push reale | App su Vite, `gitWork.svelte.ts`, `GitActivity.svelte`. |
 | 2026-12-25 | RAM-015, RAM-016 | Un file locale copiato nella corsia e poi modificato: la rimozione lo elenca e si ferma, con la conferma procede; anche il rifiuto dalla revisione chiede conferma | superata nel backend su repository temporaneo; dialogo di revisione non provato nell'app | `cargo test --lib`, `copia_allowlist_modificata_chiede_conferma_prima_della_rimozione` |
 | 2026-12-20 | RAM-023, RAM-027 | Due lavori con commit comune, un lavoro su due sessioni, riapertura dello stesso commit, passaggio a un progetto senza Git, accesso a Coda, Regole e Progetto | superata in Chrome con IPC simulato; ripresa tra macchine non provata | Pagina Studio su Vite, 260 px, `test/work-history.test.ts`, `test/studio-docs.test.ts`; `recent_commits_limita_e_ordina` su un repository temporaneo reale per l’hash abbreviato. |
 | 2026-12-20 | RAM-024 | Stato Pull e Push e distinzione tra cambio di HEAD e rami paralleli | verificata la logica, non eseguito un push o pull su origin | `test/git-surface.test.ts`, `test/branch-pills.test.ts`; comandi visibili nello smoke Chrome. |

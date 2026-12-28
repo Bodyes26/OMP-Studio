@@ -79,6 +79,8 @@ export interface RemoteUpdateStatus {
 	phase: 'starting' | 'downloading' | 'waiting' | 'installing' | 'failed' | 'manual' | 'cancelled';
 	waitingFor: WaitReason[];
 	error: string | null;
+	/** Percentuale dello scarico; assente da una macchina meno recente (AGG-013). */
+	progress?: number;
 }
 
 export async function currentWaitReasons(): Promise<WaitReason[]> {
@@ -99,6 +101,8 @@ const sleep = (ms: number) => {
 	setTimeout(resolve, ms);
 	return promise;
 };
+/** Durante lo scarico la percentuale si rilegge piu' spesso delle altre fasi. */
+const DOWNLOAD_INTERVAL_MS = 1000;
 /** Silenzio massimo: senza riscontri la riga non resta «in corso» per sempre. */
 const FOLLOW_LIMIT_MS = 30 * 60_000;
 
@@ -139,6 +143,7 @@ export async function followRemoteUpdate<S extends RemoteFollowStatus>(
 	const interval = ports.intervalMs ?? 3000;
 	let lastContact = ports.now();
 	while (ports.isCurrent()) {
+		let wait = interval;
 		const machine = ports.machine();
 		if (!machine) return 'done';
 		if (machine.online && machine.version === ports.version) return 'done';
@@ -148,6 +153,7 @@ export async function followRemoteUpdate<S extends RemoteFollowStatus>(
 			// fallita sono silenzio, e dopo il limite la riga si chiude.
 			if (status) {
 				lastContact = ports.now();
+				if (status.phase === 'starting' || status.phase === 'downloading') wait = Math.min(interval, DOWNLOAD_INTERVAL_MS);
 				if (ports.accepts && !ports.accepts(status)) return 'done';
 				ports.onStatus(status);
 				if (phaseIsTerminal(status.phase) || !['starting', 'downloading', 'waiting', 'installing'].includes(status.phase)) {
@@ -156,7 +162,7 @@ export async function followRemoteUpdate<S extends RemoteFollowStatus>(
 			}
 		}
 		if (ports.now() - lastContact >= limit) return 'silent';
-		await ports.sleep(interval);
+		await ports.sleep(wait);
 	}
 	return 'cancelled';
 }

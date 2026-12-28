@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+	companionAttention,
 	createInitialPresentationState,
 	selectProject,
 	returnToPreviousSelection,
@@ -287,6 +288,18 @@ test('captured tasks stay queued after reload even with project auto-dispatch, w
 	tasks[0].schedule = { kind: 'at', origin: 'user', setAt: 2, notBefore: 3 };
 	assert.equal(nextDueScheduledTask(tasks, () => 'due', new Set())?.id, 'captured');
 });
+
+test('CPN-007: una risposta che finisce con una domanda e\' un turno finito, non una domanda', () => {
+	const { questions, finished } = companionAttention([
+		{ projectId: 'Solo-Testo', pendingUi: { kind: 'inferred_input' } },
+		{ projectId: 'misto', pendingUi: { kind: 'inferred_input' } },
+		{ projectId: 'misto', pendingUi: { kind: 'ask' } },
+		{ projectId: 'quota', pendingUi: { kind: 'quota_blocked' } }
+	]);
+	assert.deepEqual(questions.map((q) => q.projectId), ['misto', 'quota']);
+	assert.deepEqual([...finished], ['solo-testo']);
+});
+
 test('createInitialPresentationState defaults to null project selection', () => {
 	const state = createInitialPresentationState();
 	assert.equal(state.selectedProjectId, null);

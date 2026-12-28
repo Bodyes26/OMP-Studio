@@ -1959,6 +1959,7 @@
 				activity: activity ? { ...activity } : undefined,
 				headsUp,
 				latestAssistant,
+				suggestions: latestAssistant && laneSession ? [...laneSession.suggestions.items] : undefined,
 				availableCommands
 			};
 		});
@@ -1971,7 +1972,7 @@
 				const cmds = runtimes[i].availableCommands
 					? runtimes[i].availableCommands.map((c) => `${c.name}:${c.source ?? ''}:${c.description ?? ''}`).join(',')
 					: '';
-				return `${p.id}:${p.name}:${p.label ?? ''}:${p.hue}:${p.colorMode}:${p.lane.laneId}:${p.lane.agentState}:${runtimes[i].provider ?? ''}:${runtimes[i].modelId ?? ''}:${runtimes[i].credentialPin ?? ''}:${runtimes[i].canRunTask ?? false}:${runtimes[i].runBlockReason ?? ''}:${runtimes[i].headsUp ?? ''}:${runtimes[i].latestAssistant ? `${runtimes[i].latestAssistant.sessionId}:${runtimes[i].latestAssistant.messageId}:${runtimes[i].latestAssistant.completionId ?? ''}:${runtimes[i].latestAssistant.seen ?? false}` : ''}:${cmds}`;
+				return `${p.id}:${p.name}:${p.label ?? ''}:${p.hue}:${p.colorMode}:${p.lane.laneId}:${p.lane.agentState}:${runtimes[i].provider ?? ''}:${runtimes[i].modelId ?? ''}:${runtimes[i].credentialPin ?? ''}:${runtimes[i].canRunTask ?? false}:${runtimes[i].runBlockReason ?? ''}:${runtimes[i].headsUp ?? ''}:${runtimes[i].latestAssistant ? `${runtimes[i].latestAssistant.sessionId}:${runtimes[i].latestAssistant.messageId}:${runtimes[i].latestAssistant.completionId ?? ''}:${runtimes[i].latestAssistant.seen ?? false}` : ''}:${(runtimes[i].suggestions ?? []).join('\u0000')}:${cmds}`;
 			})
 			.join('|');
 		const activityOnly = runtimes

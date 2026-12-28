@@ -93,6 +93,9 @@ fn emit_download_progress(
     speed_bytes_per_sec: u64,
     error: Option<String>,
 ) {
+    if status == "downloading" {
+        note_remote_progress(&mut REMOTE_UPDATE.lock(), operation_id, downloaded_bytes, total_bytes);
+    }
     let _ = app.emit(
         "studio_update_progress",
         StudioDownloadProgress::new(
@@ -1979,6 +1982,10 @@ pub struct RemoteUpdateStatus {
     #[serde(default)]
     pub waiting_for: Vec<String>,
     pub error: Option<String>,
+    /// Percentuale dello scarico in corso (AGG-013); assente nelle altre fasi,
+    /// senza una dimensione dichiarata e da una macchina meno recente.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<u8>,
     /// Ultimo segno di vita di chi segue l'operazione. Non esce nel JSON:
     /// serve a distinguere un'attesa lunga (seguita) da un abbandono, senza
     /// far scadere l'operazione solo perche' sono passati quindici minuti.
@@ -2114,9 +2121,28 @@ fn begin_remote_update(
         phase: "starting".into(),
         waiting_for: Vec::new(),
         error: None,
+        progress: None,
         changed_at: Some(now),
     });
     Ok(())
+}
+
+/// Avanzamento dello scarico per chi lo segue da un'altra macchina. Vale solo
+/// per la richiesta che lo ha prodotto e finche' sta scaricando.
+fn note_remote_progress(
+    remote: &mut Option<RemoteUpdateStatus>,
+    operation_id: &str,
+    downloaded_bytes: u64,
+    total_bytes: u64,
+) {
+    let Some(status) = remote.as_mut() else {
+        return;
+    };
+    if total_bytes == 0 || status.operation_id != operation_id || status.phase != "downloading" {
+        return;
+    }
+    let percent = downloaded_bytes.saturating_mul(100) / total_bytes;
+    status.progress = Some(percent.min(100) as u8);
 }
 
 /// Applica un riscontro alla sola richiesta che lo ha prodotto. Un evento
@@ -2138,6 +2164,7 @@ fn apply_remote_report(
     status.phase = phase.to_string();
     status.waiting_for = waiting_for;
     status.error = error;
+    status.progress = None;
     status.changed_at = Some(now);
     true
 }
@@ -2230,6 +2257,7 @@ pub fn studio_update_remote_status(state: State<'_, StudioUpdaterState>) -> Opti
             )
             .to_string(),
         ),
+        progress: None,
         changed_at: Some(now),
     };
     {
@@ -3291,6 +3319,7 @@ mod tests {
             phase: "waiting".into(),
             waiting_for: vec!["agents".into()],
             error: None,
+            progress: None,
             changed_at: Some(now - Duration::from_secs(20 * 60)),
         };
         assert!(remote_status_is_active(&stale_status, true, now), "sta ancora lavorando");
@@ -3400,6 +3429,7 @@ mod tests {
             phase: "waiting".into(),
             waiting_for: vec!["agents".into()],
             error: None,
+            progress: None,
             changed_at: Some(now),
         });
         let before = remote.clone();
@@ -3423,6 +3453,30 @@ mod tests {
             now + Duration::from_secs(2),
         ));
         assert_eq!(remote.as_ref().map(|status| status.phase.as_str()), Some("installing"));
+    }
+
+    /// AGG-013: chi ha chiesto l'aggiornamento legge la percentuale del proprio
+    /// scarico, che sparisce quando la fase cambia.
+    #[test]
+    fn lo_stato_remoto_riporta_l_avanzamento_del_proprio_scarico() {
+        let now = Instant::now();
+        let mut remote = Some(RemoteUpdateStatus {
+            operation_id: "A".into(),
+            phase: "starting".into(),
+            ..Default::default()
+        });
+        let progress = |remote: &Option<RemoteUpdateStatus>| remote.as_ref().and_then(|status| status.progress);
+
+        note_remote_progress(&mut remote, "A", 10, 100);
+        assert_eq!(progress(&remote), None, "non sta ancora scaricando");
+        assert!(apply_remote_report(&mut remote, "A", "downloading", Vec::new(), None, now));
+        note_remote_progress(&mut remote, "B", 90, 100);
+        note_remote_progress(&mut remote, "A", 10, 0);
+        assert_eq!(progress(&remote), None, "altra richiesta o dimensione ignota");
+        note_remote_progress(&mut remote, "A", 42, 100);
+        assert_eq!(progress(&remote), Some(42));
+        assert!(apply_remote_report(&mut remote, "A", "waiting", Vec::new(), None, now));
+        assert_eq!(progress(&remote), None);
     }
 
     /// S11-U1: il completamento di un download annullato, o l'annullamento di

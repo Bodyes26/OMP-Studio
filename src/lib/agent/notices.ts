@@ -66,6 +66,22 @@ export interface ClassifyInput {
 	text: string;
 }
 
+const SKILL_PROMPT_TYPE = 'skill-prompt';
+
+/**
+ * Cio' che l'utente ha scritto invocando una skill, `null` se il messaggio non
+ * e' un'invocazione. omp salva solo le istruzioni della skill, senza un
+ * messaggio utente: riaprendo la chat il testo si ricava da qui.
+ */
+export function skillPromptText(message: { customType?: unknown; details?: unknown }): string | null {
+	if (message.customType !== SKILL_PROMPT_TYPE) return null;
+	const details = message.details as { name?: unknown; args?: unknown; prompt?: unknown } | null | undefined;
+	if (typeof details?.prompt === 'string' && details.prompt.trim()) return details.prompt;
+	if (typeof details?.name !== 'string' || !details.name) return null;
+	const args = typeof details.args === 'string' ? details.args.trim() : '';
+	return `/skill:${details.name}${args ? ` ${args}` : ''}`;
+}
+
 /** Dizionario dei titoli per i customType noti di omp, risolti a ogni lettura. */
 const KNOWN_TITLES: Record<string, string> = {
 	get 'async-result'() { return msg.l10n_agent_notice_async_result(); },
@@ -643,8 +659,9 @@ export function classifySystemMessage(input: ClassifyInput): ClassifiedNotice | 
 		};
 	}
 
-	// 6. Messaggi con display explicitamente false
-	if (display === false) {
+	// 6. Messaggi con display explicitamente false. Anche le istruzioni di una
+	// skill sono per il modello: chi l'ha invocata vede gia' il proprio messaggio.
+	if (display === false || customType === SKILL_PROMPT_TYPE) {
 		const effectiveType = customType ?? 'internal-notice';
 		return {
 			kind: 'hidden',

@@ -101,6 +101,8 @@ class StudioUpdaterStore {
 	 * pacchetto sta installando.
 	 */
 	operationId = $state<string | null>(null);
+	/** Versione dell'ultimo download chiesto da qui: `updateInfo` puo' cambiare dopo. */
+	requestedVersion: string | null = null;
 	/** Errore del solo controllo: un controllo silenzioso riuscito lo elimina. */
 	checkError = $state<string | null>(null);
 	/** Errore di download o installazione: un controllo silenzioso non lo cancella. */
@@ -242,6 +244,7 @@ class StudioUpdaterStore {
 
 		const operationId = newUpdateOperationId();
 		this.operationId = operationId;
+		this.requestedVersion = this.updateInfo.latest_version;
 		this.isDownloading = true;
 		this.actionError = null;
 		this.downloadProgress = {

@@ -266,12 +266,15 @@ Fonte: sessione 01a2b8a1, Studio Design `task-dall-idea-all-avvio` V2, S-01…06
 | CMP-082 | S-04, «salvare sempre alla chiusura». Sostituisce solo l'anteprima obbligatoria di CMP-004: ispezione facoltativa. | Invio a capo; Esc chiude prima il menu. Esc, X, Torna alla chat e Ctrl+Invio salvano senza conferma. Nessuna voce vuota, errore recuperabile e annullamento finché in coda. |
 | CMP-083 | S-05, «possiamo fornire i tre livelli»: preparazione facoltativa per progetto con modello scelto, manuale o automatica, Redattore, Ricercatore, Analista. | Salvare subito, recuperare contesto anche da conversazioni consentite, file e decisioni, suggerire skill e direttive. Modifica, annullamento, errore e riavvio non perdono l'originale. |
 | CMP-084 | S-05/06, «se c'è troppo poco spazio in larghezza li metterei uno sopra l'altro». | In modifica e all'avvio manuale confrontare originale e proposta modificabile, scegliere suggerimenti e versione, salvare senza avviare o avviare una sola volta. Nessuna modifica dell'editor; senza proposta valida non attendere. |
+| CMP-085 | Utente, 2026-12-28: «noto un rallentamento da quando premo invio […] a quando effettivamente lo manda». | Con Invio bolla e svuotamento del campo sono immediati; controllo del ramo e contesto corrono insieme, dopo. Rifiuto o errore riportano il testo nel campo. |
+| CMP-086 | Utente, 2026-12-28: «il messaggio "skill invocata..." ha senso che lo mostriamo? secondo me no». | `/skill:x adesso` mostra solo il messaggio dell'utente, dal vivo e riaprendo la chat (omp salva solo le istruzioni della skill). |
 
 ### Verifica parziale del 2026-12-28 — CMP-080…084
 
 - CMP-080…082: prova WebKit dei componenti con IPC isolato, chat vuota a 640 px, apertura dal pulsante e dalla riga, testo multilinea, `/plan` fuori dal testo, crescita a 538 px su 768, Esc prima sulla palette e poi sul task, Ctrl+Invio, X, ritorno, annullamento della modifica, chiusura a vuoto ed errore di scrittura. Il testo resta modificabile dopo l'errore. Prove automatiche in `home-row`, `task-editor-draft`, `task-editor-sync`, `task-prepared-attachments` e `tasks-store`.
 - CMP-083…084: `task-preparation`, `task-preparation-context`, `composer-assistant-store` e test Rust `task_context` e `prompt_helper_ops` per fonti, isolamento, revisioni e validazione. In WebKit con risposta del modello simulata: salvataggio, proposta pronta in modifica e invalidazione al primo cambiamento. Confronto a 740 e 420 px, selezione di una skill e riferimenti nella versione scelta.
 - Restano da verificare nella finestra desktop la scorciatoia globale, i cambi di stato durante streaming, Ask e compattazione e l'intero percorso con un provider reale fino all'avvio. Nessun requisito chiuso sulla sola base del prototipo.
+- CMP-085…086: `test/agent-session-recovery.test.ts` e `test/notices.test.ts`; nel browser con IPC simulato bolla dopo 17 ms dall'Invio. Ritardo con due computer veri da provare.
 
 ## Decisioni aperte
 

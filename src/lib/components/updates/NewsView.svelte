@@ -142,8 +142,9 @@
 	.areas button[aria-pressed='true'] { color: var(--ink); font-weight: 600; }
 	.areas small { margin-left: 8px; font: 450 11.5px/1 var(--font-mono); color: var(--ink-faint); }
 	.main { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-	input { flex: none; height: 52px; padding: 0 56px 0 28px; border: 0; border-bottom: 1px solid var(--line); background: none; font: 450 14px/1 var(--font-ui); color: var(--ink); outline-offset: -3px; }
-	input:focus-visible { outline: 2px solid var(--brand-ink); }
+	input { flex: none; height: 52px; padding: 0 56px 0 28px; border: 0; border-bottom: 1px solid var(--line); background: none; font: 450 14px/1 var(--font-ui); color: var(--ink); transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out); }
+	/* Il fuoco arriva da solo all'apertura: basta la riga sotto, come per le schede. */
+	input:focus, input:focus-visible { outline: none; border-bottom-color: var(--brand-ink); box-shadow: inset 0 -1px 0 var(--brand-ink); }
 	input::placeholder { color: var(--ink-faint); }
 	.close { position: absolute; top: 12px; right: 12px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-md); color: var(--ink-muted); --icon-size: 14px; }
 	.close:hover { background: var(--bg-hover); color: var(--ink); }

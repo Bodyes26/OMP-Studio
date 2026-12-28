@@ -23,6 +23,9 @@ provato nell'app installata.
 | AGG-009 | Sostituito da AGG-011 il 2026-12-28 | Le Nightly si numerano 1.12.0.1, 1.12.0.2…: la base è la prossima versione con funzioni nuove e il numero riparte da 1 quando esce la stabile. Nei file resta `1.12.0-nightly.5`. | Dopo la 1.12.0 la prima Nightly è 1.13.0.1. |
 | AGG-010 | Attivo, chiesto il 2026-12-28: «se clicco sulle versioni dovrebbe aprirmi la finestra delle versioni ed eventuali aggiornamenti»; «Se clicco proprio su "3 novità" allora ci sta» | Le versioni nella barra aprono sempre la finestra degli aggiornamenti. «N novità» è un pulsante distinto che apre Novità. | Con 3 novità non lette clicco sulla versione: si apre la finestra degli aggiornamenti, con il collegamento alle novità. |
 | AGG-011 | Attivo, chiesto il 2026-12-28: «avrebbe più senso la nightly fosse 2.0.0.1, .2; e quando si fa release diventa 2.1.0 o 2.0.1 in base alla mia decisione sul momento» | Le Nightly si leggono `ultima stabile.N` e ripartono da 1 a ogni stabile. Nei file resta la patch successiva, `2.0.1-nightly.5` per 2.0.0.5: semver mette una prerelease prima della sua base. | Dopo la 2.0.1 la prima Nightly è 2.0.1.1; la stabile seguente può essere 2.0.2 o 2.1.0 e in entrambi i casi risulta più nuova. |
+| AGG-012 | Attivo, chiesto il 2026-12-28: «non c'è un modo per aggiornare e controllare se ci sono nuovi aggiornamenti se c'è già uno in attesa riconosciuto, studio o omp che sia» | «Controlla» resta disponibile con un aggiornamento in attesa o già scaricato. Una versione più nuova di quella scaricata qui la sostituisce; un pacchetto chiesto da un altro computer non si tocca. | 2.0.0.4 in attesa, esce la 2.0.0.5: Controlla propone la 2.0.0.5. |
+| AGG-013 | Attivo, chiesto il 2026-12-28: «non ha la barra progresso il download di studio su un'altra macchina» | La riga di un altro computer mostra la percentuale reale dello scarico di Studio. Un computer con una versione precedente mostra solo «scarica». | Aggiorno il PC dal Mac: la barra del PC avanza. |
+| AGG-014 | Attivo, chiesto il 2026-12-28: «ci sta che si possa già scrivere ma togli il ring focus» | All'apertura delle novità il fuoco è nella ricerca, segnalato da una sottolineatura. | Apro le novità e scrivo subito, senza anello intorno al campo. |
 
 ## Cutover
 
@@ -57,6 +60,8 @@ Le rimozioni sono state chieste e confermate una per una il 2026-12-23.
 | AGG-009 | `scripts/nightly-version.mjs`, `formatVersion` | 2026-12-23: `test/studio-updater.test.ts`. Prima Nightly numerata da pubblicare |
 | AGG-010 | `UpdateStatusButton.svelte` | Clic nell'app installata da provare |
 | AGG-011 | `scripts/nightly-version.mjs`, `formatVersion`, `compareStudioVersions`, `ordered_version` in `studio_updater.rs` | 2026-12-28: `test/studio-updater.test.ts`, `test/peer-update.test.ts`, test Rust `le_nightly_del_vecchio_schema_precedono_quelle_nuove`. Passaggio 2.1.0.2 → 2.1.0.3 → 2.0.0.4 su un'installazione vera da provare |
+| AGG-012, 014 | `updateCenter.svelte.ts`, `UpdateView.svelte`, `NewsView.svelte` | 2026-12-28: app nel browser con IPC simulato, da 2.0.0.4 a 2.0.0.5, esito «Niente di più recente», fuoco senza anello. Sostituzione di un pacchetto già scaricato da provare |
+| AGG-013 | `progress` in `RemoteUpdateStatus`, `note_remote_progress` | 2026-12-28: test Rust `lo_stato_remoto_riporta_l_avanzamento_del_proprio_scarico`, barra nel browser con dati simulati. Due computer veri da provare |
 
 **Passaggio da 2.1.0.x (AGG-011).** Le 2.1.0.1 e 2.1.0.2 già installate propongono solo ciò
 che semver dice più nuovo, quindi non vedrebbero la 2.0.0.x. La prossima Nightly resta

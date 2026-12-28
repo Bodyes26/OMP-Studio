@@ -428,6 +428,71 @@ describe('Compattazione scelta dalla scheda (CMP-076...078)', () => {
 	});
 });
 
+describe('Invio dal composer (CMP-085)', () => {
+	const noGit = { searchSource: async () => ({ literal: '', matches: [], omitted: 0 }), timeoutMs: 60_000 };
+
+	async function attached(cwd: string) {
+		const { session, client } = openSession(cwd);
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached, 'la sessione deve insediarsi');
+		const restored: string[] = [];
+		session.registerQueueRestoreHandler((entries) => void restored.push(...entries.map((entry) => entry.text)));
+		const users = () => session.entries.flatMap((entry) => (entry.kind === 'user' ? [entry.content] : []));
+		return { session, client, restored, users };
+	}
+
+	it('bolla e composer non aspettano il contesto del progetto ne\' omp', async () => {
+		const { session, client, users } = await attached('/tmp/invio-subito');
+		const git = deferred<{ statuses: Record<string, string> }>();
+		session.setPreflightDeps({ ...noGit, getGitStatus: () => git.promise } as never);
+		let released = 0;
+		const sending = session.prompt('ciao', [], 'steer', { onShown: () => released++ });
+		await flush();
+		assert.deepEqual([users(), released, client.sent.includes('prompt')], [['ciao'], 1, false]);
+		git.resolve({ statuses: {} });
+		assert.equal(await sending, 'sent');
+		assert.deepEqual([users(), released], [['ciao'], 1], 'una bolla sola');
+		await session.close();
+	});
+
+	it('se omp rifiuta la bolla sparisce e il testo torna nel composer', async () => {
+		const { session, client, restored, users } = await attached('/tmp/invio-rifiutato');
+		session.setPreflightDeps({ ...noGit, getGitStatus: async () => ({ statuses: {} }) } as never);
+		const answer = client.send.bind(client);
+		client.send = async <T,>(command: { type: string }) => {
+			if (command.type === 'prompt') throw new Error('rifiutato');
+			return answer<T>(command);
+		};
+		assert.equal(await session.prompt('non perdermi', [], 'steer', { onShown: () => {} }), 'failed');
+		assert.deepEqual([users(), restored], [[], ['non perdermi']]);
+		// A turno in corso non c'e' bolla, ma il composer si era svuotato lo stesso.
+		client.emit({ type: 'agent_start' });
+		assert.equal(await session.prompt('nemmeno io', [], 'steer', { onShown: () => {} }), 'failed');
+		assert.deepEqual([users(), restored], [[], ['non perdermi', 'nemmeno io']]);
+		await session.close();
+	});
+
+	it('una skill invocata resta il solo messaggio dell\'utente, anche riaprendo la chat (CMP-086)', async () => {
+		const skill = {
+			role: 'custom', customType: 'skill-prompt', display: true, timestamp: 42, attribution: 'user',
+			content: '[IMPORTANT: User invoked the "x" skill]', details: { name: 'x', args: 'adesso' }
+		};
+		const { session, client, users } = await attached('/tmp/skill');
+		session.setPreflightDeps({ ...noGit, getGitStatus: async () => ({ statuses: {} }) } as never);
+		await session.prompt('/skill:x adesso', [], 'steer', { onShown: () => {} });
+		client.emit({ type: 'message_start', message: skill } as unknown as AgentSessionEvent);
+		assert.deepEqual([users(), session.entries.length], [['/skill:x adesso'], 1]);
+		await session.close();
+
+		const reopened = openSession('/tmp/skill-riaperta');
+		reopened.client.pageResponder = async () => ({ messages: [skill], totalMessages: 1 });
+		reopened.client.emit({ type: 'ready' });
+		await until(() => reopened.session.entries.length > 0, 'lo storico deve arrivare');
+		assert.deepEqual(reopened.session.entries.map((e) => (e.kind === 'user' ? e.content : e.kind)), ['/skill:x adesso']);
+		await reopened.session.close();
+	});
+});
+
 describe('Compattazione a run vivo (S4-05)', () => {
 	it('non sostituisce il transcript mentre la risposta sta arrivando', async () => {
 		const { session, client } = openSession('/tmp/compaction-run');

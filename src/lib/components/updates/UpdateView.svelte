@@ -3,7 +3,7 @@
 	import { linkStore, type LinkedMachine } from '#lib/backend/link.svelte.ts';
 	import { isTerminalPhase, ompPeerUpdate } from '#lib/backend/ompPeerUpdate.svelte.ts';
 	import { peerUpdate } from '#lib/backend/peerUpdate.svelte.ts';
-	import { IconClose } from '#lib/icons.ts';
+	import { IconClose, IconRefresh } from '#lib/icons.ts';
 	import { ompUpdater } from '#lib/stores/ompUpdater.svelte.ts';
 	import { ompVersionStore } from '#lib/stores/ompVersion.svelte.ts';
 	import { studioUpdaterStore, formatVersion, type StudioUpdateChannel } from '#lib/stores/studioUpdater.svelte.ts';
@@ -104,8 +104,10 @@
 		const update = () => updateCenter.updatePeer(machine.id, product);
 		if (product === 'studio' && peerUpdate.checkingFor(machine.id)) return { text: m.updates_checking() };
 		switch (status?.phase) {
-			case 'starting':
-			case 'downloading': return { text: m.updates_downloading() };
+			case 'starting': return { text: m.updates_downloading() };
+			case 'downloading': return product === 'studio' && peerUpdate.statusFor(machine.id)?.progress !== undefined
+				? { text: '', progress: peerUpdate.statusFor(machine.id)?.progress }
+				: { text: m.updates_downloading() };
 			case 'updating': return { text: m.updates_installing() };
 			case 'waiting': return { text: m.updates_waiting({ reasons: waitReasonText(status.waitingFor) }) };
 			case 'installing':
@@ -207,6 +209,16 @@
 			{/each}
 		{/if}
 	</div>
+	{#if phase === 'available' || phase === 'ready' || phase === 'busy'}
+		<button
+			type="button"
+			class="github recheck"
+			title={m.updates_check_title()}
+			disabled={updateCenter.checking}
+			aria-busy={updateCenter.checking}
+			onclick={() => void updateCenter.check()}
+		><span class="recheck-icon" class:spinning={updateCenter.checking} aria-hidden="true"><IconRefresh /></span><span aria-live="polite">{updateCenter.checking ? m.updates_checking() : updateCenter.nothingNewer ? m.updates_nothing_newer() : m.updates_check()}</span></button>
+	{/if}
 	{#if main === 'studio' && studioUpdaterStore.updateInfo?.html_url}
 		<button type="button" class="github" title={m.updates_open_github()} onclick={() => void studioUpdaterStore.openReleaseInBrowser()}>GitHub ↗</button>
 	{/if}
@@ -310,7 +322,10 @@
 	.channel { display: flex; gap: 18px; }
 	.spacer { flex: 1; }
 	.github { margin-left: 16px; padding: 6px 0; font: 500 12px/1.4 var(--font-mono); color: var(--ink-faint); }
-	.github:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 4px; }
+	.github:hover:not(:disabled) { color: var(--ink); text-decoration: underline; text-underline-offset: 4px; }
+	.recheck { display: inline-flex; align-items: center; gap: 6px; }
+	.recheck-icon { display: inline-flex; --icon-size: 12px; }
+	.recheck-icon.spinning { animation: spin 0.9s linear infinite; }
 	.channel button { position: relative; padding: 6px 0; font: 500 12px/1.4 var(--font-mono); color: var(--ink-faint); }
 	.channel button:hover:not(:disabled), .channel button[aria-checked='true'] { color: var(--ink); }
 	.channel button::after { content: ''; position: absolute; inset: auto 0 0; height: 2px; background: var(--brand-ink); transform: scaleX(0); transition: transform var(--dur-fast) var(--ease-out); }

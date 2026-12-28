@@ -11,6 +11,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-28
+
 ### Added
 
 - **Coda: Preparazione intelligente** — Scegli per progetto un modello e uno dei tre livelli di preparazione, su richiesta o al salvataggio. Puoi autorizzare file e conversazioni, confrontare la proposta con l’originale e scegliere quali suggerimenti usare prima di salvare o avviare (CMP-083, CMP-084). <!-- mostra: settings/assistant -->
@@ -22,6 +24,10 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Aggiornamenti: Versioni e novità separate** — Nella barra in basso le versioni aprono sempre la finestra degli aggiornamenti; «N novità» è un pulsante a parte che apre le novità (AGG-010).
 - **Aggiornamenti: Numero delle Nightly** — Le Nightly contano sopra l'ultima stabile: dopo la 2.0.0 arrivano 2.0.0.4, 2.0.0.5 e così via. Chi ha una 2.1.0.x passa prima dalla 2.1.0.3, poi riceve le nuove senza reinstallare (AGG-011).
 - **Coda: Conferma nel menu** — Se elimini un task con il tasto destro, la conferma compare nel menu stesso, al posto della voce (COM-019).
+- **Companion: Solo le domande vere** — Una risposta che finisce con una domanda compare fra quelle da leggere, come lavoro concluso. Rispondi con testo libero o con gli stessi suggerimenti che trovi sopra il composer della chat (CPN-007).
+- **Git: Comandi più leggibili** — Sotto il pulsante principale vedi che cosa sta facendo Git, da quanti secondi e com'è finita. Frecce, contatori, file e commit si animano quando cambiano; gli errori si possono chiudere (RAM-028).
+- **Aggiornamenti: Ricerca nelle novità** — All'apertura puoi scrivere subito e il campo attivo ha una riga colorata sotto, senza più il riquadro (AGG-014).
+- **Chat: Skill invocate** — La riga «Skill invocata» non compare più: resta il tuo messaggio con il nome della skill, anche quando riapri la chat (CMP-086).
 
 ### Fixed
 
@@ -34,7 +40,10 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Coda: Avviso di salvataggio** — «Task salvato» si chiude da solo dopo 6 secondi; resta aperto finché ci tieni sopra il puntatore (CMP-082).
 - **Coda: Evidenziazione dei task** — Nella schermata iniziale si evidenzia solo la riga intera, non anche il testo (CMP-081).
 - **Composer: Margini dei menu** — Nei menu «…», del ruolo e del modello le voci hanno margini uguali ai lati, restano su una riga e scorre un solo elenco.
-
+- **Chat: Invio immediato** — Premendo Invio il messaggio compare subito e il campo si svuota, senza aspettare i controlli sul progetto e sugli altri computer. Se l'invio non riesce, il testo torna nel campo (CMP-085).
+- **Git: Comandi in corso dopo un cambio di progetto** — Se lanci push, pull o un altro comando e passi a un altro progetto, al ritorno lo trovi ancora in corso oppure con il suo esito. Resta anche il messaggio di commit che stavi scrivendo (RAM-028).
+- **Aggiornamenti: Ricontrolla** — Puoi cercare di nuovo aggiornamenti anche quando ce n'è già uno in attesa, di Studio o di omp. Se è uscita una versione più recente di quella scaricata, Studio propone la nuova (AGG-012).
+- **Aggiornamenti: Avanzamento sugli altri computer** — Mentre Studio si scarica su un altro computer ne vedi la barra di avanzamento. Serve questa versione anche su quel computer (AGG-013).
 ## [2.0.0] - 2026-12-27
 
 ### Added

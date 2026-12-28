@@ -13,6 +13,7 @@ import {
 	noticeDedupKey,
 	parseAsyncResult,
 	parseTaskResultEnvelope,
+	skillPromptText,
 	stripNoticeWrapper,
 	systemNoticeTitle
 } from '../src/lib/agent/notices.ts';
@@ -341,14 +342,26 @@ Please continue working on these tasks or mark them complete if finished.
 		}
 	});
 
+	it('le istruzioni di una skill restano interne e il messaggio dell\'utente si ricava dai dettagli', () => {
+		assert.equal(
+			classifySystemMessage({ role: 'custom', customType: 'skill-prompt', display: true, text: '[IMPORTANT: …]' })?.kind,
+			'hidden'
+		);
+		const skill = (details: unknown) => skillPromptText({ customType: 'skill-prompt', details });
+		assert.equal(skill({ name: 'pubblicazione-progetto', args: 'adesso' }), '/skill:pubblicazione-progetto adesso');
+		assert.equal(skill({ name: 'grill-me', args: '' }), '/skill:grill-me');
+		assert.equal(skill({ name: 'impeccable', args: 'in stile', prompt: 'in stile /skill:impeccable' }), 'in stile /skill:impeccable');
+		assert.equal(skill(undefined), null);
+		assert.equal(skillPromptText({ customType: 'advisor', details: { name: 'x' } }), null);
+	});
+
 	// Caso 14: regressione su tutti i customType noti
 	it('14. regressione: tutti i customType noti vengono classificati correttamente', () => {
 		const displayTrueTypes = [
 			'async-result',
 			'irc:incoming',
 			'irc:autoreply',
-			'advisor',
-			'skill-prompt'
+			'advisor'
 		];
 
 		const displayFalseTypes = [

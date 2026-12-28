@@ -58,7 +58,7 @@
 	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import { pathKey } from '#lib/utils/paths.ts';
 	import { openExternalUrl } from '#lib/utils/openExternal.ts';
-	import { IconCheck, IconChevronDown, IconClose, IconMore, IconRefresh, IconWarning } from '#lib/icons.ts';
+	import { IconChevronDown, IconClose, IconMore, IconRefresh, IconWarning } from '#lib/icons.ts';
 	import { Lingering, ROW_EXIT_MS } from '#lib/agent/motionState.svelte.ts';
 	import GitStatusMark from '#lib/ui/GitStatusMark.svelte';
 	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
@@ -79,6 +79,9 @@
 	import MergeDialog from './git/MergeDialog.svelte';
 	import { primaryAction, prMergeBlock, type PrimaryKind } from './git/primaryAction.ts';
 	import { reasonText, uiError, type UiError } from './git/errorText.ts';
+	import GitActivity from './git/GitActivity.svelte';
+	import { gitWorkFor, type GitWorkKey } from '#lib/stores/gitWork.svelte.ts';
+	import { chatReveal, trayFold } from '#lib/agent/motion.ts';
 	import {
 		gitApiFor,
 		isGitOpError,
@@ -134,8 +137,13 @@
 	// percorso: due copie sullo stesso percorso vivono su macchine diverse.
 	const api = gitApiFor(backend.machine);
 	const prGate = new ActionsPollGate(60_000);
-	const panelCacheId = `${backend.machine}\u0000${projectPath.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()}`;
+	// La colonna rimonta a ogni cartella: il percorso si fissa qui, perche' un
+	// comando che finisce dopo il cambio di progetto deve restare sul suo.
+	const repoPath = untrack(() => projectPath);
+	const panelCacheId = `${backend.machine}\u0000${repoPath.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()}`;
 	const cachedPanel = readPanelCache(panelCacheId);
+	/** Comando in corso ed esito: sopravvivono al cambio di progetto (RAM-028). */
+	const work = gitWorkFor(panelCacheId);
 
 	let panelEl = $state<HTMLDivElement | null>(null);
 	let overview = $state<BranchOverview | null>(cachedPanel?.overview ?? null);
@@ -160,17 +168,17 @@
 	let prKey = cachedPanel?.prKey ?? '';
 	let prError = $state<string | null>(cachedPanel?.prError ?? null);
 
-	let running = $state<string | null>(null);
-	let actionError = $state<UiError | null>(null);
-	let actionNotice = $state<string | null>(null);
-	let errorDetailOpen = $state(false);
 
-	let excluded = $state<string[]>([]);
-	let message = $state('');
-	let messageTouched = $state(false);
+	const running = $derived(work.running);
+	// Una bozza scritta a mano e un commit in corso restano; un suggerimento
+	// di prima puo' parlare di file che non ci sono piu'.
+	untrack(() => {
+		if (work.messageTouched || work.running) return;
+		work.message = '';
+		work.excluded = [];
+	});
 	let suggesting = $state(false);
 	let autoSuggestKey = '';
-	let hookError = $state<{ message: string; detail: string | null } | null>(null);
 
 	let incomingOpen = $state(false);
 	let outgoingOpen = $state(false);
@@ -256,7 +264,7 @@
 				const hash = openCommitHash.toLowerCase();
 				const key = openCommitKey();
 				openCommitApplied = key;
-				void invoke<CommitInfo[]>('git_recent_commits', { projectPath, hash, limit: 1 })
+				void invoke<CommitInfo[]>('git_recent_commits', { projectPath: repoPath, hash, limit: 1 })
 					.catch(() => [])
 					.then(([commit]) => {
 						if (key !== openCommitKey() || expandedCommit?.toLowerCase() !== hash) return;
@@ -277,7 +285,6 @@
 	});
 	let moreMenuOpen = $state(false);
 
-	let pullChoiceOpen = $state(false);
 	let mergeDialogOpen = $state(false);
 	let createPrOpen = $state(false);
 	let deleteDialogOpen = $state(false);
@@ -287,8 +294,6 @@
 	let publishRemoteChoice = $state('');
 	let forcePushOpen = $state(false);
 	let abortOpen = $state(false);
-	/** Dettaglio della pull (per esempio lo stash autostash non riapplicato). */
-	let bannerDetail = $state<string | null>(null);
 
 	let prDraft = $state(false);
 	let prTitle = $state('');
@@ -317,9 +322,9 @@
 	// l'attesa dello store, come le altre sezioni della colonna.
 	let changesRefreshToken = $state(0);
 
-	const normalizedKey = $derived(pathKey(projectPath));
-	const restoreState = $derived(pendingRestore.forPath(projectPath));
-	const snapshot = $derived(gitStateStore.snapshotFor(projectPath, backend.machine));
+	const normalizedKey = $derived(pathKey(repoPath));
+	const restoreState = $derived(pendingRestore.forPath(repoPath));
+	const snapshot = $derived(gitStateStore.snapshotFor(repoPath, backend.machine));
 
 	const branchName = $derived.by(() => {
 		if (snapshot) return snapshot.branch;
@@ -402,7 +407,7 @@
 			.sort((a, b) => a.path.localeCompare(b.path));
 	});
 
-	const selectedCount = $derived(workingFiles.filter((f) => !excluded.includes(f.path)).length);
+	const selectedCount = $derived(workingFiles.filter((f) => !work.excluded.includes(f.path)).length);
 	const prFlow = $derived(Boolean(capability && (capability.api || capability.compareUrl)));
 	const incoming = $derived(snapshot?.incomingCommits ?? []);
 	const outgoing = $derived(snapshot?.outgoingCommits ?? []);
@@ -454,7 +459,7 @@
 		if (detached || !branchName) return reasonText('detached');
 		if (workingFiles.length === 0) return null;
 		if (selectedCount === 0) return m.gitcol_commit_nothing();
-		if (!message.trim()) return m.gitcol_commit_no_message();
+		if (!work.message.trim()) return m.gitcol_commit_no_message();
 		return null;
 	});
 
@@ -469,7 +474,7 @@
 
 	/** `shared`: lo stato del repository e' quello gia' in `gitStateStore` (PERF-020). */
 	async function refreshLocal(force = false, shared = false) {
-		const target = projectPath;
+		const target = repoPath;
 		if (!target) return;
 		if (!force && Date.now() - lastLocalAt < 1500) return;
 		const sharedSnapshot = shared ? gitStateStore.snapshotFor(target, backend.machine) : null;
@@ -610,7 +615,7 @@
 	}
 
 	async function refreshPr(force = false) {
-		const target = projectPath;
+		const target = repoPath;
 		const name = branchName;
 		if (!target || !name || !overview) return;
 		const info = overview.branches.find((b) => b.name === name);
@@ -656,14 +661,14 @@
 	}
 
 	async function refreshAllExplicit() {
-		const project = projectForPath(projectPath);
+		const project = projectForPath(repoPath);
 		if (project) void branchStore.refresh(project, true);
 		await refreshAll(true);
 		changesRefreshToken += 1;
 	}
 
 	$effect(() => {
-		if (!projectPath || booted) return;
+		if (!repoPath || booted) return;
 		booted = true;
 		untrack(() => void refreshAll(false, true));
 
@@ -708,6 +713,8 @@
 		const observation = observeBranchHead(observedHead, snapshot?.branch);
 		if (!observation) return;
 		observedHead = observation.head;
+		// Un esito lasciato su un altro ramo non riguarda quello di adesso.
+		if (observation.first) untrack(() => work.forgetOtherBranch(observation.head));
 		if (!observation.changed) return;
 		branchToken += 1;
 		localRequest += 1;
@@ -736,14 +743,13 @@
 		// Il testo scritto a mano segue i file di lavoro, che un cambio di ramo
 		// nella stessa cartella porta con se'; il suggerimento AI invece vale
 		// solo per il ramo di prima.
-		if (!messageTouched) message = '';
+		if (!work.messageTouched) work.message = '';
 		suggesting = false;
 		autoSuggestKey = '';
-		actionError = null;
-		actionNotice = null;
-		errorDetailOpen = false;
-		excluded = [];
-		hookError = null;
+		work.error = null;
+		work.notice = null;
+		work.excluded = [];
+		work.hookError = null;
 		incomingOpen = false;
 		outgoingOpen = false;
 		changesOpen = false;
@@ -753,7 +759,7 @@
 		missingCommit = false;
 		openCommitApplied = openCommitKey();
 		mergeDialogOpen = createPrOpen = deleteDialogOpen = false;
-		publishRemoteOpen = forcePushOpen = pullChoiceOpen = abortOpen = false;
+		publishRemoteOpen = forcePushOpen = work.pullChoiceOpen = abortOpen = false;
 		changesRefreshToken += 1;
 		untrack(() => void refreshAll(true));
 	});
@@ -762,56 +768,56 @@
 	$effect(() => {
 		commitLinger.update(expandedCommit ?? undefined);
 	});
-	onDestroy(() => commitLinger.dispose());
+	let destroyed = false;
+	onDestroy(() => {
+		destroyed = true;
+		commitLinger.dispose();
+	});
 
-	async function perform<T>(key: string, work: () => Promise<T>): Promise<T | null> {
+	async function perform<T>(key: GitWorkKey, action: () => Promise<T>): Promise<T | null> {
 		if (running) return null;
-		running = key;
-		actionError = null;
-		actionNotice = null;
-		bannerDetail = null;
-		errorDetailOpen = false;
+		work.begin(key, branchName);
 		let outcome: T | null = null;
 		try {
-			outcome = await work();
+			outcome = await action();
 		} catch (error) {
-			actionError = uiError(error);
+			work.error = uiError(error);
 		} finally {
 			try {
 				await refreshLocal(true);
-				notifyGitStatusRefresh(projectPath);
+				notifyGitStatusRefresh(repoPath);
 				void refreshPr(true);
 			} finally {
-				running = null;
+				work.finish();
 			}
 		}
 		return outcome;
 	}
 
 	function toggleFile(path: string) {
-		excluded = excluded.includes(path) ? excluded.filter((p) => p !== path) : [...excluded, path];
+		work.excluded = work.excluded.includes(path) ? work.excluded.filter((p) => p !== path) : [...work.excluded, path];
 	}
 
 	function onMessage(text: string) {
-		message = text;
+		work.message = text;
 		// Svuotare il campo lo rende di nuovo «non toccato»: il suggerimento
 		// AI torna disponibile senza dover riaprire la colonna.
-		messageTouched = text.trim().length > 0;
+		work.messageTouched = text.trim().length > 0;
 	}
 
 	async function suggestMessage() {
-		if (suggesting || messageTouched || workingFiles.length === 0) return;
-		const target = projectPath;
+		if (suggesting || work.messageTouched || workingFiles.length === 0) return;
+		const target = repoPath;
 		const token = branchToken;
 		const request = ++suggestRequest;
 		suggesting = true;
 		try {
-			const res = await api.suggestCommitMessage(target, excluded);
+			const res = await api.suggestCommitMessage(target, work.excluded);
 			if (request !== suggestRequest || token !== branchToken || !sameProject(target)) return;
-			if (!messageTouched && res.message.trim()) message = res.message.trim();
+			if (!work.messageTouched && res.message.trim()) work.message = res.message.trim();
 		} catch (error) {
 			if (request !== suggestRequest || token !== branchToken || !sameProject(target)) return;
-			actionError = uiError(error);
+			work.error = uiError(error);
 		} finally {
 			if (request === suggestRequest) suggesting = false;
 		}
@@ -821,26 +827,26 @@
 	// l'utente non ha gia' scritto. Un suggerimento tardivo non sovrascrive.
 	$effect(() => {
 		if (!booted || !branchName || workingFiles.length === 0) return;
-		if (messageTouched || message || suggesting) return;
+		if (work.messageTouched || work.message || suggesting) return;
 		if (autoSuggestKey === branchName) return;
 		autoSuggestKey = branchName;
 		untrack(() => void suggestMessage());
 	});
 
 	async function commit(andPush: boolean) {
-		const text = message.trim();
+		const text = work.message.trim();
 		if (!text || running) return;
 		const targetBranch = branchName;
 		const needsPublish = !upstream || upstreamGone;
 		const remote = defaultRemote?.name ?? null;
-		hookError = null;
+		work.hookError = null;
 		await perform(andPush ? 'commit_push' : 'commit', async () => {
 			let result;
 			try {
-				result = await api.commit(projectPath, text, excluded);
+				result = await api.commit(repoPath, text, work.excluded);
 			} catch (error) {
 				if (isGitOpError(error) && (error.code === 'hook_failed' || error.code === 'index_locked')) {
-					hookError = {
+					work.hookError = {
 						message: m.gitcol_commit_hook_failed(),
 						detail: error.detail?.trim() || error.message
 					};
@@ -848,31 +854,32 @@
 				}
 				throw error;
 			}
-			actionNotice = m.gitcol_commit_done({ short: result.short });
-			message = '';
-			messageTouched = false;
-			excluded = [];
+			work.notice = m.gitcol_commit_done({ short: result.short });
+			work.message = '';
+			work.messageTouched = false;
+			work.excluded = [];
 			// Il prefill non riparte qui: lo snapshot dei file e' ancora quello
 			// precedente al commit e il backend risponderebbe nothing_to_commit.
 			if (!andPush || !targetBranch) return;
 			// Con il remoto avanti il push sarebbe rifiutato: meglio dirlo subito
 			// e lasciare la primaria su Sync.
 			if (!needsPublish && behind > 0) {
-				actionError = { code: 'diverged', text: m.gitcol_err_diverged(), detail: null };
+				work.error = { code: 'diverged', text: m.gitcol_err_diverged(), detail: null };
 				return;
 			}
 			if (needsPublish && needsRemoteChoice) {
-				actionError = { code: 'unknown', text: m.gitcol_reason_choose_remote(), detail: null };
+				work.error = { code: 'unknown', text: m.gitcol_reason_choose_remote(), detail: null };
 				return;
 			}
-			const pushed = await api.push(projectPath, targetBranch, {
+			work.step('push');
+			const pushed = await api.push(repoPath, targetBranch, {
 				setUpstream: needsPublish,
 				remote: needsPublish ? remote : null
 			});
 			if (pushed.result === 'rejected_non_ff' || pushed.result === 'rejected') {
 				throw { code: 'rejected', message: pushed.message } satisfies GitOpError;
 			}
-			actionNotice = m.gitcol_push_done({ upstream: pushed.upstream ?? targetBranch });
+			work.notice = m.gitcol_push_done({ upstream: pushed.upstream ?? targetBranch });
 		});
 	}
 
@@ -909,14 +916,14 @@
 		const target = branchName;
 		if (!target) return;
 		await perform('publish', async () => {
-			const pushed = await api.push(projectPath, target, {
+			const pushed = await api.push(repoPath, target, {
 				setUpstream: true,
 				remote
 			});
 			if (pushed.result === 'rejected_non_ff' || pushed.result === 'rejected') {
 				throw { code: 'rejected', message: pushed.message } satisfies GitOpError;
 			}
-			actionNotice = m.gitcol_push_done({ upstream: pushed.upstream ?? target });
+			work.notice = m.gitcol_push_done({ upstream: pushed.upstream ?? target });
 		});
 	}
 
@@ -926,7 +933,7 @@
 		await perform('push', async () => {
 			// Con un upstream il remote lo decide Git (branch.remote / pushRemote):
 			// un remote esplicito manderebbe il push su un altro host.
-			const pushed = await api.push(projectPath, target, {
+			const pushed = await api.push(repoPath, target, {
 				setUpstream: !upstream || upstreamGone,
 				forceWithLease,
 				remote: null
@@ -934,7 +941,7 @@
 			if (pushed.result === 'rejected_non_ff' || pushed.result === 'rejected') {
 				throw { code: 'rejected', message: pushed.message } satisfies GitOpError;
 			}
-			actionNotice =
+			work.notice =
 				pushed.result === 'up_to_date'
 					? m.gitcol_up_to_date()
 					: m.gitcol_push_done({ upstream: pushed.upstream ?? target });
@@ -946,28 +953,28 @@
 		await perform('pull', async () => {
 			let result;
 			try {
-				result = await api.pull(projectPath, strategy);
+				result = await api.pull(repoPath, strategy);
 			} catch (error) {
 				// Stash autostash non riapplicato: il dettaglio di git spiega cosa
 				// resta da recuperare, e va mostrato accanto ai conflitti.
 				const failure = uiError(error);
 				if (/stash/i.test(failure.detail ?? failure.text)) {
-					bannerDetail = failure.detail ?? failure.text;
+					work.bannerDetail = failure.detail ?? failure.text;
 				}
 				throw error;
 			}
 			if (result.result === 'diverged') {
-				pullChoiceOpen = true;
+				work.pullChoiceOpen = true;
 				return;
 			}
 			if (result.result === 'conflict') {
-				actionNotice = m.gitcol_pull_conflict({ count: result.conflicts.length });
+				work.notice = m.gitcol_pull_conflict({ count: result.conflicts.length });
 				// Il backend puo' allegare il dettaglio dell'autostash all'esito.
 				const detail = (result as { detail?: string | null }).detail;
-				if (detail) bannerDetail = detail;
+				if (detail) work.bannerDetail = detail;
 				return;
 			}
-			actionNotice =
+			work.notice =
 				result.result === 'up_to_date'
 					? m.gitcol_up_to_date()
 					: m.gitcol_pull_done();
@@ -975,15 +982,15 @@
 	}
 
 	function choosePullStrategy(strategy: 'rebase' | 'merge') {
-		pullChoiceOpen = false;
+		work.pullChoiceOpen = false;
 		void pull(strategy);
 	}
 
 	async function fetchRemote() {
 		if (running || remotes.length === 0) return;
 		await perform('fetch', async () => {
-			const outcome = await githubStore.syncRepo(projectPath, 'fetch');
-			actionNotice = outcome || m.gitcol_fetch_done();
+			const outcome = await githubStore.syncRepo(repoPath, 'fetch');
+			work.notice = outcome || m.gitcol_fetch_done();
 		});
 	}
 
@@ -996,9 +1003,9 @@
 		const tip = current?.tip;
 		if (!target || !base) return;
 		const merged = await perform('merge', async () => {
-			const result = await api.mergeInto(projectPath, target, base, mode, null);
+			const result = await api.mergeInto(repoPath, target, base, mode, null);
 			if (result.result === 'conflict') {
-				actionError = {
+				work.error = {
 					code: 'conflict',
 					text: m.gitcol_merge_conflict({ base }),
 					detail: result.conflicts.join('\n') || null
@@ -1006,16 +1013,16 @@
 				return false;
 			}
 			if (result.result === 'up_to_date') {
-				actionNotice = m.gitcol_merge_up_to_date({ base });
+				work.notice = m.gitcol_merge_up_to_date({ base });
 				return false;
 			}
-			actionNotice = m.gitcol_merge_done({ base });
+			work.notice = m.gitcol_merge_done({ base });
 			return true;
 		});
 		// Merge appena verificato: la domanda usa il percorso canonico, che e'
 		// l'unico su cui il helper riconosce il progetto (le corsie sono worktree).
 		if (merged) {
-			await confirmDeleteBranchAfterMerge(canonicalPathFor(projectPath), target, {
+			await confirmDeleteBranchAfterMerge(canonicalPathFor(repoPath), target, {
 				machine: backend.machine,
 				expectedTip: tip
 			});
@@ -1057,7 +1064,7 @@
 	 * merge verificato (squash compreso). */
 	async function deleteBranch() {
 		const target = branchName;
-		const project = projectForPath(projectPath);
+		const project = projectForPath(repoPath);
 		if (!target || !project || running) return;
 		// Un PR unita su GitHub non basta: il ramo locale deve essere ancora
 		// quello che la PR ha unito (la storia puo' essere proseguita dopo).
@@ -1080,11 +1087,11 @@
 			if (!result) return;
 			deleteIgnoredFiles = [];
 			deleteDialogOpen = false;
-			actionNotice = result.deletedRemote
+			work.notice = result.deletedRemote
 				? m.gitcol_branch_deleted_remote({ branch: target })
 				: m.gitcol_branch_deleted({ branch: target });
 			if (result.remoteError) {
-				actionError = { code: 'unknown', text: m.gitcol_remote_delete_failed(), detail: result.remoteError };
+				work.error = { code: 'unknown', text: m.gitcol_remote_delete_failed(), detail: result.remoteError };
 			}
 		});
 	}
@@ -1092,19 +1099,19 @@
 	async function setBase(ref: string | null) {
 		if (!branchName || running) return;
 		await perform('base', async () => {
-			await api.setBase(projectPath, branchName, ref);
+			await api.setBase(repoPath, branchName, ref);
 			// La base vive nella configurazione: l'overview condivisa e' vecchia
 			// finche' non si rilegge (PERF-020).
-			const project = projectForPath(projectPath);
+			const project = projectForPath(repoPath);
 			if (project) void branchStore.refresh(project, true);
-			actionNotice = m.gitcol_base_set({ base: ref ?? m.gitcol_base_unknown() });
+			work.notice = m.gitcol_base_set({ base: ref ?? m.gitcol_base_unknown() });
 		});
 	}
 
 	async function loadPrText() {
 		const base = baseRef;
 		if (!branchName || !base || prTextLoading) return;
-		const target = projectPath;
+		const target = repoPath;
 		const branch = branchName;
 		const token = branchToken;
 		const request = ++prTextRequest;
@@ -1136,14 +1143,14 @@
 		const base = baseRef;
 		if (!branchName) return;
 		if (!base) {
-			actionError = { code: 'unknown', text: reasonText('no_base'), detail: null };
+			work.error = { code: 'unknown', text: reasonText('no_base'), detail: null };
 			return;
 		}
 		if (capability && !capability.api) {
 			const url = capability.compareUrl;
 			if (url) {
 				const opened = await openExternalUrl(url);
-				actionNotice = opened ? m.gitcol_pr_creation_opened() : m.gitcol_err_generic();
+				work.notice = opened ? m.gitcol_pr_creation_opened() : m.gitcol_err_generic();
 				return;
 			}
 		}
@@ -1161,12 +1168,11 @@
 		const base = baseRef;
 		const target = branchName;
 		if (!target || !base || !prTitle.trim() || running) return;
-		running = 'pr_create';
+		work.begin('pr_create', target);
 		prCreateError = null;
-		actionError = null;
 		try {
 			const created = await api.prCreate(
-				projectPath,
+				repoPath,
 				target,
 				base,
 				prTitle.trim(),
@@ -1174,16 +1180,18 @@
 				prDraft
 			);
 			createPrOpen = false;
-			actionNotice = m.gitcol_pr_created({ number: created.number });
+			work.notice = m.gitcol_pr_created({ number: created.number });
 		} catch (error) {
+			// Il dialogo puo' non esserci piu': l'errore resta anche nella colonna.
+			if (destroyed) work.error = uiError(error);
 			prCreateError = uiError(error).text;
 		} finally {
 			try {
 				await refreshLocal(true);
-				notifyGitStatusRefresh(projectPath);
+				notifyGitStatusRefresh(repoPath);
 				void refreshPr(true);
 			} finally {
-				running = null;
+				work.finish();
 			}
 		}
 	}
@@ -1194,23 +1202,23 @@
 		if (!currentPr || !target || running) return;
 		const block = prMergeBlock(currentPr);
 		if (block) {
-			actionError = { code: 'unknown', text: reasonText(block), detail: null };
+			work.error = { code: 'unknown', text: reasonText(block), detail: null };
 			return;
 		}
 		const merged = await perform('pr_merge', async () => {
-			const result = await api.prMerge(projectPath, currentPr.number, prMergeMethod, currentPr.headSha);
+			const result = await api.prMerge(repoPath, currentPr.number, prMergeMethod, currentPr.headSha);
 			if (result.queued) {
-				actionNotice = m.gitcol_pr_queued();
+				work.notice = m.gitcol_pr_queued();
 				return false;
 			}
 			if (!result.merged) {
 				throw { code: 'rejected', message: result.message ?? '' } satisfies GitOpError;
 			}
-			actionNotice = m.gitcol_pr_merged();
+			work.notice = m.gitcol_pr_merged();
 			return true;
 		});
 		if (merged) {
-			await confirmDeleteBranchAfterMerge(canonicalPathFor(projectPath), target, {
+			await confirmDeleteBranchAfterMerge(canonicalPathFor(repoPath), target, {
 				machine: backend.machine,
 				expectedTip: currentPr.headSha ?? undefined
 			});
@@ -1239,7 +1247,7 @@
 		const session = laneSession();
 		const op = operation;
 		if (!session || !op) {
-			actionError = {
+			work.error = {
 				code: 'unknown',
 				text: m.gitcol_operation_ask_agent_unavailable(),
 				detail: null
@@ -1253,33 +1261,33 @@
 		try {
 			const result = await session.prompt(text);
 			if (result === 'sent' || result === 'deferred') {
-				actionNotice = m.gitcol_ask_agent_sent();
+				work.notice = m.gitcol_ask_agent_sent();
 			} else {
-				actionError = {
+				work.error = {
 					code: 'unknown',
 					text: m.gitcol_operation_ask_agent_unavailable(),
 					detail: null
 				};
 			}
 		} catch (error) {
-			actionError = uiError(error);
+			work.error = uiError(error);
 		}
 	}
 
 	async function continueOperation() {
 		await perform('operation', async () => {
-			const state = await api.operationContinue(projectPath);
+			const state = await api.operationContinue(repoPath);
 			operationState = state;
-			actionNotice = state.operation ? m.gitcol_operation_still_open() : m.gitcol_operation_done();
+			work.notice = state.operation ? m.gitcol_operation_still_open() : m.gitcol_operation_done();
 		});
 	}
 
 	async function abortOperation() {
 		abortOpen = false;
 		await perform('operation', async () => {
-			const state = await api.operationAbort(projectPath);
+			const state = await api.operationAbort(repoPath);
 			operationState = state;
-			actionNotice = m.gitcol_operation_aborted();
+			work.notice = m.gitcol_operation_aborted();
 		});
 	}
 
@@ -1314,7 +1322,7 @@
 		if (kind === 'pull') return void pull('ff');
 		if (kind === 'push') return void push(false);
 		if (kind === 'sync') {
-			pullChoiceOpen = true;
+			work.pullChoiceOpen = true;
 			return;
 		}
 		if (kind === 'create_pr') return void createPr();
@@ -1395,12 +1403,12 @@
 		<PendingRestoreNotice
 			state={restoreState}
 			onRestore={async () => {
-				await pendingRestore.restore(projectPath);
-				if (pendingRestore.forPath(projectPath)?.status === 'error') return;
+				await pendingRestore.restore(repoPath);
+				if (pendingRestore.forPath(repoPath)?.status === 'error') return;
 				await refreshAll(true);
-				notifyGitStatusRefresh(projectPath);
+				notifyGitStatusRefresh(repoPath);
 			}}
-			onLater={() => pendingRestore.later(projectPath)}
+			onLater={() => pendingRestore.later(repoPath)}
 		/>
 	{/if}
 
@@ -1438,7 +1446,8 @@
 			pullReason={quickPullBlockedText}
 			pushReason={quickPushBlockedText}
 			pullBusy={running === 'pull'}
-			pushBusy={running === 'push' || running === 'publish' || running === 'commit_push'}
+			pushBusy={running === 'push' || running === 'publish'}
+			done={work.done}
 			onPull={() => quickPull()}
 			onPush={() => quickPush()}
 			onSetBase={(ref) => void setBase(ref)}
@@ -1450,7 +1459,7 @@
 			<OperationBanner
 				{operation}
 				{conflicts}
-				detail={bannerDetail}
+				detail={work.bannerDetail}
 				busy={running !== null}
 				{agentAvailable}
 				onContinue={() => void continueOperation()}
@@ -1602,28 +1611,7 @@
 			<div class="primary-reason" role="status">{reasonText(primary.reason)}</div>
 		{/if}
 
-		{#if actionNotice}
-			<div class="action-notice" role="status"><IconCheck />{actionNotice}</div>
-		{/if}
-		{#if actionError}
-			<div class="action-error" role="alert">
-				<button
-					type="button"
-					class="error-head ui-press"
-					aria-expanded={errorDetailOpen}
-					disabled={!actionError.detail}
-					onclick={() => (errorDetailOpen = !errorDetailOpen)}
-				>
-					<span class="error-text">{actionError.text}</span>
-					{#if actionError.detail}
-						<span class="error-chevron" class:open={errorDetailOpen} aria-hidden="true"><IconChevronDown /></span>
-					{/if}
-				</button>
-				{#if errorDetailOpen && actionError.detail}
-					<pre class="error-detail">{actionError.detail}</pre>
-				{/if}
-			</div>
-		{/if}
+		<GitActivity {work} />
 		{#if prError}
 			<div class="pr-read-warning" role="status">{prError}</div>
 		{/if}
@@ -1638,21 +1626,21 @@
 				>
 					<span class="section-chevron" class:open={changesOpen} aria-hidden="true"><IconChevronDown /></span>
 					<span>{m.gitcol_changes_title()}</span>
-					{#if workingFiles.length > 0}<span class="count-badge">{workingFiles.length}</span>{/if}
+					{#if workingFiles.length > 0}{#key workingFiles.length}<span class="count-badge">{workingFiles.length}</span>{/key}{/if}
 				</button>
 				{#if changesOpen}
-					<div class="disclosure-content">
+					<div class="disclosure-content" transition:trayFold>
 						<CommitBox
 							files={workingFiles}
-							{excluded}
-							{message}
+							excluded={work.excluded}
+							message={work.message}
 							{suggesting}
-							suggestDisabledReason={messageTouched ? m.gitcol_commit_no_overwrite() : null}
+							suggestDisabledReason={work.messageTouched ? m.gitcol_commit_no_overwrite() : null}
 							committing={running === 'commit' || running === 'commit_push'}
 							{commitBlockReason}
 							{pushBlockReason}
 							{selectedCount}
-							{hookError}
+							hookError={work.hookError}
 							onToggleFile={toggleFile}
 							onMessage={onMessage}
 							onSuggest={() => void suggestMessage()}
@@ -1713,7 +1701,7 @@
 					{#if pr.draft}<span class="pr-inline-draft">{m.gitcol_pr_draft()}</span>{/if}
 				</button>
 				{#if prOpen}
-					<div class="disclosure-content">
+					<div class="disclosure-content" transition:trayFold>
 						<PrCard
 							{pr}
 							busy={running !== null}
@@ -1744,7 +1732,7 @@
 		{#if repoLoaded && ((incomingOpen && incoming.length > 0) || (outgoing.length > 0 && ahead > 0))}
 			<div class="sync-commits" class:with-snippet={Boolean(history)}>
 				{#if incomingOpen && incoming.length > 0}
-					<div class="commit-section">
+					<div class="commit-section" transition:trayFold>
 						<div class="section-label">{m.gitcol_incoming_title({ count: incoming.length })}</div>
 						{#each incoming as c (c.hash)}
 							<div class="incoming-row" title={`${c.author} · ${c.date}`}>
@@ -1757,14 +1745,14 @@
 				{/if}
 
 				{#if outgoing.length > 0 && ahead > 0}
-					<div class="commit-section">
+					<div class="commit-section" transition:trayFold>
 						<button type="button" class="section-toggle ui-press" aria-expanded={outgoingOpen} onclick={() => (outgoingOpen = !outgoingOpen)}>
 							<span class="toggle-chevron" class:open={outgoingOpen} aria-hidden="true"><IconChevronDown /></span>
 							{m.gitcol_outgoing_title({ count: outgoing.length })}
 						</button>
 						{#if outgoingOpen}
 							{#each outgoing as c (c.hash)}
-								<div class="incoming-row" title={`${c.author} · ${c.date}`}>
+								<div class="incoming-row" transition:chatReveal={{ blur: 2 }} title={`${c.author} · ${c.date}`}>
 									<span class="commit-hash">{c.shortHash}</span>
 									<span class="commit-subject">{c.subject}</span>
 									<span class="commit-date">{c.date}</span>
@@ -1781,7 +1769,7 @@
 				{#if missingCommit && expandedCommit}
 					<div class="empty" role="status">{m.gitcol_commit_missing({ hash: expandedCommit })}</div>
 				{:else if focusedCommit}
-					<div class="traditional-history focused-detail">
+					<div class="traditional-history focused-detail" transition:trayFold>
 						<div class="focused-head">
 							<span class="section-label">{m.gitcol_commit_details()}</span>
 							<button
@@ -1937,13 +1925,13 @@
 </div>
 
 <PullChoiceDialog
-	open={pullChoiceOpen}
+	open={work.pullChoiceOpen}
 	branch={branchName}
 	upstream={upstream ?? ''}
 	{ahead}
 	{behind}
 	onChoose={choosePullStrategy}
-	onCancel={() => (pullChoiceOpen = false)}
+	onCancel={() => (work.pullChoiceOpen = false)}
 />
 
 <MergeDialog
@@ -2241,6 +2229,8 @@
 	}
 
 	.count-badge {
+		animation: rv-blur-in var(--dur-move) var(--ease-reveal) backwards;
+		--blur: 2px;
 		display: inline-flex;
 		align-items: center;
 		padding: 0 6px;
@@ -2382,74 +2372,6 @@
 		font-size: var(--text-meta);
 		color: var(--ink-faint);
 		line-height: 1.3;
-	}
-
-	.action-notice {
-		display: flex;
-		align-items: center;
-		gap: 5px;
-		margin: var(--space-1) var(--space-2) 0;
-		font-size: var(--text-meta);
-		color: var(--success);
-		--icon-size: 13px;
-	}
-
-	.action-error {
-		margin: var(--space-1) var(--space-2) 0;
-		padding: var(--space-1) var(--space-2);
-		background: color-mix(in oklab, var(--danger) 8%, transparent);
-		border: 1px solid color-mix(in oklab, var(--danger) 30%, var(--line));
-		border-radius: var(--radius-md);
-	}
-
-	.error-head {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		width: 100%;
-		padding: 0;
-		background: none;
-		border: none;
-		color: var(--danger);
-		font-size: var(--text-meta);
-		cursor: pointer;
-		text-align: left;
-	}
-
-	.error-head:disabled {
-		cursor: default;
-	}
-
-	.error-text {
-		min-width: 0;
-		line-height: 1.3;
-		word-break: break-word;
-	}
-
-	.error-chevron {
-		display: inline-flex;
-		margin-left: auto;
-		transition: transform var(--dur-fast) var(--ease-out);
-		--icon-size: 12px;
-	}
-
-	.error-chevron.open {
-		transform: rotate(180deg);
-	}
-
-	.error-detail {
-		margin: var(--space-1) 0 0;
-		padding: var(--space-1);
-		background: var(--bg-sunken);
-		border-radius: var(--radius-sm);
-		color: var(--ink-muted);
-		font-family: var(--font-mono);
-		font-size: var(--text-caption);
-		line-height: 1.4;
-		white-space: pre-wrap;
-		word-break: break-word;
-		max-height: 180px;
-		overflow: auto;
 	}
 
 	.pr-read-warning {

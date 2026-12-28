@@ -42,6 +42,7 @@
 	import type { AskFormDraft, AskFormSubmission } from '#lib/agent/askForm.ts';
 	import { promptBus } from '#lib/agent/promptBus.ts';
 	import {
+		companionAttention,
 		createInitialPresentationState,
 		selectProject,
 		returnToPreviousSelection,
@@ -130,7 +131,8 @@
 		};
 	});
 
-	const attentionList = $derived(companionStore.attentionRequests);
+	const attentionState = $derived(companionAttention(companionStore.attentionRequests));
+	const attentionList = $derived(attentionState.questions);
 	const knownProjects = $derived(companionStore.projects.filter((p) => !p.external));
 	const knownDirectives = $derived(settingsStore.taskDirectives.filter((d) => !d.hidden));
 
@@ -1298,6 +1300,7 @@
 									viewMode={presentation.viewMode}
 									convState={currentConvState}
 									attention={currentAttention}
+									agentState={attentionState.finished.has(selectedProject.id.toLowerCase()) ? 'finished' : selectedProject.lane.agentState}
 									queuedCount={queuedForSelected}
 									{previousProjectName}
 									ask={askHandlers}

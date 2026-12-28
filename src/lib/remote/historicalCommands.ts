@@ -20,7 +20,7 @@ import { laneStore } from '#lib/stores/lanes.svelte.ts';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { taskStore, type TaskSessionOrigin } from '#lib/stores/tasks.svelte.ts';
 import { fetchSessionsList, type SessionEntry } from '#lib/agent/sessionsList.ts';
-import { classifySystemMessage } from '#lib/agent/notices.ts';
+import { classifySystemMessage, skillPromptText } from '#lib/agent/notices.ts';
 import { RemoteCommandFailure } from './commands';
 import { entryToRemoteMessage } from './chatProjection';
 import type { ProjectId } from '#lib/types/lanes.ts';
@@ -208,6 +208,18 @@ export function rawMessagesToTranscriptEntries(
 		}
 
 		if (role === 'custom' || role === 'developer' || role === 'system') {
+			const skillPrompt = skillPromptText(msg);
+			if (skillPrompt !== null) {
+				const skillEntry: UserEntry = {
+					id: nextId++,
+					kind: 'user',
+					content: skillPrompt,
+					images: [],
+					messageTs: typeof msg.timestamp === 'number' ? msg.timestamp : undefined
+				};
+				entries.push(skillEntry);
+				continue;
+			}
 			const text = textOf(msg.content) || (typeof msg.data === 'string' ? msg.data : '');
 			const classified = classifySystemMessage({
 				role,

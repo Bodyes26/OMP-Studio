@@ -20,6 +20,7 @@
 | CPN-004 | attivo | La notifica di una domanda si ritira quando la domanda è chiusa, da qualunque dispositivo, su macOS e Windows. Le altre notifiche del progetto restano. Una domanda chiusa prima dell'invio non notifica. | Domanda notificata, risposta dal telefono: la notifica sparisce. | F5, M755 |
 | CPN-005 | attivo | «Silenzia questo progetto» ferma notifiche di sistema e lampeggio per tutte le copie, su questa macchina, finché non si riattiva. Domande ed esiti restano visibili e contati. | Progetto silenziato con domanda: badge e Companion la mostrano, nessuna notifica. | F5, M762 |
 | CPN-006 | attivo | I due composer del Companion hanno la palette `@` della chat e le immagini come nella chat; la risposta accetta immagini. Le immagini di una domanda si ingrandiscono. | Incollare uno screenshot nella risposta e inviarlo; citare un simbolo in un nuovo task. | F2 |
+| CPN-007 | attivo | Una risposta che finisce con una domanda, senza ask, è un turno concluso «da leggere». Si risponde con testo libero o con i suggerimenti del composer della chat, che riempiono il campo senza inviare. Il riconoscimento resta nella finestra principale e su Remote. | «Ho finito. Vuoi che pubblichi?»: la card dice «Completato», con campo libero e suggerimenti. | Utente, 2026-12-28: «togliamo dalla companion il riconoscimento smart di una domanda anche se l'agente non ha usato il tool ask» |
 
 ## Esclusi
 
@@ -36,4 +37,5 @@
 | 2026-12-22 | CPN-004 | `test/notification-withdraw.test.ts` e test Rust `project_notifications` superati. Su macOS 27.3 due notifiche reali inviate da un programma di prova: ritirata solo quella indicata. Codice Windows non compilato. |
 | 2026-12-22 | CPN-005 | Stesso test: nessuna notifica, conteggio invariato, riattivazione. Voce e campanella provate nel browser. |
 | 2026-12-22 | CPN-006 | Nel browser: immagine nel testo, palette `@`, risposta con sola immagine, ingrandimento ed Esc. |
+| 2026-12-28 | CPN-007 | `test/companion-presentation.test.ts`; Companion nel browser con dati simulati: card «Completato», suggerimento inserito nel campo e non inviato. |
 | — | Tutti | Da provare nell'app sulla Nightly, soprattutto su Windows. |

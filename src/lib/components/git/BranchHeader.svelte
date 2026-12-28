@@ -13,6 +13,7 @@
 	import {
 		IconArrowDown,
 		IconArrowUp,
+		IconCheck,
 		IconChevronDown,
 		IconCloud,
 		IconExternalLink,
@@ -24,6 +25,8 @@
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import type { BaseSource, RemoteProvider } from '#lib/git/api.ts';
+	import type { GitWorkKey } from '#lib/stores/gitWork.svelte.ts';
+	import { badgeReveal } from '#lib/agent/motion.ts';
 
 	let {
 		branch,
@@ -45,6 +48,7 @@
 		pushReason = null,
 		pullBusy = false,
 		pushBusy = false,
+		done = null,
 		onPull,
 		onPush,
 		onSetBase,
@@ -73,6 +77,8 @@
 		pushReason?: string | null;
 		pullBusy?: boolean;
 		pushBusy?: boolean;
+		/** Comando appena riuscito: il suo pulsante mostra la spunta. */
+		done?: GitWorkKey | null;
 		onPull: () => void;
 		onPush: () => void;
 		onSetBase: (ref: string | null) => void;
@@ -99,7 +105,7 @@
 				<span class="branch-name" title={branch || undefined}>{detached ? m.gitcol_detached() : branch || '—'}</span>
 				{#if busy}<StatusMark status="running" />{/if}
 				{#if dirtyCount > 0}
-					<span class="dirty-count" title={m.gitcol_popover_dirty({ count: dirtyCount })}>{dirtyCount}</span>
+					<span class="dirty-count" title={m.gitcol_popover_dirty({ count: dirtyCount })} transition:badgeReveal>{#key dirtyCount}<span class="tick">{dirtyCount}</span>{/key}</span>
 				{/if}
 			</div>
 
@@ -175,21 +181,27 @@
 				<button
 					type="button"
 					class="quick-btn"
+					class:busy={pullBusy}
+					class:done={done === 'pull'}
+					aria-busy={pullBusy}
 					disabled={pullReason !== null || pullBusy || pushBusy}
 					title={pullReason ?? m.gitcol_quick_pull_title()}
 					onclick={onPull}
 				>
-					{#if pullBusy}<StatusMark status="running" />{:else}<IconArrowDown />{/if}
+					<span class="quick-icon down" aria-hidden="true">{#if done === 'pull'}<IconCheck />{:else}<IconArrowDown />{/if}</span>
 					<span>{m.gitcol_action_pull()}</span>
 				</button>
 				<button
 					type="button"
 					class="quick-btn"
+					class:busy={pushBusy}
+					class:done={done === 'push' || done === 'publish'}
+					aria-busy={pushBusy}
 					disabled={pushReason !== null || pushBusy || pullBusy}
 					title={pushReason ?? m.gitcol_quick_push_title()}
 					onclick={onPush}
 				>
-					{#if pushBusy}<StatusMark status="running" />{:else}<IconArrowUp />{/if}
+					<span class="quick-icon up" aria-hidden="true">{#if done === 'push' || done === 'publish'}<IconCheck />{:else}<IconArrowUp />{/if}</span>
 					<span>{m.gitcol_action_push()}</span>
 				</button>
 			</div>
@@ -216,17 +228,17 @@
 				</button>
 				<div class="divergence">
 					{#if behind > 0}
-						<span class="div-pill" title={m.topbar_upstream_behind_tooltip({ count: behind })}>
-							<IconArrowDown />{behind}
+						<span class="div-pill" title={m.topbar_upstream_behind_tooltip({ count: behind })} transition:badgeReveal>
+							<IconArrowDown />{#key behind}<span class="tick">{behind}</span>{/key}
 						</span>
 					{/if}
 					{#if ahead > 0}
-						<span class="div-pill" title={m.topbar_upstream_ahead_tooltip({ count: ahead })}>
-							<IconArrowUp />{ahead}
+						<span class="div-pill" title={m.topbar_upstream_ahead_tooltip({ count: ahead })} transition:badgeReveal>
+							<IconArrowUp />{#key ahead}<span class="tick">{ahead}</span>{/key}
 						</span>
 					{/if}
 					{#if ahead === 0 && behind === 0}
-						<span class="aligned">{m.git_upstream_aligned()}</span>
+						<span class="aligned" in:badgeReveal>{m.git_upstream_aligned()}</span>
 					{/if}
 				</div>
 			</div>
@@ -345,6 +357,51 @@
 	.quick-btn:disabled {
 		color: var(--ink-faint);
 		cursor: default;
+	}
+
+	.quick-btn.busy:disabled {
+		border-color: color-mix(in oklab, var(--brand-ink) 45%, var(--line));
+		color: var(--ink);
+	}
+
+	.quick-btn.done {
+		color: var(--success);
+	}
+
+	.quick-icon {
+		display: inline-flex;
+		overflow: hidden;
+	}
+
+	.quick-icon > :global(svg) {
+		animation: quick-pop var(--dur-move) var(--ease-out) backwards;
+	}
+
+	/* La freccia percorre il verso dei commit finche' il comando lavora. */
+	.busy .quick-icon > :global(svg) {
+		animation: quick-travel 1s var(--ease-in-out) infinite;
+	}
+
+	.quick-icon.up { --from: 110%; --to: -110%; }
+	.quick-icon.down { --from: -110%; --to: 110%; }
+
+	@keyframes quick-pop {
+		from { opacity: 0; transform: scale(0.6); }
+	}
+
+	@keyframes quick-travel {
+		from { transform: translateY(var(--from)); }
+		40%, 60% { transform: translateY(0); }
+		to { transform: translateY(var(--to)); }
+	}
+
+	.tick {
+		display: inline-block;
+		animation: tick-in var(--dur-move) var(--ease-out) backwards;
+	}
+
+	@keyframes tick-in {
+		from { opacity: 0; transform: translateY(5px); }
 	}
 
 	.meta-row {

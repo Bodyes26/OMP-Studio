@@ -129,6 +129,8 @@ export interface CompanionProjectRuntime {
 	headsUp?: string;
 	/** Riferimento all'ultimo messaggio completato dell'assistente per Companion 2.0. */
 	latestAssistant?: CompanionAssistantReference;
+	/** Suggerimenti generati sull'ultima risposta, gli stessi del composer della chat (CPN-007). */
+	suggestions?: string[];
 	availableCommands?: AvailableCommand[];
 }
 

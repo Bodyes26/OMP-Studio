@@ -3,7 +3,7 @@ import { linkStore } from '#lib/backend/link.svelte.ts';
 import { isTerminalPhase, ompPeerUpdate, restartStudio } from '#lib/backend/ompPeerUpdate.svelte.ts';
 import { phaseIsTerminal } from '#lib/backend/peerUpdateOperation.ts';
 import { currentWaitReasons, peerUpdate, reportUpdatePhase } from '#lib/backend/peerUpdate.svelte.ts';
-import { compareOmpVersions, needsManualUpdate, type WaitReason } from '#lib/backend/peerUpdateRules.ts';
+import { compareOmpVersions, compareStudioVersions, needsManualUpdate, type WaitReason } from '#lib/backend/peerUpdateRules.ts';
 import { routeErrorText, type MachineId } from '#lib/backend/ipc.ts';
 import { notificationManager } from './notifications.svelte.ts';
 import { ompChangelogStore } from './ompChangelog.svelte.ts';
@@ -34,6 +34,8 @@ class UpdateCenter {
 	ompFull = $state(false);
 	/** Cosa tiene occupata questa macchina, con un riavvio pronto. */
 	waiting = $state<WaitReason[]>([]);
+	/** L'ultimo controllo chiesto a mano non ha trovato altro oltre a cio' che era gia' in attesa. */
+	nothingNewer = $state(false);
 	#started = false;
 	/** Versioni di partenza dell'aggiornamento in corso: a installazione finita non si leggono piu'. */
 	#ompChange = $state<VersionChange | null>(null);
@@ -92,13 +94,19 @@ class UpdateCenter {
 		return studioUpdaterStore.errorMessage ?? ompUpdater.error;
 	}
 
+	get checking(): boolean {
+		return studioUpdaterStore.isChecking || ompUpdater.checking;
+	}
+
 	get phase(): UpdatePhase {
 		if (studioUpdaterStore.isInstalling) return 'restarting';
 		if (studioUpdaterStore.isDownloading || ompUpdater.installing) return 'running';
 		if (this.restartPending) return this.waiting.length > 0 ? 'busy' : 'ready';
+		if (studioUpdaterStore.actionError ?? ompUpdater.actionError) return 'error';
+		// Ricontrollare, anche senza riuscirci, non nasconde un aggiornamento gia' trovato (AGG-012).
+		if (this.studioChange || this.ompChange || this.peersBehind) return 'available';
 		if (this.error) return 'error';
-		if (studioUpdaterStore.isChecking || ompUpdater.checking) return 'checking';
-		return this.studioChange || this.ompChange || this.peersBehind ? 'available' : 'current';
+		return this.checking ? 'checking' : 'current';
 	}
 
 	/** Novita' non lette, contate insieme per l'avviso in barra. */
@@ -140,6 +148,7 @@ class UpdateCenter {
 
 	show(): void {
 		this.view = 'update';
+		this.nothingNewer = false;
 		this.#loadNextNews();
 		if (this.phase === 'current') void this.check();
 	}
@@ -161,8 +170,25 @@ class UpdateCenter {
 		this.view = null;
 	}
 
+	/**
+	 * Vale anche con un aggiornamento gia' in attesa (AGG-012). Se nel frattempo
+	 * e' uscita una versione piu' nuova di quella scaricata qui, il pacchetto
+	 * vecchio si scarta e si propone la nuova.
+	 */
 	async check(): Promise<void> {
+		if (this.checking) return;
+		this.nothingNewer = false;
+		const studioBefore = this.studioChange?.to ?? null;
+		const ompBefore = ompUpdater.latest;
 		await Promise.all([studioUpdaterStore.checkUpdate(), ompUpdater.check(false)]);
+		const prepared = studioUpdaterStore.requestedVersion;
+		const latest = this.studioChange?.to ?? null;
+		// Un pacchetto chiesto da un'altra macchina resta suo.
+		if (this.#packageReady && studioUpdaterStore.remoteNotice === null && prepared && compareStudioVersions(latest, prepared) > 0) {
+			await studioUpdaterStore.cancelDownload();
+			this.waiting = [];
+		}
+		this.nothingNewer = this.error === null && latest === studioBefore && ompUpdater.latest === ompBefore;
 		if (this.view === 'update') this.#loadNextNews();
 	}
 

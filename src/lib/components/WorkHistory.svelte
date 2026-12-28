@@ -10,6 +10,7 @@
 	import { IconChevronRight, IconComment, IconCommit, IconNote, IconSearch } from '#lib/icons.ts';
 	import Segmented, { type SegmentedOption } from '#lib/ui/Segmented.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
+	import { chatReveal, trayFold } from '#lib/agent/motion.ts';
 	import SessionList from './SessionList.svelte';
 	import type { CommitInfo } from './git/types.ts';
 	import type { SessionCopy } from '#lib/agent/sessionCopies.ts';
@@ -338,7 +339,7 @@
 	</div>
 
 	{#if view === 'works'}
-		<div class="list" role="region" aria-label={m.work_history_works_aria()} aria-busy={docsView.status === 'loading'}>
+		<div class="list sw-dissolve" role="region" aria-label={m.work_history_works_aria()} aria-busy={docsView.status === 'loading'}>
 			{#if docsView.status === 'loading' && diaryEntries.length === 0}
 				<div class="loading-state" aria-live="polite">
 					<StatusMark status="running" label={m.work_history_works_loading()} />
@@ -386,7 +387,7 @@
 										<span class="chevron" class:open aria-hidden="true"><IconChevronRight /></span>
 									</button>
 									{#if open}
-										<div class="links">
+										<div class="links" transition:trayFold>
 											{#each work.sessions as link (`s-${link.id}`)}
 												{@render sessionLink(link)}
 											{/each}
@@ -424,7 +425,7 @@
 		</div>
 	{:else if view === 'commits'}
 		<div
-			class="list"
+			class="list sw-dissolve"
 			role="region"
 			aria-label={m.work_history_commits_aria()}
 		>
@@ -439,7 +440,8 @@
 					{#each filteredCommits as item (item.hash)}
 						{@const key = item.hash.toLowerCase()}
 						{@const open = expandedCommitHash === key}
-						<li class="commit-item">
+						<!-- Un commit nuovo si vede arrivare; la ricerca filtra senza animare. -->
+						<li class="commit-item" in:chatReveal={{ blur: 3, duration: query.trim() ? 0 : undefined }}>
 							<div class="commit-line" class:open>
 								<button
 									type="button"
@@ -464,7 +466,7 @@
 								</button>
 							</div>
 							{#if open}
-								<div class="links">
+								<div class="links" transition:trayFold>
 									{#if item.works.length > 0}
 										<span class="links-label">{m.work_history_linked_works()}</span>
 										{#each item.works as work (work.id)}
