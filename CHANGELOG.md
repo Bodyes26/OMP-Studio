@@ -11,6 +11,10 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ## [Unreleased]
 
+### Changed
+
+- **Design: Interruttori uguali ovunque** — Tutti gli interruttori, compreso quello che compare quando unisci più task, hanno la stessa forma a pillola del menu Assistente del progetto (GRA-021).
+
 ## [2.0.1] - 2026-12-28
 
 ### Added

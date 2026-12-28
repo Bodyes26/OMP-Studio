@@ -428,7 +428,7 @@ Fonte: `docs/requisiti/grafica-2.md`. Pochi riquadri, linee e caratteri al posto
 - **Lavoro in corso:** `CharWave` per la durata ignota, un solo movimento per riga (niente `text-shimmer` accanto). `GhostText` per il testo in arrivo. `ErodedLine` per separare i turni e per il vuoto.
 - **Subagenti:** `FleetSign`; la forma dice lo stato, il colore lo ripete.
 - **Contenuti in chat:** `ContentCard` con testata comune; riferimenti a targhetta neutra. Mai decorazioni dietro testo, codice o terminale.
-- **Controlli:** `--radius-md` 4 px, azione principale piena in `--brand-ink` con testo `--bg-sunken`, scelta segnata da una linea sotto l'etichetta, interruttori squadrati. Un solo pulsante pieno per superficie.
+- **Controlli:** `--radius-md` 4 px, azione principale piena in `--brand-ink` con testo `--bg-sunken`, scelta segnata da una linea sotto l'etichetta, caselle squadrate, interruttori a pillola (GRA-021). Un solo pulsante pieno per superficie.
 - **Barre:** comandi e conteggi senza bordi; solo il progetto attivo ha un fondo, nella sua tinta.
 
 ### Grammatica del movimento
@@ -1001,8 +1001,8 @@ Classi CSS opt-in definite a livello globale in `src/lib/styles/studio.css` per 
 Primitiva accessibile per preferenze binarie (`src/lib/ui/Switch.svelte`).
 
 - **Geometria:** traccia da 32×18 px con raggio completo (`--radius-full`), cursore circolare (thumb) da 12×12 px con corsa di 14 px.
-- **Colori:** a riposo traccia `--bg-sunken` con bordo `--line-strong` e cursore `--ink`. Quando attivo (`checked`), traccia e bordo passano a `--brand` e cursore a `--on-brand`.
-- **Stato di fuoco:** anello visibile di contorno da 2 px in `--brand` con offset di 2 px.
+- **Colori:** a riposo traccia `--bg-sunken` con bordo `--line-strong` e cursore `--ink`. Quando attivo (`checked`), traccia e bordo passano a `--brand`; il cursore resta `--ink`. Nessuna vista ridefinisce questi stili.
+- **Stato di fuoco:** anello interno da 2 px, `--brand` da spento e `--ink` da acceso.
 - **Accessibilità:** implementato con `<input type="checkbox" role="switch">` nativo, etichetta testuale opzionale cliccabile, supporto tastiera con Spazio.
 - **Primi consumatori:** `GeneralSection` e `ProjectBarSection`.
 

@@ -14,6 +14,8 @@ Ambito: linguaggio visivo «di pietra» esteso dalla finestra Aggiornamenti al r
 - **F7 (2026-12-25):** «trovo le targhette più facili da scansionare ad occhio»; «sulle card così come ora no non cambierei granchè»; «la barra di stato allora sobra mi piace ma non mi piace il progetto a sottolineato, preferivo la targhetta piena. Mi piace il pulsante per la quota d'utilizzo con la barra %%% e numero ma forse metterei anche il logo del provider e toglierei la parola "Quota"».
 - **F8 (2026-12-25):** «ok secondo me ci siamo, è un buon inizio. il tema pietra non m iinteressa, teniamo quelli standard di omp.» Approvato il prototipo, compresa la scheda «Elementi»; si passa al codice.
 
+- **F9 (2026-12-28), sull'interruttore dell'unione dei task:** «questo switch (quando si uniscono più task) non centra nulla col resto del design degli altri switch». Nel modulo, fra pillola ovunque, squadrato ovunque e pillola solo nell'unione, ha scelto la pillola ovunque.
+
 ## Requisiti
 
 Nessuno è implementato nell'app.
@@ -39,7 +41,8 @@ Nessuno è implementato nell'app.
 | GRA-017 | attivo, approvato con il prototipo (F8) | Un blocco SVG si vede disegnato, con passaggio al codice. Oggi si vede solo il codice. | L'agente scrive un'icona SVG. |
 | GRA-018 | attivo, scelto (F7) | Barra superiore sobria: comandi e conteggi senza bordi né badge. Il progetto attivo è una targhetta piena con la tinta del progetto, senza sottolineatura. | Quattro progetti aperti: quello attivo si riconosce dal fondo. |
 | GRA-019 | attivo, scelto (F7) | La quota in barra mostra logo del provider, misura e percentuale, senza la parola «Quota»; nome, finestra e ripartenza stanno nel suggerimento e nell'etichetta accessibile. | Con Anthropic al 62% si vedono logo, misura e 62%. |
-| GRA-020 | attivo, scelto (F8) | Controlli comuni come nella scheda «Elementi»: azione principale piena, raggio 4 px, interruttori e caselle squadrati, scelte alternative con sottolineatura, righe divise da linee per coda e avvisi, trame di caratteri per vuoto e caricamento. | Finestra di conferma, impostazioni e coda hanno gli stessi pulsanti. |
+| GRA-020 | attivo, scelto (F8); per la forma degli interruttori sostituito da GRA-021 (F9) | Controlli comuni come nella scheda «Elementi»: azione principale piena, raggio 4 px, interruttori e caselle squadrati, scelte alternative con sottolineatura, righe divise da linee per coda e avvisi, trame di caratteri per vuoto e caricamento. | Finestra di conferma, impostazioni e coda hanno gli stessi pulsanti. |
+| GRA-021 | attivo, scelto (F9) | Tutti gli interruttori sono a pillola, come nel menu Assistente del progetto: traccia piena da accesi, cursore tondo. Le caselle restano squadrate. | Unione di più task, Impostazioni e menu Assistente mostrano lo stesso interruttore. |
 
 ## Implementazione e verifica
 
@@ -54,6 +57,7 @@ Codice scritto il 2026-12-25 per GRA-001…020. «Superata» vale per lo scenari
 | 2026-12-25 | GRA-013 | Ingressi, spostamenti e chiusure | scritta; fluidità da giudicare nell'app |
 | 2026-12-25 | GRA-016 | Tabella, codice e SVG con la stessa card | parziale: in chat un diagramma con errore mostra riga e motivo, non l'ultima versione valida |
 | 2026-12-25 | GRA-015, 017, 020 | Targhette nel testo, SVG disegnato, controlli delle Impostazioni | superata; conferme e coda non viste. `svg-block.test.ts` copre script, incompleto e non valido |
+| 2026-12-28 | GRA-021 | `Switch` vero montato in WebKit via Vite: acceso, spento, disabilitato, fuoco | superata sul componente, con colori scuri e con colori chiari simulati; unione dei task, Impostazioni e menu Assistente da vedere nell'app |
 
 Scelte fatte nel codice: la percentuale della quota è visibile per impostazione iniziale, anche per chi aggiorna; un subagente fermato su richiesta ha un trattino e non tiene aperto il vassoio.
 

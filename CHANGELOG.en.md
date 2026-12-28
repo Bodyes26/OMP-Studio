@@ -11,6 +11,10 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ## [Unreleased]
 
+### Changed
+
+- **Design: Matching switches everywhere** — All switches, including the one shown when you merge several tasks, now have the same pill shape as the project’s Assistant menu (GRA-021).
+
 ## [2.0.1] - 2026-12-28
 
 ### Added

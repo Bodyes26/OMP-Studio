@@ -106,9 +106,6 @@
 	.field { display: flex; align-items: center; min-height: 42px; gap: 2px; }
 	.field label { cursor: pointer; }
 	.field :global(.switch-root), .field :global(.menu-button-container) { margin-inline-start: auto; }
-	.field :global(.switch-track), .field :global(.switch-thumb) { border-radius: var(--radius-full); transition-duration: 180ms; }
-	.field :global(.checked .switch-track) { background: var(--brand); border-color: var(--brand); }
-	.field :global(.switch-root .switch-thumb) { background: var(--ink); }
 	.controls { border-block: 1px solid var(--line); margin-block: 4px; padding: 6px 0 12px; }
 	.inherited label, .inherited .field > span, .inherited .level { opacity: .65; cursor: default; }
 	button { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--ink-muted); font: inherit; cursor: pointer; }

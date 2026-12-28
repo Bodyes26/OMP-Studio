@@ -88,14 +88,14 @@
 		height: 18px;
 		background: var(--bg-sunken);
 		border: 1px solid var(--line-strong);
-		border-radius: var(--radius-sm);
+		border-radius: var(--radius-full);
 		box-sizing: border-box;
 		transition:
 			background-color var(--dur-fast, 120ms) var(--ease-out),
 			border-color var(--dur-fast, 120ms) var(--ease-out);
 	}
 
-	/* Acceso il bordo e' --brand-ink: l'hover non deve sostituirlo con un grigio,
+	/* Acceso il bordo e' --brand: l'hover non deve sostituirlo con un grigio,
 	   altrimenti lo stato sembra tornare spento mentre il puntatore passa. */
 	.switch-root:hover:not(.disabled):not(.checked) .switch-track {
 		border-color: var(--ink-muted);
@@ -107,8 +107,8 @@
 		left: 2px;
 		width: 12px;
 		height: 12px;
-		border-radius: 2px;
-		background: var(--ink-faint);
+		border-radius: var(--radius-full);
+		background: var(--ink);
 		transition:
 			transform var(--dur-gesture, 150ms) var(--ease-out),
 			scale var(--dur-gesture, 150ms) var(--ease-out),
@@ -123,17 +123,22 @@
 	}
 
 	.switch-root.checked .switch-track {
-		border-color: var(--brand-ink);
+		background: var(--brand);
+		border-color: var(--brand);
 	}
 
 	.switch-root.checked .switch-thumb {
 		transform: translateX(14px);
-		background: var(--brand-ink);
 	}
 
 	.switch-input:focus-visible ~ .switch-track {
 		outline: 2px solid var(--brand);
 		outline-offset: -2px;
+	}
+
+	/* Sulla traccia accesa, gia' --brand, un anello interno --brand non si vedrebbe. */
+	.switch-root.checked .switch-input:focus-visible ~ .switch-track {
+		outline-color: var(--ink);
 	}
 
 	.switch-label {
