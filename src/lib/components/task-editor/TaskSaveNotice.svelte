@@ -13,9 +13,21 @@
 </script>
 
 <script lang="ts">
+	const NOTICE_MS = 6000;
+
 	const available = $derived(notice && !taskStartPending.forTask(notice.saved.id) && taskStore.canUndoEditorSave(notice.saved));
+	// Puntatore o fuoco sull'avviso fermano la chiusura: si sta per annullare.
+	let hovered = $state(false);
+	let focused = $state(false);
 	$effect(() => {
 		if (notice && !available) notice = null;
+		// L'avviso tolto sotto il puntatore non manda `pointerleave`.
+		if (!notice) hovered = focused = false;
+	});
+	$effect(() => {
+		if (!notice || hovered || focused) return;
+		const timer = window.setTimeout(() => (notice = null), NOTICE_MS);
+		return () => window.clearTimeout(timer);
 	});
 
 	function undo() {
@@ -25,7 +37,14 @@
 </script>
 
 {#if notice && available}
-	<div class="save-notice" role="status">
+	<div
+		class="save-notice"
+		role="status"
+		onpointerenter={() => (hovered = true)}
+		onpointerleave={() => (hovered = false)}
+		onfocusin={() => (focused = true)}
+		onfocusout={() => (focused = false)}
+	>
 		<span>{m.task_editor_undo_notice({ title: notice.saved.title || notice.saved.prompt.trim().split('\n', 1)[0].slice(0, 64) || m.task_editor_images_aria() })}</span>
 		<button type="button" class="ui-button" onclick={undo}>{m.home_row_undo()}</button>
 		<button type="button" class="ui-button" aria-label={m.task_editor_dismiss_notice()} onclick={() => (notice = null)}>×</button>

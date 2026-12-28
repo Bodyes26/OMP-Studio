@@ -144,7 +144,7 @@ delle due è vuota o se la versione esiste già in uno dei due file.
 | Solo documentazione, tooling, script di build | nessun bump, nessuna voce di changelog |
 
 Il solo obbligo di allineare la versione sui computer collegati non giustifica una major.
-Le Nightly usano la minor successiva con un progressivo (AGG-009).
+Le Nightly usano l'ultima stabile con un progressivo, es. 2.0.0.5 (AGG-011).
 
 ## 3. Pubblicazione
 

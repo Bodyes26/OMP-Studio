@@ -331,7 +331,6 @@
 		max-height: min(var(--anchored-space, calc(100vh - 24px)), var(--menu-max-height, 380px));
 		overflow-x: hidden;
 		overflow-y: auto;
-		scrollbar-gutter: stable;
 		overscroll-behavior: contain;
 		background: var(--bg-raised);
 		border: 1px solid var(--line-strong);

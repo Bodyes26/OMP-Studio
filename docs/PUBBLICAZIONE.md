@@ -7,9 +7,11 @@ stanno in `AGENTS.md`.
 ## Nightly (predefinita)
 
 La Nightly pubblica il commit corrente di `main` senza modificare i quattro file
-di versione e senza chiudere `[Unreleased]`. Il numero è progressivo: con la 1.11.0
-stabile, le Nightly sono 1.12.0.1, 1.12.0.2… (`1.12.0-nightly.2` nei file), una più di
-quella pubblicata; dopo la 1.12.0 ripartono da 1.13.0.1 (AGG-009). La compilazione avviene in locale
+di versione e senza chiudere `[Unreleased]`. Il numero è progressivo sull'ultima stabile:
+con la 2.0.1 le Nightly sono 2.0.1.1, 2.0.1.2… (`2.0.2-nightly.2` nei file), una più di
+quella pubblicata, e ripartono da 1 a ogni stabile, patch o minor che sia (AGG-011).
+Eccezione dopo la 2.0.0: la prossima è 2.1.0.3, il ponte che insegna il nuovo ordine a chi
+ha una 2.1.0.x; poi 2.0.0.4, 2.0.0.5… La compilazione avviene in locale
 per il sistema operativo in uso, sfruttando la cache di Cargo e Vite ed evitando
 i tempi di attesa della doppia build in cloud.
 

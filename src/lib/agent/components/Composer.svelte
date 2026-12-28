@@ -2152,7 +2152,7 @@ $effect(() => {
 		<div class="composer-toolbar" bind:this={toolbarEl} data-fit={toolbarFit}>
 			<div class="toolbar-left">
 				{#if standardChat}
-					<MenuButton open={activeMenu === 'mode'} title={m.cmp_mode()} width="min(204px, calc(100vw - 16px))" className="composer-mode"
+					<MenuButton open={activeMenu === 'mode'} title={m.cmp_mode()} width="max-content" className="composer-mode"
 						onToggle={() => activeMenu = activeMenu === 'mode' ? null : 'mode'} onClose={() => activeMenu = null}>
 						{#snippet trigger()}<span class="toolbar-attach-icon"><IconMore /></span>{/snippet}
 						{#snippet children()}
@@ -2321,6 +2321,7 @@ $effect(() => {
 								tooltip={roleTooltip}
 								hasPopup="listbox"
 								width="min(420px, calc(100vw - 16px))"
+								maxHeight="560px"
 								onToggle={() => (activeMenu = activeMenu === 'role' ? null : 'role')}
 								onClose={() => (activeMenu = null)}
 							>
@@ -2348,6 +2349,7 @@ $effect(() => {
 								hasPopup="dialog"
 								contentRole="dialog"
 								width="min(400px, calc(100vw - 16px))"
+								maxHeight="440px"
 								onToggle={() => (activeMenu = activeMenu === 'model' ? null : 'model')}
 								onClose={() => (activeMenu = null)}
 							>
@@ -2445,7 +2447,7 @@ $effect(() => {
 						<MenuButton
 							open={activeMenu === 'more'}
 							title={m.composer_more_commands()}
-							width="min(204px, calc(100vw - 16px))"
+							width="max-content"
 							onToggle={() => (activeMenu = activeMenu === 'more' ? null : 'more')}
 							onClose={() => (activeMenu = null)}
 						>
@@ -2937,9 +2939,9 @@ $effect(() => {
 		padding:6px 12px;cursor:pointer;font-size:var(--text-label);
 	}
 	.cite-tasks:hover {text-decoration:underline}
-	.mode-items {display:grid;padding:4px;--icon-size:14px}
+	.mode-items {display:grid;min-width:196px;padding:4px;--icon-size:14px}
 	.mode-rule {height:1px;margin:4px 6px;background:var(--line)}
-	.mode-items button {display:flex;align-items:center;gap:8px;padding:7px 8px;background:none;border:0;border-radius:var(--radius-md);color:var(--ink);cursor:pointer;font-size:var(--text-body);font-weight:450}
+	.mode-items button {display:flex;align-items:center;gap:8px;padding:7px 8px;background:none;border:0;border-radius:var(--radius-md);color:var(--ink);cursor:pointer;font-size:var(--text-body);font-weight:450;text-align:left;white-space:nowrap}
 	.mode-items button:hover {background:var(--bg-hover)}
 	.mode-items button:disabled {opacity:.45;cursor:default}
 	.draft-actions {

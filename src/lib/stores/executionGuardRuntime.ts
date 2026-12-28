@@ -46,6 +46,9 @@ export interface GuardSessionLike {
 	isCompacting?: boolean;
 	awaitingRun?: boolean;
 	pendingUi?: unknown;
+	/** Domanda dedotta dal testo a turno finito: omp e' libero. */
+	inferredAttention?: unknown;
+	backgroundPending?: boolean;
 	agentState?: string;
 	exited?: boolean;
 	settle?: { running?: boolean };
@@ -88,7 +91,10 @@ function laneFor(project: Project, laneId: string) {
 function sessionWorking(session: GuardSessionLike): boolean {
 	if (session.exited) return false;
 	if (session.isStreaming || session.isCompacting || session.awaitingRun || session.hasPendingStartupPrompts) return true;
-	if (session.pendingUi || session.agentState === 'attention' || session.agentState === 'working') return true;
+	if (session.pendingUi || session.agentState === 'working' || session.backgroundPending) return true;
+	// Come in `laneBusy`: una risposta che finisce con una domanda non occupa
+	// il ramo, altrimenti resterebbe bloccato su tutte le macchine.
+	if (session.agentState === 'attention' && !session.inferredAttention) return true;
 	if (session.settle?.running || session.loopActive) return true;
 	return false;
 }

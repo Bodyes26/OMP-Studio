@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
-	import { taskStore } from '#lib/stores/tasks.svelte.ts';
+	import { projectOrder } from '#lib/stores/projectOrder.svelte.ts';
 	import { companionStore } from '#lib/stores/companion.svelte.ts';
 	import { remoteStore } from '#lib/remote/remoteStore.svelte.ts';
 	import { projectStore } from '#lib/stores/projects.svelte.ts';
@@ -28,6 +28,7 @@
 		onQueueClick?: (anchor: HTMLElement) => void;
 	} = $props();
 
+	const totalQueued = $derived(projectOrder.totalQueued);
 	const controlledMachine = $derived(linkStore.machineFor(projectStore.activeProject?.machineId));
 	// Un'altra macchina sta eseguendo un comando qui (R-MI-36): deve restare
 	// visibile cosa gira e chi l'ha chiesto, anche senza aprire le impostazioni.
@@ -120,16 +121,16 @@
 	</button>
 </Tooltip>
 
-{#if taskStore.totalQueued > 0}
+{#if totalQueued > 0}
 	<span class="slot" transition:badgeReveal|global>
 	<Tooltip text={m.statusbar_queue_chip_title()} placement="top">
 		<button
 			type="button"
 			class="statusbar-chip queue-chip"
 			onclick={(e) => { e.stopPropagation(); onQueueClick?.(e.currentTarget); }}
-			aria-label={m.statusbar_queue_chip_aria({ count: taskStore.totalQueued })}
+			aria-label={m.statusbar_queue_chip_aria({ count: totalQueued })}
 		>
-			{m.statusbar_queue_chip_label()} <b class="count">{taskStore.totalQueued}</b>
+			{m.statusbar_queue_chip_label()} <b class="count">{totalQueued}</b>
 		</button>
 	</Tooltip>
 	</span>

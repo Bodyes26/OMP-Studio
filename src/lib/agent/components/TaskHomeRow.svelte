@@ -257,7 +257,7 @@
 			<button
 				bind:this={titleButton}
 				type="button"
-				class="text ui-press"
+				class="text"
 				onclick={handleTitleClick}
 				aria-label={titleAria}
 			>
@@ -481,10 +481,6 @@
 		font: inherit;
 		text-align: left;
 		cursor: pointer;
-	}
-
-	.text:hover {
-		background: color-mix(in srgb, var(--ink) 6%, transparent);
 	}
 
 	.text:focus-visible,

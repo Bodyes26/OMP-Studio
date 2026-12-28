@@ -360,6 +360,34 @@ describe('R-MI-92: rilettura da disco e coda remota', () => {
 		assert.deepEqual(fresh.tasks.map((task) => task.id), ['b'], 'un task nuovo resta finche l host non lo riceve');
 	});
 
+	it('un task cancellato altrove esce dallo specchio anche con una modifica in attesa', () => {
+		const key = 'c:/progetti/remoto-fantasma';
+		const entry = { key, hostPath: 'C:/projects/remoto-fantasma' };
+		const pending = (id: string) => {
+			const task = studioTask(id, key, 100);
+			task.prompt = 'modificato qui';
+			stampTaskFields(task, ['content'], 200);
+			return task;
+		};
+		const savedTasks = taskStore.tasks;
+		try {
+			// Tolto sull'host dopo che lo aveva pubblicato.
+			taskStore.tasks = [pending('a')];
+			taskStore.applyHostQueues('pc-1', [{ ...entry, tasks: [studioTask('a', key, 100)] }]);
+			assert.equal(taskStore.taskInProject(key, 'a')?.prompt, 'modificato qui');
+			taskStore.applyHostQueues('pc-1', [{ ...entry, tasks: [] }]);
+			assert.equal(taskStore.taskInProject(key, 'a'), undefined);
+
+			// Tolto nell'altra copia: uno specchio salvato prima non sa cosa pubblicava l'host.
+			taskStore.tasks = [pending('b'), pending('c')];
+			taskStore.applyHostQueues('pc-1', [{ ...entry, tasks: [], removed: { b: 300 } }]);
+			assert.equal(taskStore.taskInProject(key, 'b'), undefined);
+			assert.equal(taskStore.taskInProject(key, 'c')?.id, 'c', 'un task scritto qui e mai consegnato resta');
+		} finally {
+			taskStore.tasks = savedTasks;
+		}
+	});
+
 	it('applyHostQueues toglie lo specchio quando l host cancella il task', () => {
 		const keyRemote = 'c:/progetti/remoto-cancel';
 		const shared = studioTask('a', keyRemote, 100);

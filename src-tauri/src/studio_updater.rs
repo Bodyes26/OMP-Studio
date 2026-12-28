@@ -972,10 +972,26 @@ pub async fn fetch_update_changelog(product: String, reference: String, english:
     response.text().await.map_err(|error| error.to_string())
 }
 
+/// Versione pronta per il confronto (AGG-011). Le `X.Y.0-nightly.N` dello
+/// schema precedente vengono dopo la stabile `X.(Y-1).0` e prima delle
+/// `X.(Y-1).1-nightly.N` che le sostituiscono: per semver sarebbero piu' nuove
+/// e chi le ha installate non riceverebbe piu' aggiornamenti.
+fn ordered_version(version: &str) -> Option<semver::Version> {
+    let mut version = semver::Version::parse(normalize_version(version)).ok()?;
+    if version.patch == 0 && version.minor > 0 {
+        let legacy = version.pre.as_str().strip_prefix("nightly.")
+            .map(|number| semver::Prerelease::new(&format!("nightly.0.{number}")));
+        if let Some(pre) = legacy {
+            version.pre = pre.ok()?;
+            version.minor -= 1;
+            version.patch = 1;
+        }
+    }
+    Some(version)
+}
+
 fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
-    let left = semver::Version::parse(normalize_version(left)).ok()?;
-    let right = semver::Version::parse(normalize_version(right)).ok()?;
-    Some(left.cmp(&right))
+    Some(ordered_version(left)?.cmp(&ordered_version(right)?))
 }
 
 fn no_release_info(current_version: &str, channel: StudioUpdateChannel) -> StudioUpdateInfo {
@@ -3525,6 +3541,18 @@ mod tests {
             compare_versions("1.1.0", "1.0.2-nightly.743"),
             Some(std::cmp::Ordering::Greater)
         );
+    }
+
+    /// AGG-011: chi ha una 2.1.0.N riceve la 2.0.0.N e qualunque stabile dopo.
+    #[test]
+    fn le_nightly_del_vecchio_schema_precedono_quelle_nuove() {
+        let ordered = [
+            "2.0.0", "2.1.0-nightly.2", "2.1.0-nightly.3", "2.0.1-nightly.4", "2.0.1-nightly.10",
+            "2.0.1", "2.0.2-nightly.1", "2.1.0", "2.1.1-nightly.1",
+        ];
+        for pair in ordered.windows(2) {
+            assert_eq!(compare_versions(pair[1], pair[0]), Some(std::cmp::Ordering::Greater), "{pair:?}");
+        }
     }
 
     #[test]

@@ -429,6 +429,16 @@ class ExecutionGuardStore {
 		}
 		const key = request.claim.key || executionKey(request.claim.projectKey, request.claim.branch);
 		let decision = this.decide(key, request.target ?? null, request.mode);
+		// Prima di fermare un avvio per un lavoro pubblicato altrove lo si chiede
+		// a chi lo ha pubblicato: risposte ed eventi possono incrociarsi e
+		// lasciare qui un reclamo gia' chiuso, che senza un nuovo scambio
+		// bloccherebbe il ramo per sempre.
+		const heldElsewhere = decision.kind !== 'allow' && !(decision.kind === 'reuse' && decision.sameTarget) &&
+			claimsForKey(this.knownClaims(), key).some((claim) => (claim.publisher || claim.machineId) !== self);
+		if (heldElsewhere) {
+			await this.syncWithPeers();
+			decision = this.decide(key, request.target ?? null, request.mode);
+		}
 		let forced = false;
 		if (decision.kind === 'reuse') {
 			return {

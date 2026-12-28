@@ -97,9 +97,8 @@
 					<span class="role-desc">{role.description}</span>
 				</span>
 
-				{#if active}
-					<span class="check-icon"><IconCheck /></span>
-				{/if}
+				<!-- Lo spazio della spunta e' riservato: i modelli restano incolonnati. -->
+				<span class="check-icon">{#if active}<IconCheck />{/if}</span>
 			</button>
 		{/each}
 	</div>
@@ -110,21 +109,19 @@
 	.role-menu-container {
 		display: flex;
 		flex-direction: column;
-		padding: 7px;
+		padding: var(--space-1);
 	}
 
 	.menu-header {
-		padding: 7px 9px;
+		padding: 7px 8px;
 		font-size: var(--text-caption);
 		font-weight: 550;
 		letter-spacing: 0.025em;
 		color: var(--ink-faint);
 	}
 
+	/* Scorre solo il popover: due contenitori scorrevoli tagliavano l'ultima riga. */
 	.role-list {
-		max-height: min(var(--anchored-space, calc(100vh - 80px)), 560px);
-		overflow-y: auto;
-		scrollbar-gutter: stable;
 		display: flex;
 		flex-direction: column;
 	}
@@ -228,6 +225,7 @@
 	.check-icon {
 		color: var(--brand-ink);
 		flex: none;
+		width: 14px;
 		display: inline-flex;
 		align-items: center;
 		--icon-size: 14px;

@@ -1,10 +1,13 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import { contextMenu, type ContextMenuItem } from '#lib/contextMenu.svelte.ts';
 	import { anchoredPopover, type AnchoredOptions } from '#lib/anchoredPopover.ts';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 
 	let menuEl = $state<HTMLElement | null>(null);
+	/** Voce che mostra la sua domanda; un menu riaperto ha voci nuove, quindi riparte chiuso. */
+	let confirming = $state.raw<ContextMenuItem | null>(null);
 
 	const hasAnyIcon = $derived(contextMenu.items.some((it) => it.kind === 'item' && it.icon));
 
@@ -70,8 +73,23 @@
 		};
 	}
 
+	async function askConfirm(item: ContextMenuItem) {
+		confirming = item;
+		await tick();
+		// Nelle azioni distruttive il fuoco parte da Annulla (DESIGN.md).
+		menuEl?.querySelector<HTMLButtonElement>('.confirm-row button')?.focus();
+	}
+
+	async function cancelConfirm() {
+		const index = contextMenu.items.filter((entry) => entry.kind === 'item').indexOf(confirming!);
+		confirming = null;
+		await tick();
+		menuEl?.querySelectorAll<HTMLButtonElement>('.item')[index]?.focus();
+	}
+
 	async function runItem(item: ContextMenuItem) {
 		if (item.disabled) return;
+		if (item.confirm && confirming !== item) return askConfirm(item);
 		const invoker = contextMenu.invoker;
 		contextMenu.close();
 
@@ -144,6 +162,10 @@
 			case 'Escape': {
 				event.preventDefault();
 				event.stopPropagation();
+				if (confirming && contextMenu.items.includes(confirming)) {
+					void cancelConfirm();
+					break;
+				}
 				const invoker = contextMenu.invoker;
 				contextMenu.close();
 				if (invoker && document.contains(invoker)) {
@@ -200,6 +222,22 @@
 					<div role="separator" class="separator"></div>
 				{:else if entry.kind === 'header'}
 					<div role="presentation" class="menu-header">{entry.label}</div>
+				{:else if entry.confirm && confirming === entry}
+					<div class="confirm-row" role="group" aria-label={entry.confirm.question}>
+						<span class="confirm-question">{entry.confirm.question}</span>
+						<button type="button" role="menuitem" class="confirm-btn ui-press" onclick={cancelConfirm}>
+							{m.common_cancel()}
+						</button>
+						<button
+							type="button"
+							role="menuitem"
+							class="confirm-btn ui-press"
+							class:danger={entry.danger}
+							onclick={() => runItem(entry)}
+						>
+							{entry.confirm.action}
+						</button>
+					</div>
 				{:else}
 					<div class="item-row" class:has-secondary={Boolean(entry.secondaryAction)}>
 						<button
@@ -314,6 +352,57 @@
 	.item-row .item {
 		flex: 1;
 		min-width: 0;
+	}
+
+	/* Alta quanto la voce che sostituisce: il menu non si sposta sotto il puntatore. */
+	.confirm-row {
+		display: flex;
+		align-items: center;
+		gap: 2px;
+		padding-left: var(--space-2);
+		border-radius: var(--radius-md);
+		background: color-mix(in srgb, var(--danger) 10%, var(--bg-raised));
+	}
+
+	.confirm-question {
+		flex: 1;
+		min-width: 0;
+		margin-right: var(--space-1);
+		color: var(--ink);
+		font-size: var(--text-body);
+		font-weight: 450;
+		white-space: nowrap;
+	}
+
+	.confirm-btn {
+		flex: none;
+		padding: 7px 8px;
+		border: none;
+		border-radius: var(--radius-md);
+		background: transparent;
+		color: var(--ink-muted);
+		font-family: var(--font-ui);
+		font-size: var(--text-body);
+		font-weight: 550;
+		cursor: pointer;
+	}
+
+	.confirm-btn.danger {
+		color: var(--danger);
+	}
+
+	.confirm-btn:hover,
+	.confirm-btn:focus-visible {
+		background: color-mix(in srgb, var(--ink) 10%, transparent);
+	}
+
+	.confirm-btn:hover:not(.danger),
+	.confirm-btn:focus-visible:not(.danger) {
+		color: var(--ink);
+	}
+
+	.confirm-btn:focus-visible {
+		outline-offset: -2px;
 	}
 
 	.item-row :global(.tooltip-wrapper) {

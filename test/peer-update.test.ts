@@ -58,6 +58,17 @@ describe('Ordine delle versioni di Studio (R-MI-64, D5)', () => {
 		assert.equal(compareStudioVersions('1.10.1-nightly.999999', '1.10.1'), -1);
 	});
 
+	it('le Nightly del vecchio schema precedono quelle che le sostituiscono (AGG-011)', () => {
+		const ordered = [
+			'2.0.0', '2.1.0-nightly.2', '2.1.0-nightly.3', '2.0.1-nightly.4', '2.0.1-nightly.10',
+			'2.0.1', '2.0.2-nightly.1', '2.1.0', '2.1.1-nightly.1'
+		];
+		for (let index = 1; index < ordered.length; index++) {
+			assert.equal(compareStudioVersions(ordered[index], ordered[index - 1]), 1, ordered[index]);
+			assert.equal(compareStudioVersions(ordered[index - 1], ordered[index]), -1, ordered[index]);
+		}
+	});
+
 	it('una versione illeggibile non ordina nulla', () => {
 		assert.equal(compareStudioVersions('', '1.10.1'), 0);
 		assert.equal(compareStudioVersions(null, '1.10.1'), 0);

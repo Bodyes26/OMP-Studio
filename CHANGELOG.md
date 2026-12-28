@@ -19,6 +19,9 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 - **Composer: Nuovo task** — A chat vuota trovi il pulsante sotto il campo centrato, durante la conversazione accanto a Nuova chat. Con Ctrl+Alt+K apri un task e dal menu «…» puoi convertire un messaggio già scritto (CMP-080).
 - **Coda: Modifica e salvataggio** — Un clic sulla riga apre la modifica. Con `/` scegli anche le direttive. Esc, Ctrl+Invio, la X e Torna alla chat salvano senza conferma, con possibilità di annullare. Per partire usa Avvia (CMP-081, CMP-082).
+- **Aggiornamenti: Versioni e novità separate** — Nella barra in basso le versioni aprono sempre la finestra degli aggiornamenti; «N novità» è un pulsante a parte che apre le novità (AGG-010).
+- **Aggiornamenti: Numero delle Nightly** — Le Nightly contano sopra l'ultima stabile: dopo la 2.0.0 arrivano 2.0.0.4, 2.0.0.5 e così via. Chi ha una 2.1.0.x passa prima dalla 2.1.0.3, poi riceve le nuove senza reinstallare (AGG-011).
+- **Coda: Conferma nel menu** — Se elimini un task con il tasto destro, la conferma compare nel menu stesso, al posto della voce (COM-019).
 
 ### Fixed
 
@@ -26,6 +29,11 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Macchine: Errore 500 cambiando progetto** — Tornando su un progetto di un altro computer con file aperti nell’editor, Studio non si blocca più con la pagina «500» e le chat restano aperte (R-MI-84).
 - **Remote: Coda contata una volta** — Un progetto aperto su più computer resta una riga sola anche subito dopo l’avvio di Studio, quindi i suoi task non compaiono più due volte. «Salva come lavoro» mostra lo stesso conteggio (R-REM-17, R-REM-19).
 - **Agenti: Elenco dei subagenti aperto** — Nella barra sopra il composer la sezione aperta ha una tinta neutra al posto della sottolineatura colorata (VSUB-012).
+- **Coda: Conteggio nella barra** — Il numero in basso conta una volta sola i task dei progetti aperti su più computer e non include più quelli già eliminati (R-MI-13, R-MI-15).
+- **Macchine: Ramo occupato per errore** — Un lavoro già finito su un altro computer, o una risposta che termina con una domanda, non impedisce più di avviare un task sullo stesso ramo (R-MI-94).
+- **Coda: Avviso di salvataggio** — «Task salvato» si chiude da solo dopo 6 secondi; resta aperto finché ci tieni sopra il puntatore (CMP-082).
+- **Coda: Evidenziazione dei task** — Nella schermata iniziale si evidenzia solo la riga intera, non anche il testo (CMP-081).
+- **Composer: Margini dei menu** — Nei menu «…», del ruolo e del modello le voci hanno margini uguali ai lati, restano su una riga e scorre un solo elenco.
 
 ## [2.0.0] - 2026-12-27
 

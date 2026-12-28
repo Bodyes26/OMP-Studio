@@ -108,6 +108,30 @@ describe('LinkMachines-01: reclamo di una esecuzione su copia remota', () => {
 		}
 	});
 
+	it('una domanda dedotta a fine turno non occupa il ramo, una domanda vera si', () => {
+		const previousProjects = projectStore.projects;
+		try {
+			projectStore.projects = [remoteProject('proj-fermo', 'win')];
+			const claimsWith = (state: Record<string, unknown>) => {
+				sessionRegistry.setLaneSession('proj-fermo', 'main', {
+					...(streamingSession('proj-fermo', 'main', 'win') as object),
+					isStreaming: false,
+					agentState: 'attention',
+					...state
+				} as never);
+				return executionClaimsForSnapshot().filter((entry) => entry.sessionId === 'sess-1').length;
+			};
+			const inferredAttention = { question: 'Procedo?', suggestions: [] };
+			assert.equal(claimsWith({ inferredAttention }), 0);
+			assert.equal(claimsWith({ inferredAttention, backgroundPending: true }), 1);
+			assert.equal(claimsWith({ pendingUi: { requestId: 'ask' } }), 1);
+			assert.equal(claimsWith({}), 1, 'un blocco di quota resta occupato');
+		} finally {
+			sessionRegistry.removeLaneSession('proj-fermo', 'main');
+			projectStore.projects = previousProjects;
+		}
+	});
+
 	it('lo snapshot di un peer conserva i reclami con macchina di esecuzione diversa dal mittente', async () => {
 		const claim: ExecutionClaim = makeClaim({
 			id: 'exec:win:origin:acme/app#main:main',

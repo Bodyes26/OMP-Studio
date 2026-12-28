@@ -1,6 +1,7 @@
 <!--
   Versioni di Studio e omp nella barra in basso, con un solo avviso alla volta
-  (AGG-002): apre gli aggiornamenti, o le novita' se e' cio' che annuncia.
+  (AGG-002). Le versioni aprono sempre gli aggiornamenti; «N novita'» e' un
+  pulsante a parte che apre le novita' (AGG-010).
 -->
 <script lang="ts">
 	import { badgeReveal } from '#lib/agent/motion.ts';
@@ -39,25 +40,27 @@
 	});
 </script>
 
+{#snippet noticeText(shown: Notice)}
+	<span class="notice {shown.tone}" transition:badgeReveal>
+		{#if shown.tone === 'accent'}<i aria-hidden="true"></i>{/if}{shown.text}
+	</span>
+{/snippet}
+
 <Tooltip text={m.updates_title()}>
-	<button
-		type="button"
-		class="versions"
-		aria-busy={busy}
-		onclick={() => (notice?.news ? updateCenter.showNews() : updateCenter.show())}
-	>
+	<button type="button" class="versions" aria-busy={busy} onclick={() => updateCenter.show()}>
 		{#if busy}
 			<span class="mark" transition:badgeReveal={{ duration: 160, blur: 2 }}><StatusMark status="running" /></span>
 		{/if}
 		<span>Studio {formatVersion(studioUpdaterStore.currentVersion, { compact: true })}</span>
 		<span>omp {ompVersionStore.current ?? ''}</span>
-		{#if notice}
-			<span class="notice {notice.tone}" transition:badgeReveal>
-				{#if notice.tone === 'accent'}<i aria-hidden="true"></i>{/if}{notice.text}
-			</span>
-		{/if}
+		{#if notice && !notice.news}{@render noticeText(notice)}{/if}
 	</button>
 </Tooltip>
+{#if notice?.news}
+	<button type="button" class="versions" onclick={() => updateCenter.showNews()}>
+		{@render noticeText(notice)}
+	</button>
+{/if}
 
 <style>
 	.versions {

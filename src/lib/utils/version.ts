@@ -20,12 +20,16 @@ export function formatVersion(
 	const clean = version.trim().replace(/^v/i, '');
 	if (!clean) return '';
 
-	const nightlyMatch = clean.match(/^(\d+\.\d+\.\d+)-nightly\.(\d+)$/);
+	const nightlyMatch = clean.match(/^((\d+\.\d+)\.(\d+))-nightly\.(\d+)$/);
 	if (nightlyMatch) {
-		const [, semver, buildId] = nightlyMatch;
-		// Numero progressivo: la quinta Nightly verso la 1.12.0 e' 1.12.0.5
-		// (AGG-009). Le build precedenti avevano la data in millisecondi.
-		if (buildId.length < 10) return `${options?.prefix ? 'v' : ''}${semver}.${buildId}`;
+		const [, semver, minor, patch, buildId] = nightlyMatch;
+		// Numero progressivo sopra l'ultima stabile: `2.0.1-nightly.5` e' la
+		// quinta dopo la 2.0.0 e si legge 2.0.0.5 (AGG-011). Con patch 0 e' lo
+		// schema precedente. Le build ancora prima avevano la data in millisecondi.
+		if (buildId.length < 10) {
+			const base = patch === '0' ? semver : `${minor}.${Number(patch) - 1}`;
+			return `${options?.prefix ? 'v' : ''}${base}.${buildId}`;
+		}
 		if (options?.compact) {
 			const display = `${semver}-nightly`;
 			return options?.prefix ? `v${display}` : display;

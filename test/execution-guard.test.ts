@@ -365,6 +365,24 @@ describe('executionGuardStore: avvii simultanei, coda, offline e conflitto', () 
 		assert.equal(third.kind, 'acquired');
 	});
 
+	it('un reclamo gia chiuso sull altra macchina non blocca: si chiede conferma prima di rifiutare', async () => {
+		const hubs = { mac: newHub(), win: newHub() };
+		const finished = claim({ id: 'exec:win:k:main', machineId: 'win' });
+		hubs.win.local = [finished];
+		const store = createExecutionGuardStore();
+		store.configure(makeHost('mac', hubs, { online: ['win'] }));
+		await store.syncWithPeers();
+		const start = () => store.acquire({ claim: claim({ id: 'exec:mac:k:main', machineId: 'mac' }), mode: 'task' });
+
+		const busy = await start();
+		assert.equal(busy.kind === 'blocked' ? busy.decision.kind : null, 'busy', 'il lavoro vero ferma ancora l avvio');
+
+		// Win ha finito, ma l'avviso si e' perso: qui resta il vecchio reclamo.
+		hubs.win.local = [];
+		assert.equal(store.decide(KEY, null, 'task').kind, 'busy');
+		assert.equal((await start()).kind, 'acquired');
+	});
+
 	it('il terminale che finisce libera anche la prenotazione iniziale', async () => {
 		const store = createExecutionGuardStore();
 		store.configure(makeHost('win', { win: newHub() }, { online: [] }));

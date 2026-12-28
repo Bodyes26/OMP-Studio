@@ -167,6 +167,11 @@ class TaskStore {
 		hostPath: string;
 		edits: Set<string>;
 		known: Map<string, string>;
+		/**
+		 * Id dell'ultimo riepilogo dell'host, anche con una modifica in attesa
+		 * (che `known` esclude): se poi mancano, l'host li ha tolti.
+		 */
+		published: Set<string>;
 		dirty: boolean;
 		sending: Promise<void> | null;
 		/** Nuovi tentativi di consegna falliti (D7): tentativi fatti e timer. */
@@ -357,6 +362,7 @@ class TaskStore {
 					hostPath: saved.hostPath,
 					edits,
 					known: new Map(restored.filter((task) => !edits.has(task.id)).map((task) => [task.id, JSON.stringify(task)])),
+					published: new Set(),
 					dirty: edits.size > 0 || saved.dirty === true,
 					sending: null,
 					attempts: 0,
@@ -482,14 +488,17 @@ class TaskStore {
 	 * (R-MI-15). `entries` dà, per ogni progetto remoto mostrato qui, la chiave
 	 * locale, il percorso sull'host e i task che l'host pubblica. Le modifiche
 	 * fatte qui e non ancora consegnate ripartono appena l'host risponde.
+	 * `removed` sono le rimozioni delle altre copie dello stesso progetto: un
+	 * task cancellato li' restava per sempre in questo specchio se aveva una
+	 * modifica in attesa, e gonfiava il conteggio della coda.
 	 */
-	applyHostQueues(machine: string, entries: readonly { key: string; hostPath: string; tasks: readonly StudioTask[] }[]): void {
+	applyHostQueues(machine: string, entries: readonly { key: string; hostPath: string; tasks: readonly StudioTask[]; removed?: RemovedTasks }[]): void {
 		let tasks = this.tasks;
 		let changed = false;
 		for (const entry of entries) {
 			let queue = this.remoteQueues.get(entry.key);
 			if (!queue) {
-				queue = { machine, hostPath: entry.hostPath, edits: new Set(), known: new Map(), dirty: false, sending: null, attempts: 0, retry: null, orphaned: false, lastSent: null };
+				queue = { machine, hostPath: entry.hostPath, edits: new Set(), known: new Map(), published: new Set(), dirty: false, sending: null, attempts: 0, retry: null, orphaned: false, lastSent: null };
 				this.remoteQueues.set(entry.key, queue);
 			}
 			queue.machine = machine;
@@ -518,10 +527,11 @@ class TaskStore {
 				local,
 				host,
 				queue.edits,
-				this.removed[entry.key] ?? {},
+				mergeRemoved(this.removed[entry.key] ?? {}, entry.removed ?? {}),
 				STUDIO_TASK_FIELD_SPEC,
-				new Set(queue.known.keys())
+				new Set([...queue.known.keys(), ...queue.published])
 			);
+			queue.published = new Set(host.map((task) => task.id));
 			const edits = outcome.edits;
 			queue.edits = edits;
 			// L'host ha pubblicato un task che qui era ancora in attesa: è la
@@ -556,7 +566,7 @@ class TaskStore {
 	 */
 	registerRemoteQueue(key: string, machine: string, hostPath: string): void {
 		if (this.remoteQueues.has(key)) return;
-		this.remoteQueues.set(key, { machine, hostPath, edits: new Set(), known: new Map(), dirty: false, sending: null, attempts: 0, retry: null, orphaned: false, lastSent: null });
+		this.remoteQueues.set(key, { machine, hostPath, edits: new Set(), known: new Map(), published: new Set(), dirty: false, sending: null, attempts: 0, retry: null, orphaned: false, lastSent: null });
 	}
 
 	/** Coda di un progetto remoto che l'host non pubblica piu' (S3-06). */
@@ -1561,22 +1571,6 @@ class TaskStore {
 			counts[task.projectPath] = (counts[task.projectPath] ?? 0) + 1;
 		}
 		return counts;
-	}
-
-	/**
-	 * Totale mostrato dal chip in barra. Conta solo i progetti aperti, perche'
-	 * il chip porta alla vista aggregata, che di progetti chiusi non parla:
-	 * un numero senza destinazione sarebbe peggio di nessun numero. La coda di
-	 * un progetto chiuso resta su disco e torna visibile riaprendolo.
-	 */
-	get totalQueued(): number {
-		const counts = this.queuedCountByProject;
-		let total = 0;
-		for (const project of projectStore.projects) {
-			if (!project.canonicalProjectPath) continue;
-			total += counts[projectKey(project.canonicalProjectPath)] ?? 0;
-		}
-		return total;
 	}
 
 	updateTask(id: string, prompt: string, images?: ImageContent[], options?: StudioTaskOptions, projectPath?: string) {

@@ -28,6 +28,16 @@ export function parseStudioVersion(version: string | null | undefined): StudioVe
 	};
 }
 
+/** Le `X.Y.0-nightly.N` sono lo schema precedente (AGG-011): vedi `compareStudioVersions`. */
+function versionOrder({ base, nightly }: StudioVersion): number[] | null {
+	if (!base) return null;
+	const [major, minor, patch] = base;
+	if (nightly !== null && patch === 0 && minor > 0) return [major, minor - 1, 1, 0, nightly];
+	// Stabile e Nightly della stessa base sono lo stesso codice: la stabile e'
+	// la build distribuita, quindi viene dopo.
+	return [major, minor, patch, nightly === null ? 2 : 1, nightly ?? 0];
+}
+
 /**
  * Ordine totale fra due versioni di Studio (R-MI-64, D5).
  *
@@ -37,23 +47,21 @@ export function parseStudioVersion(version: string | null | undefined): StudioVe
  * collegamento considera compatibili (`stable_version` in `link/mod.rs`): la
  * macchina riceveva un avviso invece dell'aggiornamento in corso.
  *
+ * Le `X.Y.0-nightly.N` sono lo schema precedente: vengono dopo la stabile
+ * `X.(Y-1).0` e prima di `X.(Y-1).1-nightly.N`, che le sostituisce (AGG-011).
+ *
  * `0` anche quando una delle due non si legge: senza un ordine non si chiede e
  * non si avvisa nulla, che e' il ripiego sicuro.
  */
 export function compareStudioVersions(a: string | null | undefined, b: string | null | undefined): number {
-	const left = parseStudioVersion(a);
-	const right = parseStudioVersion(b);
-	if (!left.base || !right.base) return 0;
-	for (let index = 0; index < 3; index++) {
-		const delta = left.base[index] - right.base[index];
+	const left = versionOrder(parseStudioVersion(a));
+	const right = versionOrder(parseStudioVersion(b));
+	if (!left || !right) return 0;
+	for (let index = 0; index < left.length; index++) {
+		const delta = left[index] - right[index];
 		if (delta !== 0) return delta > 0 ? 1 : -1;
 	}
-	if (left.nightly === right.nightly) return 0;
-	// Stabile e Nightly della stessa base sono lo stesso codice: la stabile e'
-	// la build distribuita, quindi viene dopo.
-	if (left.nightly === null) return 1;
-	if (right.nightly === null) return -1;
-	return left.nightly > right.nightly ? 1 : -1;
+	return 0;
 }
 
 /** Quel che serve per decidere se l'altra macchina va portata a questa versione. */

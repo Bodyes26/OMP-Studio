@@ -336,7 +336,8 @@
 
 	function deleteNow() {
 		queueDeleteConfirm.close(confirmKey);
-		taskStore.deleteTask(task.id);
+		// Il menu puo' restare aperto sulla domanda mentre il task parte.
+		if (deletable) taskStore.deleteTask(task.id, task.projectPath);
 	}
 
 	function handleRowKeydown(event: KeyboardEvent) {
@@ -427,7 +428,11 @@
 					icon: IconTrash,
 					shortcut: m.queue_task_menu_delete_shortcut(),
 					danger: true,
-					run: openConfirm
+					confirm: {
+						question: m.queue_task_delete_confirm_title(),
+						action: m.queue_task_delete_confirm_ok()
+					},
+					run: deleteNow
 				}
 			);
 		}

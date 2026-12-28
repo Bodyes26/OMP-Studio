@@ -476,7 +476,8 @@
 	.results-list {
 		flex: 1;
 		min-height: 0;
-		max-height: 360px;
+		/* 75px: ricerca, legenda e bordi. Cosi' scorre solo l'elenco, non anche il popover. */
+		max-height: min(360px, calc(var(--anchored-space, 100vh) - 75px));
 		overflow-y: auto;
 		padding: 4px;
 		display: flex;

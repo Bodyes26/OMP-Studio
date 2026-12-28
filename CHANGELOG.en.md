@@ -19,6 +19,9 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 - **Composer: New task** — In an empty chat, find the button below the centered composer. During a conversation it sits next to New chat. Press Ctrl+Alt+K to create a task or use the “…” menu to convert a message you’ve already written (CMP-080).
 - **Queue: Editing and saving** — Click a row to edit it. Use `/` to select directives too. Esc, Ctrl+Enter, the close button and Back to chat save without confirmation, with an option to undo. Use Run to start the task (CMP-081, CMP-082).
+- **Updates: Versions and news separated** — In the bottom bar, the versions always open the updates window; “N new” is a separate button that opens What's new (AGG-010).
+- **Updates: Nightly numbering** — Nightlies now count from the latest stable: after 2.0.0 come 2.0.0.4, 2.0.0.5 and so on. If you have a 2.1.0.x, you first get 2.1.0.3, then the new ones, with no reinstall (AGG-011).
+- **Queue: Confirmation in the menu** — When you delete a task with a right click, the confirmation appears in the menu itself, in place of the item (COM-019).
 
 ### Fixed
 
@@ -26,6 +29,11 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Machines: Error 500 when switching projects** — Returning to a project on another computer with files open in the editor no longer crashes Studio to a “500” page, and your chats stay open (R-MI-84).
 - **Remote: Queue counted once** — A project open on several computers stays on a single row even right after Studio starts, so its tasks no longer appear twice. “Save as work” shows the same count (R-REM-17, R-REM-19).
 - **Agents: Open subagent list** — In the bar above the composer, the open section has a neutral tint instead of a colored underline (VSUB-012).
+- **Queue: Count in the bar** — The number at the bottom counts tasks once for projects open on several computers and no longer includes deleted ones (R-MI-13, R-MI-15).
+- **Machines: Branch wrongly busy** — Work already finished on another computer, or an answer ending with a question, no longer stops you from starting a task on the same branch (R-MI-94).
+- **Queue: Save notice** — “Task saved” closes by itself after 6 seconds; it stays open while the pointer is over it (CMP-082).
+- **Queue: Task highlight** — On the home screen only the whole row is highlighted, not the text as well (CMP-081).
+- **Composer: Menu margins** — In the “…”, role and model menus, items have equal side margins, stay on one line, and only one list scrolls.
 
 ## [2.0.0] - 2026-12-27
 

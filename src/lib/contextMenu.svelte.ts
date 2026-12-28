@@ -33,6 +33,8 @@ export interface ContextMenuItem {
 	disabled?: boolean;
 	hint?: string;
 	danger?: boolean;
+	/** La voce si trasforma nella domanda dentro il menu; `run` parte solo da `action`. */
+	confirm?: { question: string; action: string };
 	detail?: string;
 	secondaryAction?: {
 		label: string;

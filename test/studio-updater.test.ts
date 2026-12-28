@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { formatVersion } from '../src/lib/utils/version.ts';
 import {
+	compareNightlyVersions,
 	getNightlyVersion,
 	nextNightlyNumber,
 	nightlyPublishConflict,
@@ -126,6 +127,25 @@ describe('Generazione versione nightly (getNightlyVersion)', () => {
 		assert.equal(nextNightlyNumber(null), 1);
 		// Ultima Nightly col vecchio schema: base diversa, data in millisecondi.
 		assert.equal(nextNightlyNumber('1.11.1-nightly.1797981112170'), 1);
+	});
+
+	it('le Nightly contano sopra l ultima stabile, anche dopo una patch (AGG-011)', () => {
+		assert.equal(formatVersion(getNightlyVersion(7, '2.0.0')), '2.0.0.7');
+		assert.equal(formatVersion(getNightlyVersion(1, '2.0.1')), '2.0.1.1');
+		assert.equal(formatVersion(getNightlyVersion(2, '2.1.0')), '2.1.0.2');
+		assert.equal(nextNightlyNumber('2.0.1-nightly.9', '2.0.1'), 1);
+		assert.equal(nextNightlyNumber('2.0.1-nightly.9', '2.1.0'), 1);
+	});
+
+	it('la 2.1.0.3 fa da ponte verso la 2.0.0.4 (AGG-011)', () => {
+		const chain = ['2.1.0-nightly.2'];
+		for (let step = 0; step < 3; step++) {
+			chain.push(getNightlyVersion(nextNightlyNumber(chain.at(-1)!, '2.0.0'), '2.0.0'));
+		}
+		assert.deepEqual(chain, ['2.1.0-nightly.2', '2.1.0-nightly.3', '2.0.1-nightly.4', '2.0.1-nightly.5']);
+		for (let index = 1; index < chain.length; index++) {
+			assert.equal(compareNightlyVersions(chain[index], chain[index - 1]), 1);
+		}
 	});
 
 	it('legge la Nightly pubblicata dal manifest; solo un 404 vale come «nessuna»', () => {

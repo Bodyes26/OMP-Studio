@@ -55,26 +55,38 @@ export function normalizeBuildId(buildId) {
 }
 
 /**
- * La Nightly precede la prossima versione con funzioni nuove: con la 1.11.0
- * pubblicata, la quinta e' `1.12.0-nightly.5`, che Studio mostra come 1.12.0.5
- * (AGG-009). La base non cambia se nel frattempo esce una correzione 1.11.x.
+ * Passaggio al nuovo schema (AGG-011). Chi ha una 2.1.0-nightly.N installa solo
+ * cio' che semver dice piu' nuovo: la terza resta sulla vecchia base e porta
+ * l'ordine nuovo, dalla quarta vale la regola generale. Con la prossima stabile
+ * questa eccezione non scatta piu' e si puo' togliere.
  */
-export function getNightlyVersion(buildId) {
+const TRANSITION = { stable: '2.0.0', base: '2.1.0', last: 3 };
+
+const stableSourceVersion = () => JSON.parse(read('package.json')).version;
+
+/**
+ * Le Nightly contano da 1 sopra l'ultima stabile: con la 2.0.1 pubblicata la
+ * quinta si legge 2.0.1.5 (AGG-011). Nei file e' `2.0.2-nightly.5`: per semver
+ * una prerelease precede la sua base, quindi `2.0.1-nightly.5` risulterebbe
+ * piu' vecchia della 2.0.1. Cosi' resta sotto sia la patch sia la minor dopo.
+ */
+export function getNightlyVersion(buildId, stableVersion = stableSourceVersion()) {
 	const normalizedId = normalizeBuildId(buildId);
-	const stableVersion = JSON.parse(read('package.json')).version;
 	const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(stableVersion);
 	if (!match) {
 		throw new Error(`La versione sorgente deve essere stabile, ricevuta: ${stableVersion}`);
 	}
-	const [, major, minor] = match;
-	return `${major}.${Number(minor) + 1}.0-nightly.${normalizedId}`;
+	if (stableVersion === TRANSITION.stable && normalizedId <= TRANSITION.last) {
+		return `${TRANSITION.base}-nightly.${normalizedId}`;
+	}
+	const [, major, minor, patch] = match;
+	return `${major}.${minor}.${Number(patch) + 1}-nightly.${normalizedId}`;
 }
 
 /** Numero della prossima Nightly dopo quella pubblicata; riparte da 1 a ogni nuova base. */
-export function nextNightlyNumber(publishedVersion) {
-	const base = getNightlyVersion(1).split('-')[0];
-	const match = /^(\d+\.\d+\.\d+)-nightly\.(\d+)$/.exec(publishedVersion ?? '');
-	return match?.[1] === base ? Number(match[2]) + 1 : 1;
+export function nextNightlyNumber(publishedVersion, stableVersion = stableSourceVersion()) {
+	const number = /-nightly\.(\d+)$/.exec(publishedVersion ?? '')?.[1];
+	return number && getNightlyVersion(number, stableVersion) === publishedVersion ? Number(number) + 1 : 1;
 }
 
 /**
@@ -106,11 +118,17 @@ export function publishedNightlyVersion(gh) {
 	return publishedNightlyManifest(gh)?.version ?? null;
 }
 
-/** Ordine fra due Nightly sequenziali: base semver, poi numero (AGG-009). */
+/**
+ * Ordine fra due Nightly: base semver, poi numero. Le `X.Y.0-nightly.N` dello
+ * schema precedente vengono prima delle `X.(Y-1).1-nightly.N` (AGG-011).
+ * Stessa regola di `compareStudioVersions` e di `studio_updater.rs`.
+ */
 export function compareNightlyVersions(a, b) {
 	const order = (value) => {
 		const match = /^(\d+)\.(\d+)\.(\d+)-nightly\.(\d+)$/.exec(String(value ?? ''));
-		return match ? [Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4])] : null;
+		if (!match) return null;
+		const [major, minor, patch, number] = match.slice(1).map(Number);
+		return patch === 0 && minor > 0 ? [major, minor - 1, 1, 0, number] : [major, minor, patch, 1, number];
 	};
 	const left = order(a);
 	const right = order(b);

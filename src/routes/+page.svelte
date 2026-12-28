@@ -166,7 +166,7 @@
 	import { PANEL_SPLIT as SPLIT, DEFAULT_COLUMN_ORDER, panelScope, panelMetrics, resizePanel, panelKeyValue, panelPlacement, filesOnRight, type PanelGeometry, type SplitterAxis } from '#lib/panelGeometry.ts';
 	import { taskStore, formatTaskPrompt, type StudioTask, type TaskRunLaneContext } from '#lib/stores/tasks.svelte.ts';
 	import { runTaskStart, taskStartPending } from '#lib/stores/taskStartPending.svelte.ts';
-	import { parseReplicatedQueue, type RemovedTasks } from '#lib/stores/queueReplication.ts';
+	import { mergeRemoved, parseReplicatedQueue, type RemovedTasks } from '#lib/stores/queueReplication.ts';
 	import type { RemoteDispatchAnswer, RemoteDispatchOutcome } from '$remote-protocol';
 	import { taskLabel } from '#lib/stores/taskTitle.ts';
 	import { nextAutoDispatchTask } from '#lib/quota/scheduleQueue.ts';
@@ -536,7 +536,7 @@
 	// risponde. Le scritture avvengono fuori dal tracciamento: lo specchio
 	// cambia `taskStore.tasks`, che qui non deve diventare una dipendenza.
 	$effect(() => {
-		const plan: Array<[string, Array<{ key: string; hostPath: string; tasks: StudioTask[] }>]> = [];
+		const plan: Array<[string, Array<{ project: Project; key: string; hostPath: string; tasks: StudioTask[] }>]> = [];
 		for (const [machine, snapshot] of Object.entries(linkStore.hosts)) {
 			if (snapshot.reduced) continue;
 			// Indice per percorso una volta per host: senza, ogni progetto filtrava
@@ -549,12 +549,13 @@
 				if (bucket) bucket.push(task);
 				else tasksByPath.set(key, [task]);
 			}
-			const entries: Array<{ key: string; hostPath: string; tasks: StudioTask[] }> = [];
+			const entries: Array<{ project: Project; key: string; hostPath: string; tasks: StudioTask[] }> = [];
 			for (const project of projectStore.projects) {
 				if (project.machineId !== machine || !project.canonicalProjectPath || !project.hostProjectId) continue;
 				const hostPath = snapshot.projects.find((host) => host.id === project.hostProjectId)?.canonicalProjectPath;
 				if (!hostPath) continue;
 				entries.push({
+					project,
 					key: normalizeProjectPath(project.canonicalProjectPath).toLowerCase(),
 					hostPath,
 					tasks: tasksByPath.get(pathKey(hostPath)) ?? []
@@ -562,7 +563,17 @@
 			}
 			plan.push([machine, entries]);
 		}
-		untrack(() => { for (const [machine, entries] of plan) taskStore.applyHostQueues(machine, entries); });
+		untrack(() => {
+			for (const [machine, entries] of plan) {
+				taskStore.applyHostQueues(machine, entries.map(({ project, ...entry }) => ({
+					...entry,
+					removed: projectOrder.copiesOf(project).reduce(
+						(all, copy) => copy.canonicalProjectPath ? mergeRemoved(all, taskStore.removedFor(copy.canonicalProjectPath)) : all,
+						{}
+					)
+				})));
+			}
+		});
 	});
 
 	// Coda di un progetto remoto (IMP-006): «in attesa» finché l'host non

@@ -10,6 +10,7 @@ import { EVERYONE_IDLE_SECONDS, notifiesHere } from '../src/lib/stores/notificat
 import { projectStore, type Project } from '../src/lib/stores/projects.svelte.ts';
 import { notificationManager } from '../src/lib/stores/notifications.svelte.ts';
 import { projectOrder } from '../src/lib/stores/projectOrder.svelte.ts';
+import { taskStore, type StudioTask } from '../src/lib/stores/tasks.svelte.ts';
 import {
 	groupAgentState,
 	notificationGroupKey,
@@ -145,6 +146,26 @@ describe('Una notifica e un ack per tessera unificata (R-MI-24, F8)', () => {
 		// La regola di presenza R-MI-31 lascia parlare solo la macchina toccata per ultima.
 		assert.equal(notifiesHere({ machineId: 'pc', idleSeconds: 1 }, [{ machineId: 'mac', idleSeconds: 120 }]), true);
 		assert.equal(notifiesHere({ machineId: 'mac', idleSeconds: 120 }, [{ machineId: 'pc', idleSeconds: 1 }]), false);
+	});
+
+	it('il chip della coda conta una volta il lavoro replicato fra le copie (R-MI-13)', () => {
+		const local = copy('omp', null, 'idle');
+		const remote = copy('omp', 'mac-1', 'idle');
+		const savedTasks = taskStore.tasks;
+		projectStore.projects = [local, remote];
+		const task = (id: string, path: string, status = 'queued') => ({
+			id, projectPath: path.toLowerCase(), status, prompt: id, position: 0, createdAt: 1, updatedAt: 1
+		}) as StudioTask;
+		taskStore.tasks = [
+			task('a', '/dev/omp-studio'), task('b', '/dev/omp-studio'), task('fatto', '/dev/omp-studio', 'completed'),
+			task('a', '/Users/dev/omp-studio'), task('b', '/Users/dev/omp-studio'), task('c', '/Users/dev/omp-studio'),
+			task('chiuso', '/dev/progetto-chiuso')
+		];
+		try {
+			assert.equal(projectOrder.totalQueued, 3);
+		} finally {
+			taskStore.tasks = savedTasks;
+		}
 	});
 
 	it('la presa visione di una copia spegne il badge di tutte', () => {

@@ -10,6 +10,7 @@ import { groupByRepositoryPerMachine, repositoryIdentityOf, resolveGitIdentity }
 import { copyKeyOf, projectLinks } from './projectLinks.svelte.ts';
 import { tileCopy } from './projectCopies.ts';
 import { copyNeedsAttention } from './projectActivity.ts';
+import { countQueuedAcrossCopies } from './remoteQueue.ts';
 
 /**
  * Identità di una copia per la barra (R-MI-45). Prima lo stato git fresco di
@@ -245,6 +246,22 @@ class ProjectOrder {
 		);
 		this.unifiedMemo = { groups, activeId, waiting, value };
 		return value;
+	}
+
+	/**
+	 * Totale del chip in barra: gli stessi gruppi del cassetto della coda, con il
+	 * lavoro replicato fra le copie contato una volta (R-MI-13, F7). La coda di un
+	 * progetto chiuso resta su disco e torna visibile riaprendolo.
+	 */
+	get totalQueued(): number {
+		const queued = taskStore.queuedTasksByProject;
+		let total = 0;
+		for (const group of this.groups) {
+			total += countQueuedAcrossCopies(group.map((p) =>
+				p.canonicalProjectPath ? queued[normalizeProjectPath(p.canonicalProjectPath).toLowerCase()] ?? [] : []
+			));
+		}
+		return total;
 	}
 
 	/** Le altre copie dello stesso progetto, per il segno nella tessera. */
