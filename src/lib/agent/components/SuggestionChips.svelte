@@ -126,7 +126,7 @@
 		gap: var(--space-2);
 		align-items: center;
 		/* Il riquadro di scorrimento taglia anche in verticale: il padding lascia
-		   spazio all'anello di focus, il margine negativo riallinea il bordo. */
+		   spazio ai bordi delle chip, il margine negativo riallinea il bordo. */
 		padding: 3px 3px;
 		margin: -3px -3px calc(var(--space-2) - 3px);
 		overflow-x: auto;
@@ -161,10 +161,6 @@
 
 	.suggestion-chip {
 		flex-shrink: 0;
-	}
-
-	.suggestion-chip:focus-visible {
-		outline-offset: 1px;
 	}
 
 	.chip-label {

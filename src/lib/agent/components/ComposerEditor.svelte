@@ -2047,8 +2047,7 @@
 	}
 
 	.composer-editable :global(.composer-quote-block[data-overflow='true']:focus-visible) {
-		outline: 2px solid var(--brand);
-		outline-offset: 1px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.composer-editable :global(.composer-quote-text) {

@@ -1818,13 +1818,6 @@
 		background: var(--bg-active);
 	}
 
-	/* Le righe vivono dentro contenitori con overflow nascosto: l'anello
-	   globale va disegnato all'interno, o verrebbe tagliato sui bordi. */
-	.tree-row:focus-visible,
-	.search-result-row:focus-visible {
-		outline-offset: -2px;
-	}
-
 	.inline-edit-row {
 		background: var(--bg-hover);
 		cursor: default;
@@ -1848,12 +1841,6 @@
 		font-family: var(--font-ui);
 		font-size: var(--text-body);
 		padding: 0 4px;
-	}
-
-	/* Il campo alto 18 px sta in una riga da 22: l'anello globale da 2 px
-	   resta intero solo appoggiato al bordo. */
-	.inline-input:focus-visible {
-		outline-offset: 0;
 	}
 
 	.inline-input.has-error {
@@ -2092,7 +2079,6 @@
 	/* La ricerca dice dove si sta scrivendo senza spostare l'albero. */
 	.search-input-wrapper:focus-within {
 		background: var(--bg-hover);
-		box-shadow: inset 0 0 0 1px var(--brand);
 	}
 
 	.search-icon {

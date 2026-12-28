@@ -395,10 +395,7 @@
 	}
 
 	.idea:focus-visible {
-		outline: none;
-		box-shadow:
-			inset 0 0 0 1px var(--brand-ink),
-			inset 0 0 0 4px var(--deck-wash);
+		box-shadow: var(--focus-wash);
 	}
 
 	.deck[data-side='yes'] .idea,
@@ -492,10 +489,7 @@
 	}
 
 	button:focus-visible {
-		outline: none;
-		box-shadow:
-			inset 0 0 0 1px var(--brand-ink),
-			inset 0 0 0 4px var(--deck-wash);
+		box-shadow: var(--focus-wash);
 	}
 
 	.vote {

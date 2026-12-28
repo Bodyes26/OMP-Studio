@@ -21,6 +21,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 ### Changed
 
 - **Design: Matching switches everywhere** — All switches, including the one shown when you merge several tasks, now have the same pill shape as the project’s Assistant menu (GRA-021).
+- **Projects: No more coloured outlines** — Search boxes, fields, buttons and rows no longer show a coloured frame when focused, on desktop and Remote. When you use the keyboard, a neutral tint marks the active control (GRA-022).
 - **Design: One tab per design** — Each design has its own tab next to your files, with its name. Open the others from the “…” menu or with `/design` (SD-033).
 - **Design: Tidier toolbar** — Version on the left, board in the centre, actions on the right, with Compare and Approve always visible. Zoom now sits on the canvas (SD-032).
 - **Design: Instant version switching** — Going back to a version you have already seen reloads nothing, and the prototype is as you left it. Only changed boards move, and a board opens by growing from its place (SD-025, SD-026, SD-027, SD-029).

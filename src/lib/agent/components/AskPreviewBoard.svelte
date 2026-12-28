@@ -196,8 +196,7 @@
 		background: color-mix(in srgb, var(--board-ink) 12%, transparent);
 	}
 	.board-toggle:focus-visible {
-		outline: 2px solid var(--board-flap);
-		outline-offset: 1px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.board-body {

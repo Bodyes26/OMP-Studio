@@ -514,18 +514,13 @@
 		--action-size: 44px;
 		--field-inset: 4px;
 		--field-border: 1px;
-		--focus-ring: 0 0 0 2px color-mix(in oklab, var(--brand) 9%, transparent);
 	}
 
 	/* Superficie, bordo, raggio da conversazione (16 px) e ombra d'aggancio
-	   arrivano da `.composer-shell` di Studio; a fuoco anche l'anello del tema. */
+	   arrivano da `.composer-shell` di Studio. */
 	.composer-shell {
 		display: flex;
 		flex-direction: column;
-	}
-
-	.composer-shell:focus-within {
-		box-shadow: var(--shadow-dock), var(--focus-ring);
 	}
 
 	.composer-shell.drag-over {
@@ -569,7 +564,7 @@
 
 		.composer-shell:focus-within .field-row {
 			border-color: var(--line-strong);
-			box-shadow: var(--shadow-dock), var(--focus-ring);
+			box-shadow: var(--shadow-dock);
 		}
 
 		.composer-shell.drag-over .field-row {
@@ -657,8 +652,7 @@
 	}
 
 	.round-btn:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	/* Strumenti mentre si scrive: chip a sinistra, modalita' d'invio a destra,
@@ -754,8 +748,7 @@
 	}
 
 	.seg button:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	/* Etichetta di stato del turno (CMP-070 sul telefono): distinta dai tasti,
@@ -814,8 +807,7 @@
 	}
 
 	.live-link:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	@media (prefers-reduced-motion: reduce) {

@@ -70,9 +70,4 @@
 		/* Senza barra sotto l'editor: il margine inferiore pareggia quello superiore. */
 		padding-bottom: 6px;
 	}
-
-	.prompt-field:has(:global(.composer-editable:focus-visible)) {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
-	}
 </style>

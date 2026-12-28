@@ -571,8 +571,7 @@
 		background: var(--bg-hover);
 	}
 	.btn-close:focus-visible {
-		outline: 2px solid var(--focus);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	/* Il fondo d'errore resta su una tinta rossa minima invece del solo
@@ -716,8 +715,7 @@
 		border-color: color-mix(in srgb, var(--danger) 50%, transparent);
 	}
 	.btn-stop:focus-visible {
-		outline: 2px solid var(--focus);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 	.btn-stop:disabled {
 		opacity: 0.5;
@@ -752,12 +750,8 @@
 	.steer-input::placeholder {
 		color: var(--ink-faint);
 	}
-	/* Il campo annulla il contorno di default a riposo, quindi il fuoco
-	   deve ridichiararlo qui: bordo in tinta e contorno esterno a 2px. */
 	.steer-input:focus-visible {
 		border-color: var(--focus);
-		outline: 2px solid var(--focus);
-		outline-offset: 2px;
 	}
 
 	/* Primaria tinta, non piena: l'accento resta raro e il cassetto non
@@ -778,8 +772,7 @@
 		border-color: color-mix(in oklch, var(--brand) 60%, var(--line));
 	}
 	.steer-send-btn:focus-visible {
-		outline: 2px solid var(--focus);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 	.steer-send-btn:disabled {
 		opacity: 0.4;

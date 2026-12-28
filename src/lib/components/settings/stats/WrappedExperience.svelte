@@ -1156,8 +1156,7 @@
 
 	button:focus-visible,
 	select:focus-visible {
-		outline: 2px solid var(--focus);
-		outline-offset: 3px;
+		box-shadow: var(--focus-wash);
 	}
 
 	@keyframes scene-in {

@@ -116,7 +116,7 @@
 	.files { display: flex; flex-wrap: wrap; column-gap: var(--space-2); }
 	.link { background: none; border: 0; padding: 0; font: inherit; color: var(--ink); cursor: pointer; border-radius: var(--radius-sm); overflow-wrap: anywhere; text-align: left; }
 	.link:hover { text-decoration: underline; text-underline-offset: 2px; }
-	.link:focus-visible, summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+	.link:focus-visible, summary:focus-visible { box-shadow: var(--focus-wash); }
 	.name { font-weight: 550; }
 	details { padding-left: calc(14px + var(--space-2)); }
 	summary { cursor: pointer; width: fit-content; color: var(--ink-faint); font-size: var(--text-meta); }

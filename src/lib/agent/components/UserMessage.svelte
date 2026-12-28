@@ -505,8 +505,7 @@
 	}
 
 	.actions-btn:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 1px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.user-attribution {
@@ -843,8 +842,7 @@
 	}
 
 	.quote-block:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 1px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.file-chip-wrap.selected-file {

@@ -535,8 +535,8 @@ verde. Un prezzo «Gratis» è un'informazione, non un esito: testo `--ink-muted
 
 ### Primary
 
-- **Accento del tema** (`--brand`, default cremisi `oklch(0.620 0.190 355)`): anello di
-  fuoco, bordo e anello inset dell'opzione scelta, tinta dei badge `@file` (12% di
+- **Accento del tema** (`--brand`, default cremisi `oklch(0.620 0.190 355)`): bordo dei
+  campi a fuoco, bordo e anello inset dell'opzione scelta, tinta dei badge `@file` (12% di
   fondo, 28% di anello), barre del misuratore di thinking, riempimento dell'azione
   primaria e indicatore delle schede orizzontali (`ColumnTabs`). Tinta e croma vengono da
   `colors.accent` del tema di `omp`; la croma è tagliata a 0.190, mai inventata.
@@ -562,7 +562,7 @@ Per eliminare ambiguità e allineare il codice esistente alle definizioni normat
 
 | Token precedente / alias | Token normativo | Ruolo e applicazione |
 |---|---|---|
-| `accent` | `--brand-ink` (testo), `--brand` (fuoco/selezione), `--ink` (spin) | Testo ad alto contrasto, contorni di fuoco, rotazione neutra dello spinner. |
+| `accent` | `--brand-ink` (testo), `--brand` (fuoco/selezione), `--ink` (spin) | Testo ad alto contrasto, bordo dei campi a fuoco, rotazione neutra dello spinner. |
 | `accent-dim`, `brand-subtle`, `brand-tint` | `color-mix(..., var(--brand) 12%, transparent)` | Sfondo badge `@file` (12%) o sfondo opzione selezionata della domanda (7%). |
 | `brand-line` | `color-mix(..., var(--brand) 28%, transparent)` | Anello inset dei badge al 28%; anello di selezione. |
 | `danger-subtle` | `color-mix(in oklab, var(--danger) 12%, transparent)` | Sfondi d'errore e strisce diagnostiche: il token non esiste, si deriva da `--danger`. |
@@ -811,7 +811,7 @@ allegati (260 px), ruolo (420 px), modello (400 px), thinking (300 px al massimo
 - **Righe:** `7px 8px`, `--radius-md`, hover `--bg-hover`, scelta indicata da una spunta `--brand-ink`.
 - **Intestazioni e piedi:** intestazioni in etichetta di gruppo; piedi in didascalia `--ink-faint` su `--bg-base`.
 - **Primi consumatori:** `Composer` con menu allegati (`AttachMenu`, menuitem), popover del thinking (dialog con lo slider, si chiude solo con click esterno o `Esc` perché ogni passo si applica subito) e split button invio (menuitemradio).
-- **Menu contestuale (`ContextMenu`):** stessa superficie, stesse righe (`7px 8px`, corpo 13/450, `--radius-md`), stesso `rv-lift` e stesso motore di piazzamento. `anchoredPopover` accetta un'ancora a punto (`point: {x, y}`): il menu nasce al puntatore e si ribalta a sinistra o in alto come un menu nativo; aperto da tastiera si aggancia sotto l'elemento che lo invoca. Larghezza dal contenuto fra 260 e 320 px, poi ellissi. «Pericolo» a riposo resta `--ink-muted`; in hover e a fuoco fondo `--danger` al 10% e testo `--danger` (4,62–4,70:1 sui temi scuri misurati, 7,0:1 su Alabaster; al 14% scendeva a 4,39:1). Fuoco con l'anello globale all'interno (`outline-offset: -2px`), mai un `box-shadow`.
+- **Menu contestuale (`ContextMenu`):** stessa superficie, stesse righe (`7px 8px`, corpo 13/450, `--radius-md`), stesso `rv-lift` e stesso motore di piazzamento. `anchoredPopover` accetta un'ancora a punto (`point: {x, y}`): il menu nasce al puntatore e si ribalta a sinistra o in alto come un menu nativo; aperto da tastiera si aggancia sotto l'elemento che lo invoca. Larghezza dal contenuto fra 260 e 320 px, poi ellissi. «Pericolo» a riposo resta `--ink-muted`; in hover e a fuoco fondo `--danger` al 10% e testo `--danger` (4,62–4,70:1 sui temi scuri misurati, 7,0:1 su Alabaster; al 14% scendeva a 4,39:1). Fuoco con il velo globale `--focus-wash`.
 ### Palette `@` e `/`
 
 - **Superficie e posizione:** larga 440 px, ancorata al cursore, stessa superficie dei menu. Si apre sopra la riga in cui si scrive; quando sopra non c'è spazio nella vista (editor in cima alla colonna, come nel Task Editor) si apre sotto, come un menu ribaltato. Le voci e i tasti vengono da `src/lib/agent/suggestItems.ts`, condiviso dai due editor.
@@ -877,12 +877,12 @@ valido nel vassoio, nel transcript e nelle viste di dettaglio.
 
 ### Colonna sinistra (FileTree e GitPanel)
 
-- **Righe:** corpo 13 px, meta 11,5 px tabulare. L'anello di fuoco globale si disegna all'interno (`outline-offset: -2px`) perché le righe stanno in contenitori che tagliano; il campo di rinomina alto 18 px usa `outline-offset: 0`.
+- **Righe:** corpo 13 px, meta 11,5 px tabulare. Il fuoco da tastiera è il velo globale `--focus-wash`.
 - **Icone dei file (modello VS Code):** forma Lucide per famiglia e tinta per linguaggio. Forme: `IconFileCode` per sorgenti e markup, `IconFileBraces` per JSON, `IconFileText` per testo, Markdown e PDF, `IconFileCog` per configurazioni e progetti (`toml`, `yaml`, `.env`, `csproj`, `.gitignore`), `IconFileTerminal` per script, `IconFileLock` per i lockfile, `IconFileImage`, `IconFileMusic`, `IconFileVideo`, `IconFileArchive`, `IconFileSpreadsheet`, `IconDatabase` per SQL, `IconFile` di default. La tinta è `oklch(var(--proj-l-ink) var(--proj-c-ink) <hue>)`: la rampa d'inchiostro dei progetti, abbassata sui temi chiari da `applyAnchors`, quindi stessa leggibilità per ogni linguaggio (TS 245, JS 95, JSON 90, Svelte 35, Rust 55, HTML 50, CSS 215…). File senza tinta e cartelle: `--ink-muted`.
 - **Struttura:** i file hanno uno spazio vuoto largo quanto la freccia, così il loro nome si allinea a quello delle cartelle sorelle. Sotto la freccia di ogni cartella aperta (radice esclusa) una guida verticale da 1 px in `--line-strong` mostra fin dove arriva il contenuto; diventa `--ink-faint` quando puntatore o fuoco stanno su un figlio diretto.
 - **Esclusi da Git:** `project_git_ignored` (`git ls-files --others --ignored --exclude-standard --directory`) restituisce i percorsi ignorati, con le cartelle ignorate per intero ridotte a una voce; un nodo è escluso se lo è lui o un antenato. Righe escluse e cartelle rumorose (`bin`, `obj`, `node_modules`) hanno il nome `--ink-faint` e l'icona a opacità 0,55.
 - **Cartelle:** si aprono con `tray-in`/`tray-out` a `--dur-row`; la radice che nasce aperta resta ferma. Allo switch di progetto o di corsia dissolvono solo le righe nuove (Targeted-Dissolve Rule).
-- **Ricerca:** lettere trovate sottolineate in `--warn` da 2 px, peso 700, testo `--ink`; l'anello da 2 px lo porta l'involucro del campo.
+- **Ricerca:** lettere trovate sottolineate in `--warn` da 2 px, peso 700, testo `--ink`; a fuoco l'involucro del campo prende `--bg-hover`.
 - **Git e storico:** testata compatta con il ramo, Pull e Push. Lo stato di GitHub Actions distingue esito e attività con testo e icona. Sotto, un selettore Lavori / Sessioni / Commit e una ricerca comune. Il lavoro collega le conversazioni e i commit documentati, senza dedurli dalla sola data. Senza repository rimane lo storico. Le operazioni Git di dettaglio non devono togliere spazio alla lettura quotidiana.
 - **`GitDiffBadge`:** `+N` in `--success`, `−N` (U+2212) in `--danger`; meta 11,5 px (alto 18 px), compatto in didascalia 11 px (alto 16 px).
 
@@ -964,7 +964,7 @@ Conferma che nasce da un oggetto preciso e resta attaccata a quell'oggetto (`src
 Classi CSS opt-in definite a livello globale in `src/lib/styles/studio.css` per i controlli dell'officina:
 
 - **Approccio opt-in:** nessuna regola distruttiva o reset universale sui tag `<input>`, `<select>` o `<button>`, garantendo che i controlli integrati in Monaco Editor, xterm.js o i canvas non vengano alterati.
-- **Campi `.ui-input` e `.ui-select`:** altezza 30 px, padding orizzontale 8 px (`--space-2`), font UI da 13 px (`--text-body`, peso 450), fondo `--bg-sunken`, bordo `--line`, raggio 6 px (`--radius-md`), caret `--brand-ink`. In hover passano a bordo `--line-strong`; a fuoco bordo `--brand` con l'anello globale interno.
+- **Campi `.ui-input` e `.ui-select`:** altezza 30 px, padding orizzontale 8 px (`--space-2`), font UI da 13 px (`--text-body`, peso 450), fondo `--bg-sunken`, bordo `--line`, raggio 6 px (`--radius-md`), caret `--brand-ink`. In hover passano a bordo `--line-strong`; a fuoco bordo `--brand` da 1 px, senza anello.
 - **Pulsanti `.ui-button`:** altezza dal contenuto, padding 5 px 12 px, font UI da 12 px (`--text-label`, peso 540), raggio 6 px (`--radius-md`), gap 8 px. Quattro varianti cromatiche:
   - `.ui-button-secondary`: fondo `--bg-raised`, bordo `--line`, testo `--ink`. Hover: fondo `--bg-hover`, bordo `--line-strong`.
   - `.ui-button-ghost`: fondo e bordo trasparenti, testo `--ink-muted`. Hover: fondo `--bg-hover`, testo `--ink`. È la secondaria accanto a `.ui-button-primary` (piede della scheda domanda, proposta di regola).
@@ -990,7 +990,7 @@ Classi CSS opt-in definite a livello globale in `src/lib/styles/studio.css` per 
 
 ### Campo prompt fuori dalla chat (PromptField)
 
-- **Registro:** `ComposerEditor` nella sagoma `.composer-shell`, font UI 15/24, fuoco visibile da 2 px `--brand`; minimo 96 px e massimo 280 px con scorrimento.
+- **Registro:** `ComposerEditor` nella sagoma `.composer-shell`, font UI 15/24, a fuoco bordo `--line-strong`; minimo 96 px e massimo 280 px con scorrimento.
 - **Testo semplice:** nessuna palette o ricostruzione dei badge nelle impostazioni globali. `@file` e `/skill:...` restano letterali anche quando si riapre una bozza o arriva testo generato dall'AI.
 - **Tastiera:** Invio va a capo; Ctrl/⌘+Invio conferma; Esc annulla il modulo, non il dialogo padre. L'azione `escapeDismiss` consuma Esc in capture prima dei listener nativi del focus trap; il `ComposerEditor` abilitato espone `tabindex="0"`.
 - **Consumatori:** testo delle direttive, istruzioni per generarle o affinarle e prompt dei suggerimenti.
@@ -1002,7 +1002,7 @@ Primitiva accessibile per preferenze binarie (`src/lib/ui/Switch.svelte`).
 
 - **Geometria:** traccia da 32×18 px con raggio completo (`--radius-full`), cursore circolare (thumb) da 12×12 px con corsa di 14 px.
 - **Colori:** a riposo traccia `--bg-sunken` con bordo `--line-strong` e cursore `--ink`. Quando attivo (`checked`), traccia e bordo passano a `--brand`; il cursore resta `--ink`. Nessuna vista ridefinisce questi stili.
-- **Stato di fuoco:** anello interno da 2 px, `--brand` da spento e `--ink` da acceso.
+- **Stato di fuoco:** alone neutro `--focus-halo`, solo da tastiera.
 - **Accessibilità:** implementato con `<input type="checkbox" role="switch">` nativo, etichetta testuale opzionale cliccabile, supporto tastiera con Spazio.
 - **Primi consumatori:** `GeneralSection` e `ProjectBarSection`.
 
@@ -1012,7 +1012,7 @@ Primitiva per la selezione mutualmente esclusiva di viste o modalità (`src/lib/
 
 - **Stato attivo neutro (The Neutral-Active Rule):** il pulsante attivo prende fondo `--bg-active`, testo `--ink` e peso 600. Non usa mai il colore `--brand`, preservando l'accento unicamente per azioni primarie, focus e indicatori attivi.
 - **Contenitore:** fondo `--bg-sunken`, bordo perimetrale da 1 px in `--line`, raggio 6 px (`--radius-md`), divisori interni da 1 px `--line`.
-- **Navigazione da tastiera:** roving tabindex con frecce direzionali (Orizzontali e Verticali) che saltano automaticamente le opzioni disabilitate; selezione immediata con `Spazio` o `Invio`. Fuoco con contorno da 2 px `--brand` e offset -2 px.
+- **Navigazione da tastiera:** roving tabindex con frecce direzionali (Orizzontali e Verticali) che saltano automaticamente le opzioni disabilitate; selezione immediata con `Spazio` o `Invio`. Fuoco con il velo `--focus-wash`.
 - **Modalità `tablist`:** le opzioni diventano `role="tab"` con `aria-controls` verso i pannelli (`tabIdPrefix`, `panelIdPrefix`); serve alle sottoschede dentro una colonna che ha già una `ColumnTabs`. Con `fill` occupa tutta la larghezza a opzioni di pari misura.
 - **Conteggi:** `count` opzionale per opzione, pillola condivisa `.ui-count` meta tabulare con colore ereditato su `--bg-hover`; con `countTone: 'attention'` fondo `--warn` al 22% e testo `--ink`.
 - **Opzioni iconiche:** un'opzione può definire un'icona Lucide (`icon`) che sostituisce l'etichetta; l'etichetta testuale rimane come nome accessibile (`aria-label`) e testo del `Tooltip` conforme a WCAG (D8). Pulsante iconico da 28 px con altezza 26 px e `--icon-size: 14px`, divisori da 1 px preservati.
@@ -1025,7 +1025,7 @@ Primitiva per valori numerici discreti e continui (`src/lib/ui/Slider.svelte`).
 - **Geometria di default:** traccia alta 20 px a raggio completo (`--radius-full`) con fondo `--bg-sunken` e bordo da 1 px `--line`. Cursore circolare da 22×22 px in `--ink` che sporge dalla traccia, con un anello di 2 px nel colore della superficie che lo ospita (`--slider-ring`, default `--bg-raised`): lo stacca dal riempimento senza ombra.
 - **Passi discreti e magnetismo:** fino a 30 passi visualizza punti da 4 px dentro la traccia (`--on-brand` al 60% sul riempimento, `--ink-faint` oltre); i punti vicini al cursore si ingrandiscono a 1.5x (magnetismo) prima dell'aggancio allo scatto. Nessuna etichetta sotto i passi.
 - **Flat-by-default:** né la traccia né il cursore possiedono ombre (`box-shadow: none`), in stretta conformità alla regola Flat-By-Default.
-- **Stato di fuoco e trascinamento:** contorno da 2 px in `--brand` con offset di 2 px sulla traccia; durante il drag il cursore si espande a scala 1.06x.
+- **Stato di fuoco e trascinamento:** alone neutro `--focus-halo` attorno alla traccia; durante il drag il cursore si espande a scala 1.06x.
 - **Riempimento:** barra `--brand` a raggio completo dal bordo sinistro fino al centro del cursore.
 - **Accessibilità:** `role="slider"`, `aria-valuemin`, `aria-valuemax`, `aria-valuenow`, `aria-valuetext`, supporto per frecce (passo singolo), Pagina Su/Giù (passi multipli) e Home/End.
 - **Slider del thinking (`ReasoningSlider`):** sopra la traccia solo il nome del livello, centrato, in titolo 16/550 `--brand-ink` (6,48:1 su `--bg-raised`). La descrizione del livello sta nel valore accessibile (`aria-valuetext`), non a schermo. Il consumatore sceglie i livelli offerti: la chat non ha «Auto», che vale per task e ruoli.
@@ -1248,7 +1248,7 @@ un'icona, mai un'emoji.
 - **Do** usare `tabular-nums` su ogni numero che cambia.
 - **Do** scegliere il raggio dal ruolo della superficie (16 conversazione, 12 agganciato, 10 galleggiante/dialog, 6 controllo, 4 in linea).
 - **Do** annunciare i cambi di stato con una sola regione `aria-live="polite"` aggregata.
-- **Do** mantenere un fuoco visibile su ogni controllo: contorno da 2 px `--brand`, offset -2 px dentro il box, anche negli override locali. Gli anelli di selezione e trascinamento usano bordi o ombre `inset`: gli overflow necessari a scorrimento e troncamento non devono tagliarli, né vanno rimossi per mostrarli. Vale per desktop e Remote.
+- **Do** mostrare il fuoco senza contorni (GRA-022): velo neutro `--focus-wash` su pulsanti, righe e schede, alone `--focus-halo` su caselle, interruttori e cursori, bordo da 1 px o solo cursore nei campi di testo. Il contorno torna soltanto con i temi a contrasto elevato di Windows (`forced-colors`). Gli anelli di selezione e trascinamento usano bordi o ombre `inset`: gli overflow necessari a scorrimento e troncamento non devono tagliarli, né vanno rimossi per mostrarli. Vale per desktop e Remote.
 - **Do** usare un disco neutro (`--ink`) con spunta `--bg-raised` da 10 px per lo stato completato (D1).
 - **Do** riservare lo spazio della scrollbar (`scrollbar-gutter: stable`) solo nei pannelli e negli editor in cui la comparsa della barra sposterebbe il contenuto durante gli aggiornamenti. Nei tooltip, nei menu e nelle liste compatte usare `overflow: auto` o `overflow-y: auto` senza riserva: se il contenuto non scorre, i margini restano simmetrici. La conversazione principale mantiene la propria rotaia.
 - **Do** animare spinner e segni di stato solo se visibili, attivi, nello schermo e nel documento attivo (The Alive-and-Visible Rule).
@@ -1269,6 +1269,7 @@ un'icona, mai un'emoji.
 
 ### Don't:
 
+- **Don't** disegnare un `outline` o un anello colorato per il fuoco, nemmeno negli override locali (GRA-022).
 - **Don't** animare la viewport del terminale.
 - **Don't** dissolvere per intero le colonne allo switch di progetto o di corsia: solo ciò che è cambiato (Targeted-Dissolve Rule).
 - **Don't** sovrapporre controlli, banner o veli alla viewport del terminale: lo Stop sta nella testata, gli errori del provider li mostra la TUI (Clear-Viewport Rule).

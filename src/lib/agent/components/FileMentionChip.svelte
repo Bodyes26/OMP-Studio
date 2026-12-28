@@ -50,7 +50,6 @@
 	}
 
 	.file-mention-btn:focus-visible {
-		outline: 2px solid var(--brand-ink);
-		outline-offset: 1px;
+		box-shadow: var(--focus-wash);
 	}
 </style>

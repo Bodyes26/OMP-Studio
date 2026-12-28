@@ -16,6 +16,8 @@ Ambito: linguaggio visivo «di pietra» esteso dalla finestra Aggiornamenti al r
 
 - **F9 (2026-12-28), sull'interruttore dell'unione dei task:** «questo switch (quando si uniscono più task) non centra nulla col resto del design degli altri switch». Nel modulo, fra pillola ovunque, squadrato ovunque e pillola solo nell'unione, ha scelto la pillola ovunque.
 
+- **F10 (2026-12-28), sul contorno di fuoco da 2 px chiesto da `DESIGN.md`:** «toglimi sta cosa che mi dà fastidio ovunque».
+
 ## Requisiti
 
 Nessuno è implementato nell'app.
@@ -43,6 +45,7 @@ Nessuno è implementato nell'app.
 | GRA-019 | attivo, scelto (F7) | La quota in barra mostra logo del provider, misura e percentuale, senza la parola «Quota»; nome, finestra e ripartenza stanno nel suggerimento e nell'etichetta accessibile. | Con Anthropic al 62% si vedono logo, misura e 62%. |
 | GRA-020 | attivo, scelto (F8); per la forma degli interruttori sostituito da GRA-021 (F9) | Controlli comuni come nella scheda «Elementi»: azione principale piena, raggio 4 px, interruttori e caselle squadrati, scelte alternative con sottolineatura, righe divise da linee per coda e avvisi, trame di caratteri per vuoto e caricamento. | Finestra di conferma, impostazioni e coda hanno gli stessi pulsanti. |
 | GRA-021 | attivo, scelto (F9) | Tutti gli interruttori sono a pillola, come nel menu Assistente del progetto: traccia piena da accesi, cursore tondo. Le caselle restano squadrate. | Unione di più task, Impostazioni e menu Assistente mostrano lo stesso interruttore. |
+| GRA-022 | attivo, scelto (F10) | Nessun contorno di fuoco, su desktop e Remote. Pulsanti, righe e schede prendono un velo neutro da tastiera; caselle, interruttori e cursori un alone neutro; i campi di testo al massimo il bordo da 1 px. Il contorno resta solo con i temi a contrasto elevato di Windows. | Cliccare una ricerca e un campo, poi muoversi con Tab: non compare mai un riquadro colorato e il controllo attivo resta riconoscibile. |
 
 ## Implementazione e verifica
 

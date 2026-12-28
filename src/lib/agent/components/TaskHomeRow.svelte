@@ -488,8 +488,7 @@
 	.undo:focus-visible,
 	.play:focus-visible,
 	.schedule-slot :global(.schedule-trigger:focus-visible) {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.title {

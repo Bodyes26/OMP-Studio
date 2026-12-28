@@ -201,8 +201,7 @@
 	}
 
 	.receipt-btn:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 1px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.receipt-btn.quiet {

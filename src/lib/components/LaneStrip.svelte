@@ -2125,8 +2125,7 @@
 	}
 
 	.lane-scroll-btn:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.lane-tablist-track {
@@ -2287,8 +2286,7 @@
 	}
 
 	.lane-tab:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.lane-type-icon {
@@ -2529,8 +2527,7 @@
 	}
 
 	.lane-new-btn:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.lane-new-btn :global(svg) {

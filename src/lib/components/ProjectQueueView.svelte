@@ -772,8 +772,7 @@
 	.action:focus-visible {
 		background: var(--bg-hover);
 		color: var(--ink);
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.action:disabled {

@@ -1018,8 +1018,7 @@
 	.assist-btn:focus-visible,
 	.assist-cancel:focus-visible,
 	.assist-slider:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 1px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.assist-keep {

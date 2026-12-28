@@ -249,8 +249,7 @@
 	}
 
 	.copy-btn:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 1px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.copy-btn.is-disabled {
@@ -318,8 +317,7 @@
 	}
 
 	button.diff-badge:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 1px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.diff-add {

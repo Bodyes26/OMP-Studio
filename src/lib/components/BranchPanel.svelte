@@ -446,9 +446,7 @@
 	}
 
 	.branch-search input:focus {
-		outline: 2px solid var(--brand);
-		outline-offset: -1px;
-		border-color: transparent;
+		border-color: var(--brand);
 	}
 
 	.branch-shortcut {
@@ -537,14 +535,6 @@
 
 	.branch-row:active {
 		background: var(--bg-active);
-	}
-
-	.branch-row:focus-visible,
-	.branch-pin:focus-visible,
-	.branch-track-btn:focus-visible,
-	.branch-more:focus-visible,
-	.branch-section-toggle:focus-visible {
-		outline-offset: -2px;
 	}
 
 	.branch-name {

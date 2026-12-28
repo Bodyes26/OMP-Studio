@@ -194,8 +194,7 @@
 		color: var(--brand-ink);
 	}
 	.ask-reopen:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.ask-record {
@@ -229,8 +228,7 @@
 		color: var(--brand-ink);
 	}
 	.ask-record > summary:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 2px;
+		box-shadow: var(--focus-wash);
 		border-radius: var(--radius-md);
 	}
 	.summary-icon {
@@ -398,8 +396,7 @@
 		border-color: var(--line-strong);
 	}
 	.thumb-btn:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 1px;
+		box-shadow: var(--focus-wash);
 	}
 	.ask-thumb {
 		display: block;

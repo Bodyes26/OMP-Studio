@@ -527,9 +527,7 @@
 	}
 
 	.search-row:focus-within {
-		outline: 2px solid var(--brand);
-		outline-offset: 2px;
-		border-color: transparent;
+		border-color: var(--brand);
 	}
 
 	.search-icon {
@@ -629,8 +627,7 @@
 	.link-row:focus-visible,
 	.expand-btn:focus-visible,
 	.open-sessions:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.entry:active {

@@ -138,13 +138,12 @@
 	}
 
 	.artifact-card:hover {
-		border-color: var(--focus-ring, var(--line-strong));
+		border-color: var(--line-strong);
 		background: var(--bg-hover);
 	}
 
 	.artifact-card:focus-visible {
-		border-color: var(--focus);
-		box-shadow: var(--focus-inset);
+		box-shadow: var(--focus-wash);
 	}
 
 	.artifact-icon-box {

@@ -148,8 +148,7 @@
 
 	.draft-open:focus-visible,
 	.draft-delete:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	@media (prefers-reduced-motion: reduce) {

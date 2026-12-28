@@ -733,8 +733,7 @@
 	}
 
 	.queue-task:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	/* Il contenuto resta nel flusso (altezza invariata) ma non e' ne' visibile
@@ -860,8 +859,7 @@
 	.edit:focus-visible,
 	.read-more:focus-visible,
 	.action:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.content {
@@ -1170,8 +1168,7 @@
 	}
 
 	.chip.remote-confirm:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 1px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.chip.img {

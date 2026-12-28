@@ -110,8 +110,7 @@
 	}
 
 	button:focus-visible {
-		outline: 2px solid var(--focus);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.close {

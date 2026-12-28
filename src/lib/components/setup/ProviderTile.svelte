@@ -277,9 +277,7 @@
 	}
 
 	.tile-idle:focus-visible {
-		outline: none;
-		border-color: var(--brand);
-		box-shadow: var(--focus-inset);
+		box-shadow: var(--focus-wash);
 	}
 
 	.tile-connected {

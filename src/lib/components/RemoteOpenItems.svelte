@@ -101,7 +101,7 @@
 		--icon-size: 14px;
 	}
 	.open-row:hover { background: var(--bg-hover); }
-	.open-row:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+	.open-row:focus-visible { box-shadow: var(--focus-wash); }
 	.open-row :global(svg) { flex: none; color: var(--ink-faint); }
 	/* Scheda attiva sull'altra macchina: è quella che lì si sta guardando. */
 	.open-row[aria-current='true'] .open-file { color: var(--ink); font-weight: 550; }

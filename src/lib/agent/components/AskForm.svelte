@@ -1878,7 +1878,6 @@
 		--ask-edge: color-mix(in oklab, var(--brand-ink) 45%, var(--line));
 		--ask-tick: var(--bg-sunken);
 		--ask-surface: color-mix(in oklab, var(--bg-raised) 95%, var(--ink));
-		--ask-focus: inset 0 0 0 1px var(--brand-ink), inset 0 0 0 4px var(--ask-wash);
 		display: flex;
 		flex-direction: column;
 		background: var(--bg-raised);
@@ -2294,15 +2293,11 @@
 	}
 	.ask-opt:hover .opt-key { color: var(--ink); }
 	.ask-opt:has(.choice-sr:focus-visible) {
-		outline: none;
-		border-color: var(--brand-ink);
-		box-shadow: var(--ask-focus);
+		box-shadow: var(--focus-wash);
 	}
 	.ask-opt:has(.choice-sr:focus-visible) .opt-key { background: var(--brand-ink); border-color: transparent; color: var(--ask-tick); }
 	.opt-quick:focus-visible, .subtle:focus-visible, .summary-head:focus-visible, .prompt:focus-visible {
-		outline: 2px solid var(--brand-ink);
-		outline-offset: -3px;
-		box-shadow: inset 0 0 0 4px var(--bg-raised);
+		box-shadow: var(--focus-wash);
 	}
 	.ask-opt.disabled {
 		opacity: 0.5;

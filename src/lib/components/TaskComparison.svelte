@@ -100,7 +100,6 @@
 	.versions label { display:flex; flex-direction:column; gap:8px; min-width:0; font-weight:550; }
 	textarea { flex:1; width:100%; min-height:200px; box-sizing:border-box; padding:12px; font:400 15px/1.5 var(--font-ui); resize:vertical; border:1px solid var(--line); border-radius:var(--radius-md); background:var(--bg-raised); color:var(--ink); }
 	textarea[readonly] { color:var(--ink-muted); background:var(--bg-sunken); }
-	textarea:focus-visible { outline:1px solid var(--brand-ink); }
 	fieldset { display:flex; gap:8px; flex-wrap:wrap; margin:0; padding:0; border:0; min-width:0; font-size:var(--text-label); }
 	legend { margin-bottom:6px; }
 	fieldset label { padding:4px 8px; background:var(--bg-raised); border:1px solid var(--line); border-radius:var(--radius-md); }

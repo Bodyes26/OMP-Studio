@@ -294,8 +294,7 @@
 
 	.ref:focus-visible,
 	.close:focus-visible {
-		outline: 2px solid var(--focus);
-		outline-offset: 1px;
+		box-shadow: var(--focus-wash);
 		border-radius: var(--radius-sm);
 	}
 

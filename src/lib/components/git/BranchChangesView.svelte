@@ -276,7 +276,6 @@
 
 	.branch-row:focus-visible {
 		background: var(--bg-active);
-		outline-offset: -2px;
 	}
 
 	.chevron {

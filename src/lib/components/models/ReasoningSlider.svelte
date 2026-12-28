@@ -254,8 +254,7 @@
 	}
 
 	.liquid-track:focus-visible {
-		outline: 2px solid var(--brand-ink);
-		outline-offset: 3px;
+		box-shadow: var(--focus-halo);
 	}
 
 	.liquid-track.grabbing {

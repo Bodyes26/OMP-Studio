@@ -2931,7 +2931,6 @@ $effect(() => {
 	@container (max-width:380px) {
 		.composer-shell.fresh {--editor-min-height:44px;--text-chat:var(--text-prose)}
 	}
-	.composer-shell:focus-within {box-shadow:var(--shadow-dock),0 0 0 2px color-mix(in oklab,var(--brand) 9%,transparent)}
 	.toolbar-left :global(.menu-button.composer-mode) {color:var(--ink-muted)}
 	.cite-tasks {
 		display:flex;align-items:center;gap:6px;--icon-size:14px;

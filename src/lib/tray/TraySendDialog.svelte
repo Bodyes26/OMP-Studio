@@ -527,8 +527,7 @@
 		outline: none;
 	}
 	.tray-paste-zone:focus-visible {
-		border-color: var(--brand);
-		box-shadow: 0 0 0 1px var(--brand);
+		box-shadow: var(--focus-wash);
 	}
 	.tray-summary {
 		display: flex;

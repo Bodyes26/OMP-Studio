@@ -147,8 +147,7 @@
 	}
 
 	.content-card :global(.cc-act:focus-visible) {
-		outline: 2px solid var(--brand-ink);
-		outline-offset: 2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.content-card :global(.cc-act:disabled) {

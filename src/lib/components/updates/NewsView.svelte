@@ -129,7 +129,7 @@
 
 <style>
 	button { border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; }
-	button:focus-visible { outline: 2px solid var(--brand-ink); outline-offset: 2px; }
+	button:focus-visible { box-shadow: var(--focus-wash); }
 	.layout { display: grid; grid-template-columns: 272px minmax(0, 1fr); height: 560px; min-height: 0; }
 	.side { position: relative; border-right: 1px solid var(--line-strong); overflow: hidden; min-height: 0; }
 	.tabs { position: absolute; left: 24px; top: 24px; display: flex; gap: 18px; }

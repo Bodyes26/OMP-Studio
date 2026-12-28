@@ -401,10 +401,6 @@
 		color: var(--ink);
 	}
 
-	.confirm-btn:focus-visible {
-		outline-offset: -2px;
-	}
-
 	.item-row :global(.tooltip-wrapper) {
 		flex-shrink: 0;
 		display: inline-flex;
@@ -470,10 +466,6 @@
 
 	.secondary-action-btn:active {
 		background: var(--bg-active);
-	}
-
-	.secondary-action-btn:focus-visible {
-		outline-offset: -2px;
 	}
 
 
@@ -556,10 +548,6 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.item:focus-visible {
-		outline-offset: -2px;
-	}
-
 	.shortcut {
 		margin-left: auto;
 		padding-left: var(--space-3);

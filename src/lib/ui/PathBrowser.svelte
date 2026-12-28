@@ -645,11 +645,6 @@
 		scrollbar-gutter: stable;
 	}
 
-	.pb-list:focus-visible {
-		box-shadow: inset 0 0 0 1px var(--brand);
-		border-radius: var(--radius-md);
-	}
-
 	.pb-row {
 		display: flex;
 		align-items: center;
@@ -672,8 +667,7 @@
 	}
 
 	.pb-list:focus-within .pb-row.cursor {
-		background: var(--bg-hover);
-		box-shadow: inset 0 0 0 1px var(--line-strong);
+		background: var(--bg-active);
 	}
 
 	.pb-row.sel {

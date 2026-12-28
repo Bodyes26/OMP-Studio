@@ -483,8 +483,7 @@
 	}
 
 	.close-btn:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.body {
@@ -641,8 +640,7 @@
 	}
 
 	button.group-reason:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.run-first {
@@ -655,8 +653,7 @@
 	}
 
 	.run-first:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.run-first.blocked {
@@ -734,8 +731,7 @@
 	}
 
 	.gate-actions button:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.gate-note {

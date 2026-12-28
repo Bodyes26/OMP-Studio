@@ -1536,8 +1536,6 @@
 	.text-input:focus-visible,
 	.select-input:focus-visible,
 	.textarea-input:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
 		border-color: var(--brand);
 	}
 

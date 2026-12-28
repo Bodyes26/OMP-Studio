@@ -1406,7 +1406,7 @@
 	}
 
 	.hit:focus-visible {
-		outline: calc(2px / var(--zoom)) solid var(--focus);
+		background: color-mix(in srgb, var(--ink) 8%, transparent);
 	}
 
 	/* Con il movimento ridotto il bordo resta fisso per la stessa durata. */

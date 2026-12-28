@@ -2883,8 +2883,7 @@
 	}
 
 	.editor-tab-file:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.tab-label {
@@ -2970,8 +2969,7 @@
 
 	.close-tab:focus-visible {
 		opacity: 1;
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.editor-tab:hover .saved-mark,

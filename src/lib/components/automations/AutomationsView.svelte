@@ -706,11 +706,8 @@
 
 	.search-box:focus-within {
 		border-color: var(--brand);
-		box-shadow: inset 0 0 0 1px var(--brand);
 	}
 
-	/* Il campo vive dentro l'involucro: il fuoco lo dichiara l'involucro con
-	   bordo e anello brand, cosi' il ring non viene tagliato dal bordo tondo. */
 	.search-input {
 		flex: 1;
 		background: transparent;

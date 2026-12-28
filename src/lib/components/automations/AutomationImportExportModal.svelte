@@ -380,12 +380,6 @@
 		box-sizing: border-box;
 	}
 
-	/* Anche la vista non modificabile e' un campo: il fuoco deve vedersi. */
-	.json-textarea:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
-	}
-
 	.json-textarea.editable {
 		border: 1px solid var(--line);
 		border-radius: var(--radius-md);

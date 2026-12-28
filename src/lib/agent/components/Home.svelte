@@ -100,8 +100,7 @@
 	}
 
 	.home-resume-btn:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.home-resume-icon,

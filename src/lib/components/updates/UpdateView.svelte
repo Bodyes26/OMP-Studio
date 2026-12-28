@@ -261,7 +261,7 @@
 		cursor: pointer;
 	}
 	button:disabled { cursor: default; opacity: 0.55; }
-	button:focus-visible { outline: 2px solid var(--brand-ink); outline-offset: 2px; }
+	button:focus-visible { box-shadow: var(--focus-wash); }
 	p { margin: 0; }
 
 	.scene { position: relative; height: 352px; flex: 0 1 auto; min-height: 260px; overflow: hidden; }

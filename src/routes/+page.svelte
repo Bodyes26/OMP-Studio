@@ -8414,8 +8414,7 @@
 	}
 
 	.splitter:focus-visible {
-		outline: 1px solid var(--brand);
-		outline-offset: -1px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.splitter:hover,

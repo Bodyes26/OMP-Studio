@@ -112,9 +112,7 @@
 		border-color: var(--line);
 	}
 	.statusbar-chip:focus-visible {
-		outline: none;
-		border-color: var(--brand);
-		box-shadow: 0 0 0 1px var(--brand);
+		box-shadow: var(--focus-wash);
 	}
 	.statusbar-chip.brand {
 		color: var(--brand-ink);

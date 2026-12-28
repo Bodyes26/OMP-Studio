@@ -80,7 +80,7 @@
 		transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
 	}
 	.versions:hover { color: var(--ink); background: var(--bg-hover); }
-	.versions:focus-visible { outline: 2px solid var(--brand-ink); outline-offset: -1px; }
+	.versions:focus-visible { box-shadow: var(--focus-wash); }
 	.mark { display: inline-flex; flex-shrink: 0; }
 	.notice { display: inline-flex; align-items: center; gap: 6px; max-width: 320px; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--ink); }
 	.notice.quiet { font-weight: 450; color: var(--ink-muted); }

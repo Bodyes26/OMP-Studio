@@ -462,8 +462,7 @@
 	}
 
 	.tool-row:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.row-icon-slot {
@@ -672,8 +671,7 @@
 	}
 
 	.cite-command-btn:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.cite-command-btn :global(svg) {
@@ -717,8 +715,7 @@
 	}
 
 	.summary-btn:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.summary-diff {
@@ -771,8 +768,7 @@
 	}
 
 	.previous-row:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.batch,

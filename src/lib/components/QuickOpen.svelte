@@ -398,10 +398,6 @@
 		background: var(--bg-active);
 	}
 
-	.quick-open-row:focus-visible {
-		outline-offset: -2px;
-	}
-
 	.quick-open-row.browse {
 		color: var(--ink-muted);
 	}

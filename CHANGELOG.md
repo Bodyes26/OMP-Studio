@@ -21,6 +21,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ### Changed
 
 - **Design: Interruttori uguali ovunque** — Tutti gli interruttori, compreso quello che compare quando unisci più task, hanno la stessa forma a pillola del menu Assistente del progetto (GRA-021).
+- **Progetti: Niente più contorni colorati** — Ricerche, campi, pulsanti e righe non mostrano più il riquadro colorato quando li selezioni, su desktop e Remote. Con la tastiera il controllo attivo si riconosce da un velo neutro (GRA-022).
 - **Design: Una scheda per ogni design** — Ogni design ha la propria scheda accanto ai file, col suo nome. Gli altri si aprono dal menu «…» o con `/design` (SD-033).
 - **Design: Barra riordinata** — A sinistra la versione, al centro la tavola, a destra le azioni, con Affianca e Approva sempre in vista. Lo zoom sta sulla tela (SD-032).
 - **Design: Cambio di versione immediato** — Tornare a una versione già vista non ricarica nulla e ritrovi il prototipo come l'avevi lasciato. Si muovono solo le tavole cambiate, e una tavola si apre crescendo dal suo posto (SD-025, SD-026, SD-027, SD-029).

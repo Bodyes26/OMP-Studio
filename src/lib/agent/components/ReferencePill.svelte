@@ -326,8 +326,7 @@
 	}
 
 	button.ref-pill:focus-visible {
-		outline: 2px solid var(--brand-ink);
-		outline-offset: 1px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.ref-pill-meta,

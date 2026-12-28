@@ -510,8 +510,7 @@
 	}
 
 	.row-main:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.row.active .row-main {

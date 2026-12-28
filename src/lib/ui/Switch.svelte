@@ -132,13 +132,7 @@
 	}
 
 	.switch-input:focus-visible ~ .switch-track {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
-	}
-
-	/* Sulla traccia accesa, gia' --brand, un anello interno --brand non si vedrebbe. */
-	.switch-root.checked .switch-input:focus-visible ~ .switch-track {
-		outline-color: var(--ink);
+		box-shadow: var(--focus-halo);
 	}
 
 	.switch-label {

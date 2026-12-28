@@ -1171,8 +1171,7 @@
 	.endbar-btn:focus-visible,
 	.ask-pill:focus-visible,
 	.notice-open:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.bar-title {

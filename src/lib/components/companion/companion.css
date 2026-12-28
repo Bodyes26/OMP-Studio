@@ -202,17 +202,13 @@
 	--quick-task-radius: calc(var(--radius-2xl) + var(--space-2));
 	border-color: var(--line-strong);
 	border-radius: var(--quick-task-radius);
-	outline: 4px solid transparent;
-	outline-offset: 0;
 	transition:
 		border-color var(--dur-fast) var(--ease-out),
-		box-shadow var(--dur-base) var(--ease-out),
-		outline-color var(--dur-fast) var(--ease-out);
+		box-shadow var(--dur-base) var(--ease-out);
 }
 
 .quick-task-section .composer-area > .composer-shell:focus-within {
 	border-color: var(--brand);
-	outline-color: color-mix(in oklch, var(--brand) 16%, transparent);
 	box-shadow: var(--shadow-raise);
 }
 
@@ -472,8 +468,7 @@
 }
 
 .rail-arrivals:focus-visible {
-	outline: 2px solid var(--focus);
-	outline-offset: 2px;
+	box-shadow: var(--focus-wash);
 }
 
 .priority-project.gone,
@@ -1352,8 +1347,7 @@
 }
 
 .card-headsup:focus-visible {
-	outline: 2px solid var(--focus);
-	outline-offset: -2px;
+	box-shadow: var(--focus-wash);
 	border-radius: var(--radius-sm);
 }
 
@@ -1600,8 +1594,7 @@
 	gap: var(--space-2);
 }
 
-/* Una risposta scritta e' un prompt: voce chat 15/24. Il fuoco e' l'anello
-   globale da 2 px. */
+/* Una risposta scritta e' un prompt: voce chat 15/24. */
 .reply-input {
 	width: 100%;
 	box-sizing: border-box;

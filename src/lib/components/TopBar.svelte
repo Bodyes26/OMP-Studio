@@ -1796,8 +1796,7 @@
 	}
 
 	.app-icon-btn:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 1px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.app-icon-btn.collapsed {
@@ -1957,8 +1956,7 @@
 	}
 
 	.tab-scroll-btn:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.tab-container {
@@ -2026,7 +2024,7 @@
 	.tab-menu:hover,
 	.tab-menu[aria-expanded='true'] { background: var(--bg-hover); color: var(--ink); }
 	.tab-menu:active { background: var(--bg-active); color: var(--ink); }
-	.tab-menu:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+	.tab-menu:focus-visible { box-shadow: var(--focus-wash); }
 
 	/* Riordino manuale: la tessera trascinata segnala il punto di sgancio con
 	   una barra sottile, mai con un'animazione che distragga. */
@@ -2082,14 +2080,6 @@
 		padding: 0;
 	}
 
-	/* Tessera in focus da tastiera: filetto interno sottile come quello del
-	   pannello aperto. L'outline da 2px della regola globale su WebKit (macOS)
-	   compare anche dopo il click, perche' il fuoco torna alla tessera da script. */
-	.tab:focus-visible,
-	.tab-add:focus-visible {
-		outline: none;
-		box-shadow: inset 0 0 0 1px var(--ink-faint);
-	}
 	/* La tessera non ha piu' una larghezza massima: si allarga quando il suo
 	   progetto viene aperto e si stringe quando un altro prende il posto. Il
 	   solo tetto e' sul nome. */
@@ -2604,8 +2594,7 @@
 
 	.settings-chip:focus-visible,
 	.setup-chip:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	/* Salute dei modelli e setup mancante: ambra, con il suo segno. */
@@ -2682,8 +2671,7 @@
 	}
 
 	.win-btn:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.win-btn.close:hover {

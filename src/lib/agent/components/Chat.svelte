@@ -2402,7 +2402,7 @@
 	}
 	.home-new-task :global(svg) { color: var(--brand-ink); }
 	.home-new-task:hover { background: var(--bg-hover); }
-	.home-new-task:focus-visible { outline: 2px solid var(--brand-ink); outline-offset: 2px; }
+	.home-new-task:focus-visible { box-shadow: var(--focus-wash); }
 	.home-new-task kbd {
 		padding: 1px 4px;
 		border: 1px solid var(--line);
@@ -2657,8 +2657,7 @@
 		border-color: var(--brand-ink);
 	}
 	.timeline-pin button:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 2px;
+		box-shadow: var(--focus-wash);
 	}
 	.timeline-pin button :global(svg) {
 		flex: none;
@@ -2696,8 +2695,7 @@
 		width: 32px;
 	}
 	.timeline-ticks:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 1px;
+		box-shadow: var(--focus-wash);
 		border-radius: var(--radius-md);
 	}
 	.timeline-marks {
@@ -2856,8 +2854,7 @@
 		background: var(--bg-hover);
 	}
 	.timeline-back button:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 	.timeline-back button :global(svg) {
 		width: 13px;

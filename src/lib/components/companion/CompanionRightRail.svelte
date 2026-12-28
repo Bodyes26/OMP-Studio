@@ -373,7 +373,7 @@
 	.queue-task-preview .global-queue-title { display: block; font-weight: 650; }
 	.queue-task-body { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ink-muted); font-size: 12px; line-height: 1.5; margin-bottom: 6px; }
 	.queue-task-body.expanded { white-space: pre-wrap; overflow-wrap: anywhere; }
-	.queue-group-heading:focus-visible, .queue-task-preview:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+	.queue-group-heading:focus-visible, .queue-task-preview:focus-visible { box-shadow: var(--focus-wash); }
 	.generating { animation: title-pulse 1.4s ease-in-out infinite; color: var(--ink-muted); }
 	@keyframes title-pulse { 50% { opacity: .45; } }
 	@media (prefers-reduced-motion: reduce) { .generating { animation: none; } }

@@ -1300,8 +1300,7 @@
 	}
 
 	.tool-btn:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -1px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.tool-btn:disabled {
@@ -1442,11 +1441,7 @@
 		padding: 7px 9px;
 	}
 
-	/* Il campo vive dentro un popover: senza anello esplicito il fuoco da
-	   tastiera non si vedeva affatto. */
 	.np-input:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: 0;
 		border-color: color-mix(in oklch, var(--brand) 55%, transparent);
 	}
 

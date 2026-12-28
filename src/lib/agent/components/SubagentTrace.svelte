@@ -103,7 +103,7 @@
 	.agents-header { width:100%; display:flex; align-items:center; gap:var(--space-2); background:none; border:0; color:inherit; cursor:pointer; padding:var(--space-1) 0; border-radius:var(--radius-sm); font:inherit; text-align:left; min-width:0; }
 	.agents-header:hover { color:var(--ink); }
 	.agents-header.empty { cursor: default; }
-	.agents-header:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
+	.agents-header:focus-visible { box-shadow: var(--focus-wash); }
 	/* La tinta dell'accento segnala il lavoro in corso sul solo glifo: il
 	   testo resta neutro, cosi' una traccia viva non colora tutta la riga. */
 	.agents-trace.live .trace-icon { color:var(--brand-ink); }
@@ -118,7 +118,7 @@
 	.agent-row :global(.agent-model) { flex-basis:100%; padding-left:calc(14px + var(--space-2)); }
 	.agent-name { background:none; border:0; color:var(--ink); padding:0; font:inherit; font-weight:600; cursor:pointer; border-radius:var(--radius-sm); }
 	.agent-name:hover { text-decoration:underline; text-underline-offset:2px; text-decoration-thickness:1px; }
-	.agent-name:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
+	.agent-name:focus-visible { box-shadow: var(--focus-wash); }
 	.agent-task { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 	.agent-status { color:var(--ink-muted); font-family:var(--font-mono); font-size:var(--text-meta); flex-shrink:0; }
 	.agent-row .meta { margin-left:auto; white-space:nowrap; }

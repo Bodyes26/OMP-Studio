@@ -813,7 +813,7 @@
 	.prompt:focus {
 		outline: none;
 		border-color: var(--line-strong);
-		box-shadow: var(--shadow-dock), 0 0 0 2px color-mix(in oklab, var(--brand) 9%, transparent);
+		box-shadow: var(--shadow-dock);
 	}
 
 	.media-bar {
@@ -1211,8 +1211,7 @@
 	.actions button:focus-visible,
 	.icon-btn:focus-visible,
 	.link:focus-visible {
-		outline: 2px solid var(--brand);
-		outline-offset: -2px;
+		box-shadow: var(--focus-wash);
 	}
 
 	.spinner {
