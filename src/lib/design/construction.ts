@@ -50,7 +50,7 @@ export function buildsFor<T extends BuildSource>(
 		(build) =>
 			build.projectKey === target.projectKey &&
 			build.machine === target.machine &&
-			(build.fileId === target.designId || 
+			(build.fileId === target.designId ||
 				(target.only && build.fileId === null && build.name === null) ||
 				(target.draft === true && build.fileId === null && build.name !== null && designSlug(build.name) === target.designId))
 	);
