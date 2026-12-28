@@ -1083,7 +1083,7 @@
 				class:turn-boundary={kind === 'user' && i > 0}
 				class:after-user={prevKind === 'user'}
 				class:system-tight={kind === 'system' && prevKind === 'system'}
-				in:chatReveal={{ duration: disableAnimations || historyStart !== null || !visible ? 0 : 210 }}
+				in:chatReveal={{ duration: disableAnimations || historyStart !== null || !visible || (rowId(item) ?? Infinity) <= session.adoptedEntryId ? 0 : 210 }}
 			>
 				{#if kind === 'user'}<TurnRule at={item.kind === 'single' && item.entry.kind === 'user' ? item.entry.messageTs : undefined} seed={i} />{/if}
 				{#if item.kind === 'tool-group'}

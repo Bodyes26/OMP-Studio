@@ -80,6 +80,8 @@ interface AskFormRequest {
 	error?: string;
 	current?: Record<string, string>;
 	recommended?: Record<string, string>;
+	/** Domanda di un processo precedente: la sua tool call non e' in corso e puo' mancare dallo storico. */
+	reopened?: true;
 }
 
 /** Stesso criterio di `src/lib/agent/askForm.ts` (`isAskImageData`). */
@@ -257,6 +259,7 @@ interface DialogOptions { signal?: AbortSignal; timeout?: number }
 interface StudioUi {
 	formDialog?: (html: string, options?: DialogOptions) => Promise<{ data: AskFormData; timedOut?: boolean } | undefined>;
 	editor(title: string, prefill: string, options?: DialogOptions): Promise<string | undefined>;
+	notify?(message: string, type: "error"): void;
 }
 interface ToolContext {
 	hasUI?: boolean;
@@ -265,6 +268,8 @@ interface ToolContext {
 	ui: StudioUi;
 	models?: { current(): { input?: string[] } | undefined };
 	model?: { input?: string[] };
+	isIdle?: () => boolean;
+	sessionManager?: { getBranch?: () => unknown[]; getSessionId?: () => string | null };
 	invokeTool?: (params: Record<string, unknown>, options?: { signal?: AbortSignal; onUpdate?: unknown }) => Promise<ToolResult>;
 }
 interface StringSchema { describe(text: string): StringSchema }
@@ -275,6 +280,12 @@ interface StudioApi {
 		strict: boolean; concurrency: "exclusive"; loadMode: "discoverable";
 		execute(id: string, params: { html: string }, signal: AbortSignal | undefined, onUpdate: unknown, ctx: ToolContext): Promise<ToolResult>;
 	}): void;
+	registerCommand?(name: string, command: { description: string; handler: (args: string, ctx: ToolContext) => Promise<void> }): void;
+	appendEntry?(customType: string, data?: unknown): void;
+	sendMessage?(
+		message: { customType: string; content: (TextPart | ImagePart)[]; display: boolean; attribution: "user"; details: Record<string, unknown> },
+		options: { triggerTurn: boolean }
+	): void;
 }
 
 function tr(it: string, en: string): string {
@@ -686,6 +697,177 @@ async function prepareAttachments(submission: AskFormSubmission, ctx: ToolContex
 	}
 }
 
+interface FormOutcome { submission: AskFormSubmission; form: HtmlForm; questions: Record<string, string> }
+
+/** Apre il modulo nella GUI e ripete finche' la risposta e' valida; `undefined` se l'utente lo chiude. */
+async function openForm(html: string, toolCallId: string, ctx: ToolContext, signal?: AbortSignal, reopened = false): Promise<FormOutcome | undefined> {
+	// Il parser canonico arriva a runtime: se manca, l'errore e' esplicito.
+	const modules = await loadFormModules();
+	const form = modules.parseHtmlForm(html);
+	// Un blocco che il frontend non sa disegnare non deve arrivare
+	// alla GUI: la busta verrebbe scartata e l'agente resterebbe
+	// con un editor JSON al posto del modulo.
+	const problem = formBlockProblem(form);
+	if (problem) throw new Error(problem);
+	// omp 19.2/19.3 non manda `cards`: il modello del frontend le vuole.
+	form.cards = form.cards ?? [];
+	const questions = Object.fromEntries([...modules.fieldQuestions(form)].map(([field, question]) => [field.name, question]));
+	const marks = formChoiceMarks(form, html);
+	await prepareForm(form, ctx.cwd || process.cwd(), signal);
+	const request: AskFormRequest = {
+		version: 1, toolCallId, title: tr("Domanda dell'agente", "Agent question"), html,
+		form: { ...form, questions },
+		defaults: formDefaults(form, modules.defaultFormData(form), marks.current),
+		...(Object.keys(marks.current).length > 0 ? { current: marks.current } : {}),
+		...(Object.keys(marks.recommended).length > 0 ? { recommended: marks.recommended } : {}),
+		...(reopened ? { reopened } : {})
+	};
+	for (;;) {
+		const answer = await ctx.ui.editor(`${TITLE_PREFIX}${JSON.stringify({ version: 1, toolCallId })}`, JSON.stringify(request), { signal });
+		if (answer === undefined) return undefined;
+		try {
+			const { submission } = readSubmission(answer, form, modules, (draft) => { request.draft = draft; });
+			await prepareAttachments(submission, ctx);
+			return { submission, form, questions };
+		} catch (error) {
+			if (signal?.aborted) throw error;
+			request.error = error instanceof Error ? error.message : tr("Risposta non valida", "Invalid response");
+		}
+	}
+}
+
+interface FormAnswer { name: string; question: string; answer: string | string[] }
+
+/** Le risposte leggibili che il tool nativo scrive in `details.answers`. */
+function formAnswers({ submission, form, questions }: FormOutcome): FormAnswer[] {
+	const plain = (spans: FormSpan[]): string => spans.map((span) => span.text).join("").trim();
+	const answers: FormAnswer[] = [];
+	for (const field of form.fields) {
+		const value = submission.data[field.name];
+		if (!field.name || value === undefined) continue;
+		const label = (item: string): string => {
+			if (field.kind !== "choice") return item;
+			const option = field.options.find((entry) => entry.value === item);
+			return option ? plain(option.label) || item : `Other: ${item}`;
+		};
+		answers.push({
+			name: field.name,
+			question: questions[field.name] || field.name,
+			answer: Array.isArray(value) ? value.map(label) : label(String(value))
+		});
+	}
+	for (const card of form.cards ?? []) {
+		const value = submission.data[card.name];
+		if (!card.name || typeof value !== "boolean") continue;
+		const first = card.blocks.find((block) => block.kind === "text");
+		answers.push({
+			name: card.name,
+			question: (first?.kind === "text" && plain(first.spans)) || card.name,
+			answer: value ? card.yes : card.no
+		});
+	}
+	return answers;
+}
+
+/** Aggiunge a `base` delega, chiarimenti, note e immagini dell'utente. */
+function composeResult(accepted: AskFormSubmission, base: (TextPart | ImagePart)[], answers: { name: string; question: string }[], fieldQuestions: Record<string, string>): { content: (TextPart | ImagePart)[]; details: Record<string, unknown> } {
+	const content: (TextPart | ImagePart)[] = accepted.action === "delegate"
+		? [{ type: "text" as const, text: `The user explicitly delegates this decision to you. Current form values (not a completed confirmation):\n${JSON.stringify(accepted.data, null, 2)}` }]
+		: [...base];
+	const questionFor = (field: string): string => answers.find((answer) => answer.name === field)?.question || fieldQuestions[field] || field;
+	const clarifications: { field: string; question: string; text: string }[] = [];
+	for (const [field, text] of Object.entries(accepted.clarifications ?? {})) {
+		const question = questionFor(field);
+		clarifications.push({ field, question, text });
+		content.push({
+			type: "text",
+			text: `User asks for clarification — ${question}:\n${text}\n(The user did not answer or approve this item; answer the question and do not treat this as consent. Continue only independent work already authorized.)`
+		});
+	}
+	if (accepted.skipped?.length) content.push({ type: "text", text: `Skipped (neither approved nor declined): ${JSON.stringify(accepted.skipped)}` });
+	if (accepted.annotations.length) content.push({ type: "text", text: "Read each note or image together with its answer. If the combination is not possible, ask before proceeding. A note alone grants no permission." });
+	const annotations: { field: string; note: string; imageCount: number; imageIndices: number[] }[] = [];
+	for (const annotation of accepted.annotations) {
+		const caption = questionFor(annotation.field);
+		if (annotation.note.trim()) content.push({ type: "text", text: `User note — ${caption}:\n${annotation.note}` });
+		const imageIndices: number[] = [];
+		for (const image of annotation.images) {
+			content.push({ type: "text", text: `User attachment — ${caption}` });
+			imageIndices.push(content.length);
+			content.push(image);
+		}
+		annotations.push({ field: annotation.field, note: annotation.note, imageCount: annotation.images.length, imageIndices });
+	}
+	return {
+		content,
+		details: {
+			annotations,
+			delegated: accepted.action === "delegate",
+			...(clarifications.length > 0 ? { clarifications } : {}),
+			...(accepted.skipped?.length ? { skipped: accepted.skipped } : {})
+		}
+	};
+}
+
+// Domanda rimasta senza risposta alla chiusura della sessione (ASK-033). La
+// chiamata originale e' gia' chiusa in omp e via RPC non si puo' riaprire: il
+// modulo torna da un comando e la risposta parte come messaggio dell'utente,
+// legata alla domanda da `details.toolCallId`.
+const ASK_COMMAND = "studio-ask";
+const ASK_ANSWER_TYPE = "studio-ask-answer";
+const ASK_DISMISSED_TYPE = "studio-ask-dismissed";
+
+/** Errori che omp registra quando la domanda cade con il processo o con il turno, non per scelta dell'utente. */
+const ASK_INTERRUPTED = /^(?:RPC client disconnected|Ask input was cancelled)/;
+
+export interface SavedAsk {
+	toolCallId: string;
+	html: string;
+	/** Falso se omp e' stato ucciso prima di registrare l'esito: allora la domanda non e' nel contesto del modello. */
+	recorded: boolean;
+}
+
+/**
+ * Cerca una domanda nel ramo attivo. Con `toolCallId` la restituisce sempre;
+ * senza, solo se la conversazione e' ferma li': interrotta, senza messaggi
+ * successivi e non gia' chiusa dall'utente dopo una riapertura.
+ */
+export function findSavedAsk(branch: readonly unknown[], toolCallId?: string): SavedAsk | undefined {
+	const results = new Map<unknown, { interrupted: boolean }>();
+	const dismissed = new Set<unknown>();
+	for (let index = branch.length - 1; index >= 0; index--) {
+		const entry = branch[index];
+		if (!object(entry)) continue;
+		if (entry.type === "custom" && entry.customType === ASK_DISMISSED_TYPE && object(entry.data)) {
+			dismissed.add(entry.data.toolCallId);
+			continue;
+		}
+		if (entry.type === "custom_message" && entry.customType === ASK_ANSWER_TYPE && !toolCallId) return undefined;
+		if (entry.type !== "message" || !object(entry.message)) continue;
+		const { role, content } = entry.message;
+		const blocks = Array.isArray(content) ? content.filter(object) : [];
+		if (role === "toolResult") {
+			const text = blocks.map((block) => typeof block.text === "string" ? block.text : "").join("");
+			results.set(entry.message.toolCallId, { interrupted: entry.message.isError === true && ASK_INTERRUPTED.test(text) });
+			continue;
+		}
+		if (role === "user" && !toolCallId) return undefined;
+		if (role !== "assistant") continue;
+		for (const block of blocks) {
+			if (block.type !== "toolCall" || block.name !== "ask" || typeof block.id !== "string" ||
+				!object(block.arguments) || typeof block.arguments.html !== "string") continue;
+			const result = results.get(block.id);
+			if (toolCallId ? block.id === toolCallId : !dismissed.has(block.id) && (!result || result.interrupted)) {
+				return { toolCallId: block.id, html: block.arguments.html, recorded: result !== undefined };
+			}
+		}
+		// Il messaggio vuoto che omp aggiunge dopo un'interruzione non e' un seguito.
+		const followed = blocks.some((block) => block.type === "toolCall" || (typeof block.text === "string" && block.text.trim()));
+		if (followed && !toolCallId) return undefined;
+	}
+	return undefined;
+}
+
 /** Attende la domanda precedente; un abort durante l'attesa esce senza aprire il modulo. */
 function untilSettled(prior: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
 	if (!signal) return prior;
@@ -706,6 +888,63 @@ export default function studioAskExtension(pi: StudioApi): void {
 	// `concurrency: "exclusive"` viene ignorato (resta per 19.2-19.4.1): le
 	// domande si mettono in fila qui, una sola superficie form alla volta.
 	let askQueue: Promise<void> = Promise.resolve();
+	const reopened = new Set<string>();
+
+	async function reopen({ html, toolCallId, recorded }: SavedAsk, ctx: ToolContext): Promise<void> {
+		const sessionId = ctx.sessionManager?.getSessionId?.();
+		const prior = askQueue;
+		const { promise: turn, resolve: release } = Promise.withResolvers<void>();
+		askQueue = prior.then(() => turn);
+		try {
+			await prior;
+			const outcome = await openForm(html, toolCallId, ctx, undefined, true);
+			// Una sessione cambiata nel frattempo non riceve la risposta di un'altra.
+			if (ctx.sessionManager?.getSessionId?.() !== sessionId) return;
+			if (!outcome) {
+				pi.appendEntry?.(ASK_DISMISSED_TYPE, { toolCallId });
+				return;
+			}
+			const answers = formAnswers(outcome);
+			const composed = composeResult(outcome.submission, [
+				{ type: "text", text: `User answers:\n${JSON.stringify(outcome.submission.data, null, 2)}` }
+			], answers, outcome.questions);
+			pi.sendMessage?.({
+				customType: ASK_ANSWER_TYPE,
+				// In coda, non in testa: gli indici delle immagini restano validi.
+				content: [...composed.content, {
+					type: "text",
+					text: "(This is the user's answer to your earlier `ask` form, whose call was interrupted before the answer arrived. Treat it as the result of that call and continue from there.)" +
+						(recorded ? "" : `\nThe form you had asked:\n${html}`)
+				}],
+				display: true,
+				attribution: "user",
+				details: { toolCallId, html, answers, ...composed.details }
+			}, { triggerTurn: true });
+		} finally {
+			release();
+		}
+	}
+
+	pi.registerCommand?.(ASK_COMMAND, {
+		description: tr("Riapre una domanda rimasta senza risposta (uso interno della GUI di Studio)", "Reopens an unanswered question (internal Studio GUI use)"),
+		handler: async (args, ctx) => {
+			// `resume` cerca da solo la domanda interrotta; `reopen <id>` e' il clic dell'utente.
+			const [op, toolCallId] = args.trim().split(/\s+/);
+			if (op !== "resume" && (op !== "reopen" || !toolCallId)) return;
+			if (!ctx.hasUI || ctx.agent?.kind === "sub" || ctx.isIdle?.() === false) return;
+			const ask = findSavedAsk(ctx.sessionManager?.getBranch?.() ?? [], op === "reopen" ? toolCallId : undefined);
+			if (!ask || reopened.has(ask.toolCallId)) return;
+			reopened.add(ask.toolCallId);
+			// Fuori dal gestore: il prompt RPC non resta appeso finche' l'utente risponde.
+			setTimeout(() => {
+				void reopen(ask, ctx)
+					.catch((error: unknown) => {
+						ctx.ui.notify?.(tr("Domanda non riaperta: ", "Question not reopened: ") + (error instanceof Error ? error.message : String(error)), "error");
+					})
+					.finally(() => reopened.delete(ask.toolCallId));
+			}, 0);
+		}
+	});
 	pi.registerTool({
 		name: "ask", label: "Ask", approval: "read", strict: true, concurrency: "exclusive", loadMode: "discoverable",
 		description: "Ask the user to fill in one HTML <form>. Use semantic HTML: fieldset/legend, labels, radio and checkbox groups, selects, text/number/date/email/url inputs, and textareas. Every control needs a name. Context may contain paragraphs, lists, tables, code, images (HTTP(S), data URI, or project-local file) and inline SVG; explain alternatives in prose with concrete references instead of forcing a comparison table, and keep the recommendation advisory. Do not add scripts, styles, submit buttons, or file inputs: Studio owns presentation and Submit/Cancel. Radio and checkbox groups automatically get a free-text Other answer. Recommendations and verified current values: a suggestion is never preselected. Mark a suggested single-choice option with data-recommended (or checked; Studio shows it as recommended and does not select it). Mark a verified current single-choice setting with data-current on that option: Studio labels it Current and preserves it in the initial draft. If provenance is uncertain, leave it unmarked so the field starts empty. For text/number/date fields, set value only for a verified current value. Clarifications: the user can ask for clarification with their own text on any field. A clarification is a question, not an answer or consent, and replaces an answer even for a required field; never treat it as approval. Continue only with independent work already authorized; do not infer partial consent for an indivisible permission from a note or clarification. Quick yes/no: for a single quick decision, put exactly one radio group with two options labeled Yes and No (or the user's language, e.g. Si/No) and values yes/no in the form, with no other fields; Studio shows a compact quick row. Cards: use <booldeck> of <card name=\"...\"> for independent yes/no ideas (not for permissions). Each card's first text is its question; cards may contain pictures and context, and the user can answer yes, answer no, or skip. Skipped cards are omitted from answers; cards also accept notes and screenshots. A <booldeck> form holds only cards, no other controls. The user can add notes and screenshots to any field or card. Receive submitted named values as JSON, plus user clarifications, notes and actual image content in this same tool result. The form waits for explicit submission; it never submits defaults on inactivity.",
@@ -735,41 +974,11 @@ export default function studioAskExtension(pi: StudioApi): void {
 				// Il tool nativo conserva schema, cancel, steer e bookkeeping.
 				const studioFormDialog: StudioUi["formDialog"] = async (html, options) => {
 					opened = true;
-					// Il parser canonico arriva a runtime: se manca, il tool nativo
-					// ricade da solo sulla propria superficie e l'errore e' esplicito.
-					const modules = await loadFormModules();
-					const form = modules.parseHtmlForm(html);
-					// Un blocco che il frontend non sa disegnare non deve arrivare
-					// alla GUI: la busta verrebbe scartata e l'agente resterebbe
-					// con un editor JSON al posto del modulo.
-					const problem = formBlockProblem(form);
-					if (problem) throw new Error(problem);
-					// omp 19.2/19.3 non manda `cards`: il modello del frontend le vuole.
-					form.cards = form.cards ?? [];
-					const questions = Object.fromEntries([...modules.fieldQuestions(form)].map(([field, question]) => [field.name, question]));
-					fieldQuestions = questions;
-					const marks = formChoiceMarks(form, html);
-					await prepareForm(form, ctx.cwd || process.cwd(), options?.signal ?? signal);
-					const request: AskFormRequest = {
-						version: 1, toolCallId, title: tr("Domanda dell'agente", "Agent question"), html,
-						form: { ...form, questions },
-						defaults: formDefaults(form, modules.defaultFormData(form), marks.current),
-						...(Object.keys(marks.current).length > 0 ? { current: marks.current } : {}),
-						...(Object.keys(marks.recommended).length > 0 ? { recommended: marks.recommended } : {})
-					};
-					for (;;) {
-						const answer = await ctx.ui.editor(`${TITLE_PREFIX}${JSON.stringify({ version: 1, toolCallId })}`, JSON.stringify(request), { signal: options?.signal ?? signal });
-						if (answer === undefined) return undefined;
-						try {
-							const parsed = readSubmission(answer, form, modules, (draft) => { request.draft = draft; });
-							await prepareAttachments(parsed.submission, ctx);
-							accepted = parsed.submission;
-							return { data: accepted.data };
-						} catch (error) {
-							if ((options?.signal ?? signal)?.aborted) throw error;
-							request.error = error instanceof Error ? error.message : tr("Risposta non valida", "Invalid response");
-						}
-					}
+					const outcome = await openForm(html, toolCallId, ctx, options?.signal ?? signal);
+					if (!outcome) return undefined;
+					accepted = outcome.submission;
+					fieldQuestions = outcome.questions;
+					return { data: accepted.data };
 				};
 				Object.defineProperty(ctx.ui, "formDialog", { value: studioFormDialog, writable: true, configurable: true, enumerable: true });
 				const result = await ctx.invokeTool({ html: params.html }, { signal, onUpdate });
@@ -777,47 +986,11 @@ export default function studioAskExtension(pi: StudioApi): void {
 					throw new Error(tr("OMP non ha aperto la superficie form di Studio.", "OMP did not open Studio's form surface."));
 				}
 				if (!accepted) return result;
-				const content: (TextPart | ImagePart)[] = accepted.action === "delegate"
-					? [{ type: "text" as const, text: `The user explicitly delegates this decision to you. Current form values (not a completed confirmation):\n${JSON.stringify(accepted.data, null, 2)}` }]
-					: [...result.content];
 				const answers = result.details && Array.isArray(result.details.answers)
 					? result.details.answers as { name: string; question: string }[]
 					: [];
-				const questionFor = (field: string): string => answers.find((answer) => answer.name === field)?.question || fieldQuestions[field] || field;
-				const clarifications: { field: string; question: string; text: string }[] = [];
-				for (const [field, text] of Object.entries(accepted.clarifications ?? {})) {
-					const question = questionFor(field);
-					clarifications.push({ field, question, text });
-					content.push({
-						type: "text",
-						text: `User asks for clarification — ${question}:\n${text}\n(The user did not answer or approve this item; answer the question and do not treat this as consent. Continue only independent work already authorized.)`
-					});
-				}
-				if (accepted.skipped?.length) content.push({ type: "text", text: `Skipped (neither approved nor declined): ${JSON.stringify(accepted.skipped)}` });
-				if (accepted.annotations.length) content.push({ type: "text", text: "Read each note or image together with its answer. If the combination is not possible, ask before proceeding. A note alone grants no permission." });
-				const annotations: { field: string; note: string; imageCount: number; imageIndices: number[] }[] = [];
-				for (const annotation of accepted.annotations) {
-					const caption = questionFor(annotation.field);
-					if (annotation.note.trim()) content.push({ type: "text", text: `User note — ${caption}:\n${annotation.note}` });
-					const imageIndices: number[] = [];
-					for (const image of annotation.images) {
-						content.push({ type: "text", text: `User attachment — ${caption}` });
-						imageIndices.push(content.length);
-						content.push(image);
-					}
-					annotations.push({ field: annotation.field, note: annotation.note, imageCount: annotation.images.length, imageIndices });
-				}
-				return {
-					...result,
-					content,
-					details: {
-						...result.details,
-						annotations,
-						delegated: accepted.action === "delegate",
-						...(clarifications.length > 0 ? { clarifications } : {}),
-						...(accepted.skipped?.length ? { skipped: accepted.skipped } : {})
-					}
-				};
+				const composed = composeResult(accepted, result.content, answers, fieldQuestions);
+				return { ...result, content: composed.content, details: { ...result.details, ...composed.details } };
 			} finally {
 				// Prima lo sblocco: un ripristino fallito non deve lasciare la domanda aperta.
 				release();

@@ -974,6 +974,118 @@ describe('Ripresa: la coda provvisoria non entra nella storia (PF-S1)', () => {
 	});
 });
 
+describe('Ripresa senza riscrivere la conversazione (RSE-008)', () => {
+	const line = (index: number) => index % 2 === 0
+		? { role: 'user', content: `domanda ${index}`, timestamp: index + 1 }
+		: { role: 'assistant', content: [{ type: 'text', text: `risposta ${index}` }], timestamp: index + 1 };
+	const history = Array.from({ length: 6 }, (_, index) => line(index));
+
+	it('la coda resta a schermo finche lo storico e completo e le sue righe non cambiano id', async () => {
+		const { session, client } = openSession('/tmp/coda-stabile');
+		(session as unknown as { invoke: unknown }).invoke = async (command: string) =>
+			command === 'read_historical_session_messages' ? history.slice(-2) : {};
+		// omp consegna le pagine dalla piu' vecchia.
+		const pages = [deferred<unknown>(), deferred<unknown>()];
+		let asked = 0;
+		client.pageResponder = () => pages[asked++].promise as never;
+		(session as unknown as { beginTailTranscript: (resume: string, explicit: boolean) => void }).beginTailTranscript('S', true);
+		await flush();
+		const shown = session.visibleEntries.map((entry) => entry.id);
+		assert.equal(shown.length, 2);
+
+		client.emit({ type: 'ready' });
+		await until(() => asked === 1, 'prima pagina chiesta');
+		pages[0].resolve({ messages: history.slice(0, 3), nextCursor: 'c', totalMessages: 6 });
+		await until(() => asked === 2, 'seconda pagina chiesta');
+		await flush();
+		assert.deepEqual(session.visibleEntries.map((entry) => entry.id), shown, 'la pagina vecchia non sostituisce la coda');
+
+		pages[1].resolve({ messages: history.slice(3), totalMessages: 6 });
+		await until(() => session.isAttached, 'insediamento');
+		assert.equal(session.entries.length, 6);
+		assert.deepEqual(session.visibleEntries.slice(-2).map((entry) => entry.id), shown, 'stesse righe, stesso id');
+		assert.equal(new Set(session.entries.map((entry) => entry.id)).size, 6, 'nessun id doppio');
+		assert.deepEqual(userTexts(session), ['domanda 0', 'domanda 2', 'domanda 4']);
+	});
+});
+
+describe('Domanda interrotta dalla chiusura (ASK-033)', () => {
+	const html = '<form><input name="colore"></form>';
+	const call = { role: 'assistant', timestamp: 2, content: [{ type: 'toolCall', id: 'ask-1', name: 'ask', arguments: { html } }] };
+	const interrupted = {
+		role: 'toolResult', toolCallId: 'ask-1', toolName: 'ask', isError: true, timestamp: 3,
+		content: [{ type: 'text', text: 'RPC client disconnected before extension UI response completed' }]
+	};
+	const answer = {
+		role: 'custom', customType: 'studio-ask-answer', display: true, timestamp: 4,
+		content: [{ type: 'text', text: 'User answers' }],
+		details: { toolCallId: 'ask-1', html, answers: [{ name: 'colore', question: 'Colore?', answer: 'Blu' }] }
+	};
+	const reopened = {
+		type: 'extension_ui_request', method: 'editor',
+		title: `studio-ask-form:${JSON.stringify({ version: 1, toolCallId: 'ask-1' })}`,
+		prefill: JSON.stringify({
+			version: 1, toolCallId: 'ask-1', title: 'Modulo', html, reopened: true,
+			form: { sections: [], fields: [], hidden: [], questions: {} }, defaults: {}
+		})
+	};
+	const asks = (session: Session) => session.entries.filter((entry) => entry.kind === 'tool');
+
+	async function resumed(cwd: string, messages: unknown[]) {
+		const { session, client } = openSession(cwd);
+		const prompts: string[] = [];
+		const send = client.send.bind(client);
+		client.send = async (command: { type: string; message?: string }) => {
+			if (command.type === 'prompt') prompts.push(command.message ?? '');
+			if (command.type === 'get_available_commands') return { commands: [{ name: 'studio-ask' }] } as never;
+			return send(command);
+		};
+		client.pageResponder = async () => ({ messages, totalMessages: messages.length });
+		client.emit({ type: 'ready' });
+		await until(() => prompts.length > 0, 'la ripresa chiede la domanda interrotta');
+		return { session, client, prompts };
+	}
+
+	it('chiede il modulo alla ripresa, lo apre e la risposta chiude la stessa card', async () => {
+		const { session, client, prompts } = await resumed('/tmp/ask-interrotta', [{ role: 'user', content: 'ciao', timestamp: 1 }, call, interrupted]);
+		assert.deepEqual(prompts, ['/studio-ask resume']);
+		assert.equal(session.canReopenAsk('ask-1'), true);
+		client.emit({ ...reopened, id: 'ui-r1' });
+		assert.equal(session.pendingUi?.requestId, 'ui-r1');
+		assert.equal(session.canReopenAsk('ask-1'), false, 'modulo gia aperto');
+		await promptBus.cancelRequest('ui-r1', undefined, true);
+		client.emit({ type: 'message_start', message: answer });
+		assert.equal(asks(session).length, 1);
+		assert.equal((asks(session)[0] as { result?: { isError?: boolean } }).result?.isError, false);
+		assert.equal(session.canReopenAsk('ask-1'), false, 'una domanda con risposta non si riapre');
+	});
+
+	it('mostra la domanda anche se omp l ha tolta dallo storico', async () => {
+		const { session, client } = await resumed('/tmp/ask-sparita', [{ role: 'user', content: 'ciao', timestamp: 1 }]);
+		assert.equal(asks(session).length, 0);
+		client.emit({ ...reopened, id: 'ui-r2' });
+		assert.equal(session.pendingUi?.requestId, 'ui-r2');
+		assert.equal(asks(session).length, 1);
+		await promptBus.cancelRequest('ui-r2', undefined, true);
+	});
+
+	it('rilegge la risposta dallo storico, anche in una pagina diversa o senza la chiamata', async () => {
+		const { session, client } = openSession('/tmp/ask-pagine');
+		const pages = [{ messages: [call, interrupted], nextCursor: 'c' }, { messages: [answer] }];
+		client.pageResponder = async () => pages.shift() ?? {};
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached, 'insediamento');
+		assert.equal(asks(session).length, 1);
+		assert.equal((asks(session)[0] as { result?: { isError?: boolean } }).result?.isError, false);
+
+		const alone = openSession('/tmp/ask-sola');
+		alone.client.pageResponder = async () => ({ messages: [answer] });
+		alone.client.emit({ type: 'ready' });
+		await until(() => alone.session.isAttached, 'insediamento');
+		assert.equal(asks(alone.session).length, 1);
+	});
+});
+
 describe('Riapertura della stessa sessione (PF-S3)', () => {
 	it('una ripresa programmatica riusa il processo, la scelta esplicita lo riavvia', async () => {
 		const { session, client } = openSession('/tmp/riapertura');

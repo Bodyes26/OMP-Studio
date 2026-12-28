@@ -5,7 +5,7 @@
 // booleani per nome, mentre un campo non puo' ricevere un booleano.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import studioAskExtension, { formBlockProblem, formChoiceMarks, readSubmission } from '../extensions/studio-ask.ts';
+import studioAskExtension, { findSavedAsk, formBlockProblem, formChoiceMarks, readSubmission } from '../extensions/studio-ask.ts';
 import type { AskFormDraft } from '../src/lib/agent/askForm.ts';
 
 /** Solo le funzioni che `readSubmission` usa davvero. */
@@ -273,6 +273,32 @@ describe('ask: chiarimenti e note delle carte nella busta', () => {
 			() => readSubmission(payload({ beta: true }, { skipped: ['beta'] }), value as never, strictModules as never, () => {}),
 			/saltata|skipped/
 		);
+	});
+});
+
+describe('ask: domanda rimasta in attesa (ASK-033)', () => {
+	const message = (value: Record<string, unknown>) => ({ type: 'message', message: value });
+	const ask = message({ role: 'assistant', content: [{ type: 'toolCall', id: 'a1', name: 'ask', arguments: { html: '<form></form>' } }] });
+	const outcome = (text: string) => message({ role: 'toolResult', toolCallId: 'a1', isError: true, content: [{ type: 'text', text }] });
+	const closed = outcome('RPC client disconnected before extension UI response completed');
+	const aborted = message({ role: 'assistant', stopReason: 'aborted', content: [] });
+	const user = message({ role: 'user', content: 'avanti' });
+
+	it('ritrova la domanda caduta con il processo, anche senza esito registrato', () => {
+		assert.equal(findSavedAsk([user, ask, closed, aborted, { type: 'custom', customType: 'session_exit' }])?.recorded, true);
+		assert.equal(findSavedAsk([user, ask])?.recorded, false);
+	});
+
+	it('non ripropone da sola una domanda annullata, superata, risposta o gia chiusa', () => {
+		assert.equal(findSavedAsk([ask, outcome('Ask tool was cancelled by the user'), aborted]), undefined);
+		assert.equal(findSavedAsk([ask, closed, user]), undefined);
+		assert.equal(findSavedAsk([ask, closed, message({ role: 'assistant', content: [{ type: 'text', text: 'Proseguo' }] })]), undefined);
+		assert.equal(findSavedAsk([ask, closed, { type: 'custom_message', customType: 'studio-ask-answer' }]), undefined);
+		assert.equal(findSavedAsk([ask, closed, { type: 'custom', customType: 'studio-ask-dismissed', data: { toolCallId: 'a1' } }]), undefined);
+	});
+
+	it('con il pulsante si riapre anche una domanda annullata', () => {
+		assert.equal(findSavedAsk([ask, outcome('Ask tool was cancelled by the user'), aborted], 'a1')?.toolCallId, 'a1');
 	});
 });
 

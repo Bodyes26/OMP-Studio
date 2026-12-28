@@ -3434,6 +3434,8 @@
   "chat_v2_ask_pending_many": "L'agente ha alcune domande per te",
   "chat_v2_ask_pending_hint": "rispondi qui sotto ↓",
   "chat_v2_ask_closed": "Domanda chiusa senza risposta",
+  "chat_v2_ask_reopen": "Rispondi ora",
+  "chat_v2_ask_reopen_failed": "Domanda non riaperta: {error}",
   "chat_v2_ask_withdrawn": "La domanda dell'agente è scaduta o è stata ritirata",
   "chat_v2_ask_form_unsupported": "La domanda non si può mostrare: l'estensione dei moduli di Studio non è attiva su omp di questa sessione (di solito omp è più nuovo di Studio sulla macchina che la esegue). Aggiorna Studio su quella macchina e riavvialo; intanto la domanda è stata annullata.",
   "chat_v2_ask_no_answer": "Nessuna risposta",

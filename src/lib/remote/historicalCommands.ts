@@ -21,6 +21,7 @@ import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { taskStore, type TaskSessionOrigin } from '#lib/stores/tasks.svelte.ts';
 import { fetchSessionsList, type SessionEntry } from '#lib/agent/sessionsList.ts';
 import { classifySystemMessage, skillPromptText } from '#lib/agent/notices.ts';
+import { reopenedAskAnswer } from '#lib/agent/askHistory.ts';
 import { RemoteCommandFailure } from './commands';
 import { entryToRemoteMessage } from './chatProjection';
 import type { ProjectId } from '#lib/types/lanes.ts';
@@ -218,6 +219,28 @@ export function rawMessagesToTranscriptEntries(
 					messageTs: typeof msg.timestamp === 'number' ? msg.timestamp : undefined
 				};
 				entries.push(skillEntry);
+				continue;
+			}
+			const answer = reopenedAskAnswer(msg);
+			if (answer) {
+				const at = typeof msg.timestamp === 'number' ? msg.timestamp : undefined;
+				const asked = toolsMap.get(answer.toolCallId);
+				if (asked) {
+					asked.result = answer.result;
+					asked.endedAt = at;
+				} else {
+					entries.push({
+						id: nextId++,
+						kind: 'tool',
+						toolCallId: answer.toolCallId,
+						toolName: 'ask',
+						args: answer.args,
+						result: answer.result,
+						running: false,
+						startedAt: at ?? 0,
+						endedAt: at
+					});
+				}
 				continue;
 			}
 			const text = textOf(msg.content) || (typeof msg.data === 'string' ? msg.data : '');

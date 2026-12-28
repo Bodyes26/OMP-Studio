@@ -247,8 +247,8 @@ export const STUDIO_SLASH_COMMANDS: AvailableCommand[] = [
 	}
 ];
 
-/** Trasporti interni delle estensioni di Studio: `/studio-plan` per `/plan` (Gate R36), `/studio-loop` per `/loop` (Gate R38), `/studio-goal` per le proposte dell'obiettivo guidato (Gate R39). */
-const HIDDEN_EXTENSION_COMMANDS = new Set(['studio-plan', 'studio-loop', 'studio-goal']);
+/** Trasporti interni delle estensioni di Studio: `/studio-plan` per `/plan` (Gate R36), `/studio-loop` per `/loop` (Gate R38), `/studio-goal` per le proposte dell'obiettivo guidato (Gate R39), `/studio-ask` per le domande riprese (ASK-033). */
+const HIDDEN_EXTENSION_COMMANDS = new Set(['studio-plan', 'studio-loop', 'studio-goal', 'studio-ask']);
 
 /**
  * Unisce i comandi nativi del guscio con quelli dinamici ricevuti da omp.

@@ -11,10 +11,18 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ## [Unreleased]
 
+### Added
+
+- **Questions: Answer later** — If you close Studio while a question is waiting, the form reopens by itself when you resume the session. The last unanswered question also has an “Answer now” button (ASK-033, ASK-034).
+
 ### Changed
 
 - **Design: Matching switches everywhere** — All switches, including the one shown when you merge several tasks, now have the same pill shape as the project’s Assistant menu (GRA-021).
 - **Composer: Consistent line spacing** — Adding a `/` command, a file or an attachment no longer increases the space between lines, in chat and in the companion (CMP-087).
+
+### Fixed
+
+- **Chat: Resuming without a reload** — When you resume a session, the latest messages stay in place while the rest of the conversation loads, instead of disappearing and coming back (RSE-008).
 
 ## [2.0.1] - 2026-12-28
 

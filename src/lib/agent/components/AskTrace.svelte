@@ -12,8 +12,18 @@
 	let { entry } = $props<{ entry: ToolEntry }>();
 
 	const hooks = agentUiHooks();
-	const history = $derived(buildAskHistory(entry.args, entry.result, entry.running));
+	// Una domanda ripresa ha gia' un esito «interrotta»: finche' il modulo e'
+	// aperto si mostra in attesa, come una domanda viva.
+	const open = $derived(hooks.ask?.isOpen(entry.toolCallId) === true);
+	const history = $derived(buildAskHistory(entry.args, open ? undefined : entry.result, entry.running || open));
+	const canReopen = $derived(history.state === 'closed' && hooks.ask?.canReopen(entry.toolCallId) === true);
 </script>
+
+{#snippet reopenButton()}
+	<button type="button" class="ask-reopen ui-press" onclick={() => hooks.ask?.reopen(entry.toolCallId)}>
+		{m.chat_v2_ask_reopen()}
+	</button>
+{/snippet}
 
 {#if history.state === 'waiting'}
 	<div class="ask-waiting" role="status">
@@ -27,6 +37,7 @@
 		<div class="ask-closed">
 			<IconAsk aria-hidden="true" />
 			<span>{m.chat_v2_ask_closed()}</span>
+			{#if canReopen}{@render reopenButton()}{/if}
 		</div>
 {:else if history.state === 'closed'}
 	<details class="ask-record closed">
@@ -51,6 +62,7 @@
 			{/each}
 		</div>
 	</details>
+	{#if canReopen}{@render reopenButton()}{/if}
 {:else}
 	<details class="ask-record" class:timed={history.state === 'timed-out'}>
 		<summary>
@@ -162,6 +174,28 @@
 	}
 	.ask-closed {
 		color: var(--ink-faint);
+	}
+	.ask-reopen {
+		min-height: 28px;
+		padding: 0 10px;
+		border: 1px solid var(--line-strong);
+		border-radius: var(--radius-sm);
+		background: var(--bg-raised);
+		color: var(--ink);
+		font: inherit;
+		font-size: var(--text-trace);
+		font-weight: 500;
+		cursor: pointer;
+	}
+	.ask-record + .ask-reopen {
+		margin-top: 6px;
+	}
+	.ask-reopen:hover {
+		color: var(--brand-ink);
+	}
+	.ask-reopen:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: 2px;
 	}
 
 	.ask-record {

@@ -3434,6 +3434,8 @@
   "chat_v2_ask_pending_many": "The agent has a few questions for you",
   "chat_v2_ask_pending_hint": "answer below ↓",
   "chat_v2_ask_closed": "Question closed without an answer",
+  "chat_v2_ask_reopen": "Answer now",
+  "chat_v2_ask_reopen_failed": "Question not reopened: {error}",
   "chat_v2_ask_withdrawn": "The agent's question expired or was withdrawn",
   "chat_v2_ask_form_unsupported": "This question can't be shown: Studio's form extension isn't active in this session's omp (usually omp is newer than Studio on the machine running it). Update Studio on that machine and restart it; meanwhile the question was cancelled.",
   "chat_v2_ask_no_answer": "No answer",

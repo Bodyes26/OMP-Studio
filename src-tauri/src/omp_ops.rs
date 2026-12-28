@@ -2518,6 +2518,15 @@ pub(crate) fn read_session_messages_window(
                     }
                 }
                 messages.push(serde_json::Value::Object(msg_obj));
+            } else if msg_type == "custom_message"
+                && val_map.get("customType").and_then(|t| t.as_str()) == Some("studio-ask-answer")
+            {
+                // La risposta a una domanda ripresa (ASK-033): senza, la domanda
+                // risulterebbe ancora aperta. Stessa forma di `get_messages_page`;
+                // l'istante del nodo e' testo, li' e' un numero: si omette.
+                val_map.remove("timestamp");
+                val_map.insert("role".to_string(), serde_json::Value::String("custom".to_string()));
+                messages.push(serde_json::Value::Object(val_map));
             } else if msg_type == "compaction" || msg_type == "custom" {
                 messages.push(serde_json::Value::Object(val_map));
             }

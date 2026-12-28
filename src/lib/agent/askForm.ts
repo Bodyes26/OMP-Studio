@@ -105,6 +105,8 @@ export interface AskFormRequest {
 	current?: Record<string, string>;
 	/** Scelte suggerite: marcate «Consigliata», mai selezionate da sole. */
 	recommended?: Record<string, string>;
+	/** Domanda ripresa da un processo precedente (ASK-033): la sua tool call non e' in corso. */
+	reopened?: boolean;
 }
 
 export const ASK_FORM_TITLE_PREFIX = 'studio-ask-form:';

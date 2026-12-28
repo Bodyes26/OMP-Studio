@@ -250,6 +250,11 @@
 				});
 			},
 			afterTurn: (turn) => void session.forkAfterTurn(turn)
+		},
+		ask: {
+			isOpen: (toolCallId) => session.pendingUi?.toolCallId === toolCallId,
+			canReopen: (toolCallId) => !readOnly && session.canReopenAsk(toolCallId),
+			reopen: (toolCallId) => void session.reopenAsk(toolCallId)
 		}
 	});
 
@@ -1463,6 +1468,21 @@
 		});
 		dissolve(rows);
 	}
+
+	// Alla ripresa lo storico completo si aggiunge sopra la coda gia' a schermo:
+	// chi ha gia' scorso verso l'alto resta sulla stessa riga.
+	$effect.pre(() => {
+		if (session.tailAdoptions === 0) return;
+		untrack(() => {
+			if (!scrollEl || !userScrolledUp) return;
+			const fromBottom = scrollEl.scrollHeight - scrollEl.scrollTop;
+			void svelteTick().then(() => {
+				if (!scrollEl) return;
+				scrollEl.scrollTop = scrollEl.scrollHeight - fromBottom;
+				lastScrollTop = scrollEl.scrollTop;
+			});
+		});
+	});
 
 	// Una compattazione o ricostruzione puo' accorciare lo storico: se la pagina
 	// di lettura non esiste piu' si torna alla coda. Finche' esiste resta ferma,

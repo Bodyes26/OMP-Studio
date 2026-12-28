@@ -97,6 +97,7 @@ import {
 	ASK_FORM_TITLE_PREFIX
 } from './askForm';
 import { AskStreamTracker, type StreamAskState } from './askStream';
+import { isAskReopenable, reopenedAskAnswer } from './askHistory';
 import { queueChips } from './queueRestore';
 import { isExpectedTransportError } from './transportErrors';
 import { canRestorePrompt, promptBus, type PromptRequest } from './promptBus';
@@ -179,6 +180,7 @@ import {
 import { getLocale } from '#lib/paraglide/runtime.js';
 import { untrack } from 'svelte';
 import {
+	adoptTailIds,
 	RENDER_WINDOW,
 	clampVisibleCount,
 	sliceVisibleEntries,
@@ -563,6 +565,9 @@ const REBUILD_ATTEMPTS = 3;
  * (256) perche' la chat compaia a blocchi brevi invece di un solo salto.
  */
 const PROGRESSIVE_PAGE_SIZE = 64;
+
+/** Comando di `extensions/studio-ask.ts` che ripresenta una domanda senza risposta. */
+const ASK_EXTENSION_COMMAND = '/studio-ask';
 
 /**
  * Voci della coda mostrate alla ripresa prima che omp risponda (PF-S1). Sono
@@ -1105,6 +1110,10 @@ export class AgentSession {
 	 * invece della conversazione che si sta lasciando (PERF-010).
 	 */
 	private provisionalOverride = $state(false);
+	/** Cresce quando lo storico completo subentra alla coda gia' a schermo (`Chat` tiene fermo lo scorrimento). */
+	tailAdoptions = $state(0);
+	/** Ultima entry arrivata con quel subentro: fin qui le righe non si animano. */
+	adoptedEntryId = 0;
 	/** Ultima lettura della coda partita: una piu' vecchia non si mostra. */
 	private tailToken = 0;
 	/** Sessione della coda in corso o mostrata, per non rileggerla in `open`. */
@@ -1692,11 +1701,14 @@ export class AgentSession {
 	 * un getter ricopiava fino a 300 entry a ogni lettura.
 	 */
 	visibleEntries = $derived.by((): TranscriptEntry[] => {
-		// Le righe provvisorie non entrano mai nella storia: la prima pagina
-		// autorevole prende il loro posto da sola (`entries` non e' piu' vuoto).
-		const source = this.provisionalOverride || this.entries.length === 0
+		// Le righe provvisorie non entrano mai nella storia: restano a schermo,
+		// seguite da cio' che si scrive nel frattempo, finche' lo storico
+		// completo non prende il loro posto in un colpo solo.
+		const source = this.provisionalOverride
 			? (this.provisionalEntries ?? [])
-			: this.entries;
+			: this.provisionalEntries
+				? [...this.provisionalEntries, ...this.entries]
+				: this.entries;
 		const visible = sliceVisibleEntries(source, this.visibleCount);
 		const seeded = this.seededPrompt;
 		if (seeded && !this.entries.some((e) => e.id === seeded.id)) {
@@ -2131,6 +2143,7 @@ export class AgentSession {
 		const lane = this.laneId ?? 'main';
 		const endAttachSpan = perfSpan('session', `attach ${projectName} ${lane}`);
 		let notice: string | null = null;
+		let commandsReady: Promise<void> | null = null;
 		try {
 			const revision = ++this.stateRevision;
 			const state = await this.client.send<RpcSessionState>({ type: 'get_state' });
@@ -2155,7 +2168,8 @@ export class AgentSession {
 				// Dopo un resume o un riavvio di omp lo stato del loop si chiede
 				// esplicitamente: il frame di `session_start` puo' arrivare prima
 				// che la chat sia in ascolto.
-				void this.refreshCommands().then(() => this.requestLoopStatus());
+				commandsReady = this.refreshCommands();
+				void commandsReady.then(() => this.requestLoopStatus());
 				// Sonda e storico insieme: un omp senza `/btw` nasconde il pulsante.
 				void this.btw.loadHistory();
 				endAttachSpan('ok');
@@ -2256,6 +2270,12 @@ export class AgentSession {
 
 		// 2. Svuota e invia i prompt di avvio in ordine FIFO
 		await this.flushStartupPrompts();
+
+		// 3. Dopo gli eventi accodati e i prompt: una domanda gia' ripresentata
+		// dal replay o un messaggio dell'utente hanno la precedenza.
+		void commandsReady?.then(() => {
+			if (generation === this.attachGeneration) void this.resumeInterruptedAsk();
+		});
 	}
 
 
@@ -3094,7 +3114,10 @@ export class AgentSession {
 	 * `progressive` (insediamento: ripresa, passaggio dal terminale, avvio)
 	 * svuota la vista e la riempie pagina per pagina, con `transcriptLoad` per i
 	 * segnaposto dei messaggi mancanti: la conversazione vecchia non resta a
-	 * fingersi attuale mentre arriva quella vera. Gli altri percorsi (fork,
+	 * fingersi attuale mentre arriva quella vera. Se pero' la coda della sessione
+	 * e' gia' a schermo le pagine si raccolgono da parte: omp le consegna dalla
+	 * piu' vecchia, e disegnarle farebbe sparire e riscrivere la conversazione
+	 * (RSE-008). Gli altri percorsi (fork,
 	 * compattazione, handoff) sostituiscono il transcript in un colpo solo, per
 	 * non far lampeggiare una chat viva.
 	 */
@@ -3119,10 +3142,15 @@ export class AgentSession {
 				// prima `toolEntries` farebbe perdere gli aggiornamenti della diretta.
 				const history = progressive ? this.newHistoryContext(previous) : null;
 				if (progressive) {
-					this.entries = [];
+					// Con la coda a schermo un nuovo tentativo non ha pagine parziali da
+					// togliere: in `entries` c'e' solo cio' che si e' scritto nel frattempo.
+					if (attempt === 1 || !this.provisionalEntries) this.entries = [];
 					this.visibleCount = RENDER_WINDOW;
-					this.transcriptLoad = { loaded: 0, total: null };
+					this.provisionalOverride = false;
+					this.transcriptLoad = this.provisionalEntries ? null : { loaded: 0, total: null };
 				}
+				// Storico raccolto dietro la coda visibile; `null` se si disegna a pagine.
+				let behindTail: TranscriptEntry[] | null = null;
 
 				// PF-S2: la pagina successiva parte mentre questa si disegna: il
 				// giro di rete non sta piu' sulla strada del disegno. Il cursore
@@ -3138,7 +3166,7 @@ export class AgentSession {
 						.send<Page>({
 							type: 'get_messages_page',
 							cursor: pageCursor,
-							limit: progressive ? PROGRESSIVE_PAGE_SIZE : 256
+							limit: progressive && !this.provisionalEntries ? PROGRESSIVE_PAGE_SIZE : 256
 						})
 						.then(
 							(page): PageResult => ({ ok: true, page }),
@@ -3169,11 +3197,20 @@ export class AgentSession {
 					pageIndex += 1;
 					perfMark('transcript', `page ${pageIndex} ${collected.length}`);
 					if (history) {
-						this.appendHistoryPage(this.mapHistory(pageMessages, history), history);
-						this.transcriptLoad = {
-							loaded: collected.length,
-							total: typeof page?.totalMessages === 'number' ? page.totalMessages : null
-						};
+						const fresh = this.mapHistory(pageMessages, history);
+						if (pageIndex === 1 && this.provisionalEntries) {
+							behindTail = [];
+							this.transcriptLoad = null;
+						}
+						if (behindTail) {
+							behindTail.push(...fresh);
+						} else {
+							this.appendHistoryPage(fresh, history);
+							this.transcriptLoad = {
+								loaded: collected.length,
+								total: typeof page?.totalMessages === 'number' ? page.totalMessages : null
+							};
+						}
 					}
 					if (!following) break;
 					pendingPage = following;
@@ -3185,7 +3222,15 @@ export class AgentSession {
 					const planEntries = (progressive ? previous : this.entries).filter(
 						(entry): entry is PlanEntry => entry.kind === 'plan' && entry.sessionId === this.sessionId
 					);
-					const mapped = history ? this.entries : this.mapHistory(collected, this.newHistoryContext(this.entries));
+					let mapped: TranscriptEntry[];
+					if (behindTail) {
+						adoptTailIds(behindTail, this.provisionalEntries ?? []);
+						mapped = [...behindTail, ...this.entries];
+						this.adoptedEntryId = this.nextEntryId - 1;
+						this.tailAdoptions += 1;
+					} else {
+						mapped = history ? this.entries : this.mapHistory(collected, this.newHistoryContext(this.entries));
+					}
 					this.entries = [...reanchorEntries(mapped, planEntries), ...this.heldPrompts.map((held) => held.entry)];
 					// La storia autorevole c'e': le righe provvisorie non servono piu'.
 					this.dropProvisional();
@@ -3401,6 +3446,67 @@ export class AgentSession {
 		return undefined;
 	}
 
+	private askEntry(toolCallId: string): ToolEntry | undefined {
+		return this.entries.findLast(
+			(entry): entry is ToolEntry => entry.kind === 'tool' && entry.toolName === 'ask' && entry.toolCallId === toolCallId
+		);
+	}
+
+	/**
+	 * Card di una domanda ripresa che omp non riporta piu' nello storico: ucciso
+	 * prima di registrarne l'esito, toglie la chiamata dal contesto.
+	 */
+	private reopenedAskEntry(
+		ask: { toolCallId: string; args: Record<string, unknown>; result?: AgentToolResult },
+		at = Date.now()
+	): ToolEntry {
+		return {
+			id: this.nextEntryId++,
+			kind: 'tool',
+			toolCallId: ask.toolCallId,
+			toolName: 'ask',
+			args: ask.args,
+			result: ask.result,
+			running: false,
+			startedAt: at,
+			endedAt: ask.result ? at : undefined
+		};
+	}
+
+	private get askCommandAvailable(): boolean {
+		return this.availableCommands.some((command) => command.name === ASK_EXTENSION_COMMAND.slice(1));
+	}
+
+	/** Solo l'ultima domanda della chat, ad agente fermo: le precedenti sono superate. */
+	canReopenAsk(toolCallId: string): boolean {
+		if (!this.isAttached || this.exited || this.isContextBusy || !this.askCommandAvailable) return false;
+		const last = this.entries.findLast(
+			(entry): entry is ToolEntry => entry.kind === 'tool' && entry.toolName === 'ask'
+		);
+		return last?.toolCallId === toolCallId && isAskReopenable(last.args, last.result, last.running);
+	}
+
+	/** Riapre il modulo di una domanda chiusa senza risposta (ASK-034). */
+	async reopenAsk(toolCallId: string): Promise<void> {
+		if (!this.canReopenAsk(toolCallId)) return;
+		try {
+			await this.client.send({ type: 'prompt', message: `${ASK_EXTENSION_COMMAND} reopen ${toolCallId}` });
+		} catch (error) {
+			this.pushNotice('error', messages.chat_v2_ask_reopen_failed({ error: this.reason(error) }), 'studio');
+		}
+	}
+
+	/**
+	 * Alla ripresa l'estensione cerca nel file della sessione una domanda rimasta
+	 * in attesa e ne ripresenta il modulo (ASK-033). La cerca lei e non la GUI
+	 * perche' lo storico di omp puo' non contenerla piu'.
+	 */
+	private async resumeInterruptedAsk(): Promise<void> {
+		if (this.automationConfig || !this.askCommandAvailable) return;
+		if (!this.isAttached || this.isContextBusy || this.awaitingRun || this.settle.running) return;
+		await this.sendAccessory({ type: 'prompt', message: `${ASK_EXTENSION_COMMAND} resume` }, 'domanda interrotta');
+	}
+
 	/** Le card ancora in corso, nelle istanze reattive, aggiornabili dalla diretta. */
 	private indexRunningTools(): void {
 		this.toolEntries.clear();
@@ -3425,7 +3531,9 @@ export class AgentSession {
 		this.entries.push(...fresh);
 		for (let i = start; i < this.entries.length; i++) {
 			const entry = this.entries[i];
-			if (entry.kind === 'tool' && !entry.result) history.tools.set(entry.toolCallId, entry);
+			// Un `ask` interrotto ha gia' un esito, ma la risposta data dopo la
+			// ripresa puo' stare nella pagina successiva e deve sostituirlo.
+			if (entry.kind === 'tool' && (!entry.result || entry.toolName === 'ask')) history.tools.set(entry.toolCallId, entry);
 		}
 	}
 
@@ -3493,6 +3601,17 @@ export class AgentSession {
 				continue;
 			}
 			if (message.role === 'custom' || message.role === 'developer') {
+				const answer = reopenedAskAnswer(message);
+				if (answer) {
+					const asked = tools.get(answer.toolCallId);
+					if (asked) {
+						asked.result = answer.result;
+						asked.endedAt = message.timestamp;
+					} else {
+						entries.push(this.reopenedAskEntry(answer, message.timestamp));
+					}
+					continue;
+				}
 				// Lo storico non e' lavoro vivo: un risultato di subagente gia'
 				// concluso resta nel transcript ma non popola il vassoio.
 				const entry = this.classifiedEntry(message, false);
@@ -3771,6 +3890,17 @@ export class AgentSession {
 					}) as AssistantEntry;
 					this.activeAssistantId = this.assistantEntry.id;
 				} else if (message.role === 'custom' || message.role === 'developer') {
+					const answer = reopenedAskAnswer(message);
+					if (answer) {
+						const asked = this.askEntry(answer.toolCallId);
+						if (asked) {
+							asked.result = answer.result;
+							asked.endedAt = message.timestamp;
+						} else {
+							this.push(this.reopenedAskEntry(answer, message.timestamp));
+						}
+						return;
+					}
 					const entry = this.classifiedEntry(message);
 					if (entry) {
 						this.push(entry);
@@ -5584,6 +5714,13 @@ export class AgentSession {
 				// diretta): il modulo gia' aperto per quell'id non si registra
 				// di nuovo sul bus.
 				if (this.pendingUi?.requestId === id) return;
+				if (formRequest.reopened) {
+					if (!this.askEntry(formRequest.toolCallId)) {
+						this.push(this.reopenedAskEntry({ toolCallId: formRequest.toolCallId, args: { html: formRequest.html } }));
+					}
+					this.activateFormUi(id, formRequest);
+					return;
+				}
 				const runningAsk = Array.from(this.toolEntries.values())
 					.reverse()
 					.find((t) => t.running && t.toolName === 'ask');
@@ -6063,6 +6200,14 @@ export class AgentSession {
 			return false;
 		}
 
+		// La risposta a una domanda ripresa avvia un turno nuovo: vale lo stesso
+		// controllo di un prompt, un solo agente per progetto e ramo (R-MI-94).
+		const guard = pending.form?.reopened ? await guardSessionStart(this) : null;
+		if (guard && !guard.allow) {
+			if (guard.notice) this.pushNotice('warning', guard.notice, 'studio');
+			return false;
+		}
+
 		const previousState = this.agentState;
 		this.pendingUi = null;
 		if (this.agentState === 'attention') this.agentState = this.isStreaming ? 'working' : 'idle';
@@ -6076,6 +6221,7 @@ export class AgentSession {
 			trackAnswer(pending.requestId, 'answered');
 			return true;
 		} catch (error) {
+			void guard?.release?.();
 			if (this.wasAnsweredElsewhere(error, pending.requestId)) return false;
 			// Conserva pending e bozza intatti su fallimento
 			this.pendingUi = pending;

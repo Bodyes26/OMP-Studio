@@ -17,6 +17,7 @@
 | RSE-005 | Il ricordo vale nella macchina, corsia e cartella in cui è nato: ripresa altrove, la sessione riparte senza riaprire file di un'altra radice. | Sessione nata in un worktree e ripresa sulla Principale: nessun file riaperto. |
 | RSE-006 | Un cambio di tab fatto prima che la sessione della corsia sia registrata viene ricordato appena la sessione c'è. | Tab aperto subito dopo l'apertura della chat: riprendendo la sessione più tardi il tab torna. |
 | RSE-007 | Si ricordano le 200 sessioni usate più di recente; riprendere una sessione conta come uso. | 200 sessioni ricordate, ripresa della più vecchia, poi una nuova: sparisce la seconda più vecchia, non quella ripresa. |
+| RSE-008 | Riprendendo una sessione la conversazione compare una volta sola: gli ultimi messaggi già a schermo non spariscono e non vengono riscritti mentre arriva il resto. (Utente, 2026-12-28: «la apre subito in chat dove era arrivata, poi rifà tipo un caricamento della conversazione togliendo e riscrivendo i messaggi».) | Sessione di più pagine ripresa dallo storico: si vede subito la fine e lo storico precedente si aggiunge sopra, senza salti. |
 
 ## Verifica
 
@@ -24,4 +25,5 @@
 | --- | --- | --- |
 | 2026-12-10 | RSE-003, RSE-006, RSE-007 | `test/session-open-items.test.ts` (corsia simulata con lo stesso `SessionOpenItemsTracker` dell'app): ricordo di B invariato dopo la ripresa e dieci riprese alternate; tab ereditato attivato, chiuso e riattivato; cambio prima della registrazione della sessione; sfratto per uso. Verde. |
 | 2026-12-10 | RSE-005 | Stesso file di test: il ricordo porta macchina, corsia e cartella; ambiti diversi non coincidono. La scelta di non ripristinare è in `restoreSessionOpenItems` (`+page.svelte`); prova nell'app da fare sulla Nightly. |
+| 2026-12-28 | RSE-008 | `test/agent-session-recovery.test.ts`, «Ripresa senza riscrivere la conversazione»: due pagine dalla più vecchia, la coda resta visibile e le sue righe conservano l'id dopo il subentro. Prova nell'app da fare sulla Nightly. |
 | — | RSE-001, RSE-002, RSE-004 | Da provare nell'app sulla Nightly con le correzioni RV11. |

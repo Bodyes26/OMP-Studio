@@ -18,6 +18,44 @@ export function clampVisibleCount(total: number, current: number, step = RENDER_
 	return Math.min(total, Math.max(RENDER_WINDOW, current + increment));
 }
 
+interface TailEntry {
+	id: number;
+	kind: string;
+	toolCallId?: string;
+	messageTs?: number;
+}
+
+/**
+ * Da' alle entry dello storico completo l'id delle righe provvisorie gia' a
+ * schermo che rappresentano lo stesso messaggio: la lista a chiave riusa le
+ * righe invece di toglierle e ridisegnarle.
+ */
+export function adoptTailIds(full: readonly TailEntry[], tail: readonly TailEntry[]): void {
+	const keysOf = (entries: readonly TailEntry[]): (string | null)[] => {
+		// Un messaggio dell'assistente puo' dare piu' entry con lo stesso istante.
+		const seen = new Map<string, number>();
+		return entries.map((entry) => {
+			if (entry.kind === 'tool') return `tool:${entry.toolCallId}`;
+			if (entry.messageTs === undefined) return null;
+			const base = `${entry.kind}:${entry.messageTs}`;
+			const part = seen.get(base) ?? 0;
+			seen.set(base, part + 1);
+			return `${base}:${part}`;
+		});
+	};
+	const known = new Map<string, number>();
+	keysOf(tail).forEach((key, index) => {
+		if (key !== null) known.set(key, tail[index].id);
+	});
+	keysOf(full).forEach((key, index) => {
+		if (key === null) return;
+		const id = known.get(key);
+		if (id === undefined) return;
+		full[index].id = id;
+		known.delete(key);
+	});
+}
+
 /**
  * Restituisce il sottoinsieme di entry visibili (le ultime `visibleCount` entry).
  */

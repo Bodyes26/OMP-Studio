@@ -57,6 +57,36 @@ function recordOf(value: unknown): Record<string, unknown> | null {
 		: null;
 }
 
+/** Messaggio con cui `studio-ask.ts` consegna la risposta a una domanda ripresa. */
+const ASK_ANSWER_TYPE = 'studio-ask-answer';
+
+/** La risposta a una domanda ripresa (ASK-033), da leggere come esito di quella chiamata; `null` per ogni altro messaggio. */
+export function reopenedAskAnswer(message: {
+	customType?: unknown;
+	content?: unknown;
+	details?: unknown;
+}): { toolCallId: string; args: Record<string, unknown>; result: AskHistoryResult } | null {
+	const details = message.customType === ASK_ANSWER_TYPE ? recordOf(message.details) : null;
+	if (!details || typeof details.toolCallId !== 'string') return null;
+	return {
+		toolCallId: details.toolCallId,
+		args: typeof details.html === 'string' ? { html: details.html } : {},
+		result: {
+			content: Array.isArray(message.content) ? message.content : undefined,
+			details,
+			isError: false
+		}
+	};
+}
+
+/** Una domanda HTML chiusa senza risposta: interrotta, annullata o superata da un messaggio. */
+export function isAskReopenable(args: Record<string, unknown>, result: AskHistoryResult | undefined, running: boolean): boolean {
+	if (running || typeof args.html !== 'string') return false;
+	if (!result) return true;
+	const text = result.content?.map((block) => (block.type === 'text' ? block.text : '')).join('') ?? '';
+	return result.isError === true && /^(?:RPC client disconnected|Ask (?:input|tool) was cancelled|Ask interrupted)/.test(text);
+}
+
 /** Vero se omp ha chiuso la domanda allo scadere del tempo inviando i valori correnti. */
 export function isAskTimedOut(details: unknown): boolean {
 	const rec = recordOf(details);

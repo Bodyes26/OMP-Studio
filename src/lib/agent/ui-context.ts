@@ -60,6 +60,13 @@ export interface AgentUiHooks {
 	 * (cassetto dei subagenti, test) le voci di menu non compaiono.
 	 */
 	branch?: BranchHooks;
+	/** Domande `ask` riprese (ASK-033). Assente dove non si puo' rispondere: niente pulsante. */
+	ask?: {
+		/** Il modulo di questa domanda e' aperto adesso. */
+		isOpen(toolCallId: string): boolean;
+		canReopen(toolCallId: string): boolean;
+		reopen(toolCallId: string): void;
+	};
 }
 
 export interface BranchHooks {
