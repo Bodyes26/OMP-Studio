@@ -115,7 +115,7 @@
 	import { settingsStore, type SettingsSection } from '#lib/stores/settings.svelte.ts';
 	import { backgroundJobs } from '#lib/stores/backgroundJobs.svelte.ts';
 	import { projectOrder } from '#lib/stores/projectOrder.svelte.ts';
-	import { startupRemoteLane } from '#lib/stores/projectCopies.ts';
+	import { secondaryCopyIds, startupRemoteLane } from '#lib/stores/projectCopies.ts';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import { machineAlertFeed } from '#lib/stores/machineAlertFeed.svelte.ts';
 	import { notifyTaskStartOutcome } from '#lib/stores/taskStartNotice.ts';
@@ -266,7 +266,7 @@
 	import PreviewRenderHost from '#lib/prototype/PreviewRenderHost.svelte';
 	import { labApi } from '#lib/lab/api.ts';
 	import type { TerminalSessionInfo } from '#lib/terminal/terminal.ts';
-	import { invoke, listen, routeErrorText } from '#lib/backend/ipc.ts';
+	import { emit, invoke, listen, routeErrorText } from '#lib/backend/ipc.ts';
 	import { flushSync, onMount, tick, untrack } from 'svelte';
 	import { resolveTaskBranchLane, deleteCreatedTaskBranch } from '#lib/lanes/taskBranchLaunch.ts';
 	import { registerSnapshotProvider, studioLog } from '#lib/diagnostics/studioLog.ts';
@@ -1880,6 +1880,17 @@
 		activeQuotaStore.setActiveModel(provider, modelId, credentialPin, project.machineId);
 	});
 
+	// Con `#` la companion elenca un progetto una volta, come la barra (CPN-009):
+	// i gruppi li conosce solo questa finestra. Vale la copia di questa macchina,
+	// se la sua cartella c'e' ancora.
+	$effect(() => {
+		const ids = secondaryCopyIds(
+			projectOrder.groups,
+			(p) => !projectStore.isRemote(p) && !projectStore.isProjectMissing(p)
+		);
+		untrack(() => companionStore.publishSecondaryCopies(ids));
+	});
+
 	// Ritrasmette alla finestra companion stato, modello e riga di attivita' di
 	// OGNI progetto. Senza questo, la companion resta ferma allo snapshot
 	// ricevuto all'apertura (dove `agentState` vale ancora 'unknown') perche'
@@ -2825,6 +2836,21 @@
 			// L'esito non si butta (T11-A1): lo annuncia `handleRunTask` da solo
 			// (MI-2), quindi qui non si ripete.
 			void handleRunTask(projectId, taskId, { follow: follow ?? false, skipOriginCheck: true, usageSource: 'companion' });
+		}));
+
+		// Task della Companion per un progetto che vive solo su un'altra macchina
+		// (CPN-010): la risposta conferma la presa in carico, non la consegna.
+		register(listen<{ correlationId: string; task: StudioTask }>('companion-remote-task-req', async (event) => {
+			const { correlationId, task } = event.payload;
+			let error: string | undefined;
+			try {
+				if (!(await taskStore.loadProject(task.projectPath))) throw new Error(m.companion_remote_queue_unavailable());
+				taskStore.enqueuePreparedTask(task);
+				void taskStore.saveProjectImmediate(task.projectPath);
+			} catch (err) {
+				error = err instanceof Error ? err.message : String(err);
+			}
+			await emit('companion-remote-task-res', { correlationId, error });
 		}));
 
 		// «OK» nel Companion: il letto si scrive solo qui (CPN-001).

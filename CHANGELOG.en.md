@@ -36,6 +36,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- **Companion: Each project listed once** — With `#`, a project you have on several computers appears once, as in the project bar, and the task goes to this computer's copy. Moved or deleted folders no longer show up among closed projects (CPN-009).
+- **Companion: Tasks for your other computer** — A task for a project you only have on your other connected computer now reaches its queue instead of failing (CPN-010).
 - **Design: Even tooltip spacing** — Tooltips, menus and compact lists no longer leave extra space on the right when no scrollbar is needed (D8).
 - **Chat: Resuming without a reload** — When you resume a session, the latest messages stay in place while the rest of the conversation loads, instead of disappearing and coming back (RSE-008).
 

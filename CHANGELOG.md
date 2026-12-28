@@ -36,6 +36,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- **Companion: Ogni progetto una volta sola** — Con `#` un progetto presente su più computer compare una volta, come nella barra, e il task va nella copia di questo computer. Le cartelle spostate o cancellate non compaiono più fra i progetti chiusi (CPN-009).
+- **Companion: Task per l'altro computer** — Un task per un progetto che hai solo sull'altro computer collegato arriva nella sua coda, invece di dare errore (CPN-010).
 - **Design: Margini simmetrici nei tooltip** — Tooltip, menu e liste compatte non lasciano più spazio vuoto a destra quando la barra di scorrimento non serve (D8).
 - **Chat: Ripresa senza ricaricare** — Quando riprendi una sessione, gli ultimi messaggi restano fermi a schermo mentre arriva il resto della conversazione, senza sparire e ricomparire (RSE-008).
 

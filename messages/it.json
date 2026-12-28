@@ -2063,6 +2063,7 @@
   "user_message_context_editor_label": "Editor",
   "user_message_active_file_badge": "attivo",
   "companion_project_closed": "chiuso",
+  "companion_remote_queue_unavailable": "La coda di questo progetto non è ancora disponibile: riprova quando l'altro computer è collegato",
   "companion_task_saved_closed": "Task salvato in {project}: lo trovi in coda quando apri il progetto",
   "companion_arrivals_one": "1 arrivo",
   "companion_arrivals_other": "{count} arrivi",

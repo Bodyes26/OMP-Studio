@@ -187,8 +187,17 @@ class CompanionStore {
 		// Lo snapshot vuoto e' autorevole quanto uno con progetti aperti.
 		return this.syncedProjects ?? projectStore.projects;
 	}
+	/** Copie dello stesso progetto gia' rappresentate da un'altra voce (CPN-009). */
+	private secondaryCopies = $state.raw<string[]>([]);
+
+	/** Destinazioni di un nuovo task: una voce per progetto, come nella barra. */
+	get taskProjects(): Project[] {
+		return this.projects.filter((p) => !p.external && !this.secondaryCopies.includes(p.id));
+	}
 	/** Solo nella finestra Companion: la principale legge il proprio catalogo. */
 	closedProjects = $state.raw<CompanionClosedProject[]>([]);
+	/** Progetti chiusi la cui cartella non esiste piu' (solo finestra principale). */
+	private missingClosed = new Set<string>();
 	projectRuntimes = $state<CompanionProjectRuntime[]>([]);
 	isParsingTask = $state(false);
 	parseError = $state<string | null>(null);
@@ -258,6 +267,11 @@ class CompanionStore {
 			});
 			if (uClosed) this.unlisteners.push(uClosed);
 
+			const uCopies = await listenFromWindows<string[]>('studio-secondary-copies', (payload) => {
+				this.secondaryCopies = payload ?? [];
+			});
+			if (uCopies) this.unlisteners.push(uCopies);
+
 			const u4 = await listenFromWindows<CompanionProjectRuntime[]>(
 				'studio-project-runtime',
 				(payload) => {
@@ -269,6 +283,7 @@ class CompanionStore {
 			const u3 = await listen('studio-request-attention-sync', () => {
 				if (!this.isCompanionWindow) {
 					this.broadcastState();
+					void this.checkClosedProjects();
 				}
 			});
 			this.unlisteners.push(u3);
@@ -309,7 +324,10 @@ class CompanionStore {
 				// progetti persistiti sono ancora vuoti. A lettura completata
 				// la finestra principale ribatte lo snapshot definitivo:
 				// nessuna finestra resta dipendente dall'ordine dei listener.
-				void projectStore.init().then(() => this.broadcastState());
+				void projectStore.init().then(() => {
+					this.broadcastState();
+					return this.checkClosedProjects();
+				});
 			}
 		} catch (err) {
 			console.warn(messages.ui_ts_companion_companionstore_registrazione_listener_fallita_342a(), err);
@@ -335,8 +353,40 @@ class CompanionStore {
 	broadcastState(includeRuntimes = true) {
 		void broadcastToWindows('studio-attention-update', $state.snapshot(this.attentionRequests));
 		void broadcastToWindows('studio-projects-update', $state.snapshot(projectStore.projects.filter((p) => !p.external)));
-		void broadcastToWindows('studio-closed-projects', closedLocalProjects());
+		void broadcastToWindows('studio-secondary-copies', this.secondaryCopies);
+		this.broadcastClosedProjects();
 		if (includeRuntimes) void broadcastToWindows('studio-project-runtime', this.publishedRuntimes);
+	}
+
+	private broadcastClosedProjects() {
+		void broadcastToWindows(
+			'studio-closed-projects',
+			closedLocalProjects().filter((p) => !this.missingClosed.has(pathKey(p.path)))
+		);
+	}
+
+	/**
+	 * Il catalogo ricorda anche cartelle spostate o cancellate: sceglierle con
+	 * `#` farebbe fallire il salvataggio (CPN-009). Si ricontrolla a ogni
+	 * richiesta della Companion, non a ogni trasmissione dello stato.
+	 */
+	private async checkClosedProjects(): Promise<void> {
+		const paths = closedLocalProjects().map((p) => p.path);
+		if (paths.length === 0) return;
+		try {
+			const checks = await invoke<{ path: string; exists: boolean; isDir: boolean }[]>('project_paths_check', { paths });
+			this.missingClosed = new Set(checks.filter((c) => !c.exists || !c.isDir).map((c) => pathKey(c.path)));
+			this.broadcastClosedProjects();
+		} catch (err) {
+			console.warn('Controllo cartelle dei progetti chiusi non riuscito:', err);
+		}
+	}
+
+	/** Copie da non ripetere con `#` (solo finestra principale, che conosce i gruppi della barra). */
+	publishSecondaryCopies(ids: string[]) {
+		if (ids.length === this.secondaryCopies.length && ids.every((id, i) => id === this.secondaryCopies[i])) return;
+		this.secondaryCopies = ids;
+		void broadcastToWindows('studio-secondary-copies', ids);
 	}
 
 	/** «OK» su una risposta: la segna letta nella finestra principale (CPN-001). */
@@ -762,8 +812,7 @@ class CompanionStore {
 			await modelSettingsStore.loadAll();
 
 			// Prepara metadati progetti noti
-			const knownProjects = this.projects
-				.filter((p) => !p.external)
+			const knownProjects = this.taskProjects
 				.flatMap((p) =>
 					p.canonicalProjectPath
 						? [{
@@ -827,7 +876,33 @@ class CompanionStore {
 	}
 
 	/**
-	 * Salva il task interpretato direttamente nel file .omp/tasks.json del progetto target.
+	 * La coda di un progetto di un'altra macchina la possiede la finestra
+	 * principale (R-MI-15): la consegna all'host, o la tiene finche' torna in linea.
+	 */
+	private async queueRemoteTask(task: StudioTask): Promise<void> {
+		const correlationId = crypto.randomUUID();
+		const { promise, resolve, reject } = Promise.withResolvers<void>();
+		const unlisten = await listen<{ correlationId: string; error?: string }>('companion-remote-task-res', (event) => {
+			if (event.payload?.correlationId !== correlationId) return;
+			if (event.payload.error) reject(new Error(event.payload.error));
+			else resolve();
+		});
+		const timer = setTimeout(
+			() => reject(new Error(messages.l10n_state_companion_conversation_timeout())),
+			10_000
+		);
+		try {
+			await emit('companion-remote-task-req', { correlationId, task });
+			await promise;
+		} finally {
+			clearTimeout(timer);
+			unlisten();
+		}
+	}
+
+	/**
+	 * Salva il task interpretato nella coda del progetto target: il file
+	 * .omp/tasks.json se e' di questa macchina, altrimenti la coda dell'host.
 	 */
 	async saveTask(parsed: QuickTaskAiParsed, images: ImageContent[] = []): Promise<boolean> {
 		if (!parsed.projectPath || (!parsed.taskPrompt.trim() && images.length === 0)) {
@@ -843,11 +918,13 @@ class CompanionStore {
 			await Promise.all([settingsStore.init(), modelSettingsStore.ensureConfigAndCatalog()]);
 
 			// Prepara opzioni task
-			const project = this.projects.find(
+			const samePath = this.projects.filter(
 				(p) =>
 					p.canonicalProjectPath &&
 					p.canonicalProjectPath.toLowerCase() === parsed.projectPath!.toLowerCase()
 			);
+			// Lo stesso percorso puo' esistere su due macchine: vale quello di qui.
+			const project = samePath.find((p) => !projectStore.isRemote(p)) ?? samePath[0];
 			const closed = project
 				? undefined
 				: this.closedProjects.find((p) => pathKey(p.path) === pathKey(parsed.projectPath!));
@@ -897,6 +974,12 @@ class CompanionStore {
 			// il record intero e la cattura potrebbe cancellare modifiche fatte
 			// altrove su programmazione o macchina.
 			initializeTaskFields(newTask, now);
+
+			if (project && projectStore.isRemote(project)) {
+				await this.queueRemoteTask(newTask);
+				trackUsage('task_create', { source: 'companion', projectPath: parsed.projectPath });
+				return true;
+			}
 
 			// Si riscrive il file per intero, ricevute di consegna comprese (R-MI-15):
 			// se nel frattempo ha salvato la finestra principale si rilegge e si

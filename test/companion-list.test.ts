@@ -4,6 +4,7 @@ import { holdRows, liveRows } from '../src/lib/companion/heldRows.ts';
 import { parseQuickTaskLocal } from '../src/lib/companion/quickTaskLocal.ts';
 import { resolvePastedTokens } from '../src/lib/companion/pasteTokens.ts';
 import { createInitialPresentationState, isProjectUnread } from '../src/lib/companion/companionPresentation.ts';
+import { secondaryCopyIds } from '../src/lib/stores/projectCopies.ts';
 
 const keyOf = (row: { id: string }) => row.id;
 
@@ -47,6 +48,17 @@ describe('CPN-002: progetti chiusi', () => {
 		assert.equal(resolvePastedTokens('#Flowe correggi', sources, options).project?.path, '/a/Flowe');
 		assert.equal(resolvePastedTokens('#generale correggi', sources, options).project?.path, '/c/generale');
 	});
+});
+
+describe('CPN-009: una voce per progetto', () => {
+	const mac = { id: 'mac', lastOpened: 1, local: true };
+	const pc = { id: 'pc', lastOpened: 9, local: false };
+	const nas = { id: 'nas', lastOpened: 5, local: false };
+	const secondary = (...groups: (typeof mac)[][]) => secondaryCopyIds(groups, (copy) => copy.local);
+	it('vale la copia di questa macchina anche se l altra e piu recente', () => {
+		assert.deepEqual(secondary([pc, mac], [{ ...nas, id: 'solo' }]), ['pc']);
+	});
+	it('senza copia locale resta l ultima usata', () => assert.deepEqual(secondary([nas, pc]), ['nas']));
 });
 
 describe('CPN-001: letto in Studio', () => {

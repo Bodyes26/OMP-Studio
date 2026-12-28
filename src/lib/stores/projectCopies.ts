@@ -57,6 +57,23 @@ export function tileCopy<T extends { lastOpened: number }>(
 }
 
 /**
+ * Copie che la Companion non elenca con `#` (CPN-009): di ogni progetto resta
+ * una voce sola, quella `preferred` (la copia di questa macchina) o, se manca,
+ * l'ultima usata. Si restituiscono le escluse e non le scelte: un progetto
+ * appena aperto e non ancora raggruppato deve comparire, non sparire.
+ */
+export function secondaryCopyIds<T extends { id: string; lastOpened: number }>(
+	groups: readonly (readonly T[])[],
+	preferred: (copy: T) => boolean
+): string[] {
+	return groups.flatMap((group) => {
+		if (group.length < 2) return [];
+		const target = inUseCopy(group.filter(preferred)) ?? inUseCopy(group);
+		return group.filter((copy) => copy !== target).map((copy) => copy.id);
+	});
+}
+
+/**
  * La copia successiva (o precedente) raggiungibile, in giro (R-MI-25): le
  * macchine spente si saltano. `undefined` se non c'è un'altra copia in linea.
  */

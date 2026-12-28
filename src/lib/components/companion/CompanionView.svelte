@@ -175,7 +175,7 @@
 
 	const parseInput = $derived({
 		projects: [
-			...knownProjects.map((p) => ({ id: p.id, name: p.name, label: p.label ?? undefined, path: p.canonicalProjectPath ?? '' })),
+			...companionStore.taskProjects.map((p) => ({ id: p.id, name: p.name, label: p.label ?? undefined, path: p.canonicalProjectPath ?? '' })),
 			...companionStore.closedProjects.map((p) => ({ id: p.path, name: p.name, label: p.label ?? undefined, path: p.path, closed: true }))
 		],
 		directives: knownDirectives.map((d) => ({ id: d.id, name: directiveDisplayName(d), tag: d.tag, hidden: d.hidden })),
@@ -202,7 +202,7 @@
 
 	const suggestSources = $derived<CompanionSuggestSources>({
 		projects: [
-			...knownProjects
+			...companionStore.taskProjects
 				.filter((p) => p.canonicalProjectPath)
 				.map((p) => ({
 					name: p.name,

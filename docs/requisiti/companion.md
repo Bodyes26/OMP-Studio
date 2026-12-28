@@ -10,6 +10,7 @@
 - **F4 — Progetti chiusi:** «se non ho il progetto aperto su studio, non posso salvare il task dalla companion».
 - **F5 — Questionario:** elenco fermo «sì»; ritiro notifiche «Mac e Windows»; silenzio «solo progetto»; S78 eliminato.
 - **F6 — Avviso di fine turno, 2026-12-28:** «ancora più fastidioso è che la companion mi fa vedere solo quello come messaggio di qualcosa da vedere quando guardo la riga piccola nella colonna a destra». Scelta con `ask`: «L'inizio della risposta finale dell'agente, senza avviso».
+- **F7 — Voci doppie, 2026-12-28:** «quando faccio # per cercare un progetto e scrivo "studio" o "omp" mi compaiono tre progetti diversi […] nella topbar per esempio è giusto c'è solo una volta». Correzione in tre punti approvata: «sì implementa».
 
 ## Requisiti
 
@@ -23,6 +24,8 @@
 | CPN-006 | attivo | I due composer del Companion hanno la palette `@` della chat e le immagini come nella chat; la risposta accetta immagini. Le immagini di una domanda si ingrandiscono. | Incollare uno screenshot nella risposta e inviarlo; citare un simbolo in un nuovo task. | F2 |
 | CPN-007 | attivo | Una risposta che finisce con una domanda, senza ask, è un turno concluso «da leggere». Si risponde con testo libero o con i suggerimenti del composer della chat, che riempiono il campo senza inviare. Il riconoscimento resta nella finestra principale e su Remote. | «Ho finito. Vuoi che pubblichi?»: la card dice «Completato», con campo libero e suggerimenti. | Utente, 2026-12-28: «togliamo dalla companion il riconoscimento smart di una domanda anche se l'agente non ha usato il tool ask» |
 | CPN-008 | attivo | La riga piccola di «Da leggere» mostra l'inizio della risposta finale, in prosa senza markdown, anche per una sessione ripresa. L'avviso di fine turno non compare nel Companion. Lo stesso testo vale per il riepilogo sul telefono. | Turno con `git push` concluso in un altro progetto: la riga dice «Pubblicata la Nightly…», non «Ha eseguito git push». | F6 |
+| CPN-009 | attivo | `#` elenca ogni progetto una volta, con lo stesso raggruppamento della barra, e sceglie la copia di questa macchina. Un progetto chiuso la cui cartella non esiste più non compare. Domande, risposte e lavori in corso restano distinti per copia. | Progetto su Mac e PC, più una vecchia cartella spostata: `#omp` sul Mac mostra una voce e il task va nella coda locale. | F7 |
+| CPN-010 | attivo | Un task per un progetto presente solo su un'altra macchina collegata va nella coda di quella macchina; se è spenta, parte al ritorno in linea. | Progetto solo sul PC: `#progetto` dal Mac → task nella coda del PC. | F7 |
 
 ## Esclusi
 
@@ -41,4 +44,6 @@
 | 2026-12-22 | CPN-006 | Nel browser: immagine nel testo, palette `@`, risposta con sola immagine, ingrandimento ed Esc. |
 | 2026-12-28 | CPN-007 | `test/companion-presentation.test.ts`; Companion nel browser con dati simulati: card «Completato», suggerimento inserito nel campo e non inviato. |
 | 2026-12-28 | CPN-008 | `test/companion-attention.test.ts` (estratto dal markdown). Riga nel Companion e riepilogo sul telefono da provare sulla Nightly. |
+| 2026-12-28 | CPN-009 | `test/companion-list.test.ts` (scelta della copia). Companion nel browser con dati simulati: `#omp` e `#studio` danno una voce, il task va nella copia locale. Raggruppamento e cartella mancante nella finestra principale da provare sulla Nightly. |
+| 2026-12-28 | CPN-010 | Companion nel browser con dati simulati: il task passa alla finestra principale e nessun file viene scritto qui. Consegna all'altra macchina da provare sulla Nightly con due computer. |
 | — | Tutti | Da provare nell'app sulla Nightly, soprattutto su Windows. |

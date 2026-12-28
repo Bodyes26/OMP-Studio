@@ -2063,6 +2063,7 @@
   "user_message_context_editor_label": "Editor",
   "user_message_active_file_badge": "active",
   "companion_project_closed": "closed",
+  "companion_remote_queue_unavailable": "This project's queue isn't available yet: try again when the other computer is connected",
   "companion_task_saved_closed": "Task saved in {project}: it will be in the queue when you open the project",
   "companion_arrivals_one": "1 new",
   "companion_arrivals_other": "{count} new",
