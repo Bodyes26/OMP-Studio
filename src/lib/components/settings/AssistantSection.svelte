@@ -22,6 +22,7 @@
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import Switch from '#lib/ui/Switch.svelte';
 	import AssistantModelPicker from './AssistantModelPicker.svelte';
+	import TaskPreparationSettings from './TaskPreparationSettings.svelte';
 
 	$effect(() => {
 		void modelSettingsStore.ensureLoaded();
@@ -243,6 +244,11 @@
 				/>
 			{/if}
 		</div>
+	</div>
+
+	<div class="section-block">
+		<span class="block-title">{m.settings_task_prep_title()}</span>
+		<TaskPreparationSettings />
 	</div>
 
 	<div class="section-block">

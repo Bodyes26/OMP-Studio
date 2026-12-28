@@ -14,7 +14,7 @@
 	import { setAgentUiHooks, setChatOnScreen, type BrowserPathRequest } from '../ui-context';
 	import BrowserPathView from './BrowserPathView.svelte';
 	import { repeatRequest, reportRequest, type BrowserStep } from '../tools/browserPath';
-	import { IconArrowDown, IconArrowUp, IconAt, IconClose, IconUndo } from '#lib/icons.ts';
+	import { IconArrowDown, IconArrowUp, IconAt, IconClose, IconListTodo, IconUndo } from '#lib/icons.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { motionReduced } from '../motionState.svelte';
 	import { pendingSwitch, dissolve } from '#lib/switchDissolve.ts';
@@ -140,6 +140,8 @@
 		onBeforeFirstPrompt?: (report: OriginProgress) => Promise<boolean>;
 		taskHome?: {
 			path: string;
+			newTask?: () => void;
+			onHomeChange?: (home: boolean) => void;
 			edit: (id: string) => void;
 			run: (id: string, shift: boolean) => void;
 			merge: (seed: TaskSeed) => void;
@@ -1573,8 +1575,16 @@
 	// caricamenti nelle chat nascoste, nelle anteprime o nel Laboratorio.
 	const home = $derived(!!taskHome && !readOnly && !session.isLoading && !session.transcriptLoad
 		&& !session.visibleEntries.length && !session.isStreaming && !session.pendingUi && !session.loop
-		&& !session.loopSetup && !session.plan.approvalOpen && !guidedAsking && !moveDecision
-		&& !session.originCheck && !moveOutcomes.length && !session.streamAsk);
+		&& !session.loopSetup && !session.plan.approvalOpen && !session.plan.handingOff && !guidedAsking && !moveDecision
+		&& !session.originCheck && !moveOutcomes.length && !session.streamAsk
+		&& !session.isCompacting && !session.compactChoiceOpen && !session.backgroundPending);
+	// La testata segue solo la chat in primo piano. Una nuova callback del
+	// genitore non e' un cambio di stato; al rientro invece si riallinea.
+	const visibleHome = $derived(visible ? home : null);
+	$effect(() => {
+		const current = visibleHome;
+		if (current !== null) untrack(() => taskHome?.onHomeChange?.(current));
+	});
 	const homeTasks = $derived(visible && settled && home && taskHome
 		? taskStore.tasksFor(taskHome.path).filter(task => task.status === 'queued' && !task.resume)
 		: []);
@@ -2224,6 +2234,19 @@
 					dock={trayDock}
 					ask={session.pendingUi && !controller && !askMinimized && !session.plan.approvalOpen ? askSlot : undefined}
 				/>
+				{#if home && taskHome?.newTask}
+					<button
+						type="button"
+						class="home-new-task ui-press"
+						aria-keyshortcuts="Control+Alt+K"
+						onmousedown={(event) => event.preventDefault()}
+						onclick={taskHome.newTask}
+					>
+						<IconListTodo aria-hidden="true" />
+						{m.agent_panel_new_task_btn()}
+						<kbd>Ctrl+Alt+K</kbd>
+					</button>
+				{/if}
 				{#if home && interruptedResume}
 					<Home resume={interruptedResume} />
 				{/if}
@@ -2327,26 +2350,56 @@
 		/* Anche la bacheca e' un'area scorrevole fuori dalla conversazione. */
 		scrollbar-gutter: stable;
 	}
-	/* Il piede resta ancorato al fondo in entrambi gli stati (chat vuota e
-	   conversazione): il composer non salta quando la home diventa chat (D009). */
+	/* I margini automatici centrano logo, campo e coda insieme e si azzerano
+	   quando la colonna e' bassa: anche la prima riga resta raggiungibile. */
 	.task-home .reading-area {
-		flex: 1 1 auto;
-		min-height: clamp(120px, 28%, 300px);
+		flex: none;
+		margin-top: auto;
 		justify-content: center;
 		opacity: 1;
 		visibility: visible;
 		transition: opacity var(--dur-base) var(--ease-out), visibility 0s;
 	}
 	.task-home .scroll-area { overflow: visible; flex: none; }
-	.task-home .footer-stack { flex: none; }
+	.task-home .footer-stack { flex: none; margin-bottom: auto; }
+	.home-new-task {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		width: fit-content;
+		min-height: 32px;
+		margin: var(--space-3) auto 0;
+		padding: 4px var(--space-2);
+		border: 1px solid var(--line);
+		border-radius: var(--radius-md);
+		background: var(--bg-raised);
+		color: var(--ink);
+		font: inherit;
+		font-size: var(--text-label);
+		font-weight: 500;
+		cursor: pointer;
+		--icon-size: 15px;
+	}
+	.home-new-task :global(svg) { color: var(--brand-ink); }
+	.home-new-task:hover { background: var(--bg-hover); }
+	.home-new-task:focus-visible { outline: 2px solid var(--brand-ink); outline-offset: 2px; }
+	.home-new-task kbd {
+		padding: 1px 4px;
+		border: 1px solid var(--line);
+		border-radius: var(--radius-sm);
+		background: var(--bg-sunken);
+		color: var(--ink-muted);
+		font: inherit;
+		font-size: var(--text-caption);
+	}
 	.task-home-slot {
 		display: flow-root;
 		min-width: 0;
 	}
-	/* La bacheca non usa display: none: il logo sfuma e resta invisibile, cosi'
-	   il piede non scatta in alto e la geometria non cambia di colpo. */
+	/* A bacheca aperta lo spazio del logo passa ai gruppi. */
 	.task-home.show-board .reading-area {
-		min-height: 0;
+		height: 0;
+		margin-top: 0;
 		opacity: 0;
 		visibility: hidden;
 		pointer-events: none;

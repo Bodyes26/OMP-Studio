@@ -37,11 +37,13 @@
 	import { applyAutoDispatch } from '#lib/stores/autoDispatchSwitch.ts';
 	import { autoDispatchRow } from '#lib/stores/autoDispatchPlan.ts';
 	import { taskStartPending } from '#lib/stores/taskStartPending.svelte.ts';
+	import { taskPreparation } from '#lib/stores/taskPreparation.svelte.ts';
 	import { scheduleStore } from '#lib/stores/schedule.svelte.ts';
 	import {
 		createScheduleUndoRecord,
 		resolveScheduleUndo,
 		sameSchedule,
+		taskRowClick,
 		type ScheduleUndoRecord
 	} from '#lib/agent/homeRow.ts';
 	import { motionReduced, TRAY_EXIT_MS } from '#lib/agent/motionState.svelte.ts';
@@ -437,13 +439,22 @@
 				{@const disabled = launchDisabled(task)}
 				{@const startPending = taskStartPending.forTask(task.id)}
 				{@const feedback = scheduleFeedback[task.id]}
-				<li class="task">
+				{@const preparation = taskPreparation.state(task)?.status}
+				<!-- Modifica e' anche un pulsante raggiungibile da tastiera. -->
+				<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+				<li class="task" class:editable={!!onEditTask} onclick={(event) => {
+					if (taskRowClick(event) === 'edit') edit(task);
+				}}>
 					<div class="task-head">
 						<span class="task-title" title={label}>{label}</span>
 						{#if startPending}
 							<span class="chip status starting">
 								<StatusMark status="running" active={true} />
 								<span>{m.tm_task_start_pending({ machine: startPending.machine })}</span>
+							</span>
+						{:else if preparation === 'pending' || preparation === 'ready'}
+							<span class="chip status" class:ready={preparation === 'ready'}>
+								{preparation === 'ready' ? m.queue_row_proposal_ready() : m.queue_row_preparing()}
 							</span>
 						{/if}
 						<Tooltip text={badge.tooltip} placement="top" offset={4}>
@@ -616,7 +627,11 @@
 		contain-intrinsic-size: auto 86px;
 	}
 
-	.chip.status.starting {
+	.task.editable { cursor: pointer; }
+	.task.editable:hover .task-title { color: var(--brand-ink); }
+	.chip.status.ready { color: var(--brand-ink); }
+
+	.chip.status {
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;

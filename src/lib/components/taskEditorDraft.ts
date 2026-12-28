@@ -2,6 +2,26 @@ import type { ImageContent } from '#lib/agent/wire.ts';
 import type { ComposerAttachment } from '#lib/agent/components/AttachmentThumb.svelte';
 import { sameFieldValue, type StudioTaskOptions } from '#lib/stores/taskSerialization.ts';
 import { m } from '#lib/paraglide/messages.js';
+import { directiveDisplayName, directiveDisplayDescription, type TaskDirectiveSnapshot } from '#lib/stores/taskDirectives.ts';
+import type { SuggestionItem } from '#lib/agent/components/SuggestPanel.svelte';
+
+export function directiveSuggestions(
+	available: readonly TaskDirectiveSnapshot[],
+	active: readonly TaskDirectiveSnapshot[] | undefined,
+	query: string
+): SuggestionItem[] {
+	const term = query.toLowerCase();
+	const matches: SuggestionItem[] = [];
+	for (const item of available) {
+		const label = directiveDisplayName(item);
+		if (term && !label.toLowerCase().includes(term) && !item.tag.toLowerCase().includes(term) &&
+			!directiveDisplayDescription(item).toLowerCase().includes(term)) continue;
+		const action = active?.some((d) => d.id === item.id)
+			? m.task_sentence_flag_remove() : m.task_editor_add_directive();
+		matches.push({ kind: 'directive', value: item.id, label, hint: `${action} · ${item.tag}` });
+	}
+	return matches;
+}
 
 export const DEFAULT_TASK_OPTIONS: StudioTaskOptions = {
 	role: 'default',
@@ -147,6 +167,9 @@ export function promptWithAttachmentPaths(
 		.filter((path): path is string => path !== null);
 	if (paths.length === 0) return prompt;
 	const block = `${m.chat_v2_composer_attachments_block()}\n${paths.map((path) => `- ${path}`).join('\n')}`;
+	// Una proposta preparata a partire dal task salvato puo' gia' includere
+	// il blocco: gli allegati dell'editor restano gli stessi.
+	if (prompt.includes(block)) return prompt;
 	return prompt.trim() ? `${prompt}\n\n${block}` : block;
 }
 

@@ -2078,7 +2078,7 @@ pub fn sanitize_fts_query(query: &str) -> String {
     format!("\"{}\"", escaped)
 }
 
-fn sessions_search_sync(
+pub(crate) fn sessions_search_sync(
     app: tauri::AppHandle,
     query: String,
     project_path: Option<String>,
@@ -2334,7 +2334,7 @@ pub async fn session_credential_pins(session_id: String) -> HashMap<String, Stri
 /// gli ultimi `tail` messaggi del ramo attivo: gli stessi id che arriveranno
 /// da `get_messages_page`, cosi' la trascrizione provvisoria si sostituisce
 /// senza rimappare la vista.
-fn read_session_messages_window(
+pub(crate) fn read_session_messages_window(
     file_path: &Path,
     project_path: &str,
     session_id: &str,

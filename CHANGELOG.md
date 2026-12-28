@@ -11,6 +11,19 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ## [Unreleased]
 
+### Added
+
+- **Coda: Preparazione intelligente** — Scegli per progetto un modello e uno dei tre livelli di preparazione, su richiesta o al salvataggio. Puoi autorizzare file e conversazioni, confrontare la proposta con l’originale e scegliere quali suggerimenti usare prima di salvare o avviare (CMP-083, CMP-084). <!-- mostra: settings/assistant -->
+
+### Changed
+
+- **Composer: Nuovo task** — A chat vuota trovi il pulsante sotto il campo centrato, durante la conversazione accanto a Nuova chat. Con Ctrl+Alt+K apri un task e dal menu «…» puoi convertire un messaggio già scritto (CMP-080).
+- **Coda: Modifica e salvataggio** — Un clic sulla riga apre la modifica. Con `/` scegli anche le direttive. Esc, Ctrl+Invio, la X e Torna alla chat salvano senza conferma, con possibilità di annullare. Per partire usa Avvia (CMP-081, CMP-082).
+
+### Fixed
+
+- **Chat: Prima la descrizione del lavoro** — Nelle righe compatte degli strumenti, il file o il comando occupa solo lo spazio che resta dopo la descrizione dell’agente (ATT-004).
+
 ## [2.0.0] - 2026-12-27
 
 ### Added

@@ -6,6 +6,7 @@
 	import MenuButton from '#lib/ui/MenuButton.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
+	import TaskPreparationSettings from './settings/TaskPreparationSettings.svelte';
 
 	let { projectId, rewriteLabels, onSettings }: {
 		projectId: string;
@@ -29,6 +30,7 @@
 		{ value: 'C', label: m.assistant_menu_enhance(), tooltip: m.assistant_menu_enhance_hint() }
 	] satisfies { value: AssistantLevel; label: string; tooltip: string }[]);
 	let open = $state(false);
+	let preparationOpen = $state(false);
 
 	function inherit(useGlobal: boolean) {
 		open = false;
@@ -43,7 +45,7 @@
 	</Tooltip>
 {/snippet}
 
-<div class="assistant">
+<div class="assistant" class:preparation-open={preparationOpen}>
 	<div class="field">
 		<label for="{id}-inherit">{m.assistant_menu_inherit()}</label>
 		<Switch id="{id}-inherit" checked={inherited} onChange={inherit} />
@@ -79,11 +81,28 @@
 			ariaLabelledBy="{id}-level" onChange={(level) => assistantSettings.setProjectOverride(projectId, { level })} />
 	</div>
 	{#if missingModel}<p>{m.settings_assistant_no_model_warning()}</p>{/if}
+	<details bind:open={preparationOpen}>
+		<summary>{m.settings_task_prep_title()}</summary>
+		{#if preparationOpen}
+			<TaskPreparationSettings {projectId} disabled={inherited} />
+		{/if}
+	</details>
 	<button class="settings" onclick={onSettings}><IconSettings />{m.assistant_menu_settings()}<IconExternalLink /></button>
 </div>
 
 <style>
+	details > summary {
+		cursor: pointer;
+		font-weight: 600;
+	}
+	details[open] > summary {
+		margin-bottom: var(--space-2);
+	}
 	.assistant { padding: 4px 14px 8px; }
+	.assistant.preparation-open {
+		max-height: max(0px, calc(min(82vh, var(--anchored-space, 82vh)) - 56px));
+		overflow-y: auto;
+	}
 	.field { display: flex; align-items: center; min-height: 42px; gap: 2px; }
 	.field label { cursor: pointer; }
 	.field :global(.switch-root), .field :global(.menu-button-container) { margin-inline-start: auto; }

@@ -17,6 +17,7 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { taskStore, type StudioTask } from '#lib/stores/tasks.svelte.ts';
 	import { taskStartPending } from '#lib/stores/taskStartPending.svelte.ts';
+	import { taskPreparation } from '#lib/stores/taskPreparation.svelte.ts';
 	import { scheduleStore } from '#lib/stores/schedule.svelte.ts';
 	import {
 		directiveDisplayDescription,
@@ -38,6 +39,7 @@
 		homeRowThumbnails,
 		resolveScheduleUndo,
 		sameSchedule,
+		taskRowClick,
 		type ScheduleUndoRecord
 	} from '../homeRow.ts';
 	import { Lingering } from '../motionState.svelte';
@@ -78,6 +80,7 @@
 	const directiveParts = $derived(homeRowDirectives(task.options?.directives));
 	const isQueued = $derived(task.status === 'queued');
 	const startPending = $derived(taskStartPending.forTask(task.id));
+	const preparation = $derived(taskPreparation.state(task)?.status);
 	const launchDisabled = $derived(!task.prompt.trim() && imageCount === 0);
 	const launchBusy = $derived(launchDisabled || startPending !== null);
 	const scheduled = $derived(isQueued && Boolean(task.schedule));
@@ -133,6 +136,12 @@
 		return [directiveDisplayDescription(directive), placement].filter(Boolean).join(' · ');
 	}
 
+	function handleRowClick(event: MouseEvent) {
+		const action = taskRowClick(event, selecting);
+		if (action === 'select') onToggle();
+		else if (action === 'edit') onEdit();
+	}
+
 	function handleTitleClick() {
 		if (selecting) {
 			onToggle();
@@ -156,7 +165,7 @@
 		if (!runConfirmOpen) return;
 		const shiftKey = confirmShiftKey;
 		runConfirmOpen = false;
-		onRun(shiftKey);
+		if (!launchBusy && isQueued && !selecting) onRun(shiftKey);
 	}
 
 	function clearFeedback() {
@@ -229,7 +238,9 @@
 	role="group"
 	aria-label={title}
 >
-	<div class="row-line">
+	<!-- Il pulsante del titolo offre la stessa azione da tastiera. -->
+	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+	<div class="row-line" onclick={handleRowClick}>
 		<div class="row-head">
 			<!-- Lo slot del checkbox resta sempre largo uguale: entrare in selezione non sposta il titolo. -->
 			<span class="row-check-slot" aria-hidden={!selecting}>
@@ -294,10 +305,14 @@
 					<StatusMark status="running" active={true} />
 					<span>{m.tm_task_start_pending({ machine: startPending.machine })}</span>
 				</span>
+			{:else if preparation === 'pending' || preparation === 'ready'}
+				<span class="chip status" class:ready={preparation === 'ready'}>
+					{preparation === 'ready' ? m.queue_row_proposal_ready() : m.queue_row_preparing()}
+				</span>
 			{/if}
 
 			<Tooltip text={modelBadge.tooltip} placement="top" offset={4}>
-				<button type="button" class="chip model" class:session={modelBadge.isSession}>
+				<button type="button" class="chip model" class:session={modelBadge.isSession} onclick={handleTitleClick}>
 					{#if modelBadge.provider}
 						<ProviderLogo provider={modelBadge.provider} size={11} />
 					{/if}
@@ -311,7 +326,7 @@
 
 			{#each directiveParts.visible as directive (directive.id)}
 				<Tooltip text={directiveTooltip(directive)} placement="top" offset={4}>
-					<button type="button" class="chip mode">{directiveDisplayName(directive)}</button>
+					<button type="button" class="chip mode" onclick={handleTitleClick}>{directiveDisplayName(directive)}</button>
 				</Tooltip>
 			{/each}
 
@@ -321,7 +336,7 @@
 					placement="top"
 					offset={4}
 				>
-					<button type="button" class="chip mode">+{directiveParts.extra.length}</button>
+					<button type="button" class="chip mode" onclick={handleTitleClick}>+{directiveParts.extra.length}</button>
 				</Tooltip>
 			{/if}
 		</div>
@@ -414,6 +429,7 @@
 
 	.row-line {
 		display: flex;
+		cursor: pointer;
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 4px 5px;
@@ -602,7 +618,7 @@
 		appearance: none;
 		border: 0;
 		font-family: var(--font-ui);
-		cursor: default;
+		cursor: pointer;
 	}
 
 	.chip.model {
@@ -631,6 +647,7 @@
 	}
 
 	.chip.status.starting { color: var(--ink); }
+	.chip.status.ready { color: var(--brand-ink); }
 
 	.row-actions {
 		display: inline-flex;

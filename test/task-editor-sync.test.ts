@@ -39,7 +39,7 @@ function studioTask(
 	return task;
 }
 
-async function withFakeWindow<T>(run: () => T | Promise<T>): Promise<T> {
+async function withFakeWindow<T>(run: () => T | Promise<T>, failWrite?: () => boolean): Promise<T> {
 	const globals = globalThis as unknown as { window?: unknown };
 	const previous = globals.window;
 	const files = new Map<string, string>();
@@ -50,6 +50,7 @@ async function withFakeWindow<T>(run: () => T | Promise<T>): Promise<T> {
 			invoke: async (command: string, args: Record<string, unknown>) => {
 				if (command === 'project_tasks_read') return files.get(String(args.projectPath)) ?? '';
 				if (command === 'project_tasks_write') {
+					if (failWrite?.()) throw new Error('Disco pieno');
 					files.set(String(args.projectPath), String(args.content));
 					return null;
 				}
@@ -64,6 +65,71 @@ async function withFakeWindow<T>(run: () => T | Promise<T>): Promise<T> {
 		else globals.window = previous;
 	}
 }
+
+describe('CMP-082: salvataggio e annullamento', () => {
+	it('un errore lascia la stessa voce modificabile per il secondo tentativo', async () => {
+		const path = 'c:/progetti/editor-save-failure';
+		const savedTasks = taskStore.tasks;
+		taskStore.tasks = [];
+		let full = true;
+		try {
+			await withFakeWindow(async () => {
+				await taskStore.loadProject(path);
+				const task = studioTask('retry', normalizeProjectPath(path).toLowerCase());
+				taskStore.enqueuePreparedTask(task);
+				assert.equal(await taskStore.saveProjectImmediate(path), false);
+				assert.equal(taskStore.taskInProject(path, task.id)?.prompt, task.prompt);
+				taskStore.updatePrompt(task.id, 'corretto dopo errore', path);
+				full = false;
+				assert.equal(await taskStore.saveProjectImmediate(path), true);
+				assert.deepEqual(taskStore.tasksFor(path).map(t => t.prompt), ['corretto dopo errore']);
+			}, () => full);
+		} finally {
+			await taskStore.saveProjectImmediate(path);
+			taskStore.tasks = savedTasks;
+		}
+	});
+
+	it('non elimina un task avviato o modificato, nemmeno se la modifica non ha aggiornato la data', async () => {
+		const path = normalizeProjectPath('c:/progetti/editor-undo-guard').toLowerCase();
+		const savedTasks = taskStore.tasks;
+		const task = studioTask('guard', path);
+		const expected = structuredClone(task);
+		taskStore.tasks = [task];
+		try {
+			task.status = 'dispatching';
+			assert.equal(taskStore.undoEditorSave(expected, null), false);
+			task.status = 'queued';
+			task.prompt = 'aggiornato da un’altra copia';
+			assert.equal(taskStore.undoEditorSave(expected, null), false);
+			assert.equal(taskStore.taskInProject(path, task.id)?.prompt, task.prompt);
+		} finally {
+			await taskStore.saveProjectImmediate(path);
+			taskStore.tasks = savedTasks;
+		}
+	});
+
+	it('annulla solo il gruppo locale, anche dopo la generazione del titolo; un nuovo task viene tolto', async () => {
+		const path = normalizeProjectPath('c:/progetti/editor-undo').toLowerCase();
+		const savedTasks = taskStore.tasks;
+		const task = studioTask('undo', path, 100, { branch: 'altro-ramo' });
+		const expected = structuredClone(task);
+		taskStore.tasks = [task];
+		try {
+			taskStore.setTaskTitle(task.id, 'Generato', 'hash', path);
+			assert.equal(taskStore.undoEditorSave(expected, { prompt: 'originale', title: undefined, titleHash: undefined }), true);
+			assert.equal(task.prompt, 'originale');
+			assert.equal(task.title, undefined);
+			assert.equal(task.branch, 'altro-ramo');
+			assert.equal(taskStore.undoEditorSave(expected, null), false);
+			assert.equal(taskStore.undoEditorSave(structuredClone(task), null), true);
+			assert.equal(taskStore.taskInProject(path, task.id), undefined);
+		} finally {
+			await taskStore.saveProjectImmediate(path);
+			taskStore.tasks = savedTasks;
+		}
+	});
+});
 
 describe('R-MI-92: scritture legate a percorso e id', () => {
 	it('due copie con lo stesso id non si scambiano testo, opzioni, titolo e programmazione', async () => {

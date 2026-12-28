@@ -17,6 +17,34 @@ export const HOME_ROW_PREVIEW_MAX_CHARS = 160;
 export const HOME_ROW_THUMBNAIL_LIMIT = 2;
 export const HOME_ROW_DIRECTIVE_LIMIT = 2;
 
+/** CMP-081: l'avvio non e' mai un'azione del corpo della riga. */
+export function taskRowAction(
+	event: Pick<MouseEvent, 'button' | 'defaultPrevented'>,
+	nestedControl: boolean,
+	selectedText: boolean,
+	selecting: boolean
+): 'edit' | 'select' | null {
+	if (event.button !== 0 || event.defaultPrevented || nestedControl || selectedText) return null;
+	return selecting ? 'select' : 'edit';
+}
+
+/** Anche il clic su un'icona dentro un comando appartiene a quel comando.
+ * Una selezione nella chat, invece, non impedisce di aprire un task. */
+export function taskRowClick(event: MouseEvent, selecting = false) {
+	const row = event.currentTarget as Node;
+	const target = event.target as Element;
+	// Il popover dei progetti ospita l'intera lista: escludere soltanto
+	// i popover interni alla riga, come il menu di programmazione.
+	const control = target.closest('button, a, input, textarea, select, label, [role="button"], [role="link"], [popover]');
+	const selection = window.getSelection();
+	return taskRowAction(
+		event,
+		row.contains(control),
+		!!selection && !selection.isCollapsed && selection.containsNode(row, true),
+		selecting
+	);
+}
+
 export interface HomeRowText {
 	title: string;
 	/** Estratto breve, gia' compattato: vuoto se non resta testo sotto il titolo. */

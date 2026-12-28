@@ -67,6 +67,10 @@ export type {
 };
 export { parsePersistedState, sanitizeLoadedTasks };
 
+export type TaskEditorUndo = Partial<Pick<StudioTask,
+	'prompt' | 'images' | 'title' | 'titleHash' | 'options' | 'schedule' | 'machineId' | 'branch'
+>>;
+
 /**
  * La macchina dei task di una coda scritta da `writerId` (RV-F3). Un `local`
  * salvato prima del fix valeva «la macchina che ha scritto la coda»: leggendolo
@@ -1349,8 +1353,10 @@ class TaskStore {
 		return copy;
 	}
 
-	async saveProjectImmediate(projectPath: string, force = false): Promise<void> {
-		if (!projectPath) return;
+	/** L'editor puo' chiudersi solo dopo la scrittura; i salvataggi differiti
+	 * continuano invece a registrare l'errore senza rigettare la promessa. */
+	async saveProjectImmediate(projectPath: string, force = false): Promise<boolean> {
+		if (!projectPath) return false;
 		const key = projectKey(projectPath);
 		const pending = this.pendingProjectSaves.get(key);
 		if (pending) {
@@ -1360,20 +1366,27 @@ class TaskStore {
 		// Coda di un progetto di un'altra macchina: niente file qui, le
 		// modifiche vanno all'host (o aspettano che torni, R-MI-15).
 		if (this.isRemoteKey(key)) {
+			if (!this.remoteQueues.has(key)) return false;
 			await this.flushRemoteQueue(key);
-			return;
+			return true;
 		}
-		if (!this.isTauri) return;
+		if (!this.isTauri) return true;
+		// Non lasciare che una scrittura differita piu' lenta finisca dopo
+		// quella esplicita, rimettendo su disco il testo precedente.
+		return this.withDeliveryLock(key, () => this.writeProjectQueue(projectPath, key, force));
+	}
+
+	private async writeProjectQueue(projectPath: string, key: string, force: boolean): Promise<boolean> {
 		// Mai scrivere una coda che non e' stata letta: si sovrascriverebbe il
 		// file con lo stato vuoto della memoria. Era questa la perdita delle
 		// code alla chiusura di Studio.
 		if (!(await this.loadProject(projectPath))) {
 			console.error(`Coda non letta da disco: salvataggio annullato per ${projectPath}`);
-			return;
+			return false;
 		}
 		try {
 			const content = this.fileContent(key, this.tasksFor(projectPath));
-			if (!force && this.lastWritten.get(key) === content) return;
+			if (!force && this.lastWritten.get(key) === content) return true;
 			await invoke('project_tasks_write', { projectPath, content });
 			this.lastWritten.set(key, content);
 			// Il watcher Rust riconosce e scarta l'eco delle scritture Studio
@@ -1385,7 +1398,9 @@ class TaskStore {
 			void this.replication?.publish(projectPath, this.tasksFor(projectPath), this.removedFor(projectPath));
 		} catch (err) {
 			console.error(msg.ui_ts_tasks_errore_salvataggio_immediato_task_per_value1_8f04({ value1: projectPath }), err);
+			return false;
 		}
+		return true;
 	}
 
 	private saveProject(projectPath: string) {
@@ -1750,6 +1765,36 @@ class TaskStore {
 		this.reindex(key);
 		this.saveProject(key);
 		return task;
+	}
+
+	/** Annulla solo i gruppi toccati dall'editor. Un titolo generato nel
+	 * frattempo non cambia la versione, un avvio o una modifica esterna si'. */
+	canUndoEditorSave(saved: StudioTask): boolean {
+		const task = this.taskInProject(saved.projectPath, saved.id);
+		if (!task || task.status !== 'queued' || task.updatedAt !== saved.updatedAt) return false;
+		const { title: _title, titleHash: _hash, ...current } = task;
+		const { title: _savedTitle, titleHash: _savedHash, ...expected } = saved;
+		return sameFieldValue(current, expected);
+	}
+
+	undoEditorSave(saved: StudioTask, previous: TaskEditorUndo | null): boolean {
+		if (!this.canUndoEditorSave(saved)) return false;
+		const task = this.taskInProject(saved.projectPath, saved.id)!;
+		if (!previous) {
+			this.deleteTask(task.id, task.projectPath);
+			return true;
+		}
+		const groups: TaskFieldGroup[] = [];
+		if ('prompt' in previous) groups.push('content');
+		if ('options' in previous) groups.push('options');
+		if ('schedule' in previous) groups.push('schedule');
+		if ('machineId' in previous) groups.push('machine');
+		if ('branch' in previous) groups.push('branch');
+		if (!groups.length) return false;
+		Object.assign(task, previous);
+		this.touch([task], groups);
+		this.saveProject(task.projectPath);
+		return true;
 	}
 
 	deleteTask(id: string, projectPath?: string) {

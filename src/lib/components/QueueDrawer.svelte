@@ -72,7 +72,7 @@
 	});
 
 	function restoreFocus() {
-		if (previouslyFocused?.isConnected) {
+		if (previouslyFocused?.isConnected && !previouslyFocused.closest('[inert]')) {
 			previouslyFocused.focus();
 		}
 		previouslyFocused = null;
@@ -220,7 +220,7 @@
 	}
 
 	function handleKeydown(event: KeyboardEvent) {
-		if (event.key === 'Escape' && open) {
+		if (event.key === 'Escape' && open && !event.defaultPrevented) {
 			event.preventDefault();
 			event.stopPropagation();
 			handleExplicitClose();

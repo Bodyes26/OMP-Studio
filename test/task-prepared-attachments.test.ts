@@ -83,6 +83,12 @@ describe('TasksAutomations-01: allegati non immagine nel task preparato', () => 
 		);
 	});
 
+	it('non duplica i riferimenti quando si accetta una proposta preparata sul task salvato', () => {
+		const saved = promptWithAttachmentPaths('Controlla', [pdfAttachment]);
+		const proposal = `${saved}\nVerifica le date`;
+		assert.equal(promptWithAttachmentPaths(proposal, [pdfAttachment]), proposal);
+	});
+
 	it('un documento senza percorso viene rifiutato e non conta come contenuto', () => {
 		const loose = { ...pdfAttachment, path: undefined };
 		assert.equal(unpersistableAttachments([loose]).length, 1);

@@ -56,6 +56,7 @@ use rpc::{
     RpcManager,
 };
 mod projects;
+mod task_context;
 use projects::{
     file_git_head, file_git_rev, file_read, file_read_bytes, file_write, git_current_branch,
     git_diff_stats,
@@ -420,6 +421,7 @@ pub fn run() {
             project_files_list,
             project_files_search,
             project_content_search,
+            task_context::task_context_sources,
             projects::symbol_usages::project_symbol_usages,
             path_create_file,
             path_create_directory,

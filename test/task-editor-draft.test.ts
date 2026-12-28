@@ -10,6 +10,7 @@ import {
 	changedDraftGroups,
 	copyTaskImages,
 	copyTaskOptions,
+	directiveSuggestions,
 	shouldApplyRoleDefault,
 	syncEditorDraft,
 	type TaskEditorDraft,
@@ -25,6 +26,23 @@ function draft(over: Partial<TaskEditorDraft> = {}): TaskEditorDraft {
 		...over
 	};
 }
+
+describe('CMP-081: direttive nel menu /', () => {
+	it('trova anche tag e descrizione e distingue le azioni senza inserire il prompt', () => {
+		const directive = {
+			id: 'custom', name: 'Verifiche', description: 'Controlli mirati', tag: '/prove',
+			prompt: 'istruzioni riservate al task', placement: 'after' as const, order: 1, revision: 1
+		};
+		const [add] = directiveSuggestions([directive], [], 'PROV');
+		const [remove] = directiveSuggestions([directive], [directive], 'mirati');
+		assert.ok(add?.kind === 'directive' && remove?.kind === 'directive');
+		assert.equal(add.value, 'custom');
+		assert.equal(remove.value, 'custom');
+		assert.notEqual(remove.hint, add.hint);
+		assert.deepEqual(directiveSuggestions([directive], [], 'verif'), [add]);
+		assert.deepEqual(directiveSuggestions([directive], [], 'riservate'), []);
+	});
+});
 
 describe('R-MI-92: sincronizzazione della bozza del TaskEditor', () => {
 	it('una replica dopo il salvataggio non sostituisce il testo e il modello scelti durante la modifica', () => {

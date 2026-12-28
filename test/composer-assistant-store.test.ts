@@ -117,6 +117,61 @@ describe('Assistente composer: eredita e precedenza', () => {
 	});
 });
 
+describe('Preparazione task (CMP-083)', () => {
+	it('i progetti gia personalizzati caricano il nuovo opt-in senza cambiare la riscrittura', () => {
+		const { config, projects } = parseAssistantState({
+			version: 1,
+			config: { mode: 'advanced', rewriterModel: 'provider/rewrite', rewriterFallback: 'provider/fallback' },
+			projects: { existing: { rewrite: 'always' } }
+		});
+		const effective = resolveEffectiveAssistant(config, projects.existing);
+		assert.equal(effective.rewrite, 'always');
+		assert.equal(effective.rewriter, 'provider/rewrite');
+		assert.equal(effective.rewriterFallback, 'provider/fallback');
+		assert.deepEqual(effective.preparation, {
+			mode: 'off', level: 'B', model: '', files: false, history: false,
+			timeoutSeconds: 60, maxContextChars: 20000
+		});
+	});
+
+	it('limita i valori persistiti e conserva gli override espliciti vuoti o falsi', () => {
+		const { config, projects } = parseAssistantState({
+			config: { preparation: { mode: 'auto', model: ' provider/free ', history: true, maxContextChars: 100000 } },
+			projects: {
+				local: { preparation: { mode: 'manual', history: false, model: '', timeoutSeconds: 0, level: 'D' } },
+				invalid: { preparation: { history: 'true', timeoutSeconds: Number.NaN } }
+			}
+		});
+		assert.equal(projects.invalid, undefined);
+		assert.deepEqual(resolveEffectiveAssistant(config, projects.local).preparation, {
+			mode: 'manual', level: 'B', model: '', files: false, history: false,
+			timeoutSeconds: 1, maxContextChars: 40000
+		});
+		assert.equal(resolveEffectiveAssistant(config).preparation.model, 'provider/free');
+	});
+
+	it('personalizzare fissa le fonti consentite e tornare al globale le aggiorna', () => {
+		const id = 'task-preparation-local';
+		try {
+			assistantSettings.patchPreparation({ mode: 'manual', files: true });
+			assistantSettings.customizeProject(id);
+			assistantSettings.patchPreparation({ mode: 'off', history: true }, id);
+			assistantSettings.patchPreparation({ mode: 'auto', files: false });
+			const local = assistantSettings.forProject(id).preparation;
+			assert.equal(local.mode, 'off');
+			assert.equal(local.history, true);
+			assert.equal(local.files, true);
+			assistantSettings.clearProjectOverride(id);
+			const inherited = assistantSettings.forProject(id).preparation;
+			assert.equal(inherited.mode, 'auto');
+			assert.equal(inherited.history, false);
+			assert.equal(inherited.files, false);
+		} finally {
+			assistantSettings.resetGlobal();
+		}
+	});
+});
+
 describe('Assistente composer: statistiche reali e invito iniziale', () => {
 	it('registra richieste e token separati per tipo senza doppi conteggi', () => {
 		let stats = emptyAssistantStats();

@@ -160,8 +160,7 @@
 		IconCamera,
 		IconListTodo,
 		IconColumns3,
-		IconViewPreview,
-		IconChevronDown
+		IconViewPreview
 	} from '#lib/icons.ts';
 	import { btwQuotePreview, withBtwQuote } from '#lib/agent/btw.ts';
 	import type { OriginProgress } from '#lib/stores/gitPreflight.svelte.ts';
@@ -276,6 +275,12 @@
 	let restoredDraftId: string | undefined;
 	let parkedDraftId: string | undefined;
 	let savedSelection: unknown;
+	// Il menu di conversione e le righe della coda prendono il fuoco prima
+	// del clic. La selezione uscente vale solo per la stessa bozza.
+	let selectionOnBlur: unknown;
+	function taskSelection() {
+		return editorRef?.saveSelection() ?? selectionOnBlur;
+	}
 	let attachmentSelection: unknown;
 	let taskSourceRevision = -1;
 	const suspended = $derived(taskHandoff.session === session);
@@ -285,11 +290,13 @@
 	// deve restare il pannello «Classificazione in corso» con Annulla inerte.
 	$effect(() => {
 		if (!standardChat || !interactive) waiting = false;
+		if (suspended) activeMenu = null;
 	});
 	async function suspend() {
 		parkedDraftId = undefined;
+		savedSelection = undefined;
 		if (!editorRef || isDraftEmpty()) return null;
-		savedSelection = editorRef.saveSelection();
+		savedSelection = taskSelection();
 		const text = editorRef.getWireText(isSkillCommand);
 		if (session.entries.some((e: TranscriptEntry) => e.kind === 'user') || session.btw.quote || labNoteCount) {
 			return text.trim().slice(0, 110) || m.cmp_collection({count:attachments.length});
@@ -330,13 +337,13 @@
 		await tick();
 		if (draft.segments.length) editorRef?.setSegments(draft.segments);
 		else editorRef?.setPlainText(draft.text, isSkillCommand);
-		editorRef?.focusEnd();
+		if (interactive && !rootEl?.closest('[inert]')) editorRef?.focusEnd();
 	}
 
 	function prepareTask(seed: Omit<TaskSeed,'attachments'>) {
 		if (!standardChat || !interactive || submitting) return;
 		activeMenu = null;
-		savedSelection = editorRef?.saveSelection();
+		savedSelection = taskSelection();
 		taskSourceRevision = draftRevision;
 		taskHandoff.prepare?.(session, {...seed,attachments:$state.snapshot(attachments)});
 	}
@@ -347,7 +354,7 @@
 		shell: () => rootEl?.querySelector<HTMLElement>('.composer-shell') ?? null,
 		resume() {
 			void tick().then(() => {
-				if (!interactive) return;
+				if (!interactive || rootEl?.closest('[inert]')) return;
 				focus();
 				if (savedSelection) editorRef?.restoreSelection(savedSelection);
 				savedSelection = undefined;
@@ -357,22 +364,6 @@
 			if (taskSourceRevision !== draftRevision) return;
 			consumeStoredDraft();
 			clear();
-		},
-		returnToChat(seed) {
-			const retained = new Set(seed.attachments.map(item => item.url));
-			releaseAttachments(attachments.filter(a => !retained.has(a.url)));
-			attachments = seed.attachments;
-			void tick().then(() => {
-				const replaced = editorRef?.getWireText(isSkillCommand) !== seed.text;
-				if (replaced) replaceDraft(seed.text);
-				if (!replaced && savedSelection) {
-					editorRef?.restoreSelection(savedSelection);
-					savedSelection = undefined;
-				} else {
-					savedSelection = undefined;
-					editorRef?.focusEnd();
-				}
-			});
 		},
 		restore:restoreStoredDraft
 	}));
@@ -619,8 +610,8 @@
 	const toolbarLeftPins = $derived(partitioned.left);
 	// A destra c'e' solo il contesto: la sua voce in barra accende il bordo superiore.
 	const showContextEdge = $derived(partitioned.right.length > 0);
-	// Prima le scelte del turno. I comandi di modalita' rimangono nel menu
-	// Chat quando tutte le pillole non starebbero accanto a modello e invio.
+	// Prima le scelte del turno. Il menu azioni raccoglie i comandi che non
+	// starebbero accanto a modello e invio.
 	let toolbarEl = $state<HTMLDivElement | null>(null);
 	let toolbarWidth = $state(0);
 $effect(() => {
@@ -642,7 +633,7 @@ $effect(() => {
 	const foldablePins = $derived(partitioned.center.filter(pin => !pin.id.startsWith('ctl.') &&
 		(pin.id !== 'btw' || (showBtwButton && !session.btw.open && !session.btw.busy))));
 	const foldedPins = $derived(standardChat && toolbarWidth < 960 ? foldablePins : []);
-	// Senza menu Chat (Laboratorio, progetti esterni) i comandi di troppo vanno nel menu «…».
+	// Senza menu azioni (Laboratorio, progetti esterni) serve un menu di overflow.
 	const spillPins = $derived(foldedPins.length ? [] : foldablePins);
 	const toolbarCenterPins = $derived(foldedPins.length
 		? partitioned.center.filter(pin => !foldedPins.includes(pin))
@@ -650,7 +641,7 @@ $effect(() => {
 
 	// La barra non scorre: ruolo, modello e thinking si leggono sempre. Se lo spazio
 	// manca cede un elemento alla volta, dal meno utile: slot di Migliora/Ispeziona
-	// (sono anche nel menu Chat), altri comandi (nel menu «…»), etichette delle
+	// (sono anche nel menu azioni), altri comandi (nel menu «…»), etichette delle
 	// modalita' accese, nome del modello.
 	const FIT_STEPS = ['actions', 'extras', 'labels', 'model'];
 	let toolbarFit = $state('');
@@ -1401,7 +1392,7 @@ $effect(() => {
 	function handleWindowKeydown(e: KeyboardEvent) {
 		// `isImeComposing` copre anche WebView2/Safari, che consegnano il tasto
 		// di conferma della composizione con `isComposing` gia' falso.
-		if (!visible || suspended || e.defaultPrevented || isImeComposing(e)) return;
+		if (!visible || suspended || e.defaultPrevented || isImeComposing(e) || rootEl?.closest('[inert]')) return;
 		const activeEl = document.activeElement;
 		const insideComposer = !!rootEl && activeEl instanceof Node && rootEl.contains(activeEl);
 		// Dentro il composer ci sono anche campi veri (ricerca modello,
@@ -1705,6 +1696,9 @@ $effect(() => {
 	}
 
 	export function focus(): void {
+		// Un tick di una risposta o di un cambio corsia puo' arrivare dopo
+		// l'apertura del task, anche se la chat e' ancora montata e visibile.
+		if (!visible || suspended || rootEl?.closest('[inert]')) return;
 		editorRef?.focus();
 	}
 
@@ -2098,7 +2092,7 @@ $effect(() => {
 			</div>
 		{/if}
 
-		<div class="composer-field">
+		<div class="composer-field" onfocusout={() => (selectionOnBlur = editorRef?.saveSelection())}>
 		<span class="composer-prompt" aria-hidden="true">›</span>
 		<ComposerEditor
 			bind:this={editorRef}
@@ -2131,6 +2125,7 @@ $effect(() => {
 			onKeydownFilter={handleKeydownFilter}
 			onInput={() => {
 				draftRevision += 1;
+				selectionOnBlur = undefined;
 				if (photoEditor.active) photoEditor.syncComposerText(wireDraft);
 				rememberDraft(wireDraft);
 			}}
@@ -2157,9 +2152,9 @@ $effect(() => {
 		<div class="composer-toolbar" bind:this={toolbarEl} data-fit={toolbarFit}>
 			<div class="toolbar-left">
 				{#if standardChat}
-						<MenuButton open={activeMenu === 'mode'} title={m.cmp_mode()} width="min(204px, calc(100vw - 16px))" className="composer-mode"
+					<MenuButton open={activeMenu === 'mode'} title={m.cmp_mode()} width="min(204px, calc(100vw - 16px))" className="composer-mode"
 						onToggle={() => activeMenu = activeMenu === 'mode' ? null : 'mode'} onClose={() => activeMenu = null}>
-						{#snippet trigger()}Chat <span class="chevron-indicator"><IconChevronDown /></span>{/snippet}
+						{#snippet trigger()}<span class="toolbar-attach-icon"><IconMore /></span>{/snippet}
 						{#snippet children()}
 							<div class="mode-items">
 								<button type="button" role="menuitem" class="ui-press" onclick={() => prepareTask({text:wireDraft})}><IconListTodo />{m.cmp_to_task()}</button>
@@ -2170,9 +2165,9 @@ $effect(() => {
 								{/if}
 								<button type="button" role="menuitem" class="ui-press" disabled={!canSend} onclick={inspect}><IconViewPreview />{m.cmp_inspect()}</button>
 								<button type="button" role="menuitem" class="ui-press" disabled={!wireDraft.trim()} onclick={() => {activeMenu=null;assist?.improve()}}><IconSparkles />{m.cmp_improve()}</button>
-								{#if foldedPins.length}
+								{#if foldablePins.length && (foldedPins.length || toolbarFit.includes('extras'))}
 									<div class="mode-rule"></div>
-									{#each foldedPins as pin (pin.id)}{@render foldedItem(pin)}{/each}
+									{#each foldablePins as pin (pin.id)}{@render foldedItem(pin)}{/each}
 								{/if}
 							</div>
 						{/snippet}
@@ -2445,7 +2440,7 @@ $effect(() => {
 						{/if}
 					</span>
 				{/each}
-				{#if spillPins.length}
+				{#if !standardChat && spillPins.length}
 					<span class="toolbar-spill">
 						<MenuButton
 							open={activeMenu === 'more'}
@@ -2935,7 +2930,7 @@ $effect(() => {
 		.composer-shell.fresh {--editor-min-height:44px;--text-chat:var(--text-prose)}
 	}
 	.composer-shell:focus-within {box-shadow:var(--shadow-dock),0 0 0 2px color-mix(in oklab,var(--brand) 9%,transparent)}
-	.toolbar-left :global(.menu-button.composer-mode) {color:var(--ink);gap:4px;font-weight:500}
+	.toolbar-left :global(.menu-button.composer-mode) {color:var(--ink-muted)}
 	.cite-tasks {
 		display:flex;align-items:center;gap:6px;--icon-size:14px;
 		background:transparent;color:var(--brand-ink);border:0;

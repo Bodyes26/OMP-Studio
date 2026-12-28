@@ -10,7 +10,7 @@
 import { invoke, LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
 import { assistantSettings } from '#lib/stores/composerAssistant.svelte.ts';
 
-export type PromptHelperKind = 'classify' | 'rewrite' | 'merge';
+export type PromptHelperKind = 'classify' | 'rewrite' | 'merge' | 'prepare';
 export type PromptHelperLevel = 'A' | 'B' | 'C';
 
 export interface PromptHelperArgs {
@@ -50,9 +50,8 @@ function newJobId(): string {
 }
 
 /**
- * Classifica (`kind: 'classify'`) o riscrive (`kind: 'rewrite'`, livello A/B/C)
- * il testo del composer con il modello indicato, ripiegando su `fallback` se il
- * primario fallisce o altera i riferimenti. Restituisce il solo testo prodotto;
+ * Esegue l'assistente effimero con il modello indicato, ripiegando su `fallback`
+ * se il primario fallisce o produce un risultato non valido. Restituisce il solo testo prodotto;
  * lancia `AbortError` se `signal` viene annullato.
  */
 export async function runPromptHelper(args: PromptHelperArgs): Promise<string> {
@@ -107,7 +106,7 @@ export async function runPromptHelper(args: PromptHelperArgs): Promise<string> {
 		) {
 			try {
 				assistantSettings.record(
-					args.kind === 'merge' ? 'rewrite' : args.kind,
+					args.kind === 'classify' ? 'classify' : 'rewrite',
 					usedModel,
 					Math.max(0, Math.trunc(usage.input)),
 					Math.max(0, Math.trunc(usage.output))

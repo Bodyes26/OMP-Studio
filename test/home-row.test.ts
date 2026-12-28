@@ -10,10 +10,29 @@ import {
 	homeRowThumbnails,
 	resolveScheduleUndo,
 	sameSchedule,
-	scheduleExpired
+	scheduleExpired,
+	taskRowAction
 } from '../src/lib/agent/homeRow.ts';
 import { promptHash } from '../src/lib/stores/taskTitle.ts';
 import type { StudioTask, TaskSchedule } from '../src/lib/stores/taskSerialization.ts';
+
+describe('CMP-081 — attivazione del corpo del task', () => {
+	const click = { button: 0, defaultPrevented: false };
+
+	it('modifica di norma, ma in selezione multipla modifica solo la selezione', () => {
+		assert.equal(taskRowAction(click, false, false, false), 'edit');
+		assert.equal(taskRowAction(click, false, false, true), 'select');
+	});
+
+	it('non apre e non seleziona per comandi, selezione di testo o clic già gestiti', () => {
+		for (const selecting of [false, true]) {
+			assert.equal(taskRowAction(click, true, false, selecting), null);
+			assert.equal(taskRowAction(click, false, true, selecting), null);
+			assert.equal(taskRowAction({ ...click, defaultPrevented: true }, false, false, selecting), null);
+			assert.equal(taskRowAction({ ...click, button: 2 }, false, false, selecting), null);
+		}
+	});
+});
 
 const NOW = 2_000_000_000_000;
 

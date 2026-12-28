@@ -21,12 +21,13 @@
 	 */
 	import { m } from '#lib/paraglide/messages.js';
 	import { i18n } from '#lib/i18n/i18n.svelte.ts';
-	import { onDestroy, onMount, tick, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack, type Snippet } from 'svelte';
 	import { getCurrentWindow } from '@tauri-apps/api/window';
 	import { runPromptHelper } from '#lib/agent/promptHelper.ts';
 	import { findReferences } from '#lib/agent/referenceSyntax.ts';
 	import { withMergeCleanup } from '#lib/agent/taskHomeRequest.ts';
-	import { taskStore, formatTaskPrompt, type StudioTask, type StudioTaskOptions, type TaskSchedule } from '#lib/stores/tasks.svelte.ts';
+	import { taskStore, formatTaskPrompt, type StudioTask, type StudioTaskOptions, type TaskSchedule, type TaskEditorUndo } from '#lib/stores/tasks.svelte.ts';
+	import { offerTaskUndo } from './task-editor/TaskSaveNotice.svelte';
 	import { trackUsage } from '#lib/usage/track.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import {
@@ -38,7 +39,7 @@
 		type TaskDirective,
 		type TaskDirectiveSnapshot
 	} from '#lib/stores/taskDirectives.ts';
-	import { rankFrequentTaskModelConfigurations } from '#lib/stores/taskSerialization.ts';
+	import { rankFrequentTaskModelConfigurations, sameFieldValue } from '#lib/stores/taskSerialization.ts';
 	import { freshGeneratedTitle } from '#lib/stores/taskTitle.ts';
 	import { requestTaskTitle } from '#lib/stores/backgroundJobs.svelte.ts';
 	import { modelSettingsStore, STANDARD_ROLES } from '#lib/stores/modelSettings.svelte.ts';
@@ -113,6 +114,7 @@
 		copyAttachments,
 		copyTaskImages,
 		copyTaskOptions,
+		directiveSuggestions,
 		hasPersistableTaskContent,
 		imageFromAttachment,
 		promptWithAttachmentPaths,
@@ -146,7 +148,9 @@
 		session,
 		guiHosts = [],
 		onClose,
-		onReturnToChat,
+		onSaved,
+		onPrepare,
+		preparation,
 		suspendedReply,
 		parkedTitle,
 		onResumeParked,
@@ -161,7 +165,9 @@
 		session?: AgentSession | null;
 		guiHosts?: ProviderHost[];
 		onClose: (saved?: boolean) => void;
-		onReturnToChat?: (text: string, attachments: ComposerAttachment[]) => void;
+		onSaved?: (task: StudioTask) => void;
+		onPrepare?: (task: StudioTask) => void;
+		preparation?: Snippet;
 		suspendedReply?: string | null;
 		parkedTitle?: string;
 		onResumeParked?: () => void;
@@ -182,7 +188,7 @@
 
 	// Dopo un avvio non riuscito il task resta in coda: la bozza preparata e'
 	// ormai persistita e torna ad autosalvare come qualsiasi task esistente.
-	let enqueuedTask = $state(false);
+	let enqueuedTask = $state(untrack(() => !!seed && !!taskStore.taskInProject(task.projectPath, task.id)));
 	const isPrepared = $derived(seed !== undefined && !enqueuedTask);
 
 	let prompt = $state('');
@@ -218,8 +224,7 @@
 	// Modifiche locali di una bozza preparata non ancora in coda, e se e' gia'
 	// stata chiusa/esplicita (allora il cleanup non deve toccare la bozza della chat).
 	let dirty = false;
-	// Solo testo o allegati cambiati: sono cio' che va riportato alla chat
-	// scegliendo «Torna alla chat»; le opzioni del task restano locali.
+	// Le modifiche agli allegati e al testo sopravvivono al cambio di progetto.
 	let contentDirty = false;
 	let preparedPersisted = false;
 	let closedExplicitly = false;
@@ -261,6 +266,7 @@
 		}, TEXT_COMMIT_MS);
 	}
 	let editorRef = $state<ComposerEditor | null>(null);
+	let sentence = $state<TaskSentence | null>(null);
 	let composerEl = $state<HTMLElement | null>(null);
 	let fileInputEl = $state<HTMLInputElement | null>(null);
 	let isDragging = $state(false);
@@ -271,8 +277,11 @@
 	let suggestIndex = $state(0);
 
 	let previewOpen = $state(false);
-	// Il primo Salva apre l'anteprima (CMP-004): il secondo conferma davvero.
-	let reviewing = $state(false);
+	let saving = $state(false);
+	let saveFailed = $state(false);
+	let destroyed = false;
+	let previous: TaskEditorUndo = {};
+	const pendingImages = new Set<Promise<void>>();
 	let previewSignature = '';
 
 	// Letto una volta al montaggio: decide solo se questa apertura entra animata.
@@ -619,6 +628,17 @@
 		return body;
 	}
 
+	// Diversa dalla baseline di replica, che avanza anche a ogni autosalvataggio.
+	function currentDraft() {
+		return { prompt, editorContextRaw, attachments, options, branch, branchAsksNew,
+			schedule: effectiveSchedule, machineId: effectiveMachineId };
+	}
+	let initial = $state.raw<ReturnType<typeof currentDraft> | undefined>();
+
+	export function hasLocalChanges(): boolean {
+		return !!initial && !sameFieldValue(currentDraft(), initial);
+	}
+
 	function loadDraft(editor: ComposerEditor) {
 		loadingDraft = true;
 		closedExplicitly = false;
@@ -629,7 +649,8 @@
 		currentTrigger = null;
 		activeMenu = null;
 		previewOpen = false;
-		reviewing = false;
+		saveFailed = false;
+		previous = {};
 		previewSignature = '';
 		contextCapturedFromPin = false;
 		contextBeforePin = undefined;
@@ -672,8 +693,6 @@
 			localMachineId = task.machineId;
 			userChoseConfiguration = Boolean(seed.model || seed.thinking);
 			userEditedContent = false;
-			// Dopo un cambio progetto la seed contiene gia' le modifiche locali:
-			// il ritorno alla chat deve riportarle, non scartarle.
 			contentDirty = Boolean(seed.edited);
 			baselinePrompt = prompt;
 			baselineImages = taskImagesFromAttachments(attachments);
@@ -711,7 +730,10 @@
 		// lo conteneva: `task` e' gia' il nuovo, quindi serve il bersaglio salvato.
 		flushTextCommit();
 		lastTaskKey = key;
-		untrack(() => loadDraft(editor));
+		untrack(() => {
+			loadDraft(editor);
+			initial = $state.snapshot(currentDraft());
+		});
 		void tick().then(() => editor.focusEnd());
 	});
 
@@ -813,7 +835,7 @@
 			{ prompt: localStored, images: attachedImages, options },
 			{ prompt: baselinePrompt, images: baselineImages, options: baselineOptions },
 			external,
-			{ content: userEditedContent, options: userChoseConfiguration }
+			{ content: userEditedContent, options: userChoseConfiguration || 'options' in previous }
 		);
 		// Se la replica diverge dopo il salvataggio, conserva la scelta visibile
 		// e confrontala col nuovo dato al prossimo input, chiusura o avvio.
@@ -872,7 +894,16 @@
 		// riuscito: si rifiuta qui, lasciando l'editor com'e'.
 		if (unpersistableAttachments(attachments).length > 0) return false;
 		if (!changed.content && !changed.options) return false;
-		if (changed.content) userEditedContent = true;
+		if (changed.content) {
+			userEditedContent = true;
+			if (!('prompt' in previous)) {
+				previous.prompt = target.prompt;
+				previous.images = target.images;
+				previous.title = target.title;
+				previous.titleHash = target.titleHash;
+			}
+		}
+		if (changed.options && !('options' in previous)) previous.options = target.options;
 		taskStore.updateTask(
 			target.id,
 			storedPrompt,
@@ -933,7 +964,10 @@
 		const query = trigger.query;
 		if (trigger.kind === '/') {
 			if (session && session.availableCommands.length === 0) void loadAvailableCommands();
-			suggestItems = commandSuggestions(allCommands, query);
+			suggestItems = [
+				...directiveSuggestions(availableDirectives, options.directives, query),
+				...commandSuggestions(allCommands, query)
+			];
 			suggestIndex = 0;
 			return;
 		}
@@ -978,8 +1012,15 @@
 	});
 
 	function pickSuggestion(item: SuggestionItem) {
-		// Il Task Editor offre solo file e comandi; le voci del companion non arrivano qui.
-		if (!currentTrigger || !editorRef || (item.kind !== 'file' && item.kind !== 'cmd')) return;
+		if (!currentTrigger || !editorRef) return;
+		if (item.kind === 'directive') {
+			// Il comando di scelta non deve mai entrare nel prompt salvato.
+			editorRef.replaceTrigger(null, currentTrigger);
+			currentTrigger = null;
+			toggleDirectiveById(item.value);
+			return;
+		}
+		if (item.kind !== 'file' && item.kind !== 'cmd') return;
 		const badge = item.kind === 'file'
 			? createFileBadgeElement(item.item.path)
 			: createCommandBadgeElement(item.command.name);
@@ -988,6 +1029,7 @@
 	}
 
 	function handleEditorKeydown(e: KeyboardEvent): boolean {
+		if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) return false;
 		if (!currentTrigger || suggestItems.length === 0) return false;
 		const action = suggestKeyAction(e, suggestItems.length, suggestIndex);
 		if (action?.kind === 'move') suggestIndex = action.index;
@@ -1043,6 +1085,7 @@
 		}
 		// Passa dallo store: e' li' che `local` diventa l'id assoluto della
 		// macchina e che il campo prende il proprio istante (S11-Q2/Q3).
+		if (!('machineId' in previous)) previous.machineId = task.machineId;
 		taskStore.setTaskMachine(task.id, machineId, task.projectPath);
 	}
 
@@ -1119,6 +1162,7 @@
 	function toggleDirectiveById(id: string) {
 		const directive = availableDirectives.find((candidate) => candidate.id === id);
 		if (directive) toggleDirective(directive);
+		editorRef?.focus();
 	}
 
 	function upgradeDirective(directiveId: string) {
@@ -1158,6 +1202,7 @@
 			markDirty();
 			return;
 		}
+		if (!('schedule' in previous)) previous.schedule = task.schedule;
 		taskStore.setSchedule(task.id, next ? { ...next } : undefined, task.projectPath);
 	}
 
@@ -1195,10 +1240,17 @@
 			markDirty();
 			return;
 		}
+		if (!('branch' in previous)) previous.branch = task.branch;
 		taskStore.setTaskBranch(task.id, clean || null, task.projectPath);
 	}
 
-	async function addFiles(files: FileList | File[]) {
+	function addFiles(files: FileList | File[]) {
+		const work = addImages(files);
+		pendingImages.add(work);
+		void work.finally(() => pendingImages.delete(work));
+	}
+
+	async function addImages(files: FileList | File[]) {
 		const added: ComposerAttachment[] = [];
 		for (const file of Array.from(files)) {
 			if (!isImageFile(file)) continue;
@@ -1464,7 +1516,6 @@
 			prompt = result;
 			markContentDirty();
 			merged = true;
-			reviewing = false;
 		} catch (error) {
 			if (!controller.signal.aborted) mergeError = String(error);
 		} finally {
@@ -1472,111 +1523,97 @@
 		}
 	}
 
-	function resumeDraft() {
-		if (merge && dirty && !deleteArmed) {
-			requestDelete();
-			return;
-		}
-		if (!isPrepared) saveExistingTask();
-		closedExplicitly = true;
-		onResumeParked?.();
+	type SaveIntent = 'close' | 'resume' | 'prepare' | 'run' | 'lane';
+
+	export function saveAndClose(): Promise<boolean> {
+		return finish('close');
 	}
 
-	function runTask(newLane: boolean) {
-		if (merging) return;
+	export async function prepareNow(): Promise<void> {
+		if (onPrepare) await finish('prepare');
+	}
+
+	export async function applyPrepared(text: string, directives: TaskDirectiveSnapshot[]): Promise<boolean> {
+		if (saving || !editorRef || !text.trim()) return false;
+		const split = splitMessageAndEditorContext(text);
+		prompt = split.rawContext ? split.userMessage : text;
+		if (split.rawContext) editorContextRaw = split.rawContext;
+		options.directives = directives.length ? directives.map((directive) => ({ ...directive })) : undefined;
+		editorRef.setPlainText(prompt, isSkill);
+		markContentDirty();
+		return saveAndClose();
+	}
+
+	async function finish(intent: SaveIntent): Promise<boolean> {
+		const run = intent === 'run' || intent === 'lane';
+		if (saving || destroyed || unsupportedAttachments.length || (run && (!onRunTask || startPending))) return false;
+		if (merging) {
+			if (run || intent === 'prepare') return false;
+			merging.abort();
+		}
 		activeMenu = null;
-		reviewing = false;
-		if (!hasContent || !onRunTask || startPending) return;
-		if (isPrepared) {
-			const id = enqueuePrepared();
-			if (!id) return;
-			closedExplicitly = true;
-			presentedTaskId = null;
-			onRunTask(id, { newLane });
-			return;
-		}
-		saveExistingTask();
-		closedExplicitly = true;
-		presentedTaskId = null;
-		onRunTask(task.id, { newLane });
-	}
-
-	function saveAndClose() {
-		if (merging) return;
-		// Un allegato non persistibile blocca il salvataggio anche da tastiera:
-		// l'editor resta aperto con il suo contenuto e l'avviso visibile.
-		if (unsupportedAttachments.length > 0) return;
-		// CMP-004: al salvataggio si mostra prima cosa prepara Studio; chiudere
-		// l'anteprima non invia nulla, la pressione successiva conferma.
-		if (!reviewing && hasContent) {
-			reviewing = true;
-			showPreview();
-			return;
-		}
-		reviewing = false;
-		if (isPrepared) {
+		saving = true;
+		saveFailed = false;
+		const key = draftKey();
+		try {
+			if (pendingImages.size) await Promise.all(pendingImages);
+			if (destroyed || key !== draftKey()) return false;
 			if (!hasContent) {
-				closedExplicitly = true;
-				dirty = false;
-				onClose(false);
-				return;
+				if (run || intent === 'prepare') return false;
+				cancelTextCommit();
+			} else {
+				if (isPrepared) {
+					if (!enqueuePrepared()) return false;
+				} else saveExistingTask();
+				const persisted = await taskStore.saveProjectImmediate(task.projectPath);
+				if (destroyed || key !== draftKey()) return false;
+				const saved = taskStore.taskInProject(task.projectPath, task.id);
+				if (!persisted || !saved || saved.status !== 'queued') {
+					saveFailed = true;
+					return false;
+				}
+				if (intent === 'prepare') {
+					initial = $state.snapshot(currentDraft());
+					onPrepare?.(saved);
+					return true;
+				}
+				if (!run) offerTaskUndo(saved, seed ? null : previous);
+				onSaved?.(saved);
 			}
-			const id = enqueuePrepared();
-			if (!id) return;
 			closedExplicitly = true;
 			presentedTaskId = null;
-			onClose(true);
-			return;
+			if (run) onRunTask?.(task.id, { newLane: intent === 'lane' });
+			else if (intent === 'resume') onResumeParked?.();
+			else onClose(hasContent);
+			return true;
+		} finally {
+			saving = false;
+			if (saveFailed) void tick().then(() => editorRef?.focus());
 		}
-		closeExisting();
-	}
-
-	function closeExisting() {
-		saveExistingTask();
-		closedExplicitly = true;
-		presentedTaskId = null;
-		onClose(hasContent);
-	}
-
-	/** Tornare alla chat senza perdita: le bozze preparate riportano il testo
-	 *  corrente solo se l'utente lo ha davvero cambiato. */
-	function handleCloseRequest() {
-		if (merge && dirty) {
-			requestDelete();
-			return;
-		}
-		if (isPrepared) {
-			closedExplicitly = true;
-			presentedTaskId = null;
-			// Senza modifiche a testo/allegati la bozza originale della chat
-			// resta intatta (CMP-019): non la si riscrive con il testo ripulito.
-			if (contentDirty && onReturnToChat) {
-				const nextAttachments = copyAttachments(attachments);
-				dirty = false;
-				contentDirty = false;
-				onReturnToChat(prompt, nextAttachments);
-				return;
-			}
-			dirty = false;
-			contentDirty = false;
-			onClose(false);
-			return;
-		}
-		closeExisting();
 	}
 
 	// Esc chiude solo se la tastiera e' dentro l'editor e nessuna palette o menu
 	// e' aperto: palette e popover consumano Esc per primi.
 	function handleRootKeydown(e: KeyboardEvent) {
-		if (e.key !== 'Escape' || e.defaultPrevented || (currentTrigger && suggestItems.length > 0) || activeMenu) return;
+		if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || e.repeat) return;
+		e.preventDefault();
+		e.stopPropagation();
+		if (currentTrigger && suggestItems.length > 0) {
+			editorRef?.dismissCurrentTrigger(currentTrigger);
+			currentTrigger = null;
+			return;
+		}
+		if (activeMenu) {
+			activeMenu = null;
+			return;
+		}
+		if (sentence?.dismissMenu()) return;
 		if (previewOpen && inspection.current) {
-			e.preventDefault();
 			inspection.current = null;
 			previewOpen = false;
 			return;
 		}
-		e.preventDefault();
-		handleCloseRequest();
+		void saveAndClose();
 	}
 
 	function requestDelete() {
@@ -1609,7 +1646,12 @@
 		};
 		// Anche l'uscita da menu/tray che non passa da onCloseRequested deve
 		// scrivere il testo in sospeso prima di `persistWorkBeforeQuit`.
-		const unregisterFlush = taskStore.registerEditorDraftFlush(flush);
+		const unregisterFlush = taskStore.registerEditorDraftFlush(() => {
+			// L'uscita confermata chiude anche l'editor. La semplice richiesta
+			// di chiusura della finestra puo' invece finire nel tray.
+			if (!closedExplicitly && isPrepared && hasContent) enqueuePrepared();
+			else flush();
+		});
 		window.addEventListener('beforeunload', flush);
 		window.addEventListener('pagehide', flush);
 		let unlistenClose: (() => void) | undefined;
@@ -1632,6 +1674,7 @@
 	});
 
 	onDestroy(() => {
+		destroyed = true;
 		window.clearTimeout(deleteTimer ?? undefined);
 		merging?.abort();
 		if (!isPrepared && pendingCommitTask) flushTextCommit();
@@ -1651,13 +1694,13 @@
 {/if}
 
 {#if parkedTitle}
-	<button type="button" class="suspended-reply" onclick={resumeDraft}>
+	<button type="button" class="suspended-reply" onclick={() => finish('resume')}>
 		<IconArrowLeft aria-hidden="true" />
 		<span>{m.home_parked({ text: parkedTitle })}</span>
 	</button>
 {:else if suspendedReply}
 	<button type="button" class="suspended-reply" title={m.task_editor_return_to_chat()}
-		aria-label={`${m.task_editor_return_to_chat()}: ${suspendedReply}`} onclick={handleCloseRequest}>
+		aria-label={`${m.task_editor_return_to_chat()}: ${suspendedReply}`} onclick={saveAndClose}>
 		<IconArrowLeft aria-hidden="true" />
 		<span>{suspendedReply}</span>
 	</button>
@@ -1666,6 +1709,8 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section
 	class="task-editor"
+	inert={saving}
+	aria-busy={saving}
 	aria-label={m.task_editor_region_aria()}
 	onkeydown={handleRootKeydown}
 	onfocusout={(event) => {
@@ -1678,11 +1723,8 @@
 			<span class="task-mark" aria-hidden="true"><IconListTodo /></span>
 			<h2 class="task-title" title={title}>{title}</h2>
 			<span class="task-state">
-				{reviewing
-					? m.task_editor_state_review()
-					: isPrepared
-						? m.task_editor_state_new()
-						: m.task_editor_state_saved()}
+				{saving ? m.task_editor_saving() : saveFailed ? m.task_editor_unsaved()
+					: isPrepared ? m.task_editor_state_new() : m.task_editor_state_saved()}
 			</span>
 		</div>
 		<div class="head-actions">
@@ -1695,7 +1737,7 @@
 				class="head-return"
 				aria-label={m.task_editor_return_to_chat()}
 				title={m.task_editor_return_to_chat()}
-				onclick={handleCloseRequest}
+				onclick={saveAndClose}
 			>
 				<IconArrowLeft />
 				<span class="head-return-label">{m.task_editor_return_to_chat()}</span>
@@ -1719,7 +1761,7 @@
 				class="header-icon-btn"
 				aria-label={m.task_editor_close_aria()}
 				title={m.task_editor_close_aria()}
-				onclick={handleCloseRequest}
+				onclick={saveAndClose}
 			>
 				<IconClose />
 			</button>
@@ -1763,6 +1805,11 @@
 				{/each}
 			</details>
 		</div>
+	{/if}
+
+	{@render preparation?.()}
+	{#if saveFailed}
+		<p class="attachments-warning" role="alert">{m.task_editor_save_error()}</p>
 	{/if}
 
 	<div
@@ -1843,6 +1890,7 @@
 			/>
 
 			<TaskSentence
+				bind:this={sentence}
 				{scheduleKind}
 				{scheduleLabel}
 				{resetDetail}
@@ -1944,9 +1992,9 @@
 							class="ui-button save-main"
 							disabled={!!merging || !hasContent}
 							onclick={saveAndClose}
-							aria-label={reviewing ? m.task_editor_confirm_save_aria() : m.task_editor_save_close_aria()}
+							aria-label={m.task_editor_save_close_aria()}
 						>
-							{reviewing ? m.task_editor_confirm_save_btn() : isPrepared ? m.task_editor_save_task_btn() : m.task_editor_save_changes_btn()}
+							{isPrepared ? m.task_editor_save_task_btn() : m.task_editor_save_changes_btn()}
 							<kbd>Ctrl+↵</kbd>
 						</button>
 						<MenuButton
@@ -1970,7 +2018,7 @@
 											role="menuitem"
 											class="run-option"
 											disabled={!!merging || !hasContent || startPending !== null}
-											onclick={() => runTask(false)}
+											onclick={() => finish('run')}
 										>
 											<span class="run-icon"><IconPlay /></span>
 											<span class="run-title">{m.task_editor_run_now_btn()}</span>
@@ -1980,7 +2028,7 @@
 											role="menuitem"
 											class="run-option"
 											disabled={!!merging || !hasContent || startPending !== null}
-											onclick={() => runTask(true)}
+											onclick={() => finish('lane')}
 										>
 											<span class="run-icon"><IconGitBranch /></span>
 											<span class="run-title">{m.task_editor_run_new_lane_btn()}</span>
@@ -2255,7 +2303,7 @@
 	.task-composer {
 		position: relative;
 		--editor-min-height: 76px;
-		--editor-max-height: 280px;
+		--editor-max-height: 70vh;
 		display: flex;
 		flex-direction: column;
 		min-height: 0;
@@ -2263,14 +2311,25 @@
 	}
 
 	.task-composer .composer-shell {
+		display: flex;
+		flex-direction: column;
+		min-height: 0;
 		border: 1px solid var(--line);
 		border-radius: var(--radius-xl);
-		background: var(--bg-base);
+		background: var(--bg-sunken);
 		box-shadow: none;
 		overflow: visible;
 	}
 
+	.task-composer :global(.composer-editor-wrapper) {
+		display: flex;
+		flex-direction: column;
+		min-height: 0;
+	}
+
 	.attachments-row {
+		max-height: 16vh;
+		overflow: auto;
 		display: flex;
 		flex-wrap: wrap;
 		gap: var(--space-2);

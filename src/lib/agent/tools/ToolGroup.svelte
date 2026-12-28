@@ -243,7 +243,7 @@
 				{/if}
 			</span>
 
-			<span class="row-label" class:running={item.running} class:intent={intent} title={item.summary.label}>{intent || item.summary.label}</span>
+			<span class="row-label" class:running={item.running} class:intent={intent} title={intent || item.summary.label}>{intent || item.summary.label}</span>
 			{#if item.running && !isWait}<span class="sr-only">{m.chat_v2_tools_running_aria()}</span>{/if}
 
 			{#if item.summary.detail}
@@ -558,7 +558,9 @@
 
 	.row-label.intent + .row-detail,
 	.row-label.intent + .sr-only + .row-detail {
-		flex-shrink: 6;
+		/* Il comando parte da zero e usa solo lo spazio rimasto dopo l'intento. */
+		flex: 1 1 0;
+		max-width: max-content;
 	}
 
 	.row-label.running {

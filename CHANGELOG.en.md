@@ -11,6 +11,19 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ## [Unreleased]
 
+### Added
+
+- **Queue: Smart task preparation** — Choose a model and one of three preparation levels per project, on demand or on save. Allow access to files and conversations, compare the proposal with the original and choose suggestions before saving or running the task (CMP-083, CMP-084). <!-- mostra: settings/assistant -->
+
+### Changed
+
+- **Composer: New task** — In an empty chat, find the button below the centered composer. During a conversation it sits next to New chat. Press Ctrl+Alt+K to create a task or use the “…” menu to convert a message you’ve already written (CMP-080).
+- **Queue: Editing and saving** — Click a row to edit it. Use `/` to select directives too. Esc, Ctrl+Enter, the close button and Back to chat save without confirmation, with an option to undo. Use Run to start the task (CMP-081, CMP-082).
+
+### Fixed
+
+- **Chat: Task description first** — In compact tool rows, the file or command uses only the space left after the agent’s description (ATT-004).
+
 ## [2.0.0] - 2026-12-27
 
 ### Added

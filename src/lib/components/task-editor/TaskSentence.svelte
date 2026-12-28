@@ -15,6 +15,7 @@
 	import { branchNameLooksValid, seedBranch } from '../taskEditorDraft';
 	import {
 		IconCheck,
+		IconClose,
 		IconChevronDown,
 		IconGitBranch,
 		IconQuota,
@@ -151,6 +152,14 @@
 		branchOpen = false;
 	}
 
+	export function dismissMenu(): boolean {
+		if (!scheduleOpen && !branchOpen && !modelOpen && !thinkingOpen && !optionsOpen) return false;
+		toggleSchedule(false);
+		toggleBranch(false);
+		modelOpen = thinkingOpen = optionsOpen = false;
+		return true;
+	}
+
 	function selectModel(selector: string, model: ModelDto) {
 		onModelSelect(selector, model);
 		modelOpen = false;
@@ -164,6 +173,23 @@
 		}
 	});
 </script>
+
+{#if activeFlags.length > 0}
+	<div class="sentence-flags" role="group" aria-label={m.task_sentence_flags_aria()}>
+		{#each activeFlags as flag (flag.id)}
+			<button
+				type="button"
+				class="sentence-flag"
+				aria-label={`${m.task_sentence_flag_remove()}: ${flag.name}`}
+				title={m.task_sentence_flag_remove()}
+				onclick={() => onToggleDirective(flag.id)}
+			>
+				<span>{flag.name}</span>
+				<IconClose />
+			</button>
+		{/each}
+	</div>
+{/if}
 
 <div class="task-sentence" role="group" aria-label={m.task_sentence_aria()}>
 	<span class="sentence-word">{m.task_sentence_start()}</span>
@@ -383,23 +409,6 @@
 		{/snippet}
 	</MenuButton>
 
-	{#if activeFlags.length > 0}
-		<span class="sentence-flags" role="group" aria-label={m.task_sentence_flags_aria()}>
-			{#each activeFlags as flag (flag.id)}
-				<button
-					type="button"
-					class="sentence-flag"
-					aria-pressed="true"
-					title={m.task_sentence_flag_remove()}
-					onclick={() => onToggleDirective(flag.id)}
-				>
-					<IconCheck />
-					<span>{flag.name}</span>
-				</button>
-			{/each}
-		</span>
-	{/if}
-
 	{#if optionsPanel}
 		<MenuButton
 			open={optionsOpen}
@@ -509,13 +518,18 @@
 	}
 
 	.sentence-flags {
-		display: inline-flex;
+		display: flex;
+		padding: 4px 12px;
+		max-height: 16vh;
+		overflow-y: auto;
 		flex-wrap: wrap;
 		gap: 5px;
 	}
 
 	.sentence-flag {
 		display: inline-flex;
+		max-width: 100%;
+		overflow-wrap: anywhere;
 		align-items: center;
 		gap: 4px;
 		min-height: 28px;

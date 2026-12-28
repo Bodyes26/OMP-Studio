@@ -22,7 +22,6 @@ interface ComposerPort {
 	shell(): HTMLElement | null;
 	resume(): void;
 	consume(): void;
-	returnToChat(seed: TaskSeed): void;
 	restore(draft: ProjectDraft): Promise<void>;
 }
 

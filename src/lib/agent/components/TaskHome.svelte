@@ -153,7 +153,7 @@
 		await tick();
 		const sections = rootEl?.querySelectorAll<HTMLElement>('[data-home-group]') ?? [];
 		const target = Array.from(sections).find((element) => element.dataset.homeGroup === id);
-		if (!target) return;
+		if (!target || target.closest('[inert]')) return;
 		target.scrollIntoView({ block: 'nearest' });
 		target.querySelector<HTMLButtonElement>('.home-group-toggle')?.focus({ preventScroll: true });
 	}

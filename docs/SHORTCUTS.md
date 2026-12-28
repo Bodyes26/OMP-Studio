@@ -47,6 +47,10 @@ Le scorciatoie globali catturate dall'app vivono dietro il modificatore **`Ctrl+
 | `1` … `4` | Scheda di approvazione del Piano | Sceglie la strada di esecuzione (nuova sessione, nuova corsia, compatta e continua, mantieni il contesto) |
 | `Ctrl+Invio` | Scheda di approvazione del Piano | «Approva ed esegui» sulla strada scelta |
 | `/` | Composer GUI | Apre la palette dei comandi slash disponibili |
+| `/` | Editor task | Cerca anche le direttive: selezionandone una la attivi o la rimuovi senza inserirla nel testo |
+| `Invio` | Editor task | Va a capo; con la palette aperta sceglie la voce evidenziata |
+| `Ctrl+Invio` / `⌘+Invio` | Editor task | Salva e torna alla chat senza avviare il task |
+| `Esc` | Editor task | Chiude prima il menu o l'anteprima; altrimenti salva e torna alla chat |
 | `@` | Composer GUI, editor task, Companion | Apre la palette dei file del progetto; nella Companion dopo `#progetto` |
 | `#` | Companion | Sceglie il progetto di destinazione del task |
 | `Ctrl+Invio` / `⌘+Invio` | Campo superiore della Companion | Accoda la richiesta al progetto indicato; non invia un seguito nella conversazione |

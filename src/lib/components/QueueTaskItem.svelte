@@ -39,11 +39,13 @@
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import type { StartTarget } from '#lib/stores/autoDispatchGate.ts';
 	import { taskStartPending } from '#lib/stores/taskStartPending.svelte.ts';
+	import { taskPreparation } from '#lib/stores/taskPreparation.svelte.ts';
 	import { scheduleStore } from '#lib/stores/schedule.svelte.ts';
 	import {
 		createScheduleUndoRecord,
 		resolveScheduleUndo,
 		sameSchedule,
+		taskRowClick,
 		type ScheduleUndoRecord
 	} from '#lib/agent/homeRow.ts';
 	import { Lingering } from '#lib/agent/motionState.svelte.ts';
@@ -52,7 +54,7 @@
 	/**
 	 * Un task della coda, condiviso da pannello Agente e cassetto globale.
 	 *
-	 * - Il click sul testo del prompt apre/chiude i dettagli senza mai avviare il task.
+	 * - Il corpo apre la modifica, «Leggi tutto» espande solo i dettagli.
 	 * - I task non in coda (in_progress, completed, abandoned) consentono anch'essi la lettura completa.
 	 * - I pulsanti espliciti "Avvia" e "Modifica" sono sempre visibili senza hover.
 	 * - "Avvia" supporta Shift (nuova corsia isolata) e Ctrl (follow).
@@ -124,6 +126,7 @@
 	const startPending = $derived(taskStartPending.forTask(task.id));
 	const launchBusy = $derived(launchDisabled || startPending !== null);
 	const isQueued = $derived(task.status === 'queued');
+	const preparation = $derived(isQueued ? taskPreparation.state(task)?.status : undefined);
 	// COM-002: un task in esecuzione non offre Elimina, la riga sparirebbe sotto l'agente.
 	const deletable = $derived(task.status !== 'in_progress');
 	/**
@@ -310,14 +313,8 @@
 		};
 	});
 
-	function handlePromptClick(event: MouseEvent) {
-		if (event.button !== 0) return;
-		// Menzioni, pulsanti e link hanno la propria azione.
-		if ((event.target as Element | null)?.closest('button, a, input, [role="button"]')) return;
-		// Chi sta selezionando del testo non sta chiedendo di espandere/collassare.
-		if (window.getSelection()?.toString()) return;
-		if (!overflowing && !expanded) return;
-		expanded = !expanded;
+	function handleRowClick(event: MouseEvent) {
+		if (!confirming && taskRowClick(event) === 'edit') onEdit();
 	}
 
 	function handleMoveKey(event: KeyboardEvent) {
@@ -343,6 +340,11 @@
 	}
 
 	function handleRowKeydown(event: KeyboardEvent) {
+		if (!confirming && event.target === rowEl && (event.key === 'Enter' || event.key === ' ')) {
+			event.preventDefault();
+			if (!event.repeat) onEdit();
+			return;
+		}
 		if (event.key === 'Escape') {
 			if (!confirming) return;
 			event.preventDefault();
@@ -448,6 +450,7 @@
 	tabindex="0"
 	bind:this={rowEl}
 	onkeydown={handleRowKeydown}
+	onclick={handleRowClick}
 	oncontextmenu={openMenu}
 >
 	<div class="side-left">
@@ -482,13 +485,7 @@
 	</div>
 
 	<div class="content">
-		<!-- svelte-ignore a11y_click_events_have_key_events -->
-		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div
-			class="prompt-text"
-			class:expandable={overflowing || expanded}
-			onclick={handlePromptClick}
-		>
+		<div class="prompt-text">
 			{#if showHeadline && text.headline}
 				<div class="head">
 					<span class="headline" class:finished>
@@ -558,6 +555,10 @@
 				<span class="chip status starting">
 					<StatusMark status="running" active={true} />
 					<span>{m.tm_task_start_pending({ machine: startPending.machine })}</span>
+				</span>
+			{:else if preparation === 'pending' || preparation === 'ready'}
+				<span class="chip status" class:ready={preparation === 'ready'}>
+					{preparation === 'ready' ? m.queue_row_proposal_ready() : m.queue_row_preparing()}
 				</span>
 			{/if}
 			{#if isQueued && task.schedule}<ScheduleChip {task} />{/if}
@@ -703,6 +704,9 @@
 		padding: var(--space-2);
 		border-bottom: 1px solid var(--line);
 	}
+
+	.queue-task:not(.confirming) { cursor: pointer; }
+	.chip.status.ready { color: var(--brand-ink); }
 
 	.queue-task:hover,
 	.queue-task:focus-within {
@@ -862,18 +866,11 @@
 		gap: var(--space-1);
 	}
 
-	/* Il puntatore dice "clicca per espandere" solo quando c'e' qualcosa
-	   da aprire: un prompt corto non e' un comando. */
 	.prompt-text {
-		cursor: default;
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-1);
 		min-width: 0;
-	}
-
-	.prompt-text.expandable {
-		cursor: pointer;
 	}
 
 	.head {
@@ -1247,6 +1244,8 @@
 		background: var(--bg-hover);
 		color: var(--ink);
 	}
+
+	.action.run { flex: none; }
 
 	.action.run:not(.blocked) {
 		color: var(--brand-ink);

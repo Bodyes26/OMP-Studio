@@ -14,6 +14,28 @@ export type AssistantLevel = 'A' | 'B' | 'C';
 export type AssistantModelMode = 'shared' | 'advanced';
 export type AssistantKind = 'classify' | 'rewrite';
 
+export interface TaskPreparationConfig {
+	mode: 'off' | 'manual' | 'auto';
+	level: AssistantLevel;
+	model: string;
+	files: boolean;
+	history: boolean;
+	timeoutSeconds: number;
+	maxContextChars: number;
+}
+
+export const TASK_PREPARATION_LIMITS = { timeoutSeconds: 300, maxContextChars: 40000 } as const;
+
+const DEFAULT_TASK_PREPARATION: TaskPreparationConfig = {
+	mode: 'off',
+	level: 'B',
+	model: '',
+	files: false,
+	history: false,
+	timeoutSeconds: 60,
+	maxContextChars: 20000
+};
+
 export interface AssistantGlobalConfig {
 	classify: boolean;
 	rewrite: AssistantRewriteMode;
@@ -25,12 +47,14 @@ export interface AssistantGlobalConfig {
 	classifierFallback: string;
 	rewriterModel: string;
 	rewriterFallback: string;
+	preparation: TaskPreparationConfig;
 }
 
 export interface AssistantProjectOverride {
 	classify?: boolean;
 	rewrite?: AssistantRewriteMode;
 	level?: AssistantLevel;
+	preparation?: Partial<TaskPreparationConfig>;
 }
 
 export interface AssistantEffectiveSettings {
@@ -41,6 +65,7 @@ export interface AssistantEffectiveSettings {
 	rewriter: string;
 	classifierFallback: string;
 	rewriterFallback: string;
+	preparation: TaskPreparationConfig;
 }
 
 export interface AssistantUsageBucket {
@@ -87,7 +112,8 @@ export const DEFAULT_ASSISTANT_CONFIG: AssistantGlobalConfig = {
 	classifierModel: '',
 	classifierFallback: '',
 	rewriterModel: '',
-	rewriterFallback: ''
+	rewriterFallback: '',
+	preparation: DEFAULT_TASK_PREPARATION
 };
 
 const STORE_KEY = 'composerAssistant';
@@ -128,6 +154,24 @@ function cleanBucket(value: unknown): AssistantUsageBucket {
 	};
 }
 
+function cleanPreparation(value: unknown): Partial<TaskPreparationConfig> {
+	const fields: Partial<TaskPreparationConfig> = {};
+	if (!value || typeof value !== 'object') return fields;
+	const record = value as Record<string, unknown>;
+	if (record.mode === 'off' || record.mode === 'manual' || record.mode === 'auto') fields.mode = record.mode;
+	if (record.level === 'A' || record.level === 'B' || record.level === 'C') fields.level = record.level;
+	if (typeof record.model === 'string') fields.model = cleanText(record.model);
+	if (typeof record.files === 'boolean') fields.files = record.files;
+	if (typeof record.history === 'boolean') fields.history = record.history;
+	for (const key of ['timeoutSeconds', 'maxContextChars'] as const) {
+		const n = record[key];
+		if (typeof n === 'number' && Number.isFinite(n)) {
+			fields[key] = Math.min(TASK_PREPARATION_LIMITS[key], Math.max(key === 'timeoutSeconds' ? 1 : 0, Math.round(n)));
+		}
+	}
+	return fields;
+}
+
 export function sanitizeAssistantConfig(value: unknown): AssistantGlobalConfig {
 	const record = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
 	const rewrite = REWRITE_MODES.includes(record.rewrite as AssistantRewriteMode)
@@ -147,7 +191,8 @@ export function sanitizeAssistantConfig(value: unknown): AssistantGlobalConfig {
 		classifierModel: cleanText(record.classifierModel),
 		classifierFallback: cleanText(record.classifierFallback),
 		rewriterModel: cleanText(record.rewriterModel),
-		rewriterFallback: cleanText(record.rewriterFallback)
+		rewriterFallback: cleanText(record.rewriterFallback),
+		preparation: { ...DEFAULT_TASK_PREPARATION, ...cleanPreparation(record.preparation) }
 	};
 }
 
@@ -168,6 +213,8 @@ export function parseAssistantState(value: unknown): AssistantPersistedState {
 		if (ASSISTANT_LEVELS.includes(item.level as AssistantLevel)) {
 			override.level = item.level as AssistantLevel;
 		}
+		const preparation = cleanPreparation(item.preparation);
+		if (Object.keys(preparation).length > 0) override.preparation = preparation;
 		if (Object.keys(override).length > 0) projects[projectId] = override;
 	}
 
@@ -231,7 +278,8 @@ export function resolveEffectiveAssistant(
 		classifier: classifier || '',
 		rewriter: rewriter || '',
 		classifierFallback: classifierFallback || '',
-		rewriterFallback: rewriterFallback || ''
+		rewriterFallback: rewriterFallback || '',
+		preparation: { ...config.preparation, ...override?.preparation }
 	};
 }
 
@@ -354,6 +402,17 @@ class ComposerAssistantStore {
 		this.queueSave();
 	}
 
+	patchPreparation(patch: Partial<TaskPreparationConfig>, projectId?: string): void {
+		const preparation = cleanPreparation(patch);
+		if (projectId !== undefined) {
+			this.setProjectOverride(projectId, {
+				preparation: { ...this.projects[projectId]?.preparation, ...preparation }
+			});
+		} else {
+			this.patchGlobal({ preparation: { ...this.config.preparation, ...preparation } });
+		}
+	}
+
 	setProjectOverride(projectId: string, patch: Partial<AssistantProjectOverride>): void {
 		if (!projectId) return;
 		this.touched = true;
@@ -369,6 +428,11 @@ class ComposerAssistantStore {
 		if ('level' in patch) {
 			if (patch.level === undefined) delete next.level;
 			else next.level = patch.level;
+		}
+		if ('preparation' in patch) {
+			const preparation = cleanPreparation(patch.preparation);
+			if (Object.keys(preparation).length === 0) delete next.preparation;
+			else next.preparation = preparation;
 		}
 		const projects = { ...this.projects };
 		if (Object.keys(next).length === 0) delete projects[projectId];
@@ -395,7 +459,8 @@ class ComposerAssistantStore {
 		this.setProjectOverride(projectId, {
 			classify: local?.classify ?? this.config.classify,
 			rewrite: local?.rewrite ?? this.config.rewrite,
-			level: local?.level ?? this.config.level
+			level: local?.level ?? this.config.level,
+			preparation: { ...this.config.preparation, ...local?.preparation }
 		});
 	}
 
@@ -452,10 +517,14 @@ class ComposerAssistantStore {
 
 	private snapshot(): AssistantPersistedState {
 		const projects: Record<string, AssistantProjectOverride> = {};
-		for (const [projectId, value] of Object.entries(this.projects)) projects[projectId] = { ...value };
+		for (const [projectId, value] of Object.entries(this.projects)) {
+			projects[projectId] = value.preparation
+				? { ...value, preparation: { ...value.preparation } }
+				: { ...value };
+		}
 		return {
 			version: 1,
-			config: { ...this.config },
+			config: { ...this.config, preparation: { ...this.config.preparation } },
 			projects,
 			stats: { classify: { ...this.stats.classify }, rewrite: { ...this.stats.rewrite }, models: Object.fromEntries(Object.entries(this.stats.models).map(([key, value]) => [key, { ...value }])) },
 			promptedProjects: { ...this.promptedProjects },

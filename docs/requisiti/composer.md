@@ -76,7 +76,7 @@ Discussione del 2026-12-16. I requisiti attivi indicano l'indirizzo approvato, n
 | CMP-001 | F1 | Il testo normale resta il percorso principale, senza passaggi o pannelli aggiuntivi obbligatori. | Scrivere o dettare una discussione che menziona task e orari mentre arriva una risposta. Nessun cambio di modalità, spostamento del cursore o conferma in più per inviare in chat. |
 | CMP-002 | F2 | Il composer GUI resta nel progetto corrente. Nessun invio ad altra chat di progetto né trasferimento della bozza ad altro progetto dal composer. Companion invariato. | In A citare B, cambiare progetto e tornare. La bozza resta di A; né la citazione né il cambio preparano un invio a B. |
 | CMP-003 | F3 | Nello stesso campo si sceglie esplicitamente di preparare un task del progetto, con tutte le opzioni oggi disponibili. Obiettivo: un solo ingresso, senza schermata separata. | Da testo e due immagini passare a task, configurare modello e direttive, tornare indietro senza perdita né invio. Verificare anche la stabilità durante sincronizzazione (R-MI-92). |
-| CMP-004 | F4 | Anteprima di quanto prepara Studio al salvataggio dei task e su richiesta prima dell'invio diretto. Distinguere le parti risolte solo all'avvio. | Con direttive e immagini confrontare anteprima e richiesta preparata. Chiudere l'anteprima non invia. Non attribuire a Studio le istruzioni interne del provider. |
+| CMP-004 | F4 | Anteprima di quanto prepara Studio al salvataggio dei task e su richiesta prima dell'invio diretto. Dal 2026-12-27 CMP-082 sostituisce il passaggio obbligatorio al salvataggio: l'anteprima resta su richiesta. Distinguere le parti risolte solo all'avvio. | Con direttive e immagini confrontare anteprima e richiesta preparata. Chiudere l'anteprima non invia. Non attribuire a Studio le istruzioni interne del provider. |
 | CMP-005 | F5, F33 | Sostituito il 2026-12-16 da CMP-047…049. La proposta iniziale comprendeva OCR e annotazioni. | La prova di correzione OCR non si applica; resta la verifica della copia oscurata. |
 | CMP-006 | F5, F34 | Sostituito il 2026-12-16 da CMP-050 e CMP-034/035. La proposta iniziale comprendeva selettori di pagine, righe e colonne. | Al posto dell’estrazione parziale verificare documenti interi e selezione del codice nell’editor. |
 | CMP-007 | F2, F5 | Citare messaggi, strumenti, task e progetti senza eseguire azioni sugli originali. | Citare due passaggi, un comando fallito e un task di B: ordine e rientri conservati, coda e progetto attivo invariati. |
@@ -254,6 +254,24 @@ Esclusi dall'utente il 2026-12-18: D013 (bersagli di clic sotto 24 px: «più un
 **Prova CMP-076…078, 2026-12-23:** `AgentSession` collegata a un processo omp reale su una copia di una sessione da 222k token: in corso dopo 60 ms, 222k → 87k in 1,8 s, nessun «sessione occupata», due messaggi partiti in ordine; Stop con messaggio restituito e nessun turno. Regressioni in `test/agent-session-recovery.test.ts` e `test/compact-mode.test.ts`. Causa: omp risponde a `/compact <tipo>` appena lo riceve e compatta dopo. Da provare nell'app.
 
 **Prova CMP-079, 2026-12-24:** WebKit, `Chat` reale con sessione e IPC simulati, chat da 320 a 820 px, layout dell'utente e di fabbrica, progetto normale ed esterno, agente fermo e al lavoro, nome di modello lungo. Prima: thinking fuori di 53–137 px a 760–820 px con l'agente al lavoro. Dopo: livello intero in ogni caso, stessi 44 o 74 px di altezza prima e dopo l'avvio del turno, controlli fermi passando da `off` a `max`. Sotto i 400 px il nome del modello può ridursi al logo. Provati il menu «…», Piano e «A margine» accesi. Da provare nell'app installata.
+
+## Task GUI — V2, 2026-12-27
+
+Fonte: sessione 01a2b8a1, Studio Design `task-dall-idea-all-avvio` V2, S-01…06 e conferma «ok implementa pure completamente». Requisiti attivi. Prototipo e implementazione non equivalgono a verifica nell'app.
+
+| ID | Fonte e decisione | Scenario |
+| --- | --- | --- |
+| CMP-080 | S-01/02, «due soluzioni diverse»: Nuovo task sotto il composer centrale a chat vuota e in testata durante la conversazione. Conversione discreta, linguaggio naturale invariato. | Aprire con clic e Ctrl+Alt+K, anche durante streaming, Ask e compattazione; tornare alla risposta senza perdere focus o allegati. |
+| CMP-081 | S-03/04, «solo il pulsante d'avvio lo fa partire». Riga in modifica, frase interattiva, testo lungo, direttive attive fuori dal testo e ricerca con /. | Modificare testo, modello e direttive di un task lungo da tastiera, senza avviarlo. |
+| CMP-082 | S-04, «salvare sempre alla chiusura». Sostituisce solo l'anteprima obbligatoria di CMP-004: ispezione facoltativa. | Invio a capo; Esc chiude prima il menu. Esc, X, Torna alla chat e Ctrl+Invio salvano senza conferma. Nessuna voce vuota, errore recuperabile e annullamento finché in coda. |
+| CMP-083 | S-05, «possiamo fornire i tre livelli»: preparazione facoltativa per progetto con modello scelto, manuale o automatica, Redattore, Ricercatore, Analista. | Salvare subito, recuperare contesto anche da conversazioni consentite, file e decisioni, suggerire skill e direttive. Modifica, annullamento, errore e riavvio non perdono l'originale. |
+| CMP-084 | S-05/06, «se c'è troppo poco spazio in larghezza li metterei uno sopra l'altro». | In modifica e all'avvio manuale confrontare originale e proposta modificabile, scegliere suggerimenti e versione, salvare senza avviare o avviare una sola volta. Nessuna modifica dell'editor; senza proposta valida non attendere. |
+
+### Verifica parziale del 2026-12-28 — CMP-080…084
+
+- CMP-080…082: prova WebKit dei componenti con IPC isolato, chat vuota a 640 px, apertura dal pulsante e dalla riga, testo multilinea, `/plan` fuori dal testo, crescita a 538 px su 768, Esc prima sulla palette e poi sul task, Ctrl+Invio, X, ritorno, annullamento della modifica, chiusura a vuoto ed errore di scrittura. Il testo resta modificabile dopo l'errore. Prove automatiche in `home-row`, `task-editor-draft`, `task-editor-sync`, `task-prepared-attachments` e `tasks-store`.
+- CMP-083…084: `task-preparation`, `task-preparation-context`, `composer-assistant-store` e test Rust `task_context` e `prompt_helper_ops` per fonti, isolamento, revisioni e validazione. In WebKit con risposta del modello simulata: salvataggio, proposta pronta in modifica e invalidazione al primo cambiamento. Confronto a 740 e 420 px, selezione di una skill e riferimenti nella versione scelta.
+- Restano da verificare nella finestra desktop la scorciatoia globale, i cambi di stato durante streaming, Ask e compattazione e l'intero percorso con un provider reale fino all'avvio. Nessun requisito chiuso sulla sola base del prototipo.
 
 ## Decisioni aperte
 

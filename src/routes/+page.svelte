@@ -19,7 +19,7 @@
 	import { goalTitle } from '#lib/agent/guidedGoal.ts';
 	import type { RpcCommand, ThinkingLevel } from '#lib/agent/wire.ts';
 	import ImageModal from '#lib/agent/components/ImageModal.svelte';
-	import { IconNewChat, IconCircleAlert, IconClose, IconInfo, IconDesign, IconLab, IconViewPreview } from '#lib/icons.ts';
+	import { IconListTodo, IconNewChat, IconCircleAlert, IconClose, IconInfo, IconDesign, IconLab, IconViewPreview } from '#lib/icons.ts';
 	import { activeSurfaceTab } from '#lib/agent/laneSurfaces.ts';
 	import TopBar from '#lib/components/TopBar.svelte';
 	import FileTree from '#lib/components/FileTree.svelte';
@@ -88,6 +88,12 @@
 	import { nextOnlineCopy } from '#lib/stores/projectCopies.ts';
 	import { IS_MAC } from '#lib/utils/platform.ts';
 	import TaskEditor from '#lib/components/TaskEditor.svelte';
+	import TaskSaveNotice from '#lib/components/task-editor/TaskSaveNotice.svelte';
+	import TaskPreparationStrip from '#lib/components/TaskPreparationStrip.svelte';
+	import TaskComparison from '#lib/components/TaskComparison.svelte';
+	import { taskPreparation, type PreparationProject } from '#lib/stores/taskPreparation.svelte.ts';
+	import { assistantSettings } from '#lib/stores/composerAssistant.svelte.ts';
+	import { preparationRevision, type PreparedChoice, type TaskProposal } from '#lib/agent/taskPreparation.ts';
 	import { composerFor, taskHandoff, type TaskSeed } from '#lib/agent/taskHandoff.svelte.ts';
 	import type { ProjectDraft } from '#lib/agent/projectDrafts.svelte.ts';
 	import { inspection } from '#lib/agent/inspection.svelte.ts';
@@ -1562,6 +1568,16 @@
 	let preparedTask = $state<{ task: StudioTask; seed: TaskSeed } | null>(null);
 	let commitFocus = $state<{hash: string; nonce: number} | null>(null);
 	let taskRequest = 0;
+	let chatHome = $state(false);
+	let taskEditor: TaskEditor | undefined = $state();
+	let acceptingProposal = false;
+	type ProposalAnswer = PreparedChoice | 'original' | null;
+	let comparison = $state.raw<{
+		task: StudioTask;
+		proposal: TaskProposal;
+		launch: boolean;
+		resolve: (answer: ProposalAnswer) => void;
+	} | null>(null);
 	let reviewingLane = $state<AgentLane | LaneRecord | null>(null);
 	$effect(() => agentLanes.watchPlanReviews());
 	let movedChat = $state<{ machine: string; transcript: string; onContinue?: () => Promise<void> } | null>(null);
@@ -3382,6 +3398,81 @@
 		return automationGate(projectId).ready;
 	}
 
+	$effect(() => {
+		taskPreparation.reconcile((path, id) => taskStore.taskInProject(path, id));
+	});
+
+	$effect(() => {
+		if (assistantSettings.ready) untrack(() => void taskPreparation.init());
+	});
+
+	function preparationProject(project: Project, task: StudioTask): PreparationProject {
+		const role = task.options?.role ?? 'default';
+		return {
+			projectId: project.id,
+			projectPath: project.canonicalProjectPath!,
+			machineId: project.machineId ?? LOCAL_MACHINE,
+			targetModel: task.options?.modelSelector || modelSettingsStore.config?.modelRoles?.[role] || ''
+		};
+	}
+
+	$effect(() => {
+		const project = projectStore.activeProject;
+		const task = activeTaskEditor;
+		if (!project || !task) return;
+		const saved = taskStore.taskInProject(task.projectPath, task.id);
+		if (saved && taskPreparation.state(saved)?.status === 'ready') {
+			void taskPreparation.review(saved, preparationProject(project, saved));
+		}
+	});
+
+	function prepareSavedTask(project: Project, task: StudioTask, manual = false) {
+		const context = preparationProject(project, task);
+		if (acceptingProposal) {
+			taskPreparation.accept(task, context);
+			return;
+		}
+		const settings = assistantSettings.forProject(project.id).preparation;
+		if (settings.mode === 'off' || (!manual && settings.mode !== 'auto')) return;
+		const skills = registeredSessionFor(project)?.availableCommands
+			.filter(cmd => cmd.source === 'skill' || cmd.name.startsWith('skill:'))
+			.map(cmd => cmd.name.replace(/^skill:/, '')) ?? [];
+		void taskPreparation.prepare(task, context, settingsStore.taskDirectives, skills, manual);
+	}
+
+	function askProposal(task: StudioTask, proposal: TaskProposal, launch: boolean) {
+		if (comparison) return null;
+		const { promise, resolve } = Promise.withResolvers<ProposalAnswer>();
+		comparison = { task, proposal, launch, resolve };
+		return promise;
+	}
+
+	function answerProposal(answer: ProposalAnswer) {
+		comparison?.resolve(answer);
+		comparison = null;
+	}
+
+	async function compareInEditor(project: Project, task: StudioTask) {
+		const editor = taskEditor;
+		if (!editor || editor.hasLocalChanges()) return;
+		const proposal = await taskPreparation.review(task, preparationProject(project, task));
+		if (!proposal || taskEditor !== editor || editor.hasLocalChanges()) return;
+		const answer = await askProposal(task, proposal, false);
+		if (!answer || answer === 'original' || taskEditor !== editor) return;
+		const latest = taskStore.taskInProject(task.projectPath, task.id);
+		const state = latest && taskPreparation.state(latest);
+		if (state?.status !== 'ready' || state.proposal !== proposal || editor.hasLocalChanges()) {
+			registeredSessionFor(project)?.flashNotice('warning', m.prep_changed());
+			return;
+		}
+		acceptingProposal = true;
+		try {
+			await editor.applyPrepared(answer.prompt, answer.directives);
+		} finally {
+			acceptingProposal = false;
+		}
+	}
+
 	function openNewTask(projectPath: string) {
 		void openTask(null, projectPath);
 	}
@@ -3392,6 +3483,11 @@
 		if (!active?.canonicalProjectPath || active.external) return;
 		const path = normalizeProjectPath(projectPath).toLowerCase();
 		if (normalizeProjectPath(active.canonicalProjectPath).toLowerCase() !== path) return;
+		if (taskEditor && activeTaskEditor) {
+			if (activeTaskEditor.id === taskId || !await taskEditor.saveAndClose()) return;
+			await tick();
+			if (projectStore.activeId !== active.id) return;
+		}
 		const session = registeredSessionFor(active);
 		if (preparedTask) {
 			session?.flashNotice('info', m.cmp_finish_first());
@@ -3422,16 +3518,15 @@
 		taskEditorTarget = { id:task.id, path, projectId:active.id, laneId, reply, parked, origin };
 	}
 
-	function closeTask(saved = false, returned?: TaskSeed) {
+	function closeTask(saved = false) {
 		const port = composerFor(taskHandoff.session ?? undefined);
 		const savedId = saved && taskEditorTarget?.origin !== undefined ? taskEditorTarget.id : undefined;
-		if (returned) port?.returnToChat(returned);
-		else if (saved && preparedTask && !preparedTask.seed.merge && !taskEditorTarget?.reply) port?.consume();
+		if (saved && preparedTask && !preparedTask.seed.merge && !taskEditorTarget?.reply) port?.consume();
 		preparedTask = null;
 		taskEditorTarget = null;
 		taskHandoff.session = null;
 		inspection.current = null;
-		if (!returned) port?.resume();
+		port?.resume();
 		if (savedId && port) void tick().then(() => {
 			const root = port.shell()?.closest('.task-home');
 			const row = root?.querySelector<HTMLElement>(`[data-home-task="${CSS.escape(savedId)}"]`);
@@ -3679,9 +3774,30 @@
 			? taskStore.taskInProject(project.canonicalProjectPath, taskId)
 			: undefined;
 		const task = scoped ?? taskStore.taskById(taskId);
-		const outcome = await runTaskStart(taskId, taskStartMachineLabel(project, task, options), () =>
-			startTaskFlow(projectId, taskId, options)
-		);
+		const outcome = await runTaskStart<RunTaskOutcome>(taskId, taskStartMachineLabel(project, task, options), async () => {
+			// I rinvii dopo conferma, il relay e l'auto-avvio non aprono una seconda scelta.
+			if (project?.canonicalProjectPath && scoped && !scoped.resume && !options.auto && !options.skipOriginCheck &&
+				!options.anchorHere && assistantSettings.forProject(projectId).preparation.mode !== 'off') {
+				const revision = preparationRevision(scoped);
+				const context = preparationProject(project, scoped);
+				const proposal = await taskPreparation.review(scoped, context);
+				const answer = proposal ? await askProposal(scoped, proposal, true) : 'original';
+				if (!answer) return { kind: 'blocked', cancelled: true, reason: m.prep_start_cancelled() };
+				const latest = taskStore.taskInProject(context.projectPath, taskId);
+				if (!latest || latest.status !== 'queued' || preparationRevision(latest) !== revision) {
+					return { kind: 'blocked', reason: m.prep_changed() };
+				}
+				if (answer !== 'original') {
+					const state = taskPreparation.state(latest);
+					if (state?.status !== 'ready' || state.proposal !== proposal) return { kind: 'blocked', reason: m.prep_changed() };
+					taskStore.updateTask(taskId, answer.prompt, undefined, { ...latest.options, directives: answer.directives }, context.projectPath);
+					if (!await taskStore.saveProjectImmediate(context.projectPath)) return { kind: 'failed', message: m.prep_write_failed() };
+					taskPreparation.accept(latest, context);
+				}
+			}
+			return startTaskFlow(projectId, taskId, options);
+		});
+		if (outcome?.kind === 'started' && task) taskPreparation.forget(task);
 		if (outcome === null) {
 			// Doppio clic durante l'attesa: l'avvio e' gia' in corso, non si ripete.
 			const pending = taskStartPending.forTask(taskId);
@@ -4699,7 +4815,7 @@
 			const candidate = autoDispatchCandidateFor(project);
 			if (candidate) candidates.push(candidate);
 		}
-		const editingTaskId = activeTaskEditor?.id ?? null;
+		const editingTaskId = comparison?.task.id ?? activeTaskEditor?.id ?? null;
 		untrack(() => autoDispatchArbiter.sync(candidates, editingTaskId));
 	});
 
@@ -6862,6 +6978,14 @@
 		// questa guardia scrivere una parentesi graffa in un campo di testo
 		// aprirebbe un pannello. Nei campi le scorciatoie del guscio tacciono.
 		const target = e.target;
+		if (e.key.toLowerCase() === 'k' && !e.getModifierState('AltGraph') && !e.shiftKey && !e.isComposing) {
+			const project = projectStore.activeProject;
+			if (project?.canonicalProjectPath && !project.external && project.lane.kind !== 'lab') {
+				e.preventDefault();
+				if (!e.repeat && !activeTaskEditor) openNewTask(project.canonicalProjectPath);
+			}
+			return;
+		}
 		if (
 			target instanceof HTMLInputElement
 			|| target instanceof HTMLTextAreaElement
@@ -6876,13 +7000,6 @@
 		} else if (e.key.toLowerCase() === 'n') {
 			e.preventDefault();
 			pickerOpen = true;
-		} else if (e.key.toLowerCase() === 'k') {
-			e.preventDefault();
-			const activeProj = projectStore.activeProject;
-			if (activeProj?.canonicalProjectPath && !activeProj.external) {
-				leftSection = 'queue';
-				openNewTask(activeProj.canonicalProjectPath);
-			}
 		} else if (e.key.toLowerCase() === 'u') {
 			e.preventDefault();
 			usageOpen = !usageOpen;
@@ -7135,6 +7252,7 @@
 	     avvisi insieme si sovrapponevano. Ora e' un contenitore flex sopra la
 	     barra di stato, e l'ordine lo decide il flusso. -->
 	<div class="toast-stack">
+		{#if !activeTaskEditor}<TaskSaveNotice />{/if}
 		<FreePoolNotice />
 		{#if laneStoreNotice && laneStoreNotice !== dismissedLaneStoreNotice}
 			<div class="floating-error-toast" role="alert" in:rvLift={{ duration: 150 }}>
@@ -7737,11 +7855,22 @@
 					/>
 				{/if}
 				{#if activeSurface === 'gui' && projectStore.activeProject?.lane.kind !== 'lab'}
+					{#if !chatHome && !activeTaskEditor && projectStore.activeProject?.canonicalProjectPath && !projectStore.activeProject.external}
+						{@const path = projectStore.activeProject.canonicalProjectPath}
+						<span class="task-header-action">
+							<Tooltip text={m.prep_new_shortcut()} placement="bottom">
+								<button type="button" class="header-action new-task" aria-label={m.agent_panel_new_task_btn()} onclick={() => openNewTask(path)}>
+									<IconListTodo /><span>{m.agent_panel_new_task_btn()}</span>
+								</button>
+							</Tooltip>
+						</span>
+					{/if}
 					<Tooltip text={m.page_actions_new_chat()} placement="bottom">
 						<button
 							type="button"
 							class="header-action"
 							aria-label={m.page_actions_new_chat()}
+							disabled={!!activeTaskEditor}
 							onclick={() => projectStore.activeProject && void handleNewChat(projectStore.activeProject.id)}
 						><IconNewChat /></button>
 					</Tooltip>
@@ -7780,6 +7909,8 @@
 									onOpenDiagram={(diagram) => handleChatOpenDiagram(p.id, lane.laneId, diagram)}
 									taskHome={lane.kind !== 'lab' && !p.external && p.canonicalProjectPath ? {
 										path: p.canonicalProjectPath,
+										newTask: () => openNewTask(p.canonicalProjectPath!),
+										onHomeChange: (home) => { if (isLaneActive) chatHome = home; },
 										edit: (id) => void openTask(id, p.canonicalProjectPath!),
 										run: (id, shift) => runFromHome(p, id, shift),
 										merge: (seed) => void openTask(null, p.canonicalProjectPath!, seed)
@@ -7832,6 +7963,7 @@
 							transition:taskReveal={taskEditorTarget?.origin}>
 							<ProjectScope machine={active.machineId}>
 								<TaskEditor
+									bind:this={taskEditor}
 									task={activeTaskEditor}
 									suspendedReply={taskEditorTarget?.reply}
 									parkedTitle={taskEditorTarget?.parked ? draftTitle(taskEditorTarget.parked) : undefined}
@@ -7840,15 +7972,32 @@
 									session={registeredSessionFor(active) ?? null}
 									{guiHosts}
 									onClose={closeTask}
-									onReturnToChat={preparedTask && !preparedTask.seed.merge && !taskEditorTarget?.reply ? (text, attachments) => closeTask(false, {text, attachments}) : undefined}
-									onRunTask={(taskId: string, { newLane }) => void handleRunTask(active.id, taskId, { shiftKey:newLane })}
+									onSaved={(task) => prepareSavedTask(active, task)}
+									onPrepare={(task) => prepareSavedTask(active, task, true)}
+									onRunTask={(taskId: string, { newLane }) => {
+										closeTask(true);
+										void handleRunTask(active.id, taskId, { shiftKey:newLane });
+									}}
 									onOpenImage={(data: string, mimeType: string) => (viewingImage = { data, mimeType })}
 									machines={machineChoicesFor(active)}
 									project={active}
-								/>
+								>
+									{#snippet preparation()}
+										{#if activeTaskEditor}
+											{@const queued = taskStore.taskInProject(activeTaskEditor.projectPath, activeTaskEditor.id) ?? activeTaskEditor}
+											<TaskPreparationStrip task={queued} projectId={active.id}
+												changed={taskEditor?.hasLocalChanges() ?? false}
+												prepare={() => void taskEditor?.prepareNow()}
+												compare={() => void compareInEditor(active, queued)} />
+										{/if}
+									{/snippet}
+								</TaskEditor>
 							</ProjectScope>
 						</div>
 					{/key}
+				{/if}
+				{#if comparison}
+					<TaskComparison task={comparison.task} proposal={comparison.proposal} launch={comparison.launch} onChoose={answerProposal} />
 				{/if}
 			</div>
 		</section>
@@ -8112,6 +8261,14 @@
 		transition:
 			background-color var(--dur-fast) var(--ease-out),
 			color var(--dur-fast) var(--ease-out);
+	}
+
+	.task-header-action { margin-left:auto; }
+	.header-action.new-task { width:auto; padding:0 7px; gap:5px; color:var(--ink-muted); font:inherit; }
+	.header-action.new-task :global(svg) { color:var(--brand-ink); }
+	.col-right > .tabs-header { container-type:inline-size; }
+	@container (max-width: 420px) {
+		.header-action.new-task span { display:none; }
 	}
 
 	.header-stop {
