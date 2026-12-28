@@ -76,3 +76,42 @@ jobs:
 
       - name: Igiene del diff dell'ultimo commit
         run: git diff --check HEAD^ HEAD
+
+  # Relay e PWA importano `src/lib`: un tipo cambiato nel desktop li rompe. Erano
+  # controllati solo dal preflight sul Mac; job a parte, cosi' non allungano il gate.
+  relay:
+    name: Relay e PWA
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref != '' && inputs.ref || github.ref }}
+
+      - name: Installa Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Installa Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Installa le dipendenze
+        run: |
+          bun install --frozen-lockfile
+          (cd relay && bun install --frozen-lockfile)
+
+      - name: Prepara il frontend
+        run: node scripts/prepare-frontend.mjs
+
+      # Stessi comandi di scripts/verify-nightly.mjs, compreso il bundle: test e
+      # tipi non vedono gli errori del bundler.
+      - name: Test, tipi e bundle
+        working-directory: relay
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: |
+          bun test
+          bun run check
+          bun run check:web
+          bun run build:web

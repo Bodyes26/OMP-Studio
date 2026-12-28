@@ -1,9 +1,13 @@
 #!/usr/bin/env node
 // Compila in locale l'installer per il sistema operativo corrente, genera il
 // manifest nightly.json con checksum esatti per asset e aggiorna la prerelease
-// `nightly` su GitHub tramite `gh` in modo fail-safe. Dentro Studio fa
-// compilare l'altra piattaforma all'altra macchina collegata e pubblica gli
-// installer di entrambe (R-MI-37, `nightly-remote.mjs`).
+// `nightly` su GitHub tramite `gh` in modo fail-safe.
+//
+// Dal Mac (NLC-012) Windows, Linux e i controlli indipendenti dal sistema
+// partono subito su GitHub, mentre qui si compila il DMG e girano i test Rust.
+// Si pubblica solo con i gate verdi; il cloud aggiunge poi i propri installer.
+// Il PC collegato resta la riserva per Windows (R-MI-37, `nightly-remote.mjs`):
+// lo si usa con --remote o se GitHub non accetta il run.
 //
 // Uso:
 //   npm run nightly                    # build locale e pubblicazione completa
@@ -34,9 +38,10 @@ import {
 	chooseWorker,
 	cloudPlatforms,
 	mergeWorker,
-	proposeUpdateBoth,
+	notifyStudio,
 	startWorker
 } from './nightly-remote.mjs';
+import { cancelRuns, dispatchNightlyRun, waitForGate, waitForRun } from './nightly-cloud.mjs';
 import { printSummary, verifyNightly, withNightlyLock } from './verify-nightly.mjs';
 import { wrapWindowsInstaller } from './build-windows-installer.mjs';
 import { computeFrontendFingerprint, computeFrontendFingerprintDetails } from './nightly-cache.mjs';
@@ -71,6 +76,7 @@ function parseArgs() {
 		full: false,
 		worker: false,
 		noRemote: false,
+		remote: false,
 		help: false
 	};
 
@@ -96,6 +102,8 @@ function parseArgs() {
 			opts.worker = true;
 		} else if (arg === '--no-remote') {
 			opts.noRemote = true;
+		} else if (arg === '--remote') {
+			opts.remote = true;
 		} else if (arg === '--build-id') {
 			opts.buildId = args[++i];
 		} else if (/^[1-9]\d*$/.test(arg)) {
@@ -125,7 +133,8 @@ Opzioni:
   --skip-setup-flow-check
                      Salta la verifica dell'impronta del setup di omp (emergenza)
   --full             Riesegue tutti i gate, senza riusare verifiche precedenti
-  --no-remote        Dentro Studio non usa l'altra macchina collegata per l'altra piattaforma
+  --remote           Dal Mac: compila Windows sul PC collegato invece che su GitHub
+  --no-remote        Dentro Studio non usa mai l'altra macchina collegata
   --worker           Uso interno della build distribuita: compila e prepara gli
                      installer per il coordinatore, senza preflight ne' upload
   -h, --help          Mostra questo messaggio di aiuto
@@ -159,12 +168,12 @@ const abortController = new AbortController();
 
 // npm resta il punto d'ingresso canonico anche nei figli, senza interpolare
 // argomenti in una shell o avviare PowerShell su Windows.
-async function runNpm(script, args = [], observe = () => {}) {
+async function runNpm(script, args = [], { signal = abortController.signal, observe = () => {} } = {}) {
 	const npmCli = process.env.npm_execpath;
 	if (!npmCli || !/\.(?:c?js|mjs)$/i.test(npmCli)) {
 		throw new Error('Avvia la pubblicazione con npm run nightly.');
 	}
-	abortController.signal.throwIfAborted();
+	signal.throwIfAborted();
 	const detached = process.platform !== 'win32' && process.env.OMP_STUDIO_REMOTE_JOB !== '1';
 	await new Promise((resolve, reject) => {
 		const child = spawn(process.execPath, [npmCli, 'run', script, '--', ...args], {
@@ -195,8 +204,8 @@ async function runNpm(script, args = [], observe = () => {}) {
 				killTimer.unref();
 			}
 		};
-		abortController.signal.addEventListener('abort', abort, { once: true });
-		if (abortController.signal.aborted) abort();
+		signal.addEventListener('abort', abort, { once: true });
+		if (signal.aborted) abort();
 		for (const [stream, output] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
 			stream.on('data', (chunk) => {
 				output.write(chunk);
@@ -204,15 +213,15 @@ async function runNpm(script, args = [], observe = () => {}) {
 			});
 		}
 		child.once('error', (error) => {
-			abortController.signal.removeEventListener('abort', abort);
+			signal.removeEventListener('abort', abort);
 			clearTimeout(killTimer);
 			reject(error);
 		});
-		child.once('close', (code, signal) => {
-			abortController.signal.removeEventListener('abort', abort);
+		child.once('close', (code, exitSignal) => {
+			signal.removeEventListener('abort', abort);
 			clearTimeout(killTimer);
-			if (code === 0 && !signal && !interrupted) resolve();
-			else reject(new Error(`npm run ${script} interrotto o fallito (${signal || code})`));
+			if (code === 0 && !exitSignal && !interrupted) resolve();
+			else reject(new Error(`npm run ${script} interrotto o fallito (${exitSignal || code})`));
 		});
 	});
 }
@@ -223,10 +232,10 @@ function snapshotBuildInputs() {
 	return details;
 }
 
-async function buildInstaller(platform) {
+async function buildInstaller(platform, signal) {
 	let start = performance.now();
 	console.log('\nCompilazione frontend...');
-	await runNpm('build');
+	await runNpm('build', [], { signal });
 	timings.push({ fase: 'Frontend', secondi: ((performance.now() - start) / 1000).toFixed(1) });
 
 	// Mantiene il packaging Tauri e il profilo nightly originali. Il frontend
@@ -241,13 +250,16 @@ async function buildInstaller(platform) {
 	let rustFinished = null;
 	let lineBuffer = '';
 	try {
-		await runNpm('tauri', ['build', ...args], (chunk) => {
-			lineBuffer += chunk.replace(/\x1b\[[0-9;]*m/g, '');
-			const lines = lineBuffer.split(/\r?\n/);
-			lineBuffer = lines.pop() || '';
-			for (const line of lines) {
-				if (rustFinished === null && /\bFinished\b.*\bprofile\b/.test(line)) {
-					rustFinished = performance.now();
+		await runNpm('tauri', ['build', ...args], {
+			signal,
+			observe: (chunk) => {
+				lineBuffer += chunk.replace(/\x1b\[[0-9;]*m/g, '');
+				const lines = lineBuffer.split(/\r?\n/);
+				lineBuffer = lines.pop() || '';
+				for (const line of lines) {
+					if (rustFinished === null && /\bFinished\b.*\bprofile\b/.test(line)) {
+						rustFinished = performance.now();
+					}
 				}
 			}
 		});
@@ -462,119 +474,15 @@ function findInstallers(platformConfig, version, buildStartTime) {
 	return selected;
 }
 
-async function main() {
-	const opts = parseArgs();
-	if (opts.help) {
-		printHelp();
-		return;
-	}
-	installSignalHandlers();
-	await withNightlyLock(ROOT, () => publish(opts), { signal: abortController.signal });
-}
-
-async function publish(opts) {
-	const totalStart = performance.now();
-	// Il worker gira nella cartella di lavoro dedicata di «Esegui su macchina»,
-	// gia' al commit esatto: il preflight l'ha fatto il coordinatore sullo stesso
-	// commit, e qui non si ripete (R-MI-37).
-	if (opts.worker && !opts.buildId) throw new Error('--worker richiede --build-id');
-	let initialTree = null;
-	if (!opts.worker) {
-		initialTree = readWorkingTreeSnapshot();
-		assertCleanWorkingTree(opts, initialTree);
-	}
-	const commitSha = getCommitSha(initialTree);
-	if (!opts.worker) {
-		const verification = await verifyNightly({
-			root: ROOT,
-			full: opts.full,
-			lockHeld: true,
-			signal: abortController.signal,
-			skipCommandCheck: opts.skipCommandCheck,
-			skipSetupFlowCheck: opts.skipSetupFlowCheck
-		});
-		printSummary(verification);
-
-		const verifiedTree = readWorkingTreeSnapshot();
-		assertCleanWorkingTree(opts, verifiedTree);
-		if (getCommitSha(verifiedTree) !== commitSha) {
-			throw new Error('Commit cambiato durante il preflight: pubblicazione interrotta.');
-		}
-	}
-	// Con CI=true (impostata anche da alcuni terminali e agenti) il bundler di
-	// Tauri salta lo script Finder del DMG: niente sfondo ne' posizioni delle icone.
-	if (process.platform === 'darwin') {
-		useMacSigningIdentity();
-		process.env.TAURI_BUNDLER_DMG_IGNORE_CI = 'true';
-	}
-	const platform = getPlatformConfig();
-	// Il numero e' calcolato una volta sola qui; prima di pubblicare si
-	// ricontrolla che nessuno abbia pubblicato nel frattempo (AGG-009).
-	let initialPublished = null;
-	let buildId;
-	const provisionalBuild = opts.dryRun && !opts.buildId;
-	if (opts.buildId) {
-		buildId = normalizeBuildId(opts.buildId);
-	} else if (opts.dryRun) {
-		// Dry-run senza --build-id: nessuna chiamata a GitHub, solo un numero
-		// locale per compilare e generare il manifest di prova.
-		buildId = normalizeBuildId();
-	} else {
-		initialPublished = publishedNightlyManifest();
-		buildId = nextNightlyNumber(initialPublished?.version ?? null);
-	}
-	if (!opts.worker && !opts.dryRun && opts.buildId) initialPublished = publishedNightlyManifest();
-	const version = getNightlyVersion(buildId);
-
-	console.log(`\n========================================`);
-	console.log(`  ${opts.worker ? 'Build Nightly per il coordinatore' : 'Pubblicazione Nightly Locale'}`);
-	console.log(`========================================`);
-	console.log(`  Piattaforma:  ${platform.name}`);
-	console.log(`  Build ID:     ${buildId}${provisionalBuild ? ' (provvisorio)' : ''}`);
-	console.log(`  Versione:     ${version}${provisionalBuild ? ' (provvisoria)' : ''}`);
-	console.log(`  Commit:       ${commitSha}`);
-	console.log(`  Modalita':    ${opts.worker ? 'WORKER (nessun upload)' : opts.dryRun ? 'DRY-RUN (nessun upload)' : 'Pubblicazione GitHub'}`);
-	console.log(`========================================\n`);
-	if (provisionalBuild) {
-		console.warn('Dry-run senza --build-id: numero e versione sono provvisori, GitHub non viene interrogato.');
-	}
-
-	if (!opts.dryRun && !opts.worker) {
-		verifyGhAuth();
-	}
-
-	// Build distribuita (R-MI-37): l'altra piattaforma la compila l'altra
-	// macchina collegata, in parallelo a questa; fuori da Studio `mode: none`.
-	let remote = null;
-	let worker = null;
-	if (!opts.worker && !opts.noRemote && !opts.skipBuild) {
-		const bridge = bridgeFromEnv();
-		remote = await chooseWorker({ bridge, localPlatform: platform.key, signal: abortController.signal });
-		if (remote.mode === 'machine') {
-			console.log(`Build ${remote.platform} affidata a ${remote.machine.name}, in parallelo a questa.`);
-			try {
-				worker = await startWorker({ bridge, machine: remote.machine, buildId, commit: commitSha, signal: abortController.signal });
-			} catch (error) {
-				abortController.signal.throwIfAborted();
-				console.warn(`Impossibile avviare ${remote.machine.name} (${error.message}): ${remote.platform} passa al cloud.`);
-			}
-			// L'esito si legge dopo la build locale; un rifiuto prima non deve
-			// diventare un errore non gestito.
-			worker?.done.catch(() => {});
-		} else if (remote.mode === 'local') {
-			console.log(`Build ${remote.platform} esclusa: pubblico solo ${platform.name}.`);
-		} else if (remote.mode === 'cloud') {
-			console.log(`Build ${remote.platform} affidata al cloud.`);
-		}
-	}
-
+/**
+ * Compila gli installer della piattaforma con la versione temporanea e rimette
+ * i file di versione com'erano, qualunque sia l'esito.
+ */
+async function compileInstallers({ platform, version, commitSha, skipBuild = false, signal = abortController.signal }) {
 	// Salva copie di backup in memoria per il ripristino
 	const backups = new Map(VERSION_FILES.map((rel) => [rel, read(rel)]));
 	let versionApplied = false;
-
 	const buildStartTime = Date.now();
-	const stagingDir = join(ROOT, opts.worker ? WORKER_STAGING : 'staging-nightly');
-	const remoteDir = join(ROOT, 'staging-nightly-remote');
 
 	try {
 		// 1. Applica versione temporanea
@@ -589,9 +497,9 @@ async function publish(opts) {
 		const buildInputs = snapshotBuildInputs();
 
 		// 2. Compilazione
-		if (!opts.skipBuild) {
+		if (!skipBuild) {
 			console.log(`\nAvvio compilazione Tauri (${platform.name})...`);
-			await buildInstaller(platform);
+			await buildInstaller(platform, signal);
 		} else {
 			console.log(`\nSalto la compilazione (--skip-build).`);
 		}
@@ -639,9 +547,209 @@ async function publish(opts) {
 				throw new Error('Sorgenti o commit cambiati durante la build: installer non pubblicato.');
 			}
 		}
+		return rawInstallers ?? findInstallers(platform, version, buildStartTime);
+	} finally {
+		// Ripristino garantito dei file di versione allo stato stabile pulito
+		if (versionApplied) {
+			console.log(`\nRipristino file di versione allo stato stabile...`);
+			for (const [rel, originalContent] of backups) {
+				write(rel, originalContent);
+			}
+			console.log(`File di versione ripristinati.`);
+		}
+	}
+}
+
+/** nightly.yml compila il commit da GitHub: se manca, il run fallirebbe dopo la partenza. */
+function assertCommitOnMain(commitSha) {
+	runCommand('git', ['fetch', '--quiet', 'origin', 'main']);
+	if (!isGitAncestor(commitSha, 'FETCH_HEAD')) {
+		throw new Error(`Il commit ${commitSha} non e' su main di GitHub: esegui prima git push origin main.`);
+	}
+}
+
+/**
+ * Compila gli installer mentre girano i test Rust e il gate nel cloud. Torna
+ * solo con tutti i controlli verdi; il primo errore ferma anche gli altri.
+ */
+async function compileAndVerify({ opts, platform, version, commitSha, gateRun }) {
+	let installers = null;
+	const { signal } = abortController;
+	const gate = gateRun ? waitForGate(gateRun, { signal }) : null;
+	gate?.catch((error) => abortController.abort(error));
+	const verify = async (branches) => printSummary(await verifyNightly({
+		root: ROOT, full: opts.full, quick: false, lockHeld: true, signal, ...branches
+	}));
+	try {
+		// Senza cloud nessun altro controlla tipi, test JS e relay. Prima della
+		// build e non insieme: Vite riscrive i messaggi che i test stanno leggendo.
+		if (!gateRun) await verify({ rust: false });
+		await verify({
+			frontend: false,
+			whileTesting: async (testSignal) => {
+				installers = await compileInstallers({ platform, version, commitSha, signal: testSignal });
+			}
+		});
+		const start = performance.now();
+		await gate;
+		timings.push({ fase: 'Attesa del gate nel cloud', secondi: ((performance.now() - start) / 1000).toFixed(1) });
+	} catch (error) {
+		throw signal.aborted ? signal.reason : error;
+	}
+	return installers;
+}
+
+/** Segue il run Windows fino in fondo: chi ha lanciato la Nightly riceve un esito solo. */
+async function reportWindowsRun(run) {
+	console.log(`\nNightly per Mac pubblicata. Attendo Windows: ${run.url}`);
+	const start = performance.now();
+	const conclusion = await waitForRun(run, { signal: abortController.signal });
+	timings.push({ fase: 'Attesa di Windows nel cloud', secondi: ((performance.now() - start) / 1000).toFixed(1) });
+	if (conclusion === 'success') {
+		console.log('Installer Windows pubblicato.');
+		return;
+	}
+	process.exitCode = 1;
+	console.error(`Installer Windows non pubblicato (${conclusion}): ${run.url}`);
+}
+
+async function main() {
+	const opts = parseArgs();
+	if (opts.help) {
+		printHelp();
+		return;
+	}
+	installSignalHandlers();
+	await withNightlyLock(ROOT, () => publish(opts), { signal: abortController.signal });
+}
+
+async function publish(opts) {
+	const totalStart = performance.now();
+	// Il worker gira nella cartella di lavoro dedicata di «Esegui su macchina»,
+	// gia' al commit esatto: il preflight l'ha fatto il coordinatore sullo stesso
+	// commit, e qui non si ripete (R-MI-37).
+	if (opts.worker && !opts.buildId) throw new Error('--worker richiede --build-id');
+	let initialTree = null;
+	if (!opts.worker) {
+		initialTree = readWorkingTreeSnapshot();
+		assertCleanWorkingTree(opts, initialTree);
+	}
+	const commitSha = getCommitSha(initialTree);
+	const platform = getPlatformConfig();
+	// Dal Mac i controlli lunghi non precedono la build: girano insieme a lei e
+	// nel cloud, e la pubblicazione li aspetta tutti (NLC-012).
+	const parallel = platform.key === 'macos' && !opts.worker && !opts.dryRun && !opts.skipBuild && !opts.noCloud;
+	if (!opts.worker) {
+		const verification = await verifyNightly({
+			root: ROOT,
+			full: opts.full,
+			frontend: !parallel,
+			rust: !parallel,
+			lockHeld: true,
+			signal: abortController.signal,
+			skipCommandCheck: opts.skipCommandCheck,
+			skipSetupFlowCheck: opts.skipSetupFlowCheck
+		});
+		printSummary(verification);
+
+		const verifiedTree = readWorkingTreeSnapshot();
+		assertCleanWorkingTree(opts, verifiedTree);
+		if (getCommitSha(verifiedTree) !== commitSha) {
+			throw new Error('Commit cambiato durante il preflight: pubblicazione interrotta.');
+		}
+	}
+	// Con CI=true (impostata anche da alcuni terminali e agenti) il bundler di
+	// Tauri salta lo script Finder del DMG: niente sfondo ne' posizioni delle icone.
+	if (process.platform === 'darwin') {
+		useMacSigningIdentity();
+		process.env.TAURI_BUNDLER_DMG_IGNORE_CI = 'true';
+	}
+	// Il numero e' calcolato una volta sola qui; prima di pubblicare si
+	// ricontrolla che nessuno abbia pubblicato nel frattempo (AGG-009).
+	let initialPublished = null;
+	let buildId;
+	const provisionalBuild = opts.dryRun && !opts.buildId;
+	if (opts.buildId) {
+		buildId = normalizeBuildId(opts.buildId);
+	} else if (opts.dryRun) {
+		// Dry-run senza --build-id: nessuna chiamata a GitHub, solo un numero
+		// locale per compilare e generare il manifest di prova.
+		buildId = normalizeBuildId();
+	} else {
+		initialPublished = publishedNightlyManifest();
+		buildId = nextNightlyNumber(initialPublished?.version ?? null);
+	}
+	if (!opts.worker && !opts.dryRun && opts.buildId) initialPublished = publishedNightlyManifest();
+	const version = getNightlyVersion(buildId);
+
+	console.log(`\n========================================`);
+	console.log(`  ${opts.worker ? 'Build Nightly per il coordinatore' : 'Pubblicazione Nightly Locale'}`);
+	console.log(`========================================`);
+	console.log(`  Piattaforma:  ${platform.name}`);
+	console.log(`  Build ID:     ${buildId}${provisionalBuild ? ' (provvisorio)' : ''}`);
+	console.log(`  Versione:     ${version}${provisionalBuild ? ' (provvisoria)' : ''}`);
+	console.log(`  Commit:       ${commitSha}`);
+	console.log(`  Modalita':    ${opts.worker ? 'WORKER (nessun upload)' : opts.dryRun ? 'DRY-RUN (nessun upload)' : 'Pubblicazione GitHub'}`);
+	console.log(`========================================\n`);
+	if (provisionalBuild) {
+		console.warn('Dry-run senza --build-id: numero e versione sono provvisori, GitHub non viene interrogato.');
+	}
+
+	if (!opts.dryRun && !opts.worker) {
+		verifyGhAuth();
+	}
+
+	// Un run per piattaforma: Linux non deve mai trattenere Windows, e un suo
+	// errore si recupera alla Nightly successiva.
+	const cloudRuns = {};
+	if (parallel) {
+		assertCommitOnMain(commitSha);
+		for (const target of opts.remote ? ['linux'] : ['windows', 'linux']) {
+			try {
+				cloudRuns[target] = await dispatchNightlyRun({ commit: commitSha, buildId, platforms: target, signal: abortController.signal });
+				console.log(`Build ${target} avviata su GitHub: ${cloudRuns[target].url}`);
+			} catch (error) {
+				abortController.signal.throwIfAborted();
+				console.warn(`GitHub non ha avviato la build ${target} (${error.message}).`);
+			}
+		}
+	}
+
+	// Build distribuita (R-MI-37): l'altra piattaforma la compila l'altra
+	// macchina collegata, in parallelo a questa; fuori da Studio `mode: none`.
+	let remote = null;
+	let worker = null;
+	let published = false;
+	if (!opts.worker && !opts.noRemote && !opts.skipBuild && !cloudRuns.windows) {
+		const bridge = bridgeFromEnv();
+		remote = await chooseWorker({ bridge, localPlatform: platform.key, signal: abortController.signal });
+		if (remote.mode === 'machine') {
+			console.log(`Build ${remote.platform} affidata a ${remote.machine.name}, in parallelo a questa.`);
+			try {
+				worker = await startWorker({ bridge, machine: remote.machine, buildId, commit: commitSha, signal: abortController.signal });
+			} catch (error) {
+				abortController.signal.throwIfAborted();
+				console.warn(`Impossibile avviare ${remote.machine.name} (${error.message}): ${remote.platform} passa al cloud.`);
+			}
+			// L'esito si legge dopo la build locale; un rifiuto prima non deve
+			// diventare un errore non gestito.
+			worker?.done.catch(() => {});
+		} else if (remote.mode === 'local') {
+			console.log(`Build ${remote.platform} esclusa: pubblico solo ${platform.name}.`);
+		} else if (remote.mode === 'cloud') {
+			console.log(`Build ${remote.platform} affidata al cloud.`);
+		}
+	}
+
+	const stagingDir = join(ROOT, opts.worker ? WORKER_STAGING : 'staging-nightly');
+	const remoteDir = join(ROOT, 'staging-nightly-remote');
+
+	try {
+		const rawInstallers = parallel
+			? await compileAndVerify({ opts, platform, version, commitSha, gateRun: cloudRuns.windows ?? cloudRuns.linux })
+			: await compileInstallers({ platform, version, commitSha, skipBuild: opts.skipBuild });
 
 		// 3. Individuazione installer e preparazione staging piatto con nomi normalizzati a punti
-		if (!rawInstallers) rawInstallers = findInstallers(platform, version, buildStartTime);
 		const counterparts = rawInstallers.flatMap((installer) => {
 			const path = `${installer.path}.sig`;
 			if (!existsSync(path)) return [];
@@ -862,12 +970,14 @@ async function publish(opts) {
 				'origin',
 				'refs/tags/nightly'
 			]);
+			// Da qui i run del cloud hanno una Nightly da completare.
+			published = true;
 
 			// Completa la release con gli installer degli altri sistemi operativi: il
 			// workflow compila lo stesso commit con lo stesso build-id (quindi la stessa
 			// versione) e aggiunge i propri asset senza toccare quelli appena caricati.
 			if (!opts.noCloud) {
-				const others = cloudPlatforms({ all: ALL_PLATFORMS, local: platform.key, remote });
+				const others = cloudPlatforms({ all: ALL_PLATFORMS, local: platform.key, remote }).filter((target) => !cloudRuns[target]);
 				if (others.length > 0) {
 					console.log(`\nAvvio su GitHub la build di ${others.join(', ')} per il commit ${commitSha}...`);
 					runCommand('gh', [
@@ -891,30 +1001,22 @@ async function publish(opts) {
 				allowFailure: true
 			});
 			timings.push({ fase: 'Upload e aggiornamento release', secondi: ((performance.now() - uploadStart) / 1000).toFixed(1) });
-			// Le due macchine devono finire sulla stessa versione, o il
-			// collegamento resta ridotto (R-MI-10): Studio propone di aggiornarle.
-			if (remote?.ok) {
-				await proposeUpdateBoth({ bridge: bridgeFromEnv(), version, machineIds: [remote.machine.id] });
-			}
+			// Studio cerca aggiornamenti ogni 6 ore: qui lo si avvisa subito, e
+			// l'altra macchina lo segue appena questa e' aggiornata (R-MI-64).
+			await notifyStudio({ bridge: bridgeFromEnv(), version, machineIds: remote?.ok ? [remote.machine.id] : [] });
+			if (cloudRuns.windows) await reportWindowsRun(cloudRuns.windows);
 		} else {
 			console.log(`\n[DRY-RUN] File di staging generati in ${stagingDir}`);
 			console.log(`[DRY-RUN] Manifest:\n${JSON.stringify(manifest, null, 2)}`);
 			console.log(`[DRY-RUN] Nessun upload effettuato su GitHub.`);
 		}
 	} finally {
+		// Senza una Nightly da completare i run aspetterebbero il tag a vuoto.
+		if (!published) await cancelRuns(Object.values(cloudRuns));
 		// Un'interruzione o un errore qui ferma anche la build dell'altra macchina.
 		if (worker && !worker.finished) {
 			await worker.cancel();
 		}
-		// Ripristino garantito dei file di versione allo stato stabile pulito
-		if (versionApplied) {
-			console.log(`\nRipristino file di versione allo stato stabile...`);
-			for (const [rel, originalContent] of backups) {
-				write(rel, originalContent);
-			}
-			console.log(`File di versione ripristinati.`);
-		}
-
 		// Lo staging del worker resta: il coordinatore lo scarica a job finito.
 		if (!opts.dryRun && !opts.worker && existsSync(stagingDir)) {
 			rmSync(stagingDir, { recursive: true, force: true });

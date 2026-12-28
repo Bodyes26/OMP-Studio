@@ -15,10 +15,12 @@ const validHash = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(
 
 function environmentSignature() {
 	// Solo l'hash viene salvato: niente credenziali o valori privati in chiaro.
-	// Il contesto del comando npm non cambia il codice verificato.
+	// Il contesto del comando npm e gli identificativi della chiamata agente
+	// non cambiano il codice verificato: PI_TOUCH_ID e' diverso a ogni comando
+	// e da solo impediva qualunque riuso.
 	return digest(JSON.stringify(Object.entries(process.env)
-		.filter(([key]) => !/^(npm_|EFC_|PI_SESSION_)/i.test(key) &&
-			!['INIT_CWD', '_', 'SHLVL', 'PWD', 'OLDPWD', 'PROMPT', 'PI_TOOL_CALL_ID', 'OMP_STUDIO_BRIDGE_TOKEN'].includes(key))
+		.filter(([key]) => !/^(npm_|EFC_|PI_SESSION_|PI_TOUCH_)/i.test(key) &&
+			!['INIT_CWD', '_', 'SHLVL', 'PWD', 'OLDPWD', 'PROMPT', 'PI_TOOL_CALL_ID', 'OMP_BASH_SESSION', 'OMP_STUDIO_BRIDGE_TOKEN'].includes(key))
 		.sort(([a], [b]) => a.localeCompare(b))));
 }
 
@@ -114,10 +116,19 @@ export function computeRustFingerprint(root, { artifacts, toolchain } = {}) {
 				entries.push([`cargo-config:${path}`, existsSync(path) ? digest(readFileSync(path)) : '<absent>']);
 			}
 		}
-		// Una dipendenza path puo leggere dati runtime esterni che Cargo non traccia.
-		// In quel caso si esegue la suite completa, senza certificare il riuso.
+		// Una dipendenza path fuori da src-tauri puo leggere dati che questa impronta
+		// non copre: in quel caso si esegue la suite completa, senza certificare il
+		// riuso. Quelle interne (vendor/tao) sono gia' fra gli input.
+		const nativeRoot = resolve(root, 'src-tauri');
 		for (const name of inputs.filter((file) => /(?:^|\/)Cargo\.toml$/.test(file))) {
-			if (/\bpath\s*=/.test(readFileSync(join(root, name), 'utf8'))) return null;
+			const text = readFileSync(join(root, name), 'utf8');
+			const declared = text.match(/\bpath\s*=/g)?.length ?? 0;
+			const paths = [...text.matchAll(/\bpath\s*=\s*(?:"([^"\\]+)"|'([^']+)')/g)].map((match) => match[1] ?? match[2]);
+			if (paths.length !== declared) return null;
+			for (const path of paths) {
+				const rel = relative(nativeRoot, resolve(root, dirname(name), path));
+				if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+			}
 		}
 		return receipt(root, entries);
 	} catch {

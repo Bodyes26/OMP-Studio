@@ -1,0 +1,34 @@
+name: Cache della stabile
+
+# Una release stabile puo' leggere solo le cache create su main. Senza questo
+# workflow le trovava sotto il tag precedente, cioe' mai, e ricompilava tutte le
+# dipendenze: 32 minuti per Windows. GitHub elimina le cache ferme da 7 giorni,
+# quindi le si rilegge due volte a settimana.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src-tauri/Cargo.lock"
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/vendor/**"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/cache-release.yml"
+  schedule:
+    - cron: "17 3 * * 1,4"
+  workflow_dispatch:
+
+concurrency:
+  group: cache-release
+  cancel-in-progress: true
+
+permissions:
+  # La chiede il job di pubblicazione di release.yml, che con build_only non parte.
+  contents: write
+
+jobs:
+  build:
+    uses: ./.github/workflows/release.yml
+    with:
+      build_only: true
+    secrets: inherit

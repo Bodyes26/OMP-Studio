@@ -1,26 +1,28 @@
 #!/usr/bin/env node
-// Release stabile, parte macOS: compila il DMG universale su questo Mac, lo
-// verifica, lo carica nella bozza della release e solo allora invia il tag.
-// Il tag avvia release.yml, che compila Windows e Linux, ricontrolla il DMG e
-// pubblica quando tutti i gate sono verdi: un errore qui non lascia tracce pubbliche.
+// Release stabile dal Mac: invia main e avvia release.yml, che compila Windows e
+// Linux mentre qui girano i test e nasce il DMG universale. Il DMG va in una
+// bozza e il tag parte per ultimo: release.yml lo aspetta per pubblicare, quindi
+// un errore qui non lascia un tag o una release pubblica senza installer.
 //
 // Uso (dopo bump, commit e tag locale; vedi docs/PUBBLICAZIONE.md):
-//   npm run release:macos                  # build, bozza su GitHub, push di main e tag
+//   npm run release:macos                  # push di main, test, build, bozza e tag
 //   npm run release:macos -- --build-only  # solo build e verifica, senza GitHub
 //
 // Se il tag e' gia' su GitHub (riparazione) sostituisce il DMG e riavvia il workflow.
 
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { cancelRuns } from './nightly-cloud.mjs';
 import { withNightlyLock } from './nightly-lock.mjs';
 import { ROOT, isGitAncestor, read } from './nightly-version.mjs';
 import { readWorkingTreeSnapshot, runCommand, useMacSigningIdentity, verifyGhAuth } from './publish-nightly.mjs';
 import { checkVersionAlignment } from './release.mjs';
 import { COMMIT_PLIST_KEY, verifyMacDmg } from './verify-macos-dmg.mjs';
+import { printSummary, verifyNightly } from './verify-nightly.mjs';
 
 const WORK_DIR = join(ROOT, '.omp', 'cache', 'release-macos');
 const BUNDLE_DIR = join(ROOT, 'src-tauri', 'target', 'universal-apple-darwin', 'release', 'bundle', 'dmg');
@@ -28,8 +30,9 @@ const BUNDLE_DIR = join(ROOT, 'src-tauri', 'target', 'universal-apple-darwin', '
 const capture = (cmd, args) => runCommand(cmd, args, { stdio: ['ignore', 'pipe', 'inherit'] }).stdout.trim();
 
 /**
- * Come avviare il workflow dopo l'upload: `push` per una release nuova,
- * `dispatch` se il tag e' gia' su GitHub. Lancia se il commit compilato non
+ * Quando avviare il workflow: `push` per una release nuova, che compila mentre il
+ * Mac lavora e aspetta il tag; `dispatch` se il tag e' gia' su GitHub, e allora
+ * solo a DMG sostituito. Lancia se il commit compilato non
  * e' quello che verrebbe pubblicato.
  */
 export function planRelease({ tag, commit, localTagCommit, remoteTagCommit, branch, containsRemoteMain }) {
@@ -88,7 +91,7 @@ function useRustToolchain() {
 	console.log(`Toolchain: Rust ${version}`);
 }
 
-function buildDmg({ version, commit }) {
+async function buildDmg({ version, commit, signal }) {
 	rmSync(WORK_DIR, { recursive: true, force: true });
 	mkdirSync(WORK_DIR, { recursive: true });
 	const plist = join(WORK_DIR, 'Info.plist');
@@ -101,13 +104,18 @@ function buildDmg({ version, commit }) {
 	const built = join(BUNDLE_DIR, `OMP Studio_${version}_universal.dmg`);
 	rmSync(built, { force: true });
 
-	runCommand('bun', ['install', '--frozen-lockfile']);
-	runCommand('bun', [
+	const args = [
 		'tauri', 'build',
 		'--bundles', 'app,dmg',
 		'--target', 'universal-apple-darwin',
 		'--config', JSON.stringify({ bundle: { macOS: { infoPlist: plist } } })
-	]);
+	];
+	// Asincrona: insieme alla build girano i test Rust.
+	await new Promise((resolvePromise, reject) => {
+		const child = spawn('bun', args, { cwd: ROOT, stdio: 'inherit', signal });
+		child.once('error', reject);
+		child.once('close', (code) => code === 0 ? resolvePromise() : reject(new Error(`bun tauri build terminato con codice ${code}`)));
+	});
 	if (!existsSync(built)) throw new Error(`DMG non trovato: ${built}`);
 
 	// Stesso nome con i punti che usa la release: GitHub sostituisce gli spazi.
@@ -116,8 +124,17 @@ function buildDmg({ version, commit }) {
 	return dmg;
 }
 
-/** Carica il DMG nella release del tag, creando la bozza se manca. */
-function uploadDmg({ tag, version, dmg }) {
+/** Compila Windows e Linux per il commit appena inviato; pubblichera' solo con DMG e tag. */
+function dispatchRelease(fields) {
+	const output = capture('gh', ['workflow', 'run', 'release.yml', '--ref', 'main', ...fields.flatMap((field) => ['-f', field])]);
+	const match = /https:\/\/\S+\/actions\/runs\/(\d+)/.exec(output);
+	if (!match) throw new Error('GitHub CLI non ha restituito il run avviato: aggiorna gh.');
+	console.log(`release.yml avviato: ${match[0]}`);
+	return { id: match[1], url: match[0] };
+}
+
+/** Carica nella release del tag il DMG e la sua prova, creando la bozza se manca. */
+function uploadDmg({ tag, version, files }) {
 	// Le bozze non compaiono in `releases/tags/<tag>`: si cercano nell'elenco.
 	const findReleases = () =>
 		capture('gh', [
@@ -127,19 +144,19 @@ function uploadDmg({ tag, version, dmg }) {
 	const releases = findReleases();
 	if (releases.length > 1) throw new Error(`Ci sono ${releases.length} release per ${tag} su GitHub: elimina le bozze doppie.`);
 
-	const name = `OMP.Studio_${version}_universal.dmg`;
 	if (releases.length === 1) {
 		// Sostituzione per id, come la Nightly: `--clobber` legge un elenco in cache.
+		const names = files.map((file) => `.name == "${basename(file)}"`).join(' or ');
 		const stale = capture('gh', [
 			'api', `repos/{owner}/{repo}/releases/${releases[0]}/assets?per_page=100`,
-			'--jq', `.[] | select(.name == "${name}") | .id`
-		]);
-		if (stale) runCommand('gh', ['api', '-X', 'DELETE', `repos/{owner}/{repo}/releases/assets/${stale}`]);
-		runCommand('gh', ['release', 'upload', tag, dmg]);
+			'--jq', `.[] | select(${names}) | .id`
+		]).split('\n').filter(Boolean);
+		for (const id of stale) runCommand('gh', ['api', '-X', 'DELETE', `repos/{owner}/{repo}/releases/assets/${id}`]);
+		runCommand('gh', ['release', 'upload', tag, ...files]);
 		return;
 	}
 	runCommand('gh', [
-		'release', 'create', tag, dmg,
+		'release', 'create', tag, ...files,
 		'--draft',
 		'--title', tag,
 		'--notes', 'Bozza in attesa degli installer Windows e Linux: la pubblica release.yml.',
@@ -178,8 +195,50 @@ async function release({ buildOnly }) {
 	// Finder del DMG: niente sfondo ne' posizioni delle icone.
 	process.env.TAURI_BUNDLER_DMG_IGNORE_CI = 'true';
 
+	runCommand('bun', ['install', '--frozen-lockfile']);
+	if (buildOnly) {
+		await makeDmg({ version, commit, before });
+		return;
+	}
+
+	// Prima di inviare qualcosa: qui un errore si corregge senza tracce.
+	const verify = async (options) => printSummary(await verifyNightly({ root: ROOT, full: true, lockHeld: true, ...options }));
+	await verify({ frontend: false, rust: false });
+
+	let run = null;
+	let tagPushed = false;
+	try {
+		if (plan === 'push') {
+			// Se main e' avanzato il push viene rifiutato e non parte nulla.
+			runCommand('git', ['push', 'origin', `${commit}:refs/heads/main`]);
+			run = dispatchRelease([`tag=${tag}`, `commit=${commit}`]);
+		}
+		// Test JS prima della build e non insieme: Vite riscrive i messaggi che i
+		// test stanno leggendo. Su macOS girano solo qui, non in release.yml.
+		await verify({ quick: false, rust: false });
+		let made;
+		await verify({
+			quick: false,
+			frontend: false,
+			whileTesting: async (signal) => { made = await makeDmg({ version, commit, before, signal }); }
+		});
+
+		console.log(`Carico il DMG nella release ${tag}...`);
+		uploadDmg({ tag, version, files: [made.dmg, made.proof] });
+		if (plan === 'push') runCommand('git', ['push', 'origin', `refs/tags/${tag}`]);
+		else run = dispatchRelease([`tag=${tag}`]);
+		tagPushed = true;
+	} finally {
+		// Senza DMG e tag il run li aspetterebbe a vuoto.
+		if (run && !tagPushed) await cancelRuns([run]);
+	}
+	console.log(`\n${tag} inviato: la release diventa pubblica quando ${run.url} e' verde.`);
+}
+
+/** Compila il DMG, lo verifica e scrive accanto la prova che release.yml confronta con il tag. */
+async function makeDmg({ version, commit, before, signal }) {
 	console.log(`Compilo il DMG universale di Studio ${version} (${commit})...`);
-	const dmg = buildDmg({ version, commit });
+	const dmg = await buildDmg({ version, commit, signal });
 	const after = readTree();
 	if (after.sha !== before.sha || after.dirty !== before.dirty) {
 		throw new Error('Sorgenti o commit cambiati durante la build: DMG non pubblicato.');
@@ -192,19 +251,11 @@ async function release({ buildOnly }) {
 		requireNotarization: Boolean(process.env.APPLE_ID)
 	});
 	console.log(`DMG valido: ${checked.archs.join(' + ')}, Team ID ${checked.team}.`);
-	console.log(`${createHash('sha256').update(readFileSync(dmg)).digest('hex')}  ${dmg}`);
-	if (buildOnly) return;
-
-	console.log(`Carico il DMG nella release ${tag}...`);
-	uploadDmg({ tag, version, dmg });
-	if (plan === 'push') {
-		// Atomico: se main e' avanzato durante la build non parte nemmeno il tag.
-		runCommand('git', ['push', '--atomic', 'origin', `${commit}:refs/heads/main`, `refs/tags/${tag}`]);
-	} else {
-		runCommand('gh', ['workflow', 'run', 'release.yml', '--ref', 'main', '-f', `tag=${tag}`]);
-	}
-	console.log(`\nrelease.yml avviato per ${tag}: compila Windows e Linux, verifica il DMG e pubblica la release.`);
-	console.log('Segui il run con: gh run list --workflow release.yml --limit 1');
+	const sha256 = createHash('sha256').update(readFileSync(dmg)).digest('hex');
+	console.log(`${sha256}  ${dmg}`);
+	const proof = join(WORK_DIR, 'macos.json');
+	writeFileSync(proof, JSON.stringify({ ...checked, sha256 }, null, 2) + '\n');
+	return { dmg, proof };
 }
 
 const isDirectExecution = process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]);

@@ -11,7 +11,7 @@
  *    - `msg.profile?.test === true`
  *    - `msg.target?.harness !== false`
  *    MAI avviare l'eseguibile desktop dell'app.
- * 4. Runtime (`runRustTests`) separato: esegue gli harness e i doctest con `cwd: src-tauri` e
+ * 4. Doctest (`runRustDoctests`) e runtime (`runRustTests`) separati, con `cwd: src-tauri` e
  *    `CARGO_MANIFEST_DIR: src-tauri`, garantendo piena fedeltà al contesto nativo di cargo test.
  * 5. Terminazione robusta su Windows: `killProcessTree` termina l'intero albero di processi via taskkill.
  */
@@ -19,6 +19,11 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+
+// Con le sole tabelle delle righe la crate dei test si compila in circa meta'
+// del tempo (Mac M1: 72 s contro 131-166 s) e i backtrace restano leggibili.
+// Stesso valore in nightly.yml e release.yml.
+const GATE_ENV = { CARGO_PROFILE_DEV_DEBUG: 'line-tables-only' };
 
 /**
  * Termina l'intero albero di processi associato a un ChildProcess.
@@ -172,6 +177,7 @@ export async function compileRustTests(root, options = {}) {
 	}
 
 	const rustEnv = {
+		...GATE_ENV,
 		CARGO_MANIFEST_DIR: manifestDir
 	};
 
@@ -239,12 +245,35 @@ export async function compileRustTests(root, options = {}) {
 }
 
 /**
+ * Doctest separati dagli harness: passano da Cargo, quindi vanno eseguiti prima
+ * di lasciare la cartella target a un altro comando (NLC-005).
+ *
+ * @param {string} root Radice del workspace
+ * @param {{ signal?: AbortSignal, stdio?: 'inherit' | 'pipe' | 'ignore' }} [options]
+ */
+export async function runRustDoctests(root, options = {}) {
+	const manifestDir = join(root, 'src-tauri');
+	await runSubprocess(
+		'cargo',
+		['test', '--manifest-path', 'Cargo.toml', '--doc'],
+		{
+			cwd: manifestDir,
+			env: { ...GATE_ENV, CARGO_MANIFEST_DIR: manifestDir },
+			signal: options.signal,
+			stdio: options.stdio || 'inherit'
+		}
+	);
+}
+
+/**
+ * Avvia solo eseguibili gia' compilati: puo' girare mentre Cargo compila altro.
+ *
  * @param {string} root Radice del workspace
  * @param {{ executables: string[] }} compiled Risultato di compileRustTests
  * @param {object} [options]
  * @param {AbortSignal} [options.signal]
  * @param {'inherit' | 'pipe' | 'ignore'} [options.stdio]
- * @returns {Promise<{ runtimeDurationMs: number, harnessCount: number, doctestsExecuted: boolean }>}
+ * @returns {Promise<{ runtimeDurationMs: number, harnessCount: number }>}
  */
 export async function runRustTests(root, compiled, options = {}) {
 	const signal = options.signal;
@@ -272,29 +301,9 @@ export async function runRustTests(root, compiled, options = {}) {
 		});
 	}
 
-	if (signal?.aborted) {
-		const err = new Error('Esecuzione doctest Rust interrotta');
-		err.name = 'AbortError';
-		throw err;
-	}
-
-	await runSubprocess(
-		'cargo',
-		['test', '--manifest-path', 'Cargo.toml', '--doc'],
-		{
-			cwd: manifestDir,
-			env: rustEnv,
-			signal,
-			stdio
-		}
-	);
-
-	const runtimeDurationMs = performance.now() - runtimeStartTime;
-
 	return {
-		runtimeDurationMs,
-		harnessCount: compiled.executables.length,
-		doctestsExecuted: true
+		runtimeDurationMs: performance.now() - runtimeStartTime,
+		harnessCount: compiled.executables.length
 	};
 }
 
@@ -316,6 +325,7 @@ export async function runRustClippy(root, options = {}) {
 		['clippy', '--manifest-path', 'Cargo.toml', '--all-targets', '--', '-D', 'warnings'],
 		{
 			cwd: join(root, 'src-tauri'),
+			env: GATE_ENV,
 			signal: options.signal,
 			stdio: options.stdio || 'inherit'
 		}

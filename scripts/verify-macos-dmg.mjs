@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 // Controlla il DMG universale della release stabile: provenienza (versione e
-// commit scritti nell'Info.plist firmato), architetture e firma. Lo eseguono sia
-// scripts/release-macos.mjs subito dopo la build sul Mac locale, sia il job macOS
-// di release.yml prima di pubblicare: il DMG non nasce in CI, quindi la CI deve
-// poter dimostrare da sola che appartiene al commit del tag.
+// commit scritti nell'Info.plist firmato), architetture e firma. Lo esegue
+// scripts/release-macos.mjs subito dopo la build e ne carica l'esito, legato allo
+// SHA-256 del DMG: release.yml lo confronta con il tag prima di pubblicare.
 //
 // Uso:
 //   node scripts/verify-macos-dmg.mjs --dmg <file> --version <x.y.z> --commit <sha>

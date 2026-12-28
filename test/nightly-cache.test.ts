@@ -161,6 +161,27 @@ describe('Cache e Fingerprint delle verifiche Nightly (nightly-cache.mjs)', () =
 		assert.equal(computeRustFingerprint(testDir, { ...inputs, toolchain: null }), null);
 	});
 
+	it('certifica il riuso con dipendenze path interne a src-tauri, non con quelle esterne', () => {
+		mkdirSync(join(testDir, 'src-tauri', 'vendor', 'tao'), { recursive: true });
+		const manifest = join(testDir, 'src-tauri', 'Cargo.toml');
+		const vendored = join(testDir, 'src-tauri', 'vendor', 'tao', 'lib.rs');
+		writeFileSync(vendored, 'pub fn a() {}');
+		const artifact = join(testDir, 'native-harness.exe');
+		writeFileSync(artifact, 'compiled-test-fixture');
+		const inputs = { artifacts: [artifact], toolchain: 'rustc fixture-1' };
+
+		writeFileSync(manifest, '[patch.crates-io]\ntao = { path = "vendor/tao" }\n');
+		const internal = computeRustFingerprint(testDir, inputs);
+		assert.ok(internal);
+		writeFileSync(vendored, 'pub fn b() {}');
+		assert.notEqual(computeRustFingerprint(testDir, inputs), internal);
+
+		for (const path of ['"../../altro"', '"../relay"', '"""vendor/tao"""']) {
+			writeFileSync(manifest, `[dependencies]\ntao = { path = ${path} }\n`);
+			assert.equal(computeRustFingerprint(testDir, inputs), null, path);
+		}
+	});
+
 	it('gestisce cache corrotta o mancante in modo fail-closed', () => {
 		// Cache mancante
 		const cacheEmpty = readNightlyCache(testDir);
