@@ -179,7 +179,6 @@
 		max-height: min(var(--anchored-space, calc(100vh - 24px)), 320px);
 		overflow-x: hidden;
 		overflow-y: auto;
-		scrollbar-gutter: stable;
 		overscroll-behavior: contain;
 		padding: 4px;
 		border: 1px solid var(--line-strong);

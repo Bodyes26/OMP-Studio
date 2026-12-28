@@ -425,7 +425,6 @@
 		color: var(--ink-muted);
 		max-height: 30vh;
 		overflow-y: auto;
-		scrollbar-gutter: stable;
 	}
 	.gb-details ul {
 		margin: 2px 0 6px;

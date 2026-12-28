@@ -422,7 +422,6 @@
 		max-height: 280px;
 		overflow-x: hidden;
 		overflow-y: auto;
-		scrollbar-gutter: stable;
 		/* Alla fine della lista lo scorrimento non passa alla chat sotto. */
 		overscroll-behavior: contain;
 		display: flex;

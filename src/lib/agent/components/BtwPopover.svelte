@@ -481,7 +481,6 @@
 		border-bottom: 1px solid var(--line);
 		max-height: 168px;
 		overflow-y: auto;
-		scrollbar-gutter: stable;
 		flex: none;
 	}
 	.btw-hrow {

@@ -176,12 +176,12 @@
 	.asset-name,.collection-toggle,.asset-menu button {border:none; background:none;color:var(--ink-muted);cursor:pointer;font:inherit; border-radius:var(--radius-md);padding:4px 7px;text-align:left;transition:background var(--dur-fast) var(--ease-out)}
 	.collection-toggle {font-size:var(--text-label);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 	.asset-name:hover,.collection-toggle:hover,.asset-menu button:hover {background:var(--bg-hover);color:var(--ink)}
-	.collection {max-height: min(170px,24vh);overflow:auto;scrollbar-gutter:stable;padding:5px var(--composer-gutter, 14px)}
+	.collection {max-height: min(170px,24vh);overflow:auto;padding:5px var(--composer-gutter, 14px)}
 	.asset :global(.tooltip-wrapper) {flex:none}
 	.asset-name {flex:1;font-size:var(--text-label)}
 	.asset-name span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 	.asset-name img {width:23px;height:23px;border-radius:50%;object-fit:cover}
-	.asset-menu {margin:0;inset:auto;position:fixed;overflow:auto;scrollbar-gutter:stable;max-width:min(240px,92vw);width:220px;border-radius:var(--radius-xl);padding:7px;background:var(--bg-overlay);color:var(--ink);border:1px solid var(--line);box-shadow:var(--shadow-dock);font-size:var(--text-body);overflow-wrap:anywhere}
+	.asset-menu {margin:0;inset:auto;position:fixed;overflow:auto;max-width:min(240px,92vw);width:220px;border-radius:var(--radius-xl);padding:7px;background:var(--bg-overlay);color:var(--ink);border:1px solid var(--line);box-shadow:var(--shadow-dock);font-size:var(--text-body);overflow-wrap:anywhere}
 	.asset-menu:popover-open {display:grid;gap:3px}
 	.asset-menu input {min-width:0;border:1px solid var(--line);border-radius:var(--radius-md);background:var(--bg-base);color:inherit;padding:6px 7px;font:inherit}
 	.sample {width:100%;height:100px;object-fit:contain;background:var(--bg-sunken);border-radius:var(--radius-md)}
