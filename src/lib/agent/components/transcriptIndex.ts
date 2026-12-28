@@ -21,7 +21,7 @@
 
 import type { ToolEntry, TranscriptEntry } from '../session.svelte';
 import { TodoTraceTracker, type TodoTraceItem } from '../todoTrace';
-import { agentHeadsUp, isHeadsUpToolEntry } from '../turnHeadsUp';
+import { agentHeadsUp, headsUpTextOf, isHeadsUpToolEntry } from '../turnHeadsUp';
 import { todoGapsByTurns, type TodoGaps, type TodoTurn } from '../turnReview';
 
 type HeadsUpLookup = Map<number, { text: string; entryId: number }>;
@@ -57,7 +57,7 @@ export class TranscriptIndex {
 	 * ricomponeva a ogni token una mappa che di solito non cambia mai.
 	 */
 	#headsUpCache: HeadsUpLookup | null = null;
-	#headsUpSignature: { call: ToolEntry; text: unknown; message: unknown; failed: boolean }[] = [];
+	#headsUpSignature: { call: ToolEntry; text: string | null }[] = [];
 
 	#reset(): void {
 		this.#cursor = 0;
@@ -98,7 +98,7 @@ export class TranscriptIndex {
 				if (entry.toolName === 'todo') {
 					this.#todo.push(entry);
 					this.#todoTurn.push(this.#turn);
-				} else if (isHeadsUpToolEntry(entry)) {
+				} else if (isHeadsUpToolEntry(entry) || headsUpTextOf(entry) !== null) {
 					this.#headsUpCache = null;
 					const list = this.#headsUpByTurn.get(this.#turn);
 					if (list) list.push(entry);
@@ -176,23 +176,19 @@ export class TranscriptIndex {
 
 	/**
 	 * Frasi `studio_headsup` per id del messaggio utente che apre il turno.
-	 * Gli argomenti possono completarsi sul posto: confrontiamo i campi
-	 * letti da agentHeadsUp, non l'identita' degli oggetti che li contengono.
+	 * Gli argomenti possono completarsi sul posto: confrontiamo la frase
+	 * letta da agentHeadsUp, non l'identita' degli oggetti che la contengono.
 	 */
 	headsUpByTurn(entries: readonly TranscriptEntry[]): HeadsUpLookup {
 		this.#scan(entries);
-		if (this.#headsUpCache && this.#headsUpSignature.every(({ call, text, message, failed }) =>
-			call.args?.text === text && call.args?.message === message && !!call.result?.isError === failed
-		)) return this.#headsUpCache;
+		if (this.#headsUpCache && this.#headsUpSignature.every(({ call, text }) => headsUpTextOf(call) === text)) {
+			return this.#headsUpCache;
+		}
 
 		const map: HeadsUpLookup = new Map();
 		this.#headsUpSignature.length = 0;
 		for (const [turn, calls] of this.#headsUpByTurn) {
-			for (const call of calls) {
-				this.#headsUpSignature.push({
-					call, text: call.args?.text, message: call.args?.message, failed: !!call.result?.isError
-				});
-			}
+			for (const call of calls) this.#headsUpSignature.push({ call, text: headsUpTextOf(call) });
 			const found = agentHeadsUp(calls);
 			if (found) map.set(turn, found);
 		}

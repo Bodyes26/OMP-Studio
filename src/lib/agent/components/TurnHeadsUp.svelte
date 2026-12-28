@@ -5,8 +5,8 @@
 	// turno, la X la segna come vista. Niente elenchi, niente pulsanti di
 	// azione: chi vuole agire risponde nel composer.
 	//
-	// Nota a margine (GRA-003): nessuna scatola, l'ambra sta solo nel segno. La provenienza (agente, smol, fatti) e' nel tooltip, cosi'
-	// una sintesi dedotta non si spaccia per un fatto (Principio 7).
+	// Nota a margine (GRA-003): nessuna scatola, l'ambra sta solo nel segno.
+	// La provenienza (agente o fatti) e' nel tooltip (Principio 7).
 	import { m } from '#lib/paraglide/messages.js';
 	import { IconClose } from '#lib/icons.ts';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
@@ -25,9 +25,7 @@
 	const sourceLabel = $derived(
 		headsUp.source === 'agent'
 			? m.headsup_source_agent()
-			: headsUp.source === 'smol'
-				? m.headsup_source_smol()
-				: m.headsup_source_facts()
+			: m.headsup_source_facts()
 	);
 </script>
 

@@ -1,11 +1,13 @@
 // Testo dei messaggi per le superfici companion.
 //
-// La finestra companion mostra la *conclusione* di un messaggio, non il suo
-// inizio: quando un agente chiede qualcosa dopo mille parole di ragionamento,
-// le prime righe non servono a rispondere. Qui si taglia la testa, sempre a
-// confine di riga, e si marca il taglio.
+// Il contesto di una domanda mostra la *conclusione* di un messaggio: quando
+// un agente chiede qualcosa dopo mille parole di ragionamento, le prime righe
+// non servono a rispondere. Qui si taglia la testa, sempre a confine di riga,
+// e si marca il taglio. La riga piccola accanto al progetto fa l'opposto:
+// mostra l'inizio, dove una risposta conclusa dice l'esito (CPN-008).
 
 import { m } from '#lib/paraglide/messages.js';
+import { clampSentence } from '#lib/agent/turnHeadsUp.ts';
 
 /** Marcatore del taglio: una riga sola, riconoscibile anche nel markdown. */
 const ELLIPSIS = '\u2026';
@@ -29,6 +31,35 @@ export function tailOfText(text: string, maxChars: number): string {
 	const trimmed = tail.trimStart();
 	if (!trimmed) return `${ELLIPSIS}\n${cut.trimStart()}`;
 	return `${ELLIPSIS}\n${trimmed}`;
+}
+
+/**
+ * Primo paragrafo di una risposta in una riga di prosa, senza markdown.
+ * Titoli, tabelle e blocchi di codice iniziali si saltano: da soli non dicono
+ * com'e' andata. Se non c'e' altro vale il titolo.
+ */
+export function openingOfText(text: string, maxChars: number): string {
+	const paragraph: string[] = [];
+	let heading = '';
+	let fence = '';
+	for (const raw of text.split('\n')) {
+		const line = raw.trim();
+		const mark = /^(?:```|~~~)/.exec(line)?.[0];
+		if (fence) {
+			if (mark === fence) fence = '';
+			continue;
+		}
+		const skipped = !line || mark || /^(?:#{1,6}\s|\||(?:[-*_]\s*){3,}$)/.test(line);
+		if (!skipped) {
+			paragraph.push(line.replace(/^(?:>\s*)*(?:[-*+•]\s+|\d+[.)]\s+)?/, ''));
+			continue;
+		}
+		if (paragraph.length > 0) break;
+		if (mark) fence = mark;
+		else if (!heading && line.startsWith('#')) heading = line.replace(/^#+\s+/, '');
+	}
+	const prose = (paragraph.join(' ') || heading).replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1');
+	return clampSentence(prose, maxChars);
 }
 
 /**

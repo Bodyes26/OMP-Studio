@@ -98,6 +98,13 @@ describe('indice incrementale del transcript (S5-02)', () => {
 		assert.ok(!after.some((item) => item.type === 'step' && item.title === 'uno'), 'la traccia e rimasta quella di prima');
 	});
 
+	it('trova anche la frase studio_headsup lanciata da bash', () => {
+		const index = new TranscriptIndex();
+		const question = user('prima');
+		const call = { ...headsUp(''), toolName: 'bash', args: { command: 'studio_headsup "da shell"' } } as Entry;
+		assert.equal(index.headsUpByTurn(asEntries([question, call])).get(Number(question.id))?.text, 'da shell');
+	});
+
 	it('tiene il conto dei turni per la frase studio_headsup', () => {
 		const index = new TranscriptIndex();
 		const first = user('prima domanda');

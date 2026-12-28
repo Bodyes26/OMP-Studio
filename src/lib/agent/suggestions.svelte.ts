@@ -10,8 +10,6 @@ export interface PromptSuggestionsResult {
 	suggestions: string[];
 	awaitsUserInput: boolean;
 	questionSummary: string | null;
-	/** Frase heads-up del ripiego smol (Gate R40), solo se richiesta. */
-	headsUp?: string | null;
 }
 async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 	let timer: number | undefined;
@@ -140,9 +138,6 @@ export class SessionSuggestions {
 
 		const token = ++this.requestToken;
 		this.isAnalyzing = true;
-		// Heads-up: la stessa chiamata, con il digest del turno, solo quando
-		// l'agente non ha gia' scritto la sua frase e il turno e' grande.
-		const headsUpRequest = this.session.headsUpRequest();
 
 		try {
 			const res = await withTimeout(
@@ -151,8 +146,6 @@ export class SessionSuggestions {
 					lastUser,
 					modelSelector,
 					maxItems,
-					turnDigest: headsUpRequest?.digest ?? null,
-					wantHeadsUp: headsUpRequest !== null,
 					projectPath: this.session.cwd || null
 				}),
 				timeoutMs
@@ -179,11 +172,6 @@ export class SessionSuggestions {
 							? res.questionSummary.trim()
 							: null
 					};
-
-			if (headsUpRequest && !Array.isArray(res)) {
-				const sentence = typeof res?.headsUp === 'string' ? res.headsUp.trim() : '';
-				this.session.applySmolHeadsUp(headsUpRequest.turnKey, sentence || null);
-			}
 
 			this.items = structured.suggestions;
 

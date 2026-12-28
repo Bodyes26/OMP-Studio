@@ -120,12 +120,12 @@ export interface CompanionProjectRuntime {
 	runBlockReason?: string;
 	/**
 	 * Ultima riga di attivita' dell'agente: l'intento del tool in corso
-	 * mentre lavora, l'estratto di cio' che ha detto quando ha finito. E' la
+	 * mentre lavora, l'inizio della risposta quando ha finito (CPN-008). E' la
 	 * differenza tra una card che dice "Completato" e una che dice cosa e'
 	 * stato completato.
 	 */
 	activity?: { text: string; at: number; kind: 'intent' | 'assistant' };
-	/** Heads-up dell'ultimo turno (Gate R40): una frase, finche' non e' vista. */
+	/** Heads-up non ancora visto (Gate R40): serve alla proiezione remota, la companion non lo mostra (CPN-008). */
 	headsUp?: string;
 	/** Riferimento all'ultimo messaggio completato dell'assistente per Companion 2.0. */
 	latestAssistant?: CompanionAssistantReference;

@@ -498,7 +498,7 @@
 					laneId,
 					name: p.name,
 					hue: projectHues.get(p.id) ?? p.hue,
-					activityText: runtime?.headsUp,
+					activityText: runtime?.activity?.text,
 					hasDraft: Boolean(conv?.draft?.trim())
 				};
 			});
@@ -514,7 +514,7 @@
 					laneId: p.lane.laneId,
 					name: p.name,
 					hue: projectHues.get(p.id) ?? p.hue,
-					activityText: rt?.headsUp || rt?.activity?.text
+					activityText: rt?.activity?.text
 				};
 			});
 	});

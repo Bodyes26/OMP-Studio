@@ -447,7 +447,7 @@
 
 	/**
 	 * Heads-up del turno che chiude all'indice di piè dato. Per l'ultimo turno
-	 * vale la frase della sessione (agente, smol o fatti); per i turni gia'
+	 * vale la frase della sessione (agente o fatti); per i turni gia'
 	 * passati solo quella dell'agente, che resta nel `.jsonl`. Le frasi gia'
 	 * segnate come viste non tornano.
 	 */

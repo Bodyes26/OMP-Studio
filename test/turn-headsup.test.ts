@@ -7,18 +7,14 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
 	agentHeadsUp,
-	buildTurnDigest,
 	clampSentence,
 	collectTurnFacts,
 	factsSentence,
 	headsUpSeenKey,
 	isHeadsUpToolEntry,
-	isRiskyCommand,
-	isSensitivePath,
 	lastTurnEntries,
 	resolveHeadsUp,
 	verifyKey,
-	wantsSmolHeadsUp,
 	HEADS_UP_MAX_CHARS,
 	type HeadsUpPhrases
 } from '../src/lib/agent/turnHeadsUp.ts';
@@ -61,11 +57,7 @@ const phrases: HeadsUpPhrases = {
 	failed: (c) => `«${c}» è fallito e non è stato rieseguito con successo`,
 	failedTwo: (a, b) => `«${a}» e «${b}» sono falliti e non sono stati rieseguiti con successo`,
 	failedMany: (c, n) => `«${c}» e altri ${n} comandi di verifica sono falliti senza essere risolti`,
-	expiredQuestion: () => "una domanda è scaduta senza risposta e l'agente ha proseguito con la scelta predefinita",
-	risky: (c) => `ha eseguito «${c}»`,
-	sensitive: (f) => `ha modificato ${f}`,
-	sensitiveMany: (f, n) => `ha modificato ${f} e altri ${n} file delicati`,
-	and: 'e'
+	expiredQuestion: () => "una domanda è scaduta senza risposta e l'agente ha proseguito con la scelta predefinita"
 };
 
 describe('Heads-up: fatti certi del turno', () => {
@@ -95,42 +87,29 @@ describe('Heads-up: fatti certi del turno', () => {
 		assert.equal(facts[0]?.kind, 'failed-command');
 	});
 
-	it('riconosce comandi rischiosi riusciti, ma non la pulizia di cartelle usa e getta', () => {
-		assert.ok(isRiskyCommand('git push origin main'));
-		assert.ok(isRiskyCommand('git reset --hard HEAD~1'));
-		assert.ok(isRiskyCommand('rm -rf src/lib/old'));
-		assert.ok(!isRiskyCommand('rm -rf node_modules'));
-		assert.ok(!isRiskyCommand('rm -rf /tmp/scratch && npm install'));
-		assert.ok(!isRiskyCommand('git status'));
-		const facts = collectTurnFacts([bash('git push origin main')]);
-		assert.equal(facts[0]?.kind, 'risky-command');
-	});
-
-	it('segnala i file delicati modificati, non i lockfile da soli', () => {
-		assert.ok(isSensitivePath('package.json'));
-		assert.ok(isSensitivePath('C:\\repo\\db\\migrations\\0003_add.sql'));
-		assert.ok(isSensitivePath('.github/workflows/ci.yml'));
-		assert.ok(isSensitivePath('.env.local'));
-		assert.ok(isSensitivePath('prisma/schema.prisma'));
-		assert.ok(!isSensitivePath('bun.lock'));
-		assert.ok(!isSensitivePath('src/lib/agent/session.svelte.ts'));
-		const facts = collectTurnFacts([
-			tool('edit', { path: 'package.json' }),
-			tool('write', { path: 'src/a.ts' }),
-			tool('edit', { input: '[db/migrations/0004.sql#1]\n+x' }),
-			tool('edit', { path: 'package.json' })
-		]);
+	it('push, cancellazioni e file delicati non sono fatti: li ha chiesti l\'utente', () => {
 		assert.deepEqual(
-			facts.map((f) => [f.kind, f.subject]),
-			[
-				['sensitive-file', 'package.json'],
-				['sensitive-file', '0004.sql']
-			]
+			collectTurnFacts([
+				bash('git push origin main'),
+				bash('rm -rf src/lib/old'),
+				tool('edit', { path: 'package.json' }),
+				tool('edit', { path: 'AGENTS.md' })
+			]),
+			[]
 		);
 	});
 
-	it('una modifica fallita non conta', () => {
-		assert.deepEqual(collectTurnFacts([tool('edit', { path: 'package.json' }, {}, true)]), []);
+	it('un comando di verifica solo citato in uno script o in una ricerca non conta', () => {
+		assert.equal(verifyKey('rg -n "npm test" docs'), null);
+		assert.equal(verifyKey("git commit -m 'fix: cargo check'"), null);
+		assert.equal(verifyKey("cat > /tmp/a.py <<'E'\nnpm test\nE\npython3 /tmp/a.py"), null);
+		assert.equal(verifyKey("cat > /tmp/a <<'E'\nciao\nE\nnpm test"), 'npm test');
+		assert.equal(verifyKey('out="$(npm test 2>&1)"'), 'npm test');
+	});
+
+	it('di una catena lunga nomina solo il pezzo che verifica', () => {
+		const [fact] = collectTurnFacts([bash("cat > /tmp/a <<'E'\nx\nE\ncd app && cargo check --all 2>&1 | tail -3", 101)]);
+		assert.equal(fact.subject, 'cargo check --all 2>&1');
 	});
 
 	it('riconosce una domanda ask scaduta (singola e multipla)', () => {
@@ -144,35 +123,26 @@ describe('Heads-up: fatti certi del turno', () => {
 	});
 
 	it('ordina per gravita\': comando fallito prima di tutto', () => {
-		const facts = collectTurnFacts([tool('edit', { path: 'Cargo.toml' }), bash('git push'), bash('npm test', 1)]);
+		const facts = collectTurnFacts([tool('ask', {}, { timedOut: true }), bash('npm test', 1)]);
 		assert.deepEqual(
 			facts.map((f) => f.kind),
-			['failed-command', 'risky-command', 'sensitive-file']
+			['failed-command', 'expired-question']
 		);
 	});
 });
 
 describe('Heads-up: una frase sola', () => {
-	it('compone al massimo due clausole dai fatti, con maiuscola e punto', () => {
-		const facts = collectTurnFacts([tool('edit', { path: 'Cargo.toml' }), bash('npm test', 1), bash('git push')]);
+	it('compone una clausola per categoria, con maiuscola e punto', () => {
+		const expired = tool('ask', {}, { timedOut: true });
 		assert.equal(
-			factsSentence(facts, phrases),
-			'«npm test» è fallito e non è stato rieseguito con successo; ha eseguito «git push».'
+			factsSentence(collectTurnFacts([bash('npm test', 1), expired]), phrases),
+			"«npm test» è fallito e non è stato rieseguito con successo; una domanda è scaduta senza risposta e l'agente ha proseguito con la scelta predefinita."
 		);
+		assert.match(factsSentence(collectTurnFacts([expired]), phrases) ?? '', /^Una domanda è scaduta/);
 		assert.equal(factsSentence([], phrases), null);
 	});
 
-	it('raggruppa piu\' file e piu\' comandi falliti', () => {
-		const facts = collectTurnFacts([
-			tool('edit', { path: 'package.json' }),
-			tool('edit', { path: 'Cargo.toml' }),
-			tool('edit', { path: '.env' })
-		]);
-		assert.equal(factsSentence(facts, phrases), 'Ha modificato package.json, Cargo.toml e .env.');
-		const four = collectTurnFacts(
-			['package.json', 'Cargo.toml', '.env', 'AGENTS.md'].map((path) => tool('edit', { path }))
-		);
-		assert.equal(factsSentence(four, phrases), 'Ha modificato package.json, Cargo.toml e altri 2 file delicati.');
+	it('raggruppa piu\' comandi falliti', () => {
 		const two = collectTurnFacts([bash('npm test', 1), bash('cargo check', 101)]);
 		assert.equal(
 			factsSentence(two, phrases),
@@ -191,21 +161,18 @@ describe('Heads-up: una frase sola', () => {
 });
 
 describe('Heads-up: fonti e priorita\'', () => {
-	it('la frase dell\'agente vince su smol e fatti; smol vince sui fatti', () => {
+	it('la frase dell\'agente vince sui fatti', () => {
 		const facts = collectTurnFacts([bash('npm test', 1)]);
 		const base = { facts, factsText: factsSentence(facts, phrases), fallbackEntryId: 99 };
-		const agent = resolveHeadsUp({ ...base, agent: { text: 'Non ho compilato il Rust.', entryId: 5 }, smol: 'x' });
+		const agent = resolveHeadsUp({ ...base, agent: { text: 'Non ho compilato il Rust.', entryId: 5 } });
 		assert.equal(agent?.source, 'agent');
 		assert.equal(agent?.targetEntryId, facts[0].entryId);
-		const smol = resolveHeadsUp({ ...base, agent: null, smol: 'Ha rotto i test; chiede se tenere la vecchia API.' });
-		assert.equal(smol?.source, 'smol');
-		const onlyFacts = resolveHeadsUp({ ...base, agent: null, smol: '   ' });
-		assert.equal(onlyFacts?.source, 'facts');
-		assert.equal(resolveHeadsUp({ facts: [], factsText: null, fallbackEntryId: 1, agent: null, smol: null }), null);
+		assert.equal(resolveHeadsUp({ ...base, agent: null })?.source, 'facts');
+		assert.equal(resolveHeadsUp({ facts: [], factsText: null, fallbackEntryId: 1, agent: null }), null);
 	});
 
 	it('senza fatti il clic porta all\'ultima risposta', () => {
-		const hu = resolveHeadsUp({ facts: [], factsText: null, fallbackEntryId: 42, agent: { text: 'x', entryId: 1 }, smol: null });
+		const hu = resolveHeadsUp({ facts: [], factsText: null, fallbackEntryId: 42, agent: { text: 'x', entryId: 1 } });
 		assert.equal(hu?.targetEntryId, 42);
 	});
 
@@ -220,32 +187,23 @@ describe('Heads-up: fonti e priorita\'', () => {
 		assert.equal(agentHeadsUp([assistant('ciao')]), null);
 	});
 
+	it('riconosce studio_headsup lanciato da bash, non le semplici citazioni', () => {
+		const said = (command: string, exit = 0) => agentHeadsUp([bash(command, exit)])?.text;
+		assert.equal(said('studio_headsup "Manca l\'installer; usa \\"prova\\"." 2>&1 | tail -1'), 'Manca l\'installer; usa "prova".');
+		assert.equal(said("cd app && studio_headsup --text 'Test non eseguiti.'"), 'Test non eseguiti.');
+		assert.equal(said(`studio_headsup -j '{"text":"Da JSON."}'`), 'Da JSON.');
+		assert.equal(said("studio_headsup -j '{rotto'"), undefined);
+		assert.equal(said('studio_headsup "fallita"', 1), undefined);
+		assert.equal(said('studio_headsup --help'), undefined);
+		assert.equal(said('rg studio_headsup "src"'), undefined);
+	});
+
 	it('lastTurnEntries parte dall\'ultimo messaggio utente', () => {
 		const a = assistant('vecchio');
 		const u = user();
 		const b = assistant('nuovo');
 		assert.deepEqual(lastTurnEntries([a, u, b]), [b]);
 		assert.deepEqual(lastTurnEntries([a]), [a]);
-	});
-
-	it('chiede il ripiego smol solo per turni che possono nascondere qualcosa', () => {
-		assert.equal(wantsSmolHeadsUp([assistant('Fatto.')], []), false);
-		assert.equal(wantsSmolHeadsUp([assistant('x'.repeat(1600))], []), true);
-		const tools = Array.from({ length: 8 }, () => bash('ls'));
-		assert.equal(wantsSmolHeadsUp(tools, []), true);
-		const facts = collectTurnFacts([bash('npm test', 1)]);
-		assert.equal(wantsSmolHeadsUp([assistant('ok')], facts), true);
-	});
-
-	it('il digest contiene i fatti e tutto il testo, tagliato in mezzo', () => {
-		const facts = collectTurnFacts([bash('npm test', 1)]);
-		const turn = [assistant('INIZIO ' + 'a'.repeat(5000)), assistant('b'.repeat(5000) + ' FINE')];
-		const digest = buildTurnDigest(turn, facts, 2000);
-		assert.match(digest, /failed-command: npm test/);
-		assert.match(digest, /INIZIO/);
-		assert.match(digest, /FINE/);
-		assert.match(digest, /\[…\]/);
-		assert.ok(digest.length < 2300);
 	});
 
 	it('la chiave «visto» dipende da sessione e frase, non dagli id del transcript', () => {

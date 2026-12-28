@@ -30,11 +30,17 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Design: Riscontro a ogni azione** — Approva, rinomina, specifica, archivio e Porta in chat mostrano l'attesa e l'esito dove hai premuto. Se qualcosa non riesce puoi riprovare senza riscrivere (SD-030).
 - **Design: Prototipi più rapidi** — L'agente scrive gli stili comuni una volta per design e corregge una sola parte senza rimandare l'intera tavola (SD-036).
 - **Composer: Righe sempre alla stessa distanza** — Quando inserisci un comando con `/`, un file o un allegato, lo spazio tra le righe non aumenta più, in chat e nel companion (CMP-087).
+- **Chat: Avvisi solo quando serve** — L'avviso a fine risposta compare per una verifica fallita e non risolta, una domanda scaduta o qualcosa che l'agente ti segnala. Una verifica solo citata in uno script o in una ricerca non lo fa più comparire (Gate R40).
+- **Companion: L'esito in una riga** — Accanto ai progetti da leggere vedi l'inizio della risposta dell'agente, non più l'avviso di fine turno. Vale anche per il riepilogo sul telefono (CPN-008).
 
 ### Fixed
 
 - **Design: Margini simmetrici nei tooltip** — Tooltip, menu e liste compatte non lasciano più spazio vuoto a destra quando la barra di scorrimento non serve (D8).
 - **Chat: Ripresa senza ricaricare** — Quando riprendi una sessione, gli ultimi messaggi restano fermi a schermo mentre arriva il resto della conversazione, senza sparire e ricomparire (RSE-008).
+
+### Removed
+
+- **Chat: Avvisi su push e file delicati** — Studio non segnala più `git push`, cancellazioni e modifiche a file come `package.json`, né aggiunge un avviso scritto dal modello smol. I suggerimenti di risposta restano (Gate R40).
 
 ## [2.0.1] - 2026-12-28
 

@@ -1840,6 +1840,17 @@ Nei turni lunghi la cosa importante (un test fallito e lasciato lì, una modific
 - Nelle sessioni terminale (PTY) la card non esiste: la TUI mostra la chiamata `studio_headsup` come un tool qualsiasi, e companion e notifica non ricevono la frase.
 - Il modello può chiamare `studio_headsup` anche quando non serve: la descrizione lo vieta esplicitamente, ma l'effetto va osservato sull'uso reale.
 
+### Revisione 2026-12-28: solo cose irrisolte
+
+Maurizio: «in alcuni punti è proprio inutile […] ancora più fastidioso è che la companion mi fa vedere solo quello». Le regole, riapplicate a 360 turni di tre settimane su un Mac, davano un fatto certo in 85 turni: 78 con un comando rischioso, 15 con un file delicato, 7 con una verifica fallita. A smol si sarebbe chiesta una frase in 311 turni. L'agente aveva chiamato lo strumento 2 volte, una da `bash` senza che Studio la riconoscesse.
+
+Rimozioni confermate una per una con `ask`; sostituiscono le parti corrispondenti dei punti 1, 2, 4 e 5:
+
+- **Rimossi** gli avvisi su comandi rischiosi e file delicati.
+- **Rimossa** la frase smol: `generate_prompt_suggestions` produce solo suggerimenti e domanda dedotta. Un test non eseguito o una decisione presa da solo si vedono nell'avviso solo se li segnala l'agente.
+- **Restano** verifica fallita e non risolta, domanda scaduta, frase dell'agente, che ora vale anche se `studio_headsup` è lanciato da `bash`. Una verifica solo citata fra virgolette o in un heredoc non conta.
+- **Companion e telefono** mostrano l'inizio della risposta finale, non l'avviso (CPN-008).
+
 ---
 
 ## Gate R41: diario di bordo e documenti di progetto tenuti dall'agente

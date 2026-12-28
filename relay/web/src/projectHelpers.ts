@@ -105,9 +105,6 @@ export function getLaneSummary(project: RemoteProject, lane: RemoteLane, include
 	if (att) {
 		return att.form?.title || att.questions[0]?.question || att.title || att.message || t('attentionFallbackTitle');
 	}
-	if (lane.agent.headsUp) {
-		return lane.agent.headsUp;
-	}
 	if (lane.agent.activity?.text) {
 		return lane.agent.activity.text;
 	}

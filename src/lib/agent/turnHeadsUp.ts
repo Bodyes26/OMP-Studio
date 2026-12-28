@@ -2,18 +2,15 @@
  * Heads-up di fine turno (Gate R40).
  *
  * Una sola frase, solo quando nel turno e' successo qualcosa che l'utente
- * rischia di perdere perche' sta a meta' del racconto. Tre fonti, in ordine
+ * rischia di perdere perche' sta a meta' del racconto. Due fonti, in ordine
  * di autorita':
  *
  * 1. **agente**: il tool `studio_headsup` (estensione `studio-headsup.ts`).
  *    Solo chi ha lavorato sa cosa non ha verificato o cosa ha deciso da solo.
- * 2. **smol**: la chiamata post-turno gia' esistente (`suggestions_ops.rs`)
- *    sintetizza fatti e testo del turno in una frase, solo se l'agente tace e
- *    il turno e' abbastanza grande da nascondere qualcosa.
- * 3. **fatti**: cio' che Studio sa per certo dagli eventi del turno (comando
+ * 2. **fatti**: cio' che Studio sa per certo dagli eventi del turno (comando
  *    di verifica fallito e mai rieseguito con successo, domanda scaduta senza
- *    risposta, comando rischioso, file delicato modificato). Costo zero; e'
- *    anche la frase di ripiego se smol non c'e' o non risponde.
+ *    risposta). Push, cancellazioni e file delicati non contano: di solito li
+ *    ha chiesti l'utente, e l'avviso diventava rumore.
  *
  * Qui stanno solo funzioni pure (nessuna rune, nessun I/O) per poterle
  * provare in Node. La composizione della frase dai fatti riceve i testi
@@ -28,18 +25,18 @@ export const HEADS_UP_TOOL = 'studio_headsup';
 /** Lunghezza massima della frase mostrata (caratteri). */
 export const HEADS_UP_MAX_CHARS = 220;
 
-export type HeadsUpFactKind = 'failed-command' | 'expired-question' | 'risky-command' | 'sensitive-file';
+export type HeadsUpFactKind = 'failed-command' | 'expired-question';
 
 /** Un fatto certo del turno, con la voce del transcript a cui rimanda. */
 export interface HeadsUpFact {
 	kind: HeadsUpFactKind;
 	/** Id della voce del transcript dove e' successo. */
 	entryId: number;
-	/** Comando (troncato) o percorso del file. */
+	/** Comando (troncato); vuoto per una domanda scaduta. */
 	subject: string;
 }
 
-export type HeadsUpSource = 'agent' | 'smol' | 'facts';
+export type HeadsUpSource = 'agent' | 'facts';
 
 export interface TurnHeadsUp {
 	text: string;
@@ -47,14 +44,6 @@ export interface TurnHeadsUp {
 	/** Voce del transcript a cui porta il clic sulla card. */
 	targetEntryId: number | null;
 }
-
-/** Ordine di gravita': il primo fatto e' quello che apre la frase. */
-const FACT_ORDER: Record<HeadsUpFactKind, number> = {
-	'failed-command': 0,
-	'expired-question': 1,
-	'risky-command': 2,
-	'sensitive-file': 3
-};
 
 /**
  * Voci dell'ultimo turno: tutto cio' che segue l'ultimo messaggio dell'utente.
@@ -65,14 +54,6 @@ export function lastTurnEntries(entries: readonly TranscriptEntry[]): Transcript
 		if (entries[i].kind === 'user') return entries.slice(i + 1);
 	}
 	return entries.slice();
-}
-
-/** Chiave stabile del turno per idempotenza: l'id dell'ultima risposta. */
-export function turnKeyOf(turn: readonly TranscriptEntry[]): string | null {
-	for (let i = turn.length - 1; i >= 0; i--) {
-		if (turn[i].kind === 'assistant') return `turn_${turn[i].id}`;
-	}
-	return null;
 }
 
 /**
@@ -136,45 +117,35 @@ const VERIFY_PATTERNS: RegExp[] = [
 	/\bpython3?\s+-m\s+(?:pytest|unittest)\b/i
 ];
 
+/** Toglie il corpo degli heredoc: e' testo scritto altrove, non un comando eseguito. */
+function withoutHeredocs(command: string): string {
+	return command.replace(/<<-?[ \t]*(['"]?)(\w+)\1([^\n]*)\n(?:[\s\S]*?\n)??[ \t]*\2[ \t]*(?=\n|$)/g, '$3');
+}
+
+/**
+ * Parte eseguita di un comando: fuori anche le stringhe fra virgolette, o un
+ * `rg "npm test"` senza risultati passerebbe per un test fallito. Una stringa
+ * con `$(…)` resta, perche' il suo contenuto viene eseguito davvero.
+ */
+function executedPart(command: string): string {
+	return withoutHeredocs(command).replace(/'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g, (quoted) =>
+		quoted[0] === '"' && quoted.includes('$(') ? quoted : '""'
+	);
+}
+
+/** Il solo pezzo che verifica: in una catena lunga il resto non dice nulla. */
+function verifySegment(command: string): string {
+	return withoutHeredocs(command).split(/&&|\|\||[;|\n]/).find((part) => verifyKey(part)) ?? command;
+}
+
 /** Chiave del comando di verifica (es. «npm test», «cargo check»), o null. */
 export function verifyKey(command: string): string | null {
-	const flat = command.replace(/\s+/g, ' ').trim();
+	const flat = executedPart(command).replace(/\s+/g, ' ').trim();
 	for (const pattern of VERIFY_PATTERNS) {
 		const match = pattern.exec(flat);
 		if (match) return match[0].trim().replace(/^[;&|(]\s*/, '').toLowerCase();
 	}
 	return null;
-}
-
-/** Comandi che cambiano lo stato fuori dal working tree o cancellano lavoro. */
-const RISKY_PATTERNS: RegExp[] = [
-	/\bgit\s+push\b/i,
-	/\bgit\s+reset\s+--hard\b/i,
-	/\bgit\s+clean\s+-[a-z]*f/i,
-	/\bgit\s+checkout\s+--\s/i,
-	/\bgit\s+branch\s+-D\b/,
-	/\b(?:drop|truncate)\s+(?:table|database|schema)\b/i,
-	/\b(?:npm|cargo|pnpm|yarn)\s+publish\b/i,
-	/\bgh\s+release\s+(?:create|delete)\b/i
-];
-
-/** Cartelle di lavoro che si ricreano: cancellarle non e' un rischio. */
-const DISPOSABLE_TARGET = /^(?:\/tmp\/|\$TMPDIR|%TEMP%|(?:\.\/)?(?:node_modules|dist|build|target|out|coverage|\.svelte-kit|\.cache|__pycache__)(?:\/|$))/i;
-
-/** `rm -r` su qualcosa che non sia una cartella usa e getta. */
-function isRiskyRemove(command: string): boolean {
-	for (const segment of command.split(/&&|\|\||;|\|/)) {
-		const match = /^\s*(?:sudo\s+)?rm\s+((?:--?[a-zA-Z][a-zA-Z-]*\s+)+)(.*)$/.exec(segment);
-		if (!match || !/(?:^|\s)(?:-[a-z]*r[a-z]*|--recursive)\s/i.test(match[1])) continue;
-		const targets = match[2].trim().split(/\s+/).filter(Boolean);
-		if (targets.length === 0) continue;
-		if (targets.some((t) => !DISPOSABLE_TARGET.test(t.replace(/^["']|["']$/g, '')))) return true;
-	}
-	return false;
-}
-
-export function isRiskyCommand(command: string): boolean {
-	return RISKY_PATTERNS.some((pattern) => pattern.test(command)) || isRiskyRemove(command);
 }
 
 /** Comando abbreviato per la frase: una riga, al massimo 60 caratteri. */
@@ -212,42 +183,7 @@ export function editedPaths(entry: ToolEntry): string[] {
 	return out;
 }
 
-/**
- * File delicati di default: manifest delle dipendenze, migrazioni e schemi
- * del database, CI, variabili d'ambiente, regole per gli agenti, permessi
- * dell'app. I lockfile da soli non contano: cambiano come conseguenza del
- * manifest.
- */
-const SENSITIVE_BASENAMES = new Set([
-	'package.json',
-	'cargo.toml',
-	'go.mod',
-	'pyproject.toml',
-	'requirements.txt',
-	'composer.json',
-	'gemfile',
-	'agents.md',
-	'claude.md',
-	'tauri.conf.json',
-	'schema.prisma',
-	'dockerfile',
-	'docker-compose.yml',
-	'docker-compose.yaml'
-]);
-
-export function isSensitivePath(path: string): boolean {
-	const normalized = path.replace(/\\/g, '/').toLowerCase();
-	const base = normalized.slice(normalized.lastIndexOf('/') + 1);
-	if (SENSITIVE_BASENAMES.has(base)) return true;
-	if (base === '.env' || base.startsWith('.env.')) return true;
-	if (/(^|\/)\.github\/workflows\//.test(normalized)) return true;
-	if (/(^|\/)(migrations?|db\/migrate)\//.test(normalized)) return true;
-	if (base.endsWith('.sql')) return true;
-	if (/(^|\/)src-tauri\/capabilities\//.test(normalized)) return true;
-	return false;
-}
-
-/** Nome breve di un file per la frase: l'ultimo segmento. */
+/** Nome breve di un file: l'ultimo segmento. */
 export function shortPath(path: string): string {
 	const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '');
 	return normalized.slice(normalized.lastIndexOf('/') + 1) || normalized;
@@ -264,10 +200,7 @@ function askTimedOut(entry: ToolEntry): boolean {
 	return false;
 }
 
-/**
- * Fatti certi del turno, ordinati per gravita'. Ogni categoria compare al
- * massimo con le sue prime voci: la frase ne usa due.
- */
+/** Fatti certi del turno: prima le verifiche fallite, poi le domande scadute. */
 export function collectTurnFacts(turn: readonly TranscriptEntry[]): HeadsUpFact[] {
 	const facts: HeadsUpFact[] = [];
 	const tools = turn.filter((e): e is ToolEntry => e.kind === 'tool');
@@ -283,12 +216,9 @@ export function collectTurnFacts(turn: readonly TranscriptEntry[]): HeadsUpFact[
 		if (failed === null) continue;
 		const key = verifyKey(command);
 		if (key) lastByKey.set(key, { entry, failed, command });
-		if (!failed && isRiskyCommand(command)) {
-			facts.push({ kind: 'risky-command', entryId: entry.id, subject: shortCommand(command) });
-		}
 	}
 	for (const { entry, failed, command } of lastByKey.values()) {
-		if (failed) facts.push({ kind: 'failed-command', entryId: entry.id, subject: shortCommand(command) });
+		if (failed) facts.push({ kind: 'failed-command', entryId: entry.id, subject: shortCommand(verifySegment(command)) });
 	}
 
 	for (const entry of tools) {
@@ -296,32 +226,43 @@ export function collectTurnFacts(turn: readonly TranscriptEntry[]): HeadsUpFact[
 			facts.push({ kind: 'expired-question', entryId: entry.id, subject: '' });
 		}
 	}
+	return facts;
+}
 
-	const seenPaths = new Set<string>();
-	for (const entry of tools) {
-		if (entry.result?.isError) continue;
-		for (const path of editedPaths(entry)) {
-			const key = path.replace(/\\/g, '/').toLowerCase();
-			if (seenPaths.has(key) || !isSensitivePath(path)) continue;
-			seenPaths.add(key);
-			facts.push({ kind: 'sensitive-file', entryId: entry.id, subject: shortPath(path) });
-		}
+/**
+ * Frase di un `studio_headsup` lanciato da `bash`: omp espone gli strumenti
+ * differiti anche come comandi di shell, e li' la frase sta nella riga.
+ */
+function shellHeadsUp(command: string): string | undefined {
+	if (!command.includes(HEADS_UP_TOOL)) return undefined;
+	const match =
+		/(?:^|[\n;&|])\s*studio_headsup\s+(?:(--text|--json|-j)(?:=|\s+))?('[^']*'|"(?:\\[\s\S]|[^"\\])*")/.exec(withoutHeredocs(command));
+	if (!match) return undefined;
+	const raw = match[2].slice(1, -1);
+	const value = match[2][0] === '"' ? raw.replace(/\\(["\\$`])/g, '$1') : raw;
+	if (match[1] !== '--json' && match[1] !== '-j') return str(value);
+	try {
+		return str(rec(JSON.parse(value))?.text);
+	} catch {
+		return undefined;
 	}
+}
 
-	// Ordinamento stabile: gravita', poi ordine di comparsa nel turno.
-	return facts
-		.map((fact, index) => ({ fact, index }))
-		.sort((a, b) => FACT_ORDER[a.fact.kind] - FACT_ORDER[b.fact.kind] || a.index - b.index)
-		.map(({ fact }) => fact);
+/** Frase di una chiamata `studio_headsup`, diretta o via `bash`; null se non lo e' o e' fallita. */
+export function headsUpTextOf(entry: ToolEntry): string | null {
+	if (entry.result?.isError) return null;
+	const tool = canonical(entry.toolName);
+	if (tool === HEADS_UP_TOOL) return str(entry.args?.text) ?? str(entry.args?.message) ?? null;
+	if (tool !== 'bash' || bashFailed(entry)) return null;
+	return shellHeadsUp(commandOf(entry) ?? '') ?? null;
 }
 
 /** Frase dichiarata dall'agente con `studio_headsup` (l'ultima del turno). */
 export function agentHeadsUp(turn: readonly TranscriptEntry[]): { text: string; entryId: number } | null {
 	for (let i = turn.length - 1; i >= 0; i--) {
 		const entry = turn[i];
-		if (entry.kind !== 'tool' || canonical(entry.toolName) !== HEADS_UP_TOOL) continue;
-		if (entry.result?.isError) continue;
-		const text = str(entry.args?.text) ?? str(entry.args?.message);
+		if (entry.kind !== 'tool') continue;
+		const text = headsUpTextOf(entry);
 		if (text) return { text: clampSentence(text), entryId: entry.id };
 	}
 	return null;
@@ -339,81 +280,33 @@ export interface HeadsUpPhrases {
 	/** `others` vale sempre almeno 2. */
 	failedMany(command: string, others: number): string;
 	expiredQuestion(): string;
-	risky(command: string): string;
-	sensitive(files: string): string;
-	/** `others` vale sempre almeno 2. */
-	sensitiveMany(files: string, others: number): string;
-	/** Congiunzione fra due nomi di file («e» / «and»). */
-	and: string;
 }
 
 function capitalize(text: string): string {
 	return text.length > 0 ? text[0].toUpperCase() + text.slice(1) : text;
 }
 
-/**
- * Una frase dai fatti: al massimo due clausole (le due categorie piu' gravi)
- * unite da «;», con il punto finale.
- */
+/** Una frase dai fatti: al massimo una clausola per categoria, unite da «;», con il punto finale. */
 export function factsSentence(facts: readonly HeadsUpFact[], phrases: HeadsUpPhrases): string | null {
 	if (facts.length === 0) return null;
 	const clauses: string[] = [];
-	const kinds: HeadsUpFactKind[] = [];
-	for (const fact of facts) if (!kinds.includes(fact.kind)) kinds.push(fact.kind);
-
-	for (const kind of kinds.slice(0, 2)) {
-		const ofKind = facts.filter((f) => f.kind === kind);
-		switch (kind) {
-			case 'failed-command':
-				clauses.push(
-					ofKind.length === 1
-						? phrases.failed(ofKind[0].subject)
-						: ofKind.length === 2
-							? phrases.failedTwo(ofKind[0].subject, ofKind[1].subject)
-							: phrases.failedMany(ofKind[0].subject, ofKind.length - 1)
-				);
-				break;
-			case 'expired-question':
-				clauses.push(phrases.expiredQuestion());
-				break;
-			case 'risky-command':
-				clauses.push(phrases.risky(ofKind[0].subject));
-				break;
-			case 'sensitive-file': {
-				// Fino a tre nomi si elencano tutti; oltre, i primi due e «altri N».
-				const names = ofKind.map((f) => f.subject);
-				if (names.length <= 3) {
-					const list =
-						names.length === 1
-							? names[0]
-							: `${names.slice(0, -1).join(', ')} ${phrases.and} ${names[names.length - 1]}`;
-					clauses.push(phrases.sensitive(list));
-				} else {
-					clauses.push(phrases.sensitiveMany(names.slice(0, 2).join(', '), names.length - 2));
-				}
-				break;
-			}
-		}
-	}
+	const failed = facts.filter((fact) => fact.kind === 'failed-command');
+	if (failed.length === 1) clauses.push(phrases.failed(failed[0].subject));
+	else if (failed.length === 2) clauses.push(phrases.failedTwo(failed[0].subject, failed[1].subject));
+	else if (failed.length > 2) clauses.push(phrases.failedMany(failed[0].subject, failed.length - 1));
+	if (failed.length < facts.length) clauses.push(phrases.expiredQuestion());
 	return clampSentence(`${capitalize(clauses.join('; '))}.`);
 }
 
-/**
- * Sceglie la frase del turno. L'agente vince sempre; smol sostituisce la
- * frase dei fatti perche' la riceve in ingresso e la fonde col racconto;
- * i fatti da soli restano il ripiego deterministico.
- */
+/** Sceglie la frase del turno: l'agente vince sempre, i fatti sono il ripiego. */
 export function resolveHeadsUp(input: {
 	agent: { text: string; entryId: number } | null;
-	smol: string | null;
 	facts: readonly HeadsUpFact[];
 	factsText: string | null;
 	fallbackEntryId: number | null;
 }): TurnHeadsUp | null {
 	const target = input.facts[0]?.entryId ?? input.fallbackEntryId;
 	if (input.agent) return { text: input.agent.text, source: 'agent', targetEntryId: target };
-	const smol = input.smol ? clampSentence(input.smol) : '';
-	if (smol) return { text: smol, source: 'smol', targetEntryId: target };
 	if (input.factsText) return { text: input.factsText, source: 'facts', targetEntryId: target };
 	return null;
 }
@@ -425,51 +318,6 @@ export function lastAssistantId(turn: readonly TranscriptEntry[]): number | null
 		if (entry.kind === 'assistant' && entry.blocks.some((b) => b.type === 'text' && b.text.trim())) return entry.id;
 	}
 	return null;
-}
-
-/**
- * Il ripiego smol si chiede solo per turni che possono nascondere qualcosa:
- * con fatti certi, molte chiamate o un racconto lungo. Un turno di due righe
- * l'utente lo legge tutto.
- */
-export function wantsSmolHeadsUp(turn: readonly TranscriptEntry[], facts: readonly HeadsUpFact[]): boolean {
-	if (facts.length > 0) return true;
-	let toolCalls = 0;
-	let textChars = 0;
-	for (const entry of turn) {
-		if (entry.kind === 'tool') toolCalls += 1;
-		else if (entry.kind === 'assistant') {
-			for (const block of entry.blocks) if (block.type === 'text') textChars += block.text.length;
-		}
-	}
-	return toolCalls >= 8 || textChars >= 1500;
-}
-
-/**
- * Digest del turno per smol: fatti in elenco e tutto il testo dell'agente
- * (non solo l'ultimo messaggio), tagliato in mezzo se troppo lungo. E' il
- * testo «a meta' chat» che l'utente rischia di perdere.
- */
-export function buildTurnDigest(turn: readonly TranscriptEntry[], facts: readonly HeadsUpFact[], maxChars = 6000): string {
-	const lines: string[] = [];
-	if (facts.length > 0) {
-		lines.push('# Fatti certi del turno (calcolati da Studio)');
-		for (const fact of facts.slice(0, 6)) lines.push(`- ${fact.kind}: ${fact.subject || '-'}`);
-		lines.push('');
-	}
-	const texts: string[] = [];
-	for (const entry of turn) {
-		if (entry.kind !== 'assistant') continue;
-		for (const block of entry.blocks) if (block.type === 'text' && block.text.trim()) texts.push(block.text.trim());
-	}
-	let body = texts.join('\n\n');
-	if (body.length > maxChars) {
-		const half = Math.floor((maxChars - 20) / 2);
-		body = `${body.slice(0, half)}\n\n[…]\n\n${body.slice(body.length - half)}`;
-	}
-	lines.push('# Testo completo del turno dell\'agente');
-	lines.push(body);
-	return lines.join('\n');
 }
 
 /** Hash corto e stabile (djb2) per la chiave «visto» di una frase. */

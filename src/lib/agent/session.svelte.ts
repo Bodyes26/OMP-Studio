@@ -19,15 +19,11 @@ import { generateSessionTitle } from '#lib/stores/backgroundJobs.svelte.ts';
 import type { OriginProgress, OriginStep } from '#lib/stores/gitPreflight.svelte.ts';
 import {
 	agentHeadsUp,
-	buildTurnDigest,
 	collectTurnFacts,
 	factsSentence,
 	lastAssistantId,
 	lastTurnEntries,
 	resolveHeadsUp,
-	turnKeyOf,
-	wantsSmolHeadsUp,
-	type HeadsUpFact,
 	type HeadsUpPhrases,
 	type TurnHeadsUp
 } from './turnHeadsUp';
@@ -109,6 +105,7 @@ import type { RecentChatMessage } from '#lib/stores/companion.svelte.ts';
 import {
 	ACTIVITY_MAX_CHARS,
 	RECENT_MESSAGE_MAX_CHARS,
+	openingOfText,
 	tailOfText
 } from '#lib/stores/companionText.ts';
 import type { GuiGateSnapshot } from './automationGate';
@@ -718,11 +715,7 @@ function headsUpPhrases(): HeadsUpPhrases {
 		failed: (command) => messages.headsup_fact_failed({ command }),
 		failedTwo: (first, second) => messages.headsup_fact_failed_two({ first, second }),
 		failedMany: (command, others) => messages.headsup_fact_failed_many({ command, count: others }),
-		expiredQuestion: () => messages.headsup_fact_expired_question(),
-		risky: (command) => messages.headsup_fact_risky({ command }),
-		sensitive: (files) => messages.headsup_fact_sensitive({ files }),
-		sensitiveMany: (files, others) => messages.headsup_fact_sensitive_many({ files, count: others }),
-		and: messages.headsup_fact_and()
+		expiredQuestion: () => messages.headsup_fact_expired_question()
 	};
 }
 
@@ -1402,15 +1395,9 @@ export class AgentSession {
 	/**
 	 * Heads-up dell'ultimo turno concluso (Gate R40): una frase, o
 	 * null quando non c'e' niente che l'utente rischi di perdere. Si fissa a
-	 * fine turno (fatti + agente) e si aggiorna una volta sola se il ripiego
-	 * smol risponde; si azzera all'avvio del turno successivo.
+	 * fine turno (agente o fatti) e si azzera all'avvio del turno successivo.
 	 */
 	headsUp = $state<TurnHeadsUp | null>(null);
-	private headsUpTurnKey: string | null = null;
-	private headsUpFacts: HeadsUpFact[] = [];
-	private headsUpAgent: { text: string; entryId: number } | null = null;
-	private headsUpFallbackEntryId: number | null = null;
-	private headsUpFactsText: string | null = null;
 
 	private nextEntryId = 1;
 	private assistantEntry: AssistantEntry | null = null;
@@ -1772,78 +1759,38 @@ export class AgentSession {
 		return result;
 	}
 
-	/**
-	 * Fissa nella riga di attivita' l'ultima cosa detta dall'agente a fine
-	 * turno. E' il testo che la companion mostra sulle card "ha finito": senza
-	 * di lui resta solo l'etichetta di stato, e per sapere se il risultato
-	 * interessa bisogna comunque aprire la finestra principale.
-	 */
-	private captureAssistantActivity() {
+	/** Inizio dell'ultima risposta con del testo, in una riga (CPN-008). */
+	answerOpening(): string {
 		for (let i = this.entries.length - 1; i >= 0; i--) {
 			const entry = this.entries[i];
 			if (entry.kind !== 'assistant') continue;
 			const text = assistantEntryText(entry);
-			if (!text) continue;
-			this.activityLine = {
-				text: tailOfText(text, ACTIVITY_MAX_CHARS),
-				at: Date.now(),
-				kind: 'assistant'
-			};
-			return;
+			if (text) return openingOfText(text, ACTIVITY_MAX_CHARS);
 		}
+		return '';
 	}
 
 	/**
-	 * Fissa l'heads-up del turno appena chiuso con le due fonti immediate:
-	 * la frase dell'agente (`studio_headsup`) e i fatti certi. Il ripiego smol
-	 * arriva dopo, da `SessionSuggestions`, solo se l'agente ha taciuto.
+	 * Fissa nella riga di attivita' l'inizio della risposta a fine turno. E' il
+	 * testo che companion e telefono mostrano accanto al progetto: senza di lui
+	 * resta solo l'etichetta di stato, e per sapere se il risultato interessa
+	 * bisogna comunque aprire la chat.
 	 */
+	private captureAssistantActivity() {
+		const text = this.answerOpening();
+		if (text) this.activityLine = { text, at: Date.now(), kind: 'assistant' };
+	}
+
+	/** Fissa l'heads-up del turno appena chiuso: frase dell'agente o fatti certi. */
 	private captureHeadsUp() {
 		const turn = lastTurnEntries(this.entries);
-		this.headsUpTurnKey = turnKeyOf(turn);
-		this.headsUpFacts = collectTurnFacts(turn);
-		this.headsUpAgent = agentHeadsUp(turn);
-		this.headsUpFallbackEntryId = lastAssistantId(turn);
-		this.headsUpFactsText = factsSentence(this.headsUpFacts, headsUpPhrases());
+		const facts = collectTurnFacts(turn);
 		this.headsUp = resolveHeadsUp({
-			agent: this.headsUpAgent,
-			smol: null,
-			facts: this.headsUpFacts,
-			factsText: this.headsUpFactsText,
-			fallbackEntryId: this.headsUpFallbackEntryId
+			agent: agentHeadsUp(turn),
+			facts,
+			factsText: factsSentence(facts, headsUpPhrases()),
+			fallbackEntryId: lastAssistantId(turn)
 		});
-	}
-
-	/**
-	 * Cosa chiedere alla chiamata post-turno: la frase smol serve solo se
-	 * l'agente non ha parlato e il turno puo' nascondere qualcosa.
-	 */
-	headsUpRequest(): { turnKey: string; digest: string } | null {
-		if (!this.headsUpTurnKey || this.headsUpAgent) return null;
-		const turn = lastTurnEntries(this.entries);
-		if (!wantsSmolHeadsUp(turn, this.headsUpFacts)) return null;
-		return { turnKey: this.headsUpTurnKey, digest: buildTurnDigest(turn, this.headsUpFacts) };
-	}
-
-	/** Frase del ripiego smol per il turno `turnKey`; null lascia i fatti. */
-	applySmolHeadsUp(turnKey: string, text: string | null) {
-		if (turnKey !== this.headsUpTurnKey || this.headsUpAgent || this.isStreaming) return;
-		this.headsUp = resolveHeadsUp({
-			agent: null,
-			smol: text,
-			facts: this.headsUpFacts,
-			factsText: this.headsUpFactsText,
-			fallbackEntryId: this.headsUpFallbackEntryId
-		});
-	}
-
-	private clearHeadsUp() {
-		this.headsUp = null;
-		this.headsUpTurnKey = null;
-		this.headsUpFacts = [];
-		this.headsUpAgent = null;
-		this.headsUpFallbackEntryId = null;
-		this.headsUpFactsText = null;
 	}
 
 	/**
@@ -3726,7 +3673,7 @@ export class AgentSession {
 			this.invalidateView();
 			this.stopSettlePoll();
 			this.stopRunWatch();
-			this.clearHeadsUp();
+			this.headsUp = null;
 			this.isAttaching = false;
 			this.isAttached = false;
 			this.isReady = false;
@@ -4104,7 +4051,7 @@ export class AgentSession {
 				this.suggestions.invalidate();
 				this.settle = settleOnAgentStart(this.settle);
 				this.stopSettlePoll();
-				this.clearHeadsUp();
+				this.headsUp = null;
 				this.isStreaming = true;
 				this.markWorking();
 				this.noteGoalAttemptStart();
@@ -7807,7 +7754,7 @@ export class AgentSession {
 		this.activeAssistantId = null;
 		this.liveAssistantTs = undefined;
 		this.activityLine = null;
-		this.clearHeadsUp();
+		this.headsUp = null;
 		this.optimisticUser = null;
 		this.subagents = [];
 		this.subagentTouchSeq.clear();
@@ -8394,7 +8341,7 @@ export class AgentSession {
 				this.assistantEntry = null;
 				this.activeAssistantId = null;
 				this.activityLine = null;
-				this.clearHeadsUp();
+				this.headsUp = null;
 				this.optimisticUser = null;
 				this.subagents = [];
 				this.todoPhases = [];

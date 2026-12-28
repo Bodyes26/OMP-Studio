@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 
 import {
 	ACTIVITY_FRESH_MS,
+	openingOfText,
 	shortAge,
 	tailOfText
 } from '../src/lib/stores/companionText.ts';
@@ -365,6 +366,18 @@ test('tailOfText non perde il testo quando la riga e piu lunga del tetto', () =>
 	const rigaUnica = 'x'.repeat(200);
 	const tagliato = tailOfText(rigaUnica, 20);
 	assert.ok(tagliato.replace('\u2026\n', '').length > 0, 'meglio una riga incompleta che nulla');
+});
+
+test('openingOfText mostra il primo paragrafo in prosa, senza markdown', () => {
+	assert.equal(
+		openingOfText('## Esito\n\nHo **corretto** la [riga](src/a.ts)\ndella `Companion`.\n\nAltro.', 300),
+		'Ho corretto la riga della Companion.'
+	);
+	assert.equal(openingOfText('```sh\nnpm test\n```\n\n| a | b |\n|---|---|\n\n1. Primo passo', 300), 'Primo passo');
+	assert.equal(openingOfText('# Solo titolo', 300), 'Solo titolo');
+	assert.equal(openingOfText('', 300), '');
+	const lungo = openingOfText('parola '.repeat(80), 50);
+	assert.ok(lungo.length <= 50 && lungo.endsWith('…'));
 });
 
 /**

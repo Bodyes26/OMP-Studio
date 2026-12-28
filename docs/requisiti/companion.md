@@ -9,6 +9,7 @@
 - **F3 — Da leggere:** «leggo la chat da studio. E comunque mi rimane nel companion come da leggere. […] lì devo andare a cliccare OK, è un po' una noia.»
 - **F4 — Progetti chiusi:** «se non ho il progetto aperto su studio, non posso salvare il task dalla companion».
 - **F5 — Questionario:** elenco fermo «sì»; ritiro notifiche «Mac e Windows»; silenzio «solo progetto»; S78 eliminato.
+- **F6 — Avviso di fine turno, 2026-12-28:** «ancora più fastidioso è che la companion mi fa vedere solo quello come messaggio di qualcosa da vedere quando guardo la riga piccola nella colonna a destra». Scelta con `ask`: «L'inizio della risposta finale dell'agente, senza avviso».
 
 ## Requisiti
 
@@ -21,6 +22,7 @@
 | CPN-005 | attivo | «Silenzia questo progetto» ferma notifiche di sistema e lampeggio per tutte le copie, su questa macchina, finché non si riattiva. Domande ed esiti restano visibili e contati. | Progetto silenziato con domanda: badge e Companion la mostrano, nessuna notifica. | F5, M762 |
 | CPN-006 | attivo | I due composer del Companion hanno la palette `@` della chat e le immagini come nella chat; la risposta accetta immagini. Le immagini di una domanda si ingrandiscono. | Incollare uno screenshot nella risposta e inviarlo; citare un simbolo in un nuovo task. | F2 |
 | CPN-007 | attivo | Una risposta che finisce con una domanda, senza ask, è un turno concluso «da leggere». Si risponde con testo libero o con i suggerimenti del composer della chat, che riempiono il campo senza inviare. Il riconoscimento resta nella finestra principale e su Remote. | «Ho finito. Vuoi che pubblichi?»: la card dice «Completato», con campo libero e suggerimenti. | Utente, 2026-12-28: «togliamo dalla companion il riconoscimento smart di una domanda anche se l'agente non ha usato il tool ask» |
+| CPN-008 | attivo | La riga piccola di «Da leggere» mostra l'inizio della risposta finale, in prosa senza markdown, anche per una sessione ripresa. L'avviso di fine turno non compare nel Companion. Lo stesso testo vale per il riepilogo sul telefono. | Turno con `git push` concluso in un altro progetto: la riga dice «Pubblicata la Nightly…», non «Ha eseguito git push». | F6 |
 
 ## Esclusi
 
@@ -38,4 +40,5 @@
 | 2026-12-22 | CPN-005 | Stesso test: nessuna notifica, conteggio invariato, riattivazione. Voce e campanella provate nel browser. |
 | 2026-12-22 | CPN-006 | Nel browser: immagine nel testo, palette `@`, risposta con sola immagine, ingrandimento ed Esc. |
 | 2026-12-28 | CPN-007 | `test/companion-presentation.test.ts`; Companion nel browser con dati simulati: card «Completato», suggerimento inserito nel campo e non inviato. |
+| 2026-12-28 | CPN-008 | `test/companion-attention.test.ts` (estratto dal markdown). Riga nel Companion e riepilogo sul telefono da provare sulla Nightly. |
 | — | Tutti | Da provare nell'app sulla Nightly, soprattutto su Windows. |

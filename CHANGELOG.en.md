@@ -30,11 +30,17 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Design: Feedback on every action** — Approve, rename, specification, archive and Add to chat show progress and result where you clicked. If something fails you can retry without typing it again (SD-030).
 - **Design: Faster prototypes** — The agent writes shared styles once per design and fixes a single part without resending the whole board (SD-036).
 - **Composer: Consistent line spacing** — Adding a `/` command, a file or an attachment no longer increases the space between lines, in chat and in the companion (CMP-087).
+- **Chat: Warnings only when needed** — The warning at the end of a reply appears for a failed check left unresolved, a question that timed out, or something the agent flags. A check merely mentioned in a script or a search no longer triggers it (Gate R40).
+- **Companion: The outcome in one line** — Next to projects to read you see the beginning of the agent's reply instead of the end-of-turn warning. The summary on your phone does the same (CPN-008).
 
 ### Fixed
 
 - **Design: Even tooltip spacing** — Tooltips, menus and compact lists no longer leave extra space on the right when no scrollbar is needed (D8).
 - **Chat: Resuming without a reload** — When you resume a session, the latest messages stay in place while the rest of the conversation loads, instead of disappearing and coming back (RSE-008).
+
+### Removed
+
+- **Chat: Warnings about pushes and sensitive files** — Studio no longer flags `git push`, deletions or edits to files such as `package.json`, and no longer adds a warning written by the smol model. Reply suggestions stay (Gate R40).
 
 ## [2.0.1] - 2026-12-28
 

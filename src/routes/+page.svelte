@@ -1939,15 +1939,19 @@
 			const { provider, modelId, credentialPin } = resolveProjectRuntime(p);
 			const gate = automationGate(p.id);
 			const laneSession = registeredSessionFor(p);
-			const activity = laneSession?.activityLine;
-			// Heads-up di fine turno (Gate R40): la stessa frase della chat,
-			// finche' non e' segnata come vista.
 			const headsUp =
 				laneSession?.headsUp && !laneSession.isStreaming && !headsUpSeen.isSeen(laneSession.sessionId, laneSession.headsUp.text)
 					? laneSession.headsUp.text
 					: undefined;
 			const reference = laneSession ? resolveLatestAssistantReference(laneSession) : undefined;
 			const completion = reference ? sessionCompletions.get(reference.sessionId) : null;
+			// Una sessione ripresa non ha ancora una riga di attivita': la
+			// risposta da leggere si riconosce comunque dal suo inizio (CPN-008).
+			const activity =
+				laneSession?.activityLine ??
+				(laneSession && completion
+					? { text: laneSession.answerOpening(), at: completion.at, kind: 'assistant' as const }
+					: undefined);
 			const latestAssistant = reference
 				? { ...reference, seen: completion?.seen !== false, completionId: completion?.id }
 				: undefined;
@@ -3211,9 +3215,9 @@
 		};
 	});
 	// Heads-up di fine turno nella notifica di sistema (Gate R40).
-	// Una per turno: si aspetta la fine dell'analisi post-turno, cosi' parte
-	// la frase definitiva (agente, smol o fatti) e non quella provvisoria. Se
-	// il turno chiede gia' una risposta, la notifica di attenzione basta.
+	// Una per turno: si aspetta la fine dell'analisi post-turno perche' e'
+	// lei a dire se il turno chiede gia' una risposta; in quel caso la
+	// notifica di attenzione basta.
 	const notifiedHeadsUpTurns = new Set<string>();
 	$effect(() => {
 		for (const p of projectStore.projects) {
