@@ -638,7 +638,7 @@ async function publish(opts) {
 	const platform = getPlatformConfig();
 	// Dal Mac i controlli lunghi non precedono la build: girano insieme a lei e
 	// nel cloud, e la pubblicazione li aspetta tutti (NLC-012).
-	const parallel = platform.key === 'macos' && !opts.worker && !opts.dryRun && !opts.skipBuild && !opts.noCloud;
+	const parallel = platform.key === 'macos' && !opts.worker && !opts.skipBuild;
 	if (!opts.worker) {
 		const verification = await verifyNightly({
 			root: ROOT,
@@ -702,7 +702,7 @@ async function publish(opts) {
 	// Un run per piattaforma: Linux non deve mai trattenere Windows, e un suo
 	// errore si recupera alla Nightly successiva.
 	const cloudRuns = {};
-	if (parallel) {
+	if (parallel && !opts.dryRun && !opts.noCloud) {
 		assertCommitOnMain(commitSha);
 		for (const target of opts.remote ? ['linux'] : ['windows', 'linux']) {
 			try {

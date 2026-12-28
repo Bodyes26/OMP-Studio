@@ -11,8 +11,8 @@
  *    - `msg.profile?.test === true`
  *    - `msg.target?.harness !== false`
  *    MAI avviare l'eseguibile desktop dell'app.
- * 4. Doctest (`runRustDoctests`) e runtime (`runRustTests`) separati, con `cwd: src-tauri` e
- *    `CARGO_MANIFEST_DIR: src-tauri`, garantendo piena fedeltà al contesto nativo di cargo test.
+ * 4. Doctest (`runRustDoctests`) e runtime (`runRustTests`) separati, con `cwd: src-tauri`. Gli
+ *    harness partono senza Cargo e ricevono `CARGO_MANIFEST_DIR` come da `cargo test`.
  * 5. Terminazione robusta su Windows: `killProcessTree` termina l'intero albero di processi via taskkill.
  */
 
@@ -23,6 +23,8 @@ import { join } from 'node:path';
 // Con le sole tabelle delle righe la crate dei test si compila in circa meta'
 // del tempo (Mac M1: 72 s contro 131-166 s) e i backtrace restano leggibili.
 // Stesso valore in nightly.yml e release.yml.
+// Uguale per ogni comando Cargo: una variabile diversa fra test, clippy e doctest
+// (era CARGO_MANIFEST_DIR) faceva ricompilare la crate a ogni passo.
 const GATE_ENV = { CARGO_PROFILE_DEV_DEBUG: 'line-tables-only' };
 
 /**
@@ -176,11 +178,6 @@ export async function compileRustTests(root, options = {}) {
 		throw new Error('Harness Cargo personalizzato non supportato: esecuzione automatica bloccata per non avviare il programma desktop.');
 	}
 
-	const rustEnv = {
-		...GATE_ENV,
-		CARGO_MANIFEST_DIR: manifestDir
-	};
-
 	const compileStartTime = performance.now();
 	const harnessExecutables = new Set();
 	const compileErrors = [];
@@ -191,7 +188,7 @@ export async function compileRustTests(root, options = {}) {
 			['test', '--manifest-path', 'Cargo.toml', '--no-run', '--message-format=json'],
 			{
 				cwd: manifestDir,
-				env: rustEnv,
+				env: GATE_ENV,
 				signal,
 				onStdoutLine: (line) => {
 					try {
@@ -252,13 +249,12 @@ export async function compileRustTests(root, options = {}) {
  * @param {{ signal?: AbortSignal, stdio?: 'inherit' | 'pipe' | 'ignore' }} [options]
  */
 export async function runRustDoctests(root, options = {}) {
-	const manifestDir = join(root, 'src-tauri');
 	await runSubprocess(
 		'cargo',
 		['test', '--manifest-path', 'Cargo.toml', '--doc'],
 		{
-			cwd: manifestDir,
-			env: { ...GATE_ENV, CARGO_MANIFEST_DIR: manifestDir },
+			cwd: join(root, 'src-tauri'),
+			env: GATE_ENV,
 			signal: options.signal,
 			stdio: options.stdio || 'inherit'
 		}

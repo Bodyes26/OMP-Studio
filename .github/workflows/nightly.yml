@@ -153,10 +153,11 @@ jobs:
                 artifact_dir: "src-tauri/target/nightly/bundle/nsis",
                 // I test Windows passano il tempo in processi Git: due runner si
                 // dividono i moduli. Il secondo salta esattamente i filtri del
-                // primo, quindi un modulo nuovo finisce sempre in uno dei due.
+                // primo, quindi un modulo nuovo finisce sempre in uno dei due. Taglio
+                // dal run 52390491733: 134 s il primo gruppo, 131 s i progetti, 14 s il resto.
                 tests: [
-                  { name: "Windows x64 (Git e progetti)", cache: "rust-tests", test: true, test_args: "-- github:: projects:: git_" },
-                  { name: "Windows x64 (resto)", cache: "rust-tests", test: true, test_args: "-- --skip github:: --skip projects:: --skip git_" },
+                  { name: "Windows x64 (Git)", cache: "rust-tests", test: true, test_args: "-- github:: git_" },
+                  { name: "Windows x64 (progetti e resto)", cache: "rust-tests", test: true, test_args: "-- --skip github:: --skip git_" },
                   { name: "Windows x64 (lint)", cache: "rust-lint", lint: true }
                 ]
               },

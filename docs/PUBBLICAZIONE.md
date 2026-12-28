@@ -11,9 +11,23 @@ di versione e senza chiudere `[Unreleased]`. Il numero è progressivo sull'ultim
 con la 2.0.1 le Nightly sono 2.0.1.1, 2.0.1.2… (`2.0.2-nightly.2` nei file), una più di
 quella pubblicata, e ripartono da 1 a ogni stabile, patch o minor che sia (AGG-011).
 Eccezione dopo la 2.0.0: la prossima è 2.1.0.3, il ponte che insegna il nuovo ordine a chi
-ha una 2.1.0.x; poi 2.0.0.4, 2.0.0.5… La compilazione avviene in locale
-per il sistema operativo in uso, sfruttando la cache di Cargo e Vite ed evitando
-i tempi di attesa della doppia build in cloud.
+ha una 2.1.0.x; poi 2.0.0.4, 2.0.0.5…
+
+Obiettivo: 5 minuti dalla richiesta all'aggiornamento in Studio, 7 al massimo (NLC-012).
+Dal Mac `npm run nightly` fa tutto in parallelo:
+
+1. controlli da pochi secondi, poi avvia su GitHub un run per Windows e uno per Linux;
+2. compila il DMG mentre girano i test Rust su macOS; tipi, test JS e relay li esegue il
+   gate del run cloud, sullo stesso commit;
+3. con i test locali e il gate verdi pubblica DMG, `nightly.json` e tag, e Studio propone
+   subito l'aggiornamento;
+4. il run Windows, che aspettava il tag, aggiunge il suo installer. Lo script lo segue e
+   termina con errore se Windows non esce.
+
+Se un controllo fallisce non si pubblica nulla e i run vengono annullati. **Linux non
+blocca** (NLC-013): nessuno aspetta il suo run e un errore si recupera alla Nightly dopo.
+Il PC collegato compila Windows solo con `--remote` o se GitHub non accetta il run.
+Lanciata dal PC, la Nightly segue ancora il percorso in serie, più lento.
 
 **La build contiene tutto il lavoro parcheggiato.** Scegliere Nightly alla fine di un
 lavoro significa pubblicare lo stato completo del working tree: ogni modifica
@@ -21,11 +35,10 @@ parcheggiata in precedenza (opzione C, anche da altre chat) entra nello stesso
 commit, push e build, insieme al lavoro corrente. Prima del commit:
 
 - `git status --short` (senza filtro di percorso) per vedere tutto ciò che entra;
-- verifica sull'intero insieme, non solo sull'ultimo lavoro: `npm run verify:nightly`.
-  Il preflight prepara i file generati una volta, sovrappone i controlli indipendenti
-  e riusa solo verifiche riuscite con input identici. Non anteporre la vecchia
-  sequenza check/test/catalogo/Cargo: il publisher rivalida gli input automaticamente.
-  Per diagnosi o per forzare tutti i gate: `npm run verify:nightly -- --full`.
+- `npm run verify:nightly -- --quick`: versioni, spazi, icone, catalogo e setup di omp in
+  pochi secondi. **Non eseguire prima il preflight completo**: la pubblicazione ripete
+  tutti i controlli e si ferma da sola, quindi anteporlo aggiunge solo 5–9 minuti.
+  Per diagnosi: `npm run verify:nightly`, con `--full` per ignorare le prove in cache.
   Se fallisce il catalogo o l'impronta del setup di omp consulta `docs/COMMANDS.md`
   (§ 3 e § 6); se fallisce un altro gate correggi la causa, senza cancellare test
   o forzare prove verdi.
@@ -48,7 +61,7 @@ git commit -m "riepilogo di tutti i lavori inclusi"
 # 2. Push su main
 git push origin main
 
-# 3. Build locale e aggiornamento prerelease GitHub
+# 3. Build, verifiche e pubblicazione; attende anche l'installer Windows
 npm run nightly
 
 # 4. Verifica: gli asset si leggono dalla release per id. `gh release view` e
@@ -59,7 +72,8 @@ gh api "repos/{owner}/{repo}/releases/$(gh api 'repos/{owner}/{repo}/releases/ta
 La verifica è completa quando la prerelease `nightly` contiene l'installer del sistema
 operativo in uso (es. `.exe` su Windows) e `nightly.json`. Per compilare la matrice
 multipiattaforma completa in cloud è sempre possibile avviare manualmente
-`gh workflow run nightly.yml --ref main`.
+`gh workflow run nightly.yml --ref main`; in quel solo caso Linux blocca gli altri. Con
+`-f dry_run=true` lo stesso workflow compila e verifica senza pubblicare, e scalda le cache.
 ## Release stabile
 
 **Prima del bump, immagini delle novità (AGG-005).** Scegli in `[Unreleased]` i cambi
@@ -76,9 +90,9 @@ node scripts/release.mjs --notes    # note bilingui dell'ultima versione rilasci
 
 Quando l'utente richiede o conferma il rilascio, l'agente esegue la pipeline. Come per
 la Nightly, il rilascio include **tutte** le modifiche del working tree, parcheggiate
-comprese (per la stabile eseguire `npm run verify:nightly -- --full`, con rimando
-a `docs/COMMANDS.md` se fallisce il catalogo o l'impronta del setup di omp; nessun
-riuso dei gate della Nightly):
+comprese. Prima del bump basta `npm run verify:nightly -- --quick` (rimando a
+`docs/COMMANDS.md` se fallisce il catalogo o l'impronta del setup di omp): tutti i gate
+li esegue `release:macos`, senza riusare quelli della Nightly:
 ```bash
 # 1. Bump versioni e chiusura changelog
 npm run release -- 0.2.0
@@ -92,28 +106,36 @@ git add -A
 git commit -m "release: v0.2.0"
 git tag -a v0.2.0 --cleanup=verbatim -F .release-notes.md
 
-# 4. DMG universale su questo Mac, bozza su GitHub, push di main e tag
+# 4. Push di main, build cloud e DMG in parallelo, bozza su GitHub, tag
 npm run release:macos
 ```
 
 Non inviare il tag a mano: `npm run release:macos` lo fa per ultimo. Lo script:
 
 1. controlla che il working tree sia pulito, che il tag locale punti a HEAD e che `main`
-   contenga quello di GitHub;
-2. compila il DMG universale (`aarch64` + `x86_64`) con la versione di Rust fissata in
-   `release.yml` e lo firma con il certificato Apple del portachiavi;
-3. verifica versione, commit, architetture, firma e Team ID (`scripts/verify-macos-dmg.mjs`);
-4. carica il DMG in una **bozza** della release e invia insieme `main` e il tag.
+   contenga quello di GitHub, poi esegue i controlli rapidi;
+2. invia `main` e avvia `release.yml` per quel commit;
+3. esegue su macOS tipi, test JS, relay, poi test e lint Rust insieme alla compilazione del
+   DMG universale (`aarch64` + `x86_64`), con la versione di Rust fissata in `release.yml` e
+   il certificato Apple del portachiavi;
+4. verifica versione, commit, architetture, firma e Team ID (`scripts/verify-macos-dmg.mjs`);
+5. carica in una **bozza** il DMG e `macos.json`, l'esito delle verifiche legato al suo
+   SHA-256, e per ultimo invia il tag.
 
-Se un passo fallisce il tag non parte e non c'è nulla di pubblico: correggi, ricrea il tag
-se il commit cambia e rilancia; il DMG della bozza viene sostituito.
+Se un passo fallisce il tag non parte, il run viene annullato e non c'è una release pubblica.
+`main` contiene però già il commit di rilascio: correggi, ricrea il tag se il commit cambia
+e rilancia; il DMG della bozza viene sostituito.
 
-Il tag avvia `.github/workflows/release.yml`, che su GitHub Actions:
+Nel frattempo `.github/workflows/release.yml`, su GitHub Actions:
 
 - compila il NSIS `.exe` per Windows x64 e `.deb` e `.AppImage` per Linux x64;
-- esegue il gate frontend e i test e lint Rust su Windows, macOS e Linux;
-- scarica il DMG dalla bozza e ripete le verifiche del punto 3 contro il commit del tag;
+- esegue il gate frontend e i test e lint Rust su Windows e Linux;
+- aspetta tag e DMG, poi confronta `macos.json` con versione, commit e SHA-256;
 - pubblica la release, con note e `SHA256SUMS.txt`, solo se tutto è verde.
+
+Un tag inviato a mano non avvia più nulla: il workflow deve girare su `main`, perché le
+cache salvate sotto un tag non sono leggibili dalla release successiva. Le tiene calde
+`.github/workflows/cache-release.yml`.
 
 L'agente attende il workflow e controlla con `gh release view v0.2.0 --json isDraft,assets,url`
 che la release sia pubblica e che gli installer siano presenti.

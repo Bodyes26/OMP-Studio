@@ -12,6 +12,8 @@ Fonti utente, 2026-11-05, sessione corrente:
 - **F5:** «ok prepara un plan completo per tutte le ottimizzazioni».
 - **F6:** «ok procedi pure»: approvata l'esecuzione del piano NL0…NL8, senza autorizzare commit, push o pubblicazione.
 - **F7:** 2026-12-15, sessione corrente: «rendere i tempi di build 10 volte più veloci, anche sul run github quando viene eseguita la build per l'altro sistema operativo, senza togliere nessuna funzionalità all'applicazione». Estende esplicitamente l'ambito al cloud per il nuovo incarico; non autorizza commit, push o pubblicazione.
+- **F8:** 2026-12-28, sessione 01a2be68: «voglio che da quando scrivo di fare una build a quando posso scaricare l'aggiornamento in studio passino 5 minuti, 7 al massimo»; «sicuramente fai i punti da 1 a 4 come consigliato» (cloud in parallelo alla build locale, Windows nel cloud con il PC di riserva, cache della stabile su `main`, test macOS della stabile sul Mac); «non voglio regressioni».
+- **F9:** 2026-12-28, stessa sessione: «di linux ce ne frega relativamente […] se va la build in cloud bene ma se va in errore o non parte non è un problema, si recupererà al prossimo giro».
 
 F4 approva la direzione; F5 richiede il piano; F6 ne approva l'esecuzione. L'approvazione non prova implementazione o verifica e non autorizza a pubblicare.
 
@@ -30,6 +32,10 @@ F4 approva la direzione; F5 richiede il piano; F6 ne approva l'esecuzione. L'app
 | NLC-009 | F4, F5; vincolo operativo | attivo; progettato, non implementato | Preservare lavoro parcheggiato, versioni stabili, autorizzazione esplicita a pubblicare e identita del commit/installer. | Preparazione locale senza commit; dry-run non carica asset; un errore ripristina le versioni; modifica durante i controlli invalida la prova. |
 | NLC-010 | F1, F2, F5 | attivo; direzione approvata | Scegliere le ottimizzazioni con confronti locali omogenei, senza promettere durate non misurate. | Report prima/dopo sullo stesso scenario e toolchain, con cache fredda/calda distinte, numero di processi e risultati funzionali. |
 | NLC-011 | F7 | attivo; obiettivo 10× non verificato | Obiettivo di riduzione dei tempi di build 10× a parita' di scenario, anche sul run GitHub per l'altro sistema operativo, senza togliere funzionalita'. | Confronto omogeneo sul medesimo scenario; baseline run GitHub 49541272414: 31m42s, fasi macOS Cargo 619+584s e Windows test 454s. Nessuna verifica futura dichiarata come eseguita. |
+| NLC-012 | F8 | attivo; implementato, tempo **non verificato** | Dalla richiesta alla comparsa in Studio passano 5 minuti, 7 al massimo. Dal Mac il cloud parte insieme alla build locale; si pubblica solo con i gate verdi e Studio controlla subito gli aggiornamenti. | Chiedo una Nightly dal Mac: entro 7 minuti la barra di Studio propone la versione nuova e la release contiene anche l'installer Windows dello stesso commit. |
+| NLC-013 | F9 | attivo; implementato, non verificato su una pubblicazione | Linux non trattiene mai le altre piattaforme: ha un run separato, che nessuno attende. Un suo errore si recupera alla Nightly successiva. | Il run Linux fallisce: DMG e installer Windows escono lo stesso e lo script termina con successo. |
+
+NLC-012 precisa tre requisiti senza rimuoverli. NLC-002: dal Mac tipi, test JS e relay li controlla il gate cloud dello stesso commit, non più anche il preflight; la suite JS su macOS gira nella release stabile. NLC-005: Cargo resta occupato da un comando alla volta, gli harness già compilati girano insieme alla build. NLC-008: l'ambito cloud comprende ora anche la stabile. Per R-MI-37 il PC resta la riserva (`--remote`, o GitHub che rifiuta il run). Una Nightly lanciata dal PC segue ancora il percorso in serie e non è coperta dall'obiettivo.
 
 Nessun requisito esistente viene rimosso o sostituito. Il piano operativo e in `../PLAN.md`, sezione «Nightly locale Windows — accelerazione delle verifiche e del rilascio».
 
@@ -44,6 +50,12 @@ Nessun requisito esistente viene rimosso o sostituito. Il piano operativo e in `
 | 2026-11-05 | Help del test harness Rust | I test sono paralleli per default; `RUST_TEST_THREADS` non impostata nell'ambiente osservato. | Eseguibile lib-test esistente, opzioni `--list` e `--help`, sessione corrente. |
 | 2026-11-03 | Sei scenari Git/worktree dopo ottimizzazione fixture | 284 s complessivi, 221 processi Git, nessuna manutenzione automatica; pull a seed pronto 22,3 s. | `../diario/2026-11.md`, sessione 01a1a066. Misura storica, non rieseguita qui. |
 | 2026-12-15 | Run GitHub `49541272414` (baseline cloud per l'altro OS) | 31m42s complessivi; fasi macOS Cargo 619+584s, Windows test 454s. | Baseline riferita dall'utente in sessione; non rieseguita qui e non dichiarata come verifica dell'ottimizzazione. |
+| 2026-12-28 | Nightly reali del giorno, dal push al run cloud e dal run alla fine | Solo Mac: 8–10 min + 8–10 min. Con il PC: 18 min + 6–7 min. Prima del push l'agente eseguiva lo stesso preflight, 325–580 s. | Run `52240563003`, `52256233033`, `52273611226`, `52332016136`; log di sessione. |
+| 2026-12-28 | Passi locali isolati su Mac M1, una modifica Rust | Compilazione test 131–166 s, con sole tabelle di riga 72 s; clippy 33–61 s; harness 50 s da soli e 64 s insieme alla build; build del DMG 91 s insieme agli harness. | Sessione 01a2be68. |
+| 2026-12-28 | `npm run nightly -- --dry-run` sul percorso nuovo | Riuscito, file di versione ripristinati, nessun upload. 914,7 s perché senza cloud esegue in locale anche tipi, test JS e relay; carico della macchina fino a 82. Non è una misura di NLC-012. | Sessione 01a2be68. |
+| 2026-12-28 | Preflight Rust ripetuto senza modifiche | 301,6 s: test, clippy e doctest ricompilavano ogni volta. Causa presunta `CARGO_MANIFEST_DIR` impostata solo in alcuni comandi; corretta, **effetto non misurato**. | Sessione 01a2be68. |
+| 2026-12-28 | Run cloud di prova a cache fredda, senza pubblicare | Verde: gate 5,0 min, relay 2,4, build Windows 18,4, test Windows 11,0 e 7,9. Con la vecchia divisione i test Git duravano 262 s e il resto 14: divisione corretta dopo il run. | Run `52390491733`. |
+| 2026-12-28 | Release in «Solo build» a cache fredda | Verde: Windows 23,1 min, Linux 12,0. La cache ora è riusabile dallo stesso ramo; tempo a caldo non misurato. | Run `52390496664`. |
 
 Fallimento noto da correggere prima del confronto verde: `test/studio-docs.test.ts:272`, confronto percorso Windows lungo/alias 8.3. Non eliminarlo ne trasformarlo in uno skip.
 
