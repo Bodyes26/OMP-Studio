@@ -11,8 +11,6 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ## [Unreleased]
 
-## [2.0.2] - 2026-12-28
-
 ### Added
 
 - **Domande: Rispondi più tardi** — Se chiudi Studio con una domanda in attesa, alla ripresa della sessione il modulo si riapre da solo. L'ultima domanda rimasta senza risposta ha anche il pulsante «Rispondi ora» (ASK-033, ASK-034).
@@ -34,6 +32,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 - **Design: Margini simmetrici nei tooltip** — Tooltip, menu e liste compatte non lasciano più spazio vuoto a destra quando la barra di scorrimento non serve (D8).
 - **Chat: Ripresa senza ricaricare** — Quando riprendi una sessione, gli ultimi messaggi restano fermi a schermo mentre arriva il resto della conversazione, senza sparire e ricomparire (RSE-008).
+
 ## [2.0.1] - 2026-12-28
 
 ### Added

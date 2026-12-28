@@ -11,8 +11,6 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ## [Unreleased]
 
-## [2.0.2] - 2026-12-28
-
 ### Added
 
 - **Questions: Answer later** — If you close Studio while a question is waiting, the form reopens by itself when you resume the session. The last unanswered question also has an “Answer now” button (ASK-033, ASK-034).
@@ -34,6 +32,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 - **Design: Even tooltip spacing** — Tooltips, menus and compact lists no longer leave extra space on the right when no scrollbar is needed (D8).
 - **Chat: Resuming without a reload** — When you resume a session, the latest messages stay in place while the rest of the conversation loads, instead of disappearing and coming back (RSE-008).
+
 ## [2.0.1] - 2026-12-28
 
 ### Added
