@@ -136,11 +136,10 @@
 	// cambiati): il primo giro di riconoscimento torna completo, poi si
 	// riprende il percorso incrementale intorno al cursore.
 	let needsFullRecognize = false;
-	// Presenza di nodi e badge tracciati dal solo MutationObserver: al posto
-	// delle vecchie regole strutturali che ricalcolavano gli stili di mezzo
+	// Presenza di nodi tracciata dal solo MutationObserver: al posto delle
+	// vecchie regole strutturali che ricalcolavano gli stili di mezzo
 	// documento.
 	let hasEditorContent = $state(false);
-	let hasEditorBadge = $state(false);
 	// Il trigger annuncia subito i suoi campi; il rect del caret si legge una
 	// sola volta per frame, dopo la mutazione del DOM, non dentro l'evento.
 	let caretMeasureFrame = 0;
@@ -1803,8 +1802,6 @@
 			break;
 		}
 		if (hasEditorContent !== content) hasEditorContent = content;
-		const badge = el.querySelector('.chat-badge') !== null;
-		if (hasEditorBadge !== badge) hasEditorBadge = badge;
 	}
 
 	$effect(() => {
@@ -1841,7 +1838,6 @@
 		spellcheck="false"
 		class="composer-editable"
 		class:disabled
-		class:has-badge={hasEditorBadge}
 		oninput={handleInput}
 		onkeyup={handleKeyUp}
 		onclick={handleClick}
@@ -1933,15 +1929,13 @@
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
 		word-break: break-word;
-		transition: line-height var(--dur-gesture, 150ms) var(--ease-out);
 	}
 
-	/* Un badge grande (testo della stessa taglia del testo e padding interno)
-	   non ci sta nella riga da 24 px: con almeno un badge l'editor alza
-	   l'interlinea e la transizione accompagna il cambio di altezza quando
-	   il primo badge compare o l'ultimo sparisce (D006). */
-	.composer-editable.has-badge {
-		line-height: 32px;
+	/* I badge stanno nella riga da 24 px; quelli piu' alti (miniatura, citazione)
+	   la supererebbero di 1 px per l'allineamento al centro: il margine li
+	   compensa e l'interlinea resta uguale con e senza badge (CMP-087). */
+	.composer-editable :global(.chat-badge) {
+		margin-block: -1px;
 	}
 
 	/* Base pillola, forma, bordo, raggio, font e icona sono in app.css per tutte
@@ -2088,7 +2082,6 @@
 	}
 
 	@media (prefers-reduced-motion: reduce) {
-		.composer-editable,
 		.composer-editor-wrapper,
 		.composer-editable :global(.chat-badge--attachment),
 		.composer-editable :global(.chat-badge--ref),
@@ -2098,7 +2091,6 @@
 		}
 	}
 
-	:global(:root[data-animations='false']) .composer-editable,
 	:global(:root[data-animations='false']) .composer-editor-wrapper,
 	:global(:root[data-animations='false']) .composer-editable :global(.chat-badge--attachment),
 	:global(:root[data-animations='false']) .composer-editable :global(.chat-badge--ref),

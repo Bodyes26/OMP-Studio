@@ -14,6 +14,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ### Changed
 
 - **Design: Interruttori uguali ovunque** — Tutti gli interruttori, compreso quello che compare quando unisci più task, hanno la stessa forma a pillola del menu Assistente del progetto (GRA-021).
+- **Composer: Righe sempre alla stessa distanza** — Quando inserisci un comando con `/`, un file o un allegato, lo spazio tra le righe non aumenta più, in chat e nel companion (CMP-087).
 
 ## [2.0.1] - 2026-12-28
 

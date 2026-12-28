@@ -14,6 +14,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 ### Changed
 
 - **Design: Matching switches everywhere** — All switches, including the one shown when you merge several tasks, now have the same pill shape as the project’s Assistant menu (GRA-021).
+- **Composer: Consistent line spacing** — Adding a `/` command, a file or an attachment no longer increases the space between lines, in chat and in the companion (CMP-087).
 
 ## [2.0.1] - 2026-12-28
 
