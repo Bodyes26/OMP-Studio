@@ -13,7 +13,7 @@ import { phoneActionNotices } from '#lib/github/relayActionResult.ts';
 import type { AgentSession } from '#lib/agent/session.svelte.ts';
 import { remoteStore } from './remoteStore.svelte';
 import { remoteBridge } from './bridge';
-import { normalizeProjectPath, projectStore } from '#lib/stores/projects.svelte.ts';
+import { projectStore } from '#lib/stores/projects.svelte.ts';
 import { projectOrder } from '#lib/stores/projectOrder.svelte.ts';
 import { dispatchConfirmationsStore } from '#lib/lanes/dispatchConfirmations.svelte.ts';
 import { laneStore } from '#lib/stores/lanes.svelte.ts';
@@ -30,7 +30,7 @@ import { buildRemoteSessionSnapshot } from './completion.svelte';
 import { linkStore } from '#lib/backend/link.svelte.ts';
 import { githubStore } from '#lib/stores/github.svelte.ts';
 import { copyKeyOf, projectLinks } from '#lib/stores/projectLinks.svelte.ts';
-import { publishedProjectIdentity } from '#lib/stores/projectCopyIdentity.ts';
+import { publishedProjectIdentity, resolveGitIdentity } from '#lib/stores/projectCopyIdentity.ts';
 import { invoke } from '#lib/backend/ipc.ts';
 import type { DesktopHostSnapshot } from '#lib/backend/host.ts';
 import { laneSurfaceStore } from '#lib/stores/laneSurfaces.svelte.ts';
@@ -121,10 +121,12 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 		// Dipendenze e calcoli separati per parte: una variazione di attivita'
 		// delle sessioni non rifa' identita' progetti e corsie (PERF-020).
 		const projectInputs = $derived(projects.map((p) => {
-			const upstream = p.canonicalProjectPath
-				? githubStore.upstreamByPath[normalizeProjectPath(p.canonicalProjectPath).toLowerCase()]
-				: undefined;
-			const slug = upstream?.repoSlug ?? null;
+			// `upstreamFor` scarta lo stato letto da un'altra macchina sullo stesso percorso.
+			const upstream = resolveGitIdentity(
+				githubStore.upstreamFor(p.machineId, p.canonicalProjectPath),
+				projectStore.knownIdentityOf(p)
+			);
+			const slug = upstream.repoSlug;
 			const identityInput = {
 				canonicalProjectPath: p.canonicalProjectPath,
 				upstream,

@@ -836,7 +836,9 @@
 		gap: 6px;
 		flex: none;
 		height: 24px;
-		padding: 0 2px;
+		/* Il margine negativo compensa la tinta: il testo resta allineato alla barra. */
+		margin: 0 -4px;
+		padding: 0 6px;
 		border: 0;
 		border-radius: var(--radius-sm);
 		background: transparent;
@@ -852,8 +854,8 @@
 		color: var(--ink);
 	}
 	.dock-tab[aria-expanded='true'] {
+		background: var(--bg-active);
 		color: var(--ink);
-		box-shadow: inset 0 -2px var(--brand-ink);
 	}
 	.dock-tab[aria-expanded='true'] .dock-ring-fg {
 		color: var(--brand-ink);

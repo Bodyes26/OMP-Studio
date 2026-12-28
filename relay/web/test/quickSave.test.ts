@@ -2,7 +2,7 @@ import './setup.ts';
 import { afterEach, beforeEach, expect, it } from 'bun:test';
 import { connection } from '../src/connection.svelte.ts';
 import { workSheet } from '../src/work.svelte.ts';
-import type { HostSummary, RemoteProject } from '../../src/protocol.ts';
+import type { HostSummary, RemoteProject, RemoteTask } from '../../src/protocol.ts';
 
 const original = { hosts: connection.hosts, hostStates: connection.hostStates, sendCommand: connection.sendCommand };
 
@@ -68,6 +68,19 @@ beforeEach(() => {
 afterEach(() => {
 	workSheet.close();
 	Object.assign(connection, original);
+});
+
+it('R-REM-19: il salvataggio rapido conta la coda unica, non quella di una copia', () => {
+	const task = (id: string, status: 'queued' | 'in_progress', updatedAt: number): RemoteTask => ({
+		id, status, updatedAt, title: id, prompt: id, position: 0, schedule: null, resume: false, next: false
+	});
+	const states = connection.hostStates;
+	// `a` e' replicato, `b` e' gia' partito sul PC, `c` non e' ancora arrivato al PC.
+	states.mac!.state.projects[0]!.tasks = [task('a', 'queued', 1), task('b', 'queued', 1), task('c', 'queued', 1)];
+	states.pc!.state.projects[0]!.tasks = [task('a', 'queued', 1), task('b', 'in_progress', 2)];
+
+	expect(workSheet.projects).toHaveLength(1);
+	expect(workSheet.queuedCounts.get(workSheet.projects[0]!)).toBe(2);
 });
 
 it('RemoteCompanion-01: lo staging usa il progetto della copia proposta, non l id della chat', async () => {

@@ -29,6 +29,24 @@ export interface CopyIdentityInput {
 	multiMachine?: boolean;
 }
 
+/** Identita' git di una copia, letta adesso o ricordata. */
+type GitIdentity = { repoSlug?: string | null; rootCommit?: string | null };
+
+/**
+ * Stato git letto adesso, completato con l'identita' ricordata (R-MI-45): finche'
+ * git non risponde la copia non deve sembrare un altro progetto, ne' in barra
+ * ne' sul telefono, dove la stessa coda comparirebbe due volte (R-REM-19).
+ */
+export function resolveGitIdentity(
+	status: GitIdentity | null | undefined,
+	known: GitIdentity | null | undefined
+): { repoSlug: string | null; rootCommit: string | null } {
+	return {
+		repoSlug: status?.repoSlug ?? known?.repoSlug ?? null,
+		rootCommit: status?.rootCommit ?? known?.rootCommit ?? null
+	};
+}
+
 /**
  * Identita' della copia nella forma che conosce `groupByRepository`.
  * `rootConfirmed` resta `false`: le copie senza origin si uniscono solo con

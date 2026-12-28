@@ -41,6 +41,7 @@ import {
 	groupProjects,
 	machineOptions,
 	machinesAreLinked,
+	mergedTasks,
 	proposedMachine,
 	runTaskTarget,
 	type TaskRunTarget
@@ -207,6 +208,16 @@ class WorkSheetStore {
 	 */
 	get projectGroups(): ProjectGroup[] {
 		return groupProjects(connection.hosts, connection.hostStates);
+	}
+
+	/** Lavori in coda per copia, contati sulla coda unica del progetto (R-REM-19). */
+	get queuedCounts(): Map<RemoteProject, number> {
+		const counts = new Map<RemoteProject, number>();
+		for (const group of this.projectGroups) {
+			const count = mergedTasks(group).length;
+			for (const copy of group.copies) counts.set(copy.project, count);
+		}
+		return counts;
 	}
 
 	get projects(): RemoteProject[] {

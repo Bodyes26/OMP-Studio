@@ -41,6 +41,7 @@
 		const own = sorted.find((candidate) => candidate.id === chatProjectId);
 		return own ? [own, ...sorted.filter((candidate) => candidate !== own)] : sorted;
 	});
+	const queuedCounts = $derived(workSheet.queuedCounts);
 	const quickImages = $derived(workSheet.quick?.images.length ?? 0);
 
 	/** Conferma della programmazione: senza progetto prima si sceglie dove. */
@@ -165,7 +166,7 @@
 				<p class="group-label">{t('saveAsTaskInto')}</p>
 				<div class="list" role="list">
 					{#each quickProjects as candidate (candidate.id)}
-						{@const queued = candidate.tasks.filter((task) => task.status === 'queued').length}
+						{@const queued = queuedCounts.get(candidate) ?? 0}
 						<button
 							type="button"
 							class="item"

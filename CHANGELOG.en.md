@@ -24,6 +24,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 - **Chat: Task description first** — In compact tool rows, the file or command uses only the space left after the agent’s description (ATT-004).
 - **Machines: Error 500 when switching projects** — Returning to a project on another computer with files open in the editor no longer crashes Studio to a “500” page, and your chats stay open (R-MI-84).
+- **Remote: Queue counted once** — A project open on several computers stays on a single row even right after Studio starts, so its tasks no longer appear twice. “Save as work” shows the same count (R-REM-17, R-REM-19).
+- **Agents: Open subagent list** — In the bar above the composer, the open section has a neutral tint instead of a colored underline (VSUB-012).
 
 ## [2.0.0] - 2026-12-27
 

@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 
 import {
 	publishedProjectIdentity,
-	repositoryIdentityOf
+	repositoryIdentityOf,
+	resolveGitIdentity
 } from '../src/lib/stores/projectCopyIdentity.ts';
 import { groupByRepository, identityKey } from '../src/lib/stores/projectIdentity.ts';
 import { buildHostState, buildLaneStates } from '../src/lib/remote/projection.ts';
@@ -39,6 +40,15 @@ describe('identita pubblicata delle copie (R-REM-17)', () => {
 			identityKey(repositoryIdentityOf(mac)),
 			identityKey(repositoryIdentityOf(pc))
 		);
+	});
+
+	it('prima della lettura git pubblica l’identita ricordata, poi vince git (R-MI-45)', () => {
+		const known = { repoSlug: 'bodyes26/omp-studio', rootCommit: 'abc123' };
+		const publish = (status: Parameters<typeof resolveGitIdentity>[0]) =>
+			publishedProjectIdentity({ canonicalProjectPath: '/dev/omp', upstream: resolveGitIdentity(status, known) });
+		assert.equal(publish(null), 'origin:bodyes26/omp-studio', 'senza chiave il telefono mostrerebbe due righe e due code');
+		assert.equal(publish({ repoSlug: null, rootCommit: 'abc123' }), 'origin:bodyes26/omp-studio');
+		assert.equal(publish({ repoSlug: 'bodyes26/altro' }), 'origin:bodyes26/altro');
 	});
 
 	it('la rinomina unisce la copia rimasta col nome di prima (R-MI-32)', () => {

@@ -24,6 +24,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 - **Chat: Prima la descrizione del lavoro** — Nelle righe compatte degli strumenti, il file o il comando occupa solo lo spazio che resta dopo la descrizione dell’agente (ATT-004).
 - **Macchine: Errore 500 cambiando progetto** — Tornando su un progetto di un altro computer con file aperti nell’editor, Studio non si blocca più con la pagina «500» e le chat restano aperte (R-MI-84).
+- **Remote: Coda contata una volta** — Un progetto aperto su più computer resta una riga sola anche subito dopo l’avvio di Studio, quindi i suoi task non compaiono più due volte. «Salva come lavoro» mostra lo stesso conteggio (R-REM-17, R-REM-19).
+- **Agenti: Elenco dei subagenti aperto** — Nella barra sopra il composer la sezione aperta ha una tinta neutra al posto della sottolineatura colorata (VSUB-012).
 
 ## [2.0.0] - 2026-12-27
 

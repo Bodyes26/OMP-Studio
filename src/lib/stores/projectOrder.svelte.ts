@@ -6,7 +6,7 @@ import { taskStore } from './tasks.svelte';
 import { linkStore } from '#lib/backend/link.svelte.ts';
 import { githubStore } from './github.svelte';
 import type { RepositoryIdentity } from './projectIdentity.ts';
-import { groupByRepositoryPerMachine, repositoryIdentityOf } from './projectCopyIdentity.ts';
+import { groupByRepositoryPerMachine, repositoryIdentityOf, resolveGitIdentity } from './projectCopyIdentity.ts';
 import { copyKeyOf, projectLinks } from './projectLinks.svelte.ts';
 import { tileCopy } from './projectCopies.ts';
 import { copyNeedsAttention } from './projectActivity.ts';
@@ -30,14 +30,13 @@ function identityOfCopy(project: Project, multiMachine: boolean): RepositoryIden
 		?? (lanePath && lanePath !== (path as string)
 			? githubStore.upstreamFor(project.machineId, lanePath)
 			: null);
-	const known = projectStore.knownIdentityOf(project);
-	const repoSlug = status?.repoSlug ?? known?.repoSlug ?? null;
-	const rootCommit = status?.rootCommit ?? known?.rootCommit ?? null;
+	const upstream = resolveGitIdentity(status, projectStore.knownIdentityOf(project));
+	const { repoSlug } = upstream;
 	// La regola vive in `projectCopyIdentity.ts`: la usa anche la proiezione
 	// verso il relay, e barra e telefono devono fondere le stesse copie.
 	return repositoryIdentityOf({
 		canonicalProjectPath: path,
-		upstream: { repoSlug, rootCommit },
+		upstream,
 		// Nome attuale su GitHub: unisce la copia rimasta col nome di prima
 		// di una rinomina (R-MI-32). Solo con progetti di altre macchine in
 		// barra: su una macchina sola non c'è nulla da unire.
