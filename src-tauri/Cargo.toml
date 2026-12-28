@@ -14,7 +14,17 @@ edition = "2021"
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "omp_studio_app_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Solo `rlib`: `staticlib` e `cdylib` del modello Tauri servono ad Android e iOS. Su
+# desktop nessuno li usa e la sola `.a` occupava 1,26 GB a ogni variante compilata.
+crate-type = ["rlib"]
+# Nessun esempio eseguibile nei commenti e nessun test in `main.rs`: senza queste due
+# righe `cargo test` ricompila la libreria una seconda volta per provarne zero.
+doctest = false
+
+[[bin]]
+name = "omp-studio-app"
+path = "src/main.rs"
+test = false
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -137,6 +147,15 @@ incremental = true
 
 [profile.nightly.package."*"]
 opt-level = 2
+
+# Debug e test: numeri di riga nei panic e nei backtrace, senza i dati per ispezionare
+# le variabili con un debugger, che pesano su compilazione, link, RAM e disco.
+# Per una sessione di debugger: `CARGO_PROFILE_DEV_DEBUG=full cargo build`.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 # Argon2id non ottimizzato impiega 0,6 s per derivare l'indice della casella e
 # oltre 1 s con la suite di test in parallelo: il test RV-R5 «sotto il secondo»

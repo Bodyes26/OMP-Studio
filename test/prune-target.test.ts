@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { pruneTarget } from '../scripts/prune-target.mjs';
+import { getWorkspacePackages, pruneTarget } from '../scripts/prune-target.mjs';
 
 const DAY = 86_400_000;
 const NOW = Date.now();
@@ -30,6 +30,31 @@ describe('Pulizia di target prima della Nightly (prune-target.mjs)', () => {
 		utimesSync(join(target, name, '.fingerprint'), time, time);
 		utimesSync(join(target, name), time, time);
 	};
+
+	// Unita' nel formato nuovo di Cargo: `build/<pacchetto>/<hash>/fingerprint`.
+	// `id` fa da impronta; Cargo la scrive in esadecimale little-endian nel file
+	// dell'unita' e come intero a 64 bit in chi la usa.
+	const unit = (profileName: string, pkg: string, kind: string, id: bigint, deps: bigint[], daysAgo: number) => {
+		const bytes = Buffer.alloc(8);
+		bytes.writeBigUInt64LE(id);
+		const hash = bytes.toString('hex');
+		const relative = `${profileName}/build/${pkg}/${hash}`;
+		const fingerprint = dir(`${relative}/fingerprint`, daysAgo);
+		writeFileSync(join(fingerprint, kind), hash);
+		writeFileSync(
+			join(fingerprint, `${kind}.json`),
+			`{"rustc":1,"deps":[${deps.map((dep) => `[1,"dep",false,${dep}]`).join(',')}],"local":[]}`
+		);
+		const time = new Date(NOW - daysAgo * DAY);
+		utimesSync(fingerprint, time, time);
+		utimesSync(join(target, relative), time, time);
+		return join(target, relative);
+	};
+	const newProfile = (name: string) => {
+		mkdirSync(join(target, name), { recursive: true });
+		writeFileSync(join(target, name, '.cargo-lock'), '');
+	};
+	const packages = ['app'];
 
 	beforeEach(() => {
 		target = mkdtempSync(join(tmpdir(), 'omp-prune-target-'));
@@ -79,6 +104,67 @@ describe('Pulizia di target prima della Nightly (prune-target.mjs)', () => {
 		rmSync(join(target, '.prune-size-check'));
 		const again = pruneTarget({ targetDir: target, now: NOW, limits: { maxTargetBytes: 1 } });
 		assert.deepEqual(again.removed, [], 'l ultimo profilo resta anche sopra soglia');
+	});
+
+	it('formato nuovo: toglie le versioni superate e le sole dipendenze che nessuno usa piu', () => {
+		newProfile('debug');
+		// Oltre 2^53: letta come numero JavaScript non corrisponderebbe piu'.
+		const deep = 18147399225752235593n;
+		const live = [
+			unit('debug', 'app', 'lib-app', 10n, [20n], 0),
+			unit('debug', 'app', 'test-lib-app', 11n, [20n], 25),
+			unit('debug', 'app', 'lib-app', 12n, [21n], 2),
+			unit('debug', 'serde', 'lib-serde', 20n, [deep], 60),
+			unit('debug', 'serde', 'lib-serde', 21n, [], 60),
+			unit('debug', 'syn', 'lib-syn', deep, [], 60),
+			unit('debug', 'appena-compilata', 'lib-x', 30n, [], 1)
+		];
+		const stale = [
+			unit('debug', 'app', 'lib-app', 13n, [22n], 5),
+			unit('debug', 'serde', 'lib-serde', 22n, [], 60)
+		];
+
+		const result = pruneTarget({ targetDir: target, packages, now: NOW });
+
+		assert.deepEqual(result.removed.map((item) => item.path).sort(), stale.sort());
+		assert.ok(live.every((path) => existsSync(path)));
+	});
+
+	it('formato nuovo: con --target tiene le macro compilate nel profilo dell host', () => {
+		newProfile('release');
+		newProfile('x86_64-apple-darwin/release');
+		unit('x86_64-apple-darwin/release', 'app', 'lib-app', 10n, [20n], 0);
+		const macro = unit('release', 'serde_derive', 'lib-serde_derive', 20n, [], 20);
+
+		assert.deepEqual(pruneTarget({ targetDir: target, packages, now: NOW }).removed, []);
+		assert.ok(existsSync(macro));
+	});
+
+	it('formato nuovo: se i collegamenti fra impronte non tornano tiene tutte le dipendenze', () => {
+		newProfile('debug');
+		unit('debug', 'app', 'lib-app', 10n, [99n], 0);
+		unit('debug', 'serde', 'lib-serde', 20n, [], 60);
+
+		assert.deepEqual(pruneTarget({ targetDir: target, packages, now: NOW }).removed, []);
+	});
+
+	it('toglie i resti del formato vecchio solo dove il profilo usa quello nuovo', () => {
+		profile('nightly', 10);
+		profile('debug', 10);
+		const oldBuild = dir('debug/build/serde-0123456789abcdef', 10);
+		unit('debug', 'app', 'lib-app', 10n, [], 0);
+
+		const result = pruneTarget({ targetDir: target, packages, now: NOW });
+
+		assert.deepEqual(
+			result.removed.map((item) => item.path).sort(),
+			[join(target, 'debug', '.fingerprint'), join(target, 'debug', 'deps'), oldBuild].sort()
+		);
+		assert.ok(existsSync(join(target, 'nightly', 'deps')));
+	});
+
+	it('riconosce i crate del workspace dai manifest', () => {
+		assert.deepEqual(getWorkspacePackages(join(import.meta.dirname, '..')), ['omp-studio-app', 'omp-studio-setup']);
 	});
 
 	it('in prova non cancella nulla', () => {

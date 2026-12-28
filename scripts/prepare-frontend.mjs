@@ -10,7 +10,9 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { withFileLock } from './file-lock.mjs';
 import { killProcessTree } from './nightly-rust.mjs';
+import { writeParaglideDeclarations } from './paraglide-declarations.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -19,11 +21,10 @@ const PARAGLIDE_ARGS = [
 	'--project', './project.inlang',
 	'--outdir', './src/lib/paraglide',
 	'--strategy', 'baseLocale',
-	'--emit-ts-declarations',
 	'--output-structure', 'locale-modules',
 	'--disable-async-local-storage'
 ];
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 
 function sha256(content) {
 	return createHash('sha256').update(content).digest('hex');
@@ -163,29 +164,35 @@ export async function prepareFrontend(root, { signal, stdio = 'inherit' } = {}) 
 
 	signal?.throwIfAborted();
 
-	// 1. Paraglide compile
-	// Nei controlli ogni processo Node importa i messaggi: migliaia di moduli
-	// piccoli moltiplicano l'I/O sotto antivirus. Il bundle produzione resta
-	// al plugin Vite, con la sua struttura per messaggio e il tree-shaking.
-	// Il riuso salta la compilazione solo se impronta degli input e contenuto
-	// di ogni file generato coincidono: un file rimosso/ripristinato o
-	// corrotto obbliga sempre a ricompilare.
-	const inputsDigest = hashInputs(targetRoot);
-	if (!paraglideIsCurrent(targetRoot, inputsDigest)) {
+	await withFileLock(join(targetRoot, 'node_modules', '.cache', 'omp-studio', 'prepare-frontend.lock'), async () => {
+		// 1. Paraglide compile
+		// Nei controlli ogni processo Node importa i messaggi: migliaia di moduli
+		// piccoli moltiplicano l'I/O sotto antivirus. Il bundle produzione resta
+		// al plugin Vite, con la sua struttura per messaggio e il tree-shaking.
+		// Il riuso salta la compilazione solo se impronta degli input e contenuto
+		// di ogni file generato coincidono: un file rimosso/ripristinato o
+		// corrotto obbliga sempre a ricompilare.
+		const inputsDigest = hashInputs(targetRoot);
+		if (!paraglideIsCurrent(targetRoot, inputsDigest)) {
+			const compile = (extra = []) => execStep(
+				process.execPath,
+				[paraglideBin, ...PARAGLIDE_ARGS, ...extra],
+				{ cwd: targetRoot, signal, stdio, label: 'Paraglide compile' }
+			);
+			await compile();
+			if (!(await writeParaglideDeclarations(targetRoot, join(targetRoot, 'src', 'lib', 'paraglide')))) {
+				await compile(['--emit-ts-declarations']);
+			}
+			recordParaglideCache(targetRoot, inputsDigest);
+		}
+
+		// 2. SvelteKit sync
 		await execStep(
 			process.execPath,
-			[paraglideBin, ...PARAGLIDE_ARGS],
-			{ cwd: targetRoot, signal, stdio, label: 'Paraglide compile' }
+			[svelteKitBin, 'sync'],
+			{ cwd: targetRoot, signal, stdio, label: 'SvelteKit sync' }
 		);
-		recordParaglideCache(targetRoot, inputsDigest);
-	}
-
-	// 2. SvelteKit sync
-	await execStep(
-		process.execPath,
-		[svelteKitBin, 'sync'],
-		{ cwd: targetRoot, signal, stdio, label: 'SvelteKit sync' }
-	);
+	}, { signal });
 }
 
 

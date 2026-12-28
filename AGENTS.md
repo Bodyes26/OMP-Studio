@@ -198,8 +198,18 @@ Comandi:
   **MAI lanciare `npm run tauri -- dev`, `cargo run` o eseguire `omp-studio-app.exe`**: Studio è l'applicazione in cui l'utente sta già lavorando; avviare una seconda istanza innesca il controllo nativo `single_instance` e ruba il focus del sistema operativo mentre l'utente sta scrivendo altrove (Chrome, editor, Word, ecc.). Per verificare le modifiche usare esclusivamente `npm test`, `npm run check`, `cargo test`, o al più Vite nel browser (`npm run dev`), mai il binario desktop completo.
 - **File locking Windows**:
   Non tentare di eliminare o sovrascrivere file `.exe` o artefatti di build mentre l'applicazione OMP Studio o altri processi correlati sono in esecuzione.
-- **Timeout comandi di verifica e build (subito 1200s)**:
-  Quando si eseguono verifiche complete o build (`npm run verify:nightly`, `npm run nightly`, `cargo test` globale), impostare **SEMPRE subito `timeout: 1200`** (20 minuti) nel tool di esecuzione bash. L'esecuzione di centinaia di test nativi Rust con fork di processi `git.exe` su Windows con antivirus attivo (Sophos) richiede diversi minuti; non usare mai timeout inferiori (es. 180s, 300s o 600s) per non interrompere i test a metà costringendo a ripetere prove già parzialmente eseguite.
+- **Timeout, da impostare subito nel tool bash**: un comando interrotto si ripete da capo.
+  - `timeout: 3600` per `npm run nightly`, `npm run release:macos` e l'attesa di un run cloud
+    (`gh run watch <id> --exit-status --interval 30`, non un ciclo di `sleep`). A dicembre 2026
+    il limite di 1200 s ha ucciso 14 di queste attese, quasi 5 ore perse.
+  - `timeout: 1200` per `npm run verify:nightly` e per `cargo test` senza filtro: su Windows
+    l'antivirus (Sophos) rallenta centinaia di processi `git.exe`.
+- **Un solo comando pesante alla volta** (`npm run check`, `npm test` completo, `cargo …`, build):
+  il Mac ha 8 GB di RAM e sovrapposti durano dal 20 al 50% in più. I subagenti non li lanciano:
+  provano al massimo i test dei propri file, e il principale esegue i controlli una volta alla fine.
+- **Spazio su disco**: `npm run prune:target` toglie da `src-tauri/target` ciò che Cargo non usa più;
+  parte da solo con `npm run verify:nightly`. Non cancellare tutta la cartella: costringe a
+  ricompilare ogni dipendenza.
 
 ## 6. Esplorazione e ricerca: quando delegare
 
