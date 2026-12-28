@@ -132,7 +132,7 @@ Opzioni:
 `);
 }
 
-function runCommand(cmd, args, options = {}) {
+export function runCommand(cmd, args, options = {}) {
 	const res = spawnSync(cmd, args, {
 		cwd: ROOT,
 		stdio: options.stdio || 'inherit',
@@ -280,7 +280,7 @@ function installSignalHandlers() {
 
 // Una sola chiamata Git restituisce sia lo stato del working tree sia HEAD:
 // evita due processi per lo stesso controllo prima e dopo il preflight.
-function readWorkingTreeSnapshot() {
+export function readWorkingTreeSnapshot() {
 	const res = spawnSync('git', ['status', '--porcelain=v2', '--branch'], { cwd: ROOT, encoding: 'utf8' });
 	if (res.error || res.status !== 0) {
 		return { error: true, message: res.error?.message || `git status terminato con codice ${res.status}` };
@@ -326,7 +326,7 @@ function getCommitSha(snapshot = null) {
 	return res.stdout.trim();
 }
 
-function verifyGhAuth() {
+export function verifyGhAuth() {
 	const res = spawnSync('gh', ['auth', 'status'], { cwd: ROOT, stdio: 'ignore' });
 	if (res.error || res.status !== 0) {
 		throw new Error(
@@ -344,15 +344,15 @@ const MAC_SIGNING_IDENTITY = 'Apple Development: apple@maurizioactis.it (PRF667R
 
 // La firma ad-hoc della configurazione lega l'identita' dell'app all'hash del
 // binario: ogni aggiornamento sembrerebbe un'altra app e macOS richiederebbe di
-// nuovo permessi e accesso al portachiavi. La Nightly locale deve quindi usare
-// lo stesso certificato delle build cloud, o non partire.
-function useMacSigningIdentity() {
+// nuovo permessi e accesso al portachiavi. Nightly locale e DMG della stabile
+// devono quindi usare lo stesso certificato delle build cloud, o non partire.
+export function useMacSigningIdentity() {
 	const identity = process.env.APPLE_SIGNING_IDENTITY || MAC_SIGNING_IDENTITY;
 	const res = spawnSync('security', ['find-identity', '-p', 'codesigning'], { encoding: 'utf8' });
 	if (res.status !== 0 || !res.stdout.includes(`"${identity}"`)) {
 		throw new Error(
 			`Identita' di firma macOS "${identity}" assente dal portachiavi: importa il certificato ` +
-				'(vedi docs/DECISIONS.md, firma macOS) prima di pubblicare la Nightly.'
+				'(vedi docs/DECISIONS.md, firma macOS) prima di pubblicare.'
 		);
 	}
 	process.env.APPLE_SIGNING_IDENTITY = identity;

@@ -11,7 +11,7 @@ on:
         required: false
         type: string
       build_only:
-        description: "Solo build: verifica e conserva gli installer del commit selezionato, senza pubblicare"
+        description: "Solo build: verifica e conserva gli installer Windows e Linux del commit selezionato, senza pubblicare"
         type: boolean
         default: false
 
@@ -149,6 +149,70 @@ jobs:
       - name: Lint del backend Rust
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
+  # Il DMG universale nasce su un Mac locale (`npm run release:macos`), che lo carica
+  # nella bozza della release prima di inviare il tag. Qui non si compila: si
+  # dimostra che il DMG appartiene al commit del tag e che la firma e' valida.
+  macos:
+    name: Verifica DMG macOS universal
+    needs: resolve
+    if: github.event_name != 'workflow_dispatch' || !inputs.build_only
+    permissions:
+      # Le bozze sono visibili solo a chi puo' scrivere le release.
+      contents: write
+    runs-on: macos-15
+    steps:
+      - name: Checkout del commit verificato
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.target_sha }}
+          persist-credentials: false
+
+      - name: Installa Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Scarica il DMG dalla bozza della release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          dmg="OMP.Studio_${VERSION}_universal.dmg"
+          # Una bozza non compare in releases/tags/<tag>: si cerca nell'elenco.
+          asset_id=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$RELEASE_TAG\") | .assets[] | select(.name == \"$dmg\") | .id")
+          if ! [[ "$asset_id" =~ ^[0-9]+$ ]]; then
+            echo "::error::Atteso un solo $dmg nella release $RELEASE_TAG. Compilalo sul Mac con: npm run release:macos"
+            exit 1
+          fi
+          mkdir -p staging
+          gh api -H "Accept: application/octet-stream" "repos/$GH_REPO/releases/assets/$asset_id" > "staging/$dmg"
+
+      - name: Verifica provenienza, architetture e firma
+        shell: bash
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          TARGET_SHA: ${{ needs.resolve.outputs.target_sha }}
+          REQUIRE_TEAM_ID: ${{ github.repository == 'Bodyes26/OMP-Studio' && needs.resolve.outputs.is_candidate != 'true' }}
+          NOTARIZATION_CONFIGURED: ${{ secrets.APPLE_ID != '' && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          args=(--dmg "staging/OMP.Studio_${VERSION}_universal.dmg" --version "$VERSION" --commit "$TARGET_SHA")
+          if [ "$REQUIRE_TEAM_ID" = "true" ]; then args+=(--require-team-id); fi
+          if [ "$NOTARIZATION_CONFIGURED" = "true" ]; then args+=(--require-notarization); fi
+          node scripts/verify-macos-dmg.mjs "${args[@]}"
+
+      - name: Conserva il DMG verificato
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-universal
+          path: staging/*
+          if-no-files-found: error
+
   # Bundle separati dai test: partono subito dopo resolve, in parallelo con
   # gate e test, cosi' il gate frontend non aggiunge ~180s a ogni piattaforma.
   build:
@@ -163,13 +227,6 @@ jobs:
             build_args: --bundles nsis
             artifact_name: windows-x64
             artifact_dir: src-tauri/target/release/bundle/nsis
-          - name: macOS universal
-            os: macos-15
-            # `app` tiene `OMP Studio.app` accanto al DMG: senza, Tauri lo cancella
-            # e la verifica della firma qui sotto non trova il bundle (come nightly.yml).
-            build_args: --bundles app,dmg --target universal-apple-darwin
-            artifact_name: macos-universal
-            artifact_dir: src-tauri/target/universal-apple-darwin/release/bundle/dmg
           - name: Linux x64
             os: ubuntu-22.04
             build_args: --bundles deb,appimage
@@ -208,10 +265,6 @@ jobs:
             librsvg2-dev \
             patchelf
 
-      - name: Installa i target macOS universal
-        if: runner.os == 'macOS'
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-
       # Cache del bundle stabile, separata dai test e dalla Nightly: il profilo
       # `release` (opt-level 3, Thin LTO) produce artefatti incompatibili con
       # `nightly`. La chiave distinta per sistema operativo permette il riuso
@@ -226,73 +279,13 @@ jobs:
       - name: Installa le dipendenze
         run: bun install --frozen-lockfile
 
-      - name: Importa il certificato di firma macOS
-        if: runner.os == 'macOS'
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-        run: bash scripts/ci-import-macos-cert.sh
-
       - name: Compila gli installer
         shell: bash
         env:
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           WINDOWS_CERTIFICATE_THUMBPRINT: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}
           CI: "true"
-          # Con CI=true il bundler salta lo script Finder del DMG: niente sfondo ne'
-          # posizioni delle icone. Questa variabile lo fa eseguire comunque.
-          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
-        run: |
-          # Un secret assente arriva come stringa vuota, e per Tauri una variabile
-          # vuota e' comunque impostata: senza identita' resta la firma ad-hoc della
-          # configurazione, senza APPLE_ID niente notarizzazione.
-          for name in APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
-            [ -n "${!name:-}" ] || unset "$name"
-          done
-          bun tauri build ${{ matrix.build_args }}
+        run: bun tauri build ${{ matrix.build_args }}
 
-      - name: Verifica firma e notarizzazione macOS
-        if: runner.os == 'macOS'
-        shell: bash
-        env:
-          SIGNING_CONFIGURED: ${{ secrets.APPLE_CERTIFICATE != '' && 'true' || 'false' }}
-          NOTARIZATION_CONFIGURED: ${{ secrets.APPLE_ID != '' && 'true' || 'false' }}
-          REQUIRE_TEAM_ID: ${{ github.repository == 'Bodyes26/OMP-Studio' && (needs.resolve.outputs.is_candidate != 'true' || inputs.build_only) }}
-        run: |
-          set -euo pipefail
-          APP="src-tauri/target/universal-apple-darwin/release/bundle/macos/OMP Studio.app"
-          if [ "$REQUIRE_TEAM_ID" = "true" ] && [ "$SIGNING_CONFIGURED" != "true" ]; then
-            echo "::error::La build stabile ufficiale richiede un certificato macOS con Team ID (R-MI-66)."
-            exit 1
-          fi
-          if [ "$SIGNING_CONFIGURED" != "true" ]; then
-            echo "::warning::Certificato macOS non configurato (APPLE_CERTIFICATE assente): firma ad-hoc, permessi e portachiavi si richiedono a ogni aggiornamento."
-            exit 0
-          fi
-          codesign --verify --deep --strict --verbose=2 "$APP"
-          # Il requisito designato deve citare il certificato, non l'hash del binario:
-          # e' cio' che fa riconoscere a macOS la stessa app da una versione all'altra.
-          requirement="$(codesign -d -r- "$APP" 2>&1)"
-          echo "$requirement"
-          if echo "$requirement" | grep -q 'cdhash'; then
-            echo "::error::Il bundle macOS ha una firma ad-hoc nonostante il certificato configurato."
-            exit 1
-          fi
-          team="$(codesign -dv --verbose=4 "$APP" 2>&1 | awk -F= '/^TeamIdentifier=/{print $2}')"
-          if [ "$REQUIRE_TEAM_ID" = "true" ] && ! [[ "$team" =~ ^[A-Z0-9]{10}$ ]]; then
-            echo "::error::Il bundle macOS non ha un Team ID Apple (R-MI-66)."
-            exit 1
-          fi
-          printf 'macOS · Team ID: `%s`\n' "${team:-assente}" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$NOTARIZATION_CONFIGURED" != "true" ]; then
-            echo "::notice::Bundle macOS firmato ma non notarizzato: Gatekeeper avvisa chi scarica il DMG dal browser."
-            exit 0
-          fi
-          spctl --assess --type execute --verbose=4 "$APP"
-          xcrun stapler validate "$APP"
       - name: Firma Authenticode dei binari ed installer Windows
         if: runner.os == 'Windows'
         shell: pwsh
@@ -389,7 +382,7 @@ jobs:
               [ -f "$f" ] || continue
               fname=$(basename "$f")
               case "$fname" in
-                *.exe|*.dmg|*.deb|*.AppImage) ;;
+                *.exe|*.deb|*.AppImage) ;;
                 *) continue ;;
               esac
               dotted="${fname// /.}"
@@ -400,7 +393,6 @@ jobs:
           version=$(node -p 'require("./package.json").version')
           case "$RUNNER_OS" in
             Windows) suffixes=("_${version}_x64-setup.exe") ;;
-            macOS) suffixes=("_${version}_universal.dmg") ;;
             Linux) suffixes=("_${version}_amd64.deb" "_${version}_amd64.AppImage") ;;
           esac
           shopt -s nullglob
@@ -430,7 +422,7 @@ jobs:
     name: Pubblica release
     # Pubblicazione vincolata a tutti i gate e a tutti i bundle, non solo a
     # una parte: un gate fallito o un test rosso non promuove nulla.
-    needs: [resolve, gate, test, build]
+    needs: [resolve, gate, test, build, macos]
     if: github.event_name != 'workflow_dispatch' || !inputs.build_only
     permissions:
       contents: write
@@ -523,7 +515,9 @@ jobs:
           echo "=== NOTE DI RELEASE ==="
           cat release-notes.md
 
-      - name: Crea o completa la release GitHub
+      # La release esiste gia' (bozza con il DMG, o release da riparare): il job
+      # macos fallisce se manca. Diventa pubblica per ultima, con tutti gli asset.
+      - name: Completa e pubblica la release GitHub
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -537,16 +531,13 @@ jobs:
             EXTRA_FLAGS+=("--prerelease")
           fi
 
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release edit "$RELEASE_TAG" --notes-file release-notes.md "${EXTRA_FLAGS[@]}"
-            gh release upload "$RELEASE_TAG" release-assets/* --clobber
-          else
-            gh release create "$RELEASE_TAG" release-assets/* \
-              --verify-tag \
-              --title "$RELEASE_TAG" \
-              --notes-file release-notes.md \
-              "${EXTRA_FLAGS[@]}"
-          fi
+          gh release upload "$RELEASE_TAG" release-assets/* --clobber
+          gh release edit "$RELEASE_TAG" \
+            --verify-tag \
+            --title "$RELEASE_TAG" \
+            --notes-file release-notes.md \
+            --draft=false \
+            "${EXTRA_FLAGS[@]}"
 
       # Il sito legge versione e installer dall'ultima release stabile al momento della build:
       # una release stabile lo ricompila. Senza il segreto (fork, prima configurazione) si salta.

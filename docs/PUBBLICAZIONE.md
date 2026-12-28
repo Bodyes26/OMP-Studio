@@ -86,24 +86,52 @@ npm run release -- 0.2.0
 # 2. Estrazione note di release
 { echo v0.2.0; echo; node scripts/release.mjs --notes; } > .release-notes.md
 
-# 3. Commit di tutto il working tree e tag; il push avvia il workflow multipiattaforma
+# 3. Commit di tutto il working tree e tag, senza push
 git status --short
 git add -A
 git commit -m "release: v0.2.0"
 git tag -a v0.2.0 --cleanup=verbatim -F .release-notes.md
-git push --follow-tags
+
+# 4. DMG universale su questo Mac, bozza su GitHub, push di main e tag
+npm run release:macos
 ```
 
-`.github/workflows/release.yml` compila su runner separati:
+Non inviare il tag a mano: `npm run release:macos` lo fa per ultimo. Lo script:
 
-- NSIS `.exe` per Windows x64;
-- DMG universale (`aarch64` + `x86_64`) per macOS;
-- `.deb` e `.AppImage` per Linux x64.
+1. controlla che il working tree sia pulito, che il tag locale punti a HEAD e che `main`
+   contenga quello di GitHub;
+2. compila il DMG universale (`aarch64` + `x86_64`) con la versione di Rust fissata in
+   `release.yml` e lo firma con il certificato Apple del portachiavi;
+3. verifica versione, commit, architetture, firma e Team ID (`scripts/verify-macos-dmg.mjs`);
+4. carica il DMG in una **bozza** della release e invia insieme `main` e il tag.
 
-La release GitHub viene creata solo quando gli installer di tutte le piattaforme supportate sono pronti. L'agente attende il workflow e controlla con `gh release view v0.2.0 --json assets,url`
-che gli installer siano presenti.
-Per riparare una release già esistente, avvia manualmente lo stesso workflow indicando il tag:
-il job ricompila e carica gli asset con `--clobber`.
+Se un passo fallisce il tag non parte e non c'è nulla di pubblico: correggi, ricrea il tag
+se il commit cambia e rilancia; il DMG della bozza viene sostituito.
+
+Il tag avvia `.github/workflows/release.yml`, che su GitHub Actions:
+
+- compila il NSIS `.exe` per Windows x64 e `.deb` e `.AppImage` per Linux x64;
+- esegue il gate frontend e i test e lint Rust su Windows, macOS e Linux;
+- scarica il DMG dalla bozza e ripete le verifiche del punto 3 contro il commit del tag;
+- pubblica la release, con note e `SHA256SUMS.txt`, solo se tutto è verde.
+
+L'agente attende il workflow e controlla con `gh release view v0.2.0 --json isDraft,assets,url`
+che la release sia pubblica e che gli installer siano presenti.
+
+Preparazione del Mac, una volta sola: `rustup` con la toolchain e i due target (se mancano,
+lo script stampa il comando esatto; il Rust di Homebrew non compila per Intel e non viene
+toccato) e il certificato «Apple Development» nel portachiavi.
+
+Prova senza pubblicare: `npm run release:macos -- --build-only` compila e verifica il DMG in
+`.omp/cache/release-macos/`; il workflow in «Solo build» compila Windows e Linux.
+
+Per riparare una release: se vanno rifatti solo Windows e Linux, avvia il workflow
+indicando il tag (`gh workflow run release.yml --ref main -f tag=v0.2.0`) e il DMG già
+caricato viene riverificato. Per rifare anche il DMG, con HEAD sul commit del tag, lancia
+`npm run release:macos`: lo sostituisce e avvia il workflow. Le release fino alla 2.0.1 non
+contengono questi script: si riparano con il loro workflow, che compila tutto in cloud
+(`gh workflow run release.yml --ref v2.0.1 -f tag=v2.0.1`).
+
 Le note si estraggono con `node scripts/release.mjs --notes`, **non** con
 `npm run release -- --notes`: npm aggiunge il proprio banner allo stdout e finirebbe
 dentro il messaggio del tag. Il tag va creato con `--cleanup=verbatim`: senza, git

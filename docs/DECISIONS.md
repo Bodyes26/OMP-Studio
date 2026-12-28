@@ -2342,7 +2342,19 @@ Studio usa una copia di tao 0.35.3 in src-tauri/vendor/tao, con EventLoopRunnerS
 2. **I commit automatici di Studio saltano hook e firma (D2).** Fine turno e «Allinea tutto» usano `--no-verify` e `commit.gpgsign=false`, con una scadenza. Un hook lento o una firma che chiede conferma bloccavano per sempre la guardia del repository, e con questa anche sincronizzazione e pull. I commit fatti dall'utente non cambiano.
 3. **Il codice corto non è più ricavabile dal relay (D4).** L'indice della mailbox si deriva con Argon2id (64 MiB, un passaggio, sale fisso `omp-studio-mailbox-id-v1`: sotto un secondo nell'interfaccia) e non con SHA-256: con un codice di circa 40 bit, chi legge il database del relay poteva ritrovarlo entro la scadenza di 10 minuti. Il relay resta opaco all'indice. I codici corti fra versioni diverse smettono di funzionare, ma il collegamento richiede già la stessa versione (R-MI-10).
 
+## DMG universale della stabile compilato sul Mac locale (S11-R2)
+
+**Data:** 2026-12-28
+**Esito:** richiesto dall'utente («far sì che il dmg universale venga compilato su mac locale, mantenendo Windows e Linux su GitHub Actions e conservando i controlli di qualità e la pubblicazione automatica»).
+
+1. **Il DMG viene prima del tag.** `npm run release:macos` compila, verifica, carica il DMG in una bozza e solo dopo invia `main` e tag in un push atomico. Un errore sul Mac non lascia un tag pubblico senza installer. Costo accettato: la build del Mac e quelle cloud sono in serie, non in parallelo.
+2. **La provenienza è dentro la firma.** Il commit sta nell'Info.plist dell'app (`OMPStudioCommit`), quindi non si può cambiare senza rompere la firma. Il job `macos` di `release.yml` non compila: confronta commit e versione con il tag, poi controlla architetture, firma e Team ID con lo stesso script usato in locale.
+3. **La pubblicazione resta del workflow.** Test e lint Rust su macOS restano in cloud. La bozza diventa pubblica per ultima, quando tutti i job sono verdi e tutti gli asset caricati.
+4. **La toolchain è quella della CI.** Lo script legge la versione di Rust da `release.yml` e la prende da `rustup`, perché il Rust di Homebrew non ha la libreria standard Intel.
+
 ## Candidati stabili compilati senza pubblicare (S11-R1)
+
+**Aggiornamento del 2026-12-28 (S11-R2):** «Solo build» compila Windows e Linux; il candidato macOS si prova con `npm run release:macos -- --build-only`.
 
 **Data:** 2026-11-30
 **Esito:** richiesto dall'utente («implementa il piano completo»), limitato alla verifica: nessuna pubblicazione autorizzata.

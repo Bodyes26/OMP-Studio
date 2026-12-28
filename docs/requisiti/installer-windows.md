@@ -78,7 +78,7 @@ della UI di sviluppo: non e' un installer da distribuire.
   sono quelli del file finale. La disinstallazione resta NSIS.
 - Per l'accettazione S11-R1, avviare il workflow «Release multipiattaforma»
   con **Solo build** sul commit del candidato: usa i job di build e firma
-  della release, conserva gli installer e i relativi SHA-256 negli artefatti di
+  della release per Windows e Linux, conserva gli installer e i relativi SHA-256 negli artefatti di
   Actions e non pubblica su GitHub Releases. Provare l'installazione Windows
   da zero e l'upgrade da 1.10.0 sia in `/S` sia con l'interfaccia grafica,
   senza avviare una seconda istanza sul desktop operativo.

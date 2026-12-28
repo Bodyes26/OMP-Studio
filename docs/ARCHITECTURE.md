@@ -820,14 +820,12 @@ La piattaforma macOS supportata e verificata è Apple Silicon (M1 e successivi).
 stabile produce comunque un DMG universale; le Nightly compilate in locale da un Mac con chip M
 contengono solo `aarch64` e non partono sui Mac Intel.
 ```bash
-# 1. Toolchain Rust con target Apple Silicon e Intel
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-
-# 2. Xcode Command Line Tools
+# 1. Xcode Command Line Tools
 xcode-select --install
 
-# 3. Compilazione bundle DMG universale
-npm run tauri build -- --target universal-apple-darwin
+# 2. DMG universale come nella stabile, senza pubblicarlo. Usa la toolchain Rust fissata
+#    in release.yml: se manca, stampa il comando per installarla
+npm run release:macos -- --build-only
 ```
 
 ### Linux x64 (Debian / Ubuntu / AppImage)

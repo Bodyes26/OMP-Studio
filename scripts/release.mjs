@@ -400,11 +400,12 @@ Comandi da eseguire:
   git add package.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json CHANGELOG.md CHANGELOG.en.md
   git commit -m "release: v${version}"
   git tag -a v${version} --cleanup=verbatim -F .release-notes.md
-  git push --follow-tags
+  npm run release:macos
 
-Il push del tag avvia .github/workflows/release.yml: la release viene pubblicata
-solo dopo la compilazione di tutti gli installer (Windows x64 .exe, macOS .dmg,
-Linux .deb e .AppImage).
+release:macos (su un Mac) compila il DMG universale, lo carica in una bozza e invia
+main e tag: non fare il push del tag a mano. Il tag avvia .github/workflows/release.yml,
+che compila Windows x64 .exe e Linux .deb/.AppImage, ricontrolla il DMG e pubblica la
+release solo se tutti i controlli sono verdi.
 --cleanup=verbatim e' necessario: senza, git toglie dal messaggio del tag le
 righe che iniziano con '#', cioe' tutti i titoli delle note.`);
 }
