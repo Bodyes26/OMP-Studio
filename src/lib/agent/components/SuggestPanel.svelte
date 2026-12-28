@@ -8,7 +8,6 @@
 		value: string;
 		label: string;
 		hint?: string;
-		hits?: number[];
 	}
 
 	/**
@@ -24,12 +23,11 @@
 		/** Testo canonico `@ref:<categoria>:<locator>`. */
 		wire: string;
 		hint?: string;
-		hits?: number[];
 	}
 
 	export type SuggestionItem =
-		| { kind: 'file'; item: RankedFileItem; hits?: number[] }
-		| { kind: 'cmd'; command: AvailableCommand; isSkill: boolean; hits?: number[] }
+		| { kind: 'file'; item: RankedFileItem }
+		| { kind: 'cmd'; command: AvailableCommand; isSkill: boolean }
 		| ReferenceSuggestionItem
 		| ({ kind: 'project'; hue: number } & NamedSuggestion)
 		| ({ kind: 'directive' } & NamedSuggestion)
@@ -62,6 +60,8 @@
 	import { formatTokens } from '#lib/utils/format.ts';
 	import { m } from '#lib/paraglide/messages.js';
 	import { anchoredPopover, type AnchoredOptions } from '#lib/anchoredPopover.ts';
+	import { matchBands } from '#lib/matchBands.ts';
+	import { looseHits, phraseHits } from '#lib/textHits.ts';
 	let {
 		kind = '@',
 		query = '',
@@ -160,21 +160,6 @@
 	});
 </script>
 
-{#snippet highlightText(text: string, hits: number[] = [], offset = 0)}
-	{#if hits.length === 0}
-		{text}
-	{:else}
-		{@const hitSet = new Set(hits)}
-		{#each [...text] as ch, i}
-			{#if hitSet.has(i + offset)}
-				<mark class="highlight-char">{ch}</mark>
-			{:else}
-				<span>{ch}</span>
-			{/if}
-		{/each}
-	{/if}
-{/snippet}
-
 <div class="suggest-anchor" bind:this={anchorEl} style={anchorStyle} aria-hidden="true"></div>
 
 {#if anchorEl}
@@ -241,13 +226,13 @@
 							{/if}
 						</span>
 
-						<span class="file-name">
-							{@render highlightText(file.path.slice(nameIdx), item.hits, nameIdx)}
+						<span class="file-name" use:matchBands={looseHits(query, file.path.slice(nameIdx))}>
+							{file.path.slice(nameIdx)}
 						</span>
 
 						{#if nameIdx > 0}
-							<span class="file-dir font-mono">
-								{@render highlightText(file.path.slice(0, nameIdx), item.hits, 0)}
+							<span class="file-dir font-mono" use:matchBands={looseHits(query, file.path.slice(0, nameIdx))}>
+								{file.path.slice(0, nameIdx)}
 							</span>
 						{/if}
 
@@ -278,7 +263,7 @@
 						<div class="cmd-content">
 							<div class="cmd-top">
 								<span class="cmd-name font-mono">
-									/<span>{@render highlightText(cmd.name, item.hits)}</span>
+									/<span use:matchBands={phraseHits(query, cmd.name)}>{cmd.name}</span>
 								</span>
 								{#if cmd.input?.hint}
 									<span class="cmd-args font-mono">‹{cmd.input.hint}›</span>
@@ -329,12 +314,14 @@
 								<IconFile />
 							{/if}
 						</span>
-						<span class="file-name">{@render highlightText(item.label, item.hits)}</span>
+						<span class="file-name" use:matchBands={looseHits(query, item.label)}>{item.label}</span>
 						{#if item.hint && item.hint !== item.label}
-							<span class="file-dir font-mono">{item.hint}</span>
+							<span class="file-dir font-mono" use:matchBands={looseHits(query, item.hint)}>{item.hint}</span>
 						{/if}
 					</button>
 				{:else}
+					<!-- Ruoli e modelli si cercano a parole sciolte, progetti e direttive a frase intera. -->
+					{@const hitsOf = item.kind === 'role' || item.kind === 'model' ? looseHits : phraseHits}
 					<button
 						type="button"
 						role="option"
@@ -362,9 +349,9 @@
 								<IconSparkles />
 							{/if}
 						</span>
-						<span class="file-name">{@render highlightText(item.label, item.hits)}</span>
+						<span class="file-name" use:matchBands={hitsOf(query, item.label)}>{item.label}</span>
 						{#if item.hint && item.hint !== item.label}
-							<span class="file-dir font-mono">{item.hint}</span>
+							<span class="file-dir font-mono" use:matchBands={hitsOf(query, item.hint)}>{item.hint}</span>
 						{/if}
 					</button>
 				{/if}
@@ -600,16 +587,6 @@
 
 	.suggest-row.active .cmd-desc {
 		white-space: normal;
-	}
-
-	.highlight-char {
-		background: transparent;
-		color: var(--ink);
-		font-weight: 700;
-		text-decoration: underline;
-		text-decoration-color: var(--warn);
-		text-decoration-thickness: 2px;
-		text-underline-offset: 2px;
 	}
 
 	.empty-notice {

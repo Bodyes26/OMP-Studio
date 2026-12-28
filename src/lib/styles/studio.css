@@ -334,6 +334,27 @@
 .sw-l10 { animation-delay: 80ms; }
 .sw-l11 { animation-delay: 88ms; }
 
+/* Testo trovato da una ricerca (GRA-024, `matchBands`): la fascia sta dietro alle
+   lettere, si allunga quando compare e si sposta mentre si continua a scrivere. */
+[data-match-text] {
+  position: relative;
+  isolation: isolate;
+}
+
+.match-band {
+  position: absolute;
+  z-index: -1;
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--brand) 30%, transparent);
+  pointer-events: none;
+  transition: left var(--dur-row) var(--ease-reveal), width var(--dur-row) var(--ease-reveal);
+  animation: match-band-in var(--dur-row) var(--ease-reveal);
+}
+
+@keyframes match-band-in {
+  from { width: 0; }
+}
+
 /* Apertura/chiusura in altezza con grid-template-rows: il figlio diretto deve
    avere min-height: 0 e overflow: hidden (classe .tray-fold-inner). */
 @keyframes tray-in {

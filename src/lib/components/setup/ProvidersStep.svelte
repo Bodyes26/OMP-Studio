@@ -22,6 +22,8 @@
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import KeyLoginTerminal from './KeyLoginTerminal.svelte';
 	import ProviderTile from './ProviderTile.svelte';
+	import { matchBands } from '#lib/matchBands.ts';
+	import { phraseHits } from '#lib/textHits.ts';
 	import {
 		FEATURED_PROVIDERS,
 		NO_DETECTED_TOOLS,
@@ -273,7 +275,7 @@
 						<li class="prov-other-row" class:is-live={live}>
 							<div class="prov-other-main">
 								<ProviderLogo provider={provider.id} size={16} />
-								<span class="prov-other-name">{provider.name}</span>
+								<span class="prov-other-name" use:matchBands={phraseHits(query, provider.name)}>{provider.name}</span>
 								<span class="prov-other-meta">
 									{isConnected
 										? (accountOfId(provider.id) ?? m.setup2_prov_connected())

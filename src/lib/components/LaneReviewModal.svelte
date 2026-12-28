@@ -13,6 +13,8 @@
 <script lang="ts">
 	import { ignoredFilesPreview, unintegratedWarning } from '#lib/lanes/laneCleanup.ts';
 	import { invoke } from '#lib/backend/ipc.ts';
+	import { matchBands } from '#lib/matchBands.ts';
+	import { phraseHits } from '#lib/textHits.ts';
 	import { m } from '#lib/paraglide/messages.js';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
@@ -755,7 +757,7 @@
 														{file.status}
 													</span>
 												</Tooltip>
-												<span class="file-name">{file.path}</span>
+												<span class="file-name" use:matchBands={phraseHits(fileFilter, file.path)}>{file.path}</span>
 												{#if file.isUntracked}
 													<span class="untracked-tag">{m.lanereview_untracked_badge()}</span>
 												{/if}

@@ -17,6 +17,8 @@
 		IconGrip,
 		IconSparkles
 	} from '#lib/icons.ts';
+	import { matchBands } from '#lib/matchBands.ts';
+	import { phraseHits } from '#lib/textHits.ts';
 
 	let {
 		manifest,
@@ -190,7 +192,7 @@
 								onclick={() => onSelectNew(cmd)}
 							>
 								<IconSparkles />
-								<span class="chip-name font-mono">/{cmd.name}</span>
+								<span class="chip-name font-mono" use:matchBands={phraseHits(searchQuery, `/${cmd.name}`)}>{`/${cmd.name}`}</span>
 								<span class="badge-new">{m.l10n_cmp_commands_new_badge()}</span>
 							</button>
 						{/each}
@@ -229,9 +231,9 @@
 										<span class="drag-grip" aria-hidden="true"><IconGrip /></span>
 									{/if}
 									<CommandIcon icon={entry.icon} class="chip-icon" />
-									<span class="chip-title">{text.title}</span>
+									<span class="chip-title" use:matchBands={phraseHits(searchQuery, text.title)}>{text.title}</span>
 									{#if entry.origin !== 'control'}
-										<span class="chip-slash font-mono">/{entry.id}</span>
+										<span class="chip-slash font-mono" use:matchBands={phraseHits(searchQuery, `/${entry.id}`)}>{`/${entry.id}`}</span>
 									{/if}
 								</button>
 

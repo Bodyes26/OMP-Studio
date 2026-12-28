@@ -39,6 +39,8 @@
 	import CycleDrawer from './CycleDrawer.svelte';
 	import ProviderLogo from './ProviderLogo.svelte';
 	import SubagentModelCard from './SubagentModelCard.svelte';
+	import { matchBands } from '#lib/matchBands.ts';
+	import { phraseHits } from '#lib/textHits.ts';
 
 	let selectedRoleId = $state<string>(STANDARD_ROLES[0].id);
 	let roleFilterQuery = $state('');
@@ -394,7 +396,7 @@
 					
 					<div class="role-nav-meta">
 						<div class="role-nav-top">
-							<span class="role-nav-name">{role.label}</span>
+							<span class="role-nav-name" use:matchBands={phraseHits(roleFilterQuery, role.label)}>{role.label}</span>
 							{#if isFreeRole}
 								<Tooltip text={m.free_role_locked_title()}>
 									<StatusMark status={freeView === null ? 'pending' : 'completed'} />

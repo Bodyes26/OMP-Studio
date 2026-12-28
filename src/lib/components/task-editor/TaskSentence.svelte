@@ -360,7 +360,8 @@
 		ariaLabel={m.task_editor_specific_model_label()}
 		hasPopup="dialog"
 		contentRole="dialog"
-		width="min(400px, calc(100vw - 16px))"
+		width="min(420px, calc(100vw - 16px))"
+		maxHeight="440px"
 		className="sentence-pill"
 		onToggle={() => (modelOpen = !modelOpen)}
 		onClose={() => (modelOpen = false)}

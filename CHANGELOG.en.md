@@ -21,6 +21,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 ### Changed
 
 - **Design: Matching switches everywhere** — All switches, including the one shown when you merge several tasks, now have the same pill shape as the project’s Assistant menu (GRA-021).
+- **Models: New picker** — Providers sit in a column of logos and open with a click or with ← and →, so you no longer scroll the whole list. The model in use has a tinted row, the legend at the bottom is gone, and results move in and out smoothly as you type. It applies wherever you choose a model, Remote included (GRA-023).
+- **Projects: Highlighted search text** — In every search, matching letters get a theme-coloured background that covers them as you type and retracts as you delete (GRA-024).
 - **Projects: No more coloured outlines** — Search boxes, fields, buttons and rows no longer show a coloured frame when focused, on desktop and Remote. When you use the keyboard, a neutral tint marks the active control (GRA-022).
 - **Design: One tab per design** — Each design has its own tab next to your files, with its name. Open the others from the “…” menu or with `/design` (SD-033).
 - **Design: Tidier toolbar** — Version on the left, board in the centre, actions on the right, with Compare and Approve always visible. Zoom now sits on the canvas (SD-032).

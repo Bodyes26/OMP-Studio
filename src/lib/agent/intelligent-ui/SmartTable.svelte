@@ -13,6 +13,9 @@
 	import MarkdownInline from '../components/MarkdownInline.svelte';
 	import Tooltip from '../../ui/Tooltip.svelte';
 	import ContentCard from '../components/ContentCard.svelte';
+	import { splitInlineText } from '../markdownReferences';
+	import { matchBands } from '#lib/matchBands.ts';
+	import { phraseHits } from '#lib/textHits.ts';
 	import {
 		IconSearch,
 		IconArrowUp,
@@ -54,6 +57,17 @@
 			row.some((cell) => cell.text.toLowerCase().includes(q))
 		);
 	});
+
+	/** Testo di una cella senza formattazione, link ne' riferimenti; altrimenti `null`. */
+	function plainText(cell: TableCellItem): string | null {
+		if (!cell.tokens) return cell.text;
+		const [token, ...rest] = cell.tokens;
+		if (!token || rest.length > 0 || token.type !== 'text' || ('tokens' in token && token.tokens?.length)) return null;
+		const parts = splitInlineText(token.text);
+		// Gli indirizzi locali diventano link sulle macchine remote.
+		if (parts.length !== 1 || parts[0].type !== 'text' || /localhost|127\.0\.0\.1|\[::1\]/i.test(token.text)) return null;
+		return token.text;
+	}
 
 	const sortedRows = $derived.by(() => {
 		if (sortCol === null) return filteredRows;
@@ -225,11 +239,12 @@
 					{#each paginatedRows as row}
 						<tr>
 							{#each row as cell, ci}
+								{@const plain = plainText(cell)}
 								<td style={cell.align ? `text-align: ${cell.align}` : undefined}>
-									{#if cell.tokens}
+									{#if plain === null}
 										<MarkdownInline tokens={cell.tokens} {onOpenFile} />
 									{:else}
-										{cell.text}
+										<span use:matchBands={phraseHits(searchQuery, plain)}>{plain}</span>
 									{/if}
 								</td>
 							{/each}

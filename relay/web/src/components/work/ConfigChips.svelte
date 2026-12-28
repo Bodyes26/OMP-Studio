@@ -12,6 +12,8 @@
 	import ThinkingMeter from '#lib/agent/components/ThinkingMeter.svelte';
 	import MenuButton from '#lib/ui/MenuButton.svelte';
 	import ProviderLogo from '#lib/components/models/ProviderLogo.svelte';
+	import { modelSupportsVision } from '#lib/components/models/modelPicker.ts';
+	import { IconRoleVision } from '#lib/icons.ts';
 	import { m } from '#lib/paraglide/messages.js';
 	import {
 		THINKING_LEVEL_ITEMS,
@@ -139,7 +141,6 @@
 			value={activeModelValue}
 			placeholder={m.chat_v2_composer_model_search()}
 			autoFocus={typeof window !== 'undefined' && !window.matchMedia('(max-width: 480px), (pointer: coarse)').matches}
-			showFooter
 			onSelect={(selector, mod) => {
 				if (typeof window !== 'undefined' && !window.matchMedia('(max-width: 480px)').matches) {
 					activeMenu = null;
@@ -154,6 +155,9 @@
 		/>
 		<div class="thinking-panel">
 			<div class="thinking-popover">
+				{#if modelSupportsVision(selectedModelOption)}
+					<p class="model-caps"><IconRoleVision aria-hidden="true" />{m.chat_v2_composer_model_vision()}</p>
+				{/if}
 				{#if canReason}
 					<ReasoningSlider
 						value={currentThinking}
@@ -414,6 +418,12 @@
 		color: var(--ink-muted);
 	}
 
+	/* Solo sul telefono: li' le righe non hanno le icone delle capacita', che
+	   senza puntatore non si possono spiegare con un tooltip. */
+	.model-caps {
+		display: none;
+	}
+
 	/* Popover modello mobile e desktop */
 	:global(.menu-popover:has(.remote-model-picker)) {
 		overflow: hidden;
@@ -467,39 +477,75 @@
 		}
 		.remote-model-picker :global(.model-picker-list) {
 			display: contents;
+			--rail-btn: 46px;
+			--rail-gap: 4px;
+			--rail-pad: 7px;
+			--option-height: 54px;
+			--option-logo: 16px;
+		}
+		.remote-model-picker :global(.rail-btn) {
+			--icon-size: 20px;
+		}
+		.remote-model-picker :global(.picker-body) {
+			order: 0;
 		}
 		.remote-model-picker :global(.results-list) {
-			order: 0;
-			max-height: none;
-			overscroll-behavior-y: contain;
-			padding: var(--space-2);
+			padding: 4px var(--space-2) var(--space-2);
+		}
+		.remote-model-picker :global(.section-header) {
+			height: 34px;
+			padding: 0 var(--space-3);
+			font-size: var(--text-label);
 		}
 		.remote-model-picker :global(.model-option) {
-			min-height: 48px;
-			padding: var(--space-2) var(--space-3);
+			padding: 0 var(--space-3);
+		}
+		.remote-model-picker :global(.model-option.active:not(.selected)) {
+			background: transparent;
+		}
+		.remote-model-picker :global(.model-option:active) {
+			background: var(--bg-active);
+		}
+		.remote-model-picker :global(.option-name) {
+			font-size: var(--text-chat);
+		}
+		.remote-model-picker :global(:is(.option-id, .option-context)) {
 			font-size: var(--text-label);
+		}
+		.remote-model-picker :global(.option-caps) {
+			display: none;
 		}
 		.remote-model-picker :global(.search-box) {
 			order: 2;
+			height: 60px;
+			padding: 0 6px 0 var(--space-4);
+			gap: var(--space-3);
 			border-top: 1px solid var(--line);
 			border-bottom: 0;
-			padding: var(--space-3);
 		}
+		/* Sotto i 16 px iOS ingrandisce la pagina quando il campo prende il fuoco. */
 		.remote-model-picker :global(.search-input) {
-			min-height: 44px;
-			padding-left: 32px;
+			font-size: 16px;
 		}
 		.remote-model-picker :global(.search-icon) {
-			left: 24px;
 			--icon-size: 16px;
 		}
 		.remote-model-picker :global(.clear-btn) {
-			right: 16px;
-			min-width: 44px;
-			min-height: 44px;
+			width: 44px;
+			height: 44px;
 			--icon-size: 16px;
 		}
-		.remote-model-picker :global(.menu-footer) {
+		.model-caps {
+			display: flex;
+			align-items: center;
+			gap: 6px;
+			margin: 0 0 var(--space-2);
+			font-size: var(--text-label);
+			color: var(--ink-muted);
+			--icon-size: 14px;
+		}
+		/* Con la tastiera aperta lo spazio serve ai risultati. */
+		.remote-model-picker:has(:global(.search-input:focus)) .thinking-panel {
 			display: none;
 		}
 		.thinking-panel {

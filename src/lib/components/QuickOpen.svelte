@@ -13,6 +13,8 @@
 	import { joinProjectPath, normalizeProjectPath, pathKey } from '#lib/utils/paths.ts';
 	import { trapFocus } from '#lib/focusTrap.ts';
 	import { IconSearch } from '#lib/icons.ts';
+	import { matchBands } from '#lib/matchBands.ts';
+	import { looseHits } from '#lib/textHits.ts';
 	import type { MachineId } from '#lib/backend/ipc.ts';
 	import PathBrowser from '#lib/ui/PathBrowser.svelte';
 	import {
@@ -264,8 +266,8 @@
 						onmouseenter={() => (index = row)}
 						onclick={() => openHit(hit)}
 					>
-						<span class="quick-open-name">{hit.name}</span>
-						<span class="quick-open-path">{hit.dir}</span>
+						<span class="quick-open-name" use:matchBands={looseHits(query, hit.name)}>{hit.name}</span>
+						<span class="quick-open-path" use:matchBands={looseHits(query, hit.dir)}>{hit.dir}</span>
 					</button>
 				{/each}
 			{/if}

@@ -6,6 +6,8 @@
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import type { UsageSearch } from '#lib/editor/symbolUsages.svelte.ts';
+	import { matchBands } from '#lib/matchBands.ts';
+	import type { TextHit } from '#lib/textHits.ts';
 
 	let {
 		search,
@@ -15,13 +17,11 @@
 
 	const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
-	/** Il nome cercato, come parola intera, evidenziato nella riga. */
-	function segments(text: string): { text: string; match: boolean }[] {
-		const line = text.trim();
+	/** Ogni occorrenza del nome cercato, come parola intera, nella riga. */
+	function nameHits(line: string): TextHit[] {
 		const escaped = search.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-		return line
-			.split(new RegExp(`(?<![\\p{L}\\p{N}_])(${escaped})(?![\\p{L}\\p{N}_])`, 'u'))
-			.map((part, index) => ({ text: part, match: index % 2 === 1 }));
+		const word = new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, 'gu');
+		return Array.from(line.matchAll(word), (found) => [found.index, found.index + found[0].length]);
 	}
 </script>
 
@@ -59,9 +59,10 @@
 			{#each folder.files as file (file.path)}
 				<div class="file">{file.name} <span class="count">{file.usages.length}</span></div>
 				{#each file.usages as usage (usage.line)}
+					{@const line = usage.text.trim()}
 					<button type="button" class="usage" title={`${usage.path}:${usage.line}`} onclick={() => onOpen(usage.path, usage.line)}>
 						<span class="line">{usage.line}</span>
-						<span class="text">{#each segments(usage.text) as part, i (i)}{#if part.match}<mark>{part.text}</mark>{:else}{part.text}{/if}{/each}</span>
+						<span class="text" use:matchBands={nameHits(line)}>{line}</span>
 					</button>
 				{/each}
 			{/each}
@@ -202,11 +203,5 @@
 		color: var(--ink-muted);
 		text-overflow: ellipsis;
 		white-space: nowrap;
-	}
-
-	mark {
-		background: transparent;
-		color: var(--ink);
-		font-weight: 700;
 	}
 </style>

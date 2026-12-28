@@ -24,15 +24,15 @@ export function commandSuggestions(commands: AvailableCommand[], query: string):
 	return [
 		...matches
 			.filter((c) => c.source !== 'skill')
-			.map((command): SuggestionItem => ({ kind: 'cmd', command, isSkill: false, hits: [] })),
+			.map((command): SuggestionItem => ({ kind: 'cmd', command, isSkill: false })),
 		...matches
 			.filter((c) => c.source === 'skill')
-			.map((command): SuggestionItem => ({ kind: 'cmd', command, isSkill: true, hits: [] }))
+			.map((command): SuggestionItem => ({ kind: 'cmd', command, isSkill: true }))
 	];
 }
 
 export function fileSuggestions(ranked: RankedFileItem[]): SuggestionItem[] {
-	return ranked.map((item) => ({ kind: 'file', item, hits: [] }));
+	return ranked.map((item) => ({ kind: 'file', item }));
 }
 
 /** Voce di riferimento pronta per la palette unificata: label e wire text. */
@@ -44,7 +44,6 @@ export interface ReferenceSuggestionInput {
 	/** Testo wire canonico inserito nel composer. */
 	wire: string;
 	hint?: string;
-	hits?: number[];
 }
 
 export function referenceSuggestionsFrom(inputs: readonly ReferenceSuggestionInput[]): SuggestionItem[] {
@@ -54,8 +53,7 @@ export function referenceSuggestionsFrom(inputs: readonly ReferenceSuggestionInp
 		id: item.id,
 		label: item.label,
 		wire: item.wire,
-		...(item.hint ? { hint: item.hint } : {}),
-		hits: item.hits ?? []
+		...(item.hint ? { hint: item.hint } : {})
 	}));
 }
 

@@ -13,6 +13,15 @@
 /** Tutto cio' che non e' alfanumerico sparisce: "GPT-5.6" -> "gpt56". */
 const NON_ALNUM = /[^a-z0-9]+/g;
 
+/** Le parole cercate, senza separatori: "GPT 5.6" -> ["gpt", "56"]. */
+export function looseTokens(query: string): string[] {
+	return query
+		.toLowerCase()
+		.split(/\s+/)
+		.map((token) => token.replace(NON_ALNUM, ''))
+		.filter(Boolean);
+}
+
 /**
  * Vero se ogni token della query compare in almeno uno dei campi indicati.
  * Query vuota (o fatta di sola punteggiatura) = nessun filtro, passa tutto.
@@ -21,11 +30,7 @@ export function matchesLooseQuery(
 	query: string,
 	...fields: (string | null | undefined)[]
 ): boolean {
-	const tokens = query
-		.toLowerCase()
-		.split(/\s+/)
-		.map((token) => token.replace(NON_ALNUM, ''))
-		.filter(Boolean);
+	const tokens = looseTokens(query);
 	if (tokens.length === 0) return true;
 	const haystacks: string[] = [];
 	for (const field of fields) {

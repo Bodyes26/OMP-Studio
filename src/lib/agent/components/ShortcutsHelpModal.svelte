@@ -10,6 +10,8 @@
 	import { IconClose, IconKeyboard, IconSearch } from '#lib/icons.ts';
 	import { IS_MAC, MOD_LABEL } from '#lib/utils/platform.ts';
 	import { letterChordLabel } from '#lib/agent/composerShortcuts.ts';
+	import { matchBands } from '#lib/matchBands.ts';
+	import { phraseHits } from '#lib/textHits.ts';
 
 	// Scorciatoie a lettera del composer: Alt su Windows/Linux, Ctrl+Opzione su
 	// Mac, dove Opzione da sola scrive caratteri (€ ç ñ).
@@ -238,9 +240,9 @@
 							{#each cat.items as item (item.keys.join('|'))}
 								<div class="shortcut-row">
 									<div class="desc-wrap">
-										<span class="desc-text">{item.description}</span>
+										<span class="desc-text" use:matchBands={phraseHits(searchQuery, item.description)}>{item.description}</span>
 										{#if item.note}
-											<span class="desc-note">{item.note}</span>
+											<span class="desc-note" use:matchBands={phraseHits(searchQuery, item.note)}>{item.note}</span>
 										{/if}
 									</div>
 									<div class="keys-wrap">
@@ -276,9 +278,9 @@
 							{#each cat.items as item (item.keys.join('|'))}
 								<div class="shortcut-row">
 									<div class="desc-wrap">
-										<span class="desc-text">{item.description}</span>
+										<span class="desc-text" use:matchBands={phraseHits(searchQuery, item.description)}>{item.description}</span>
 										{#if item.note}
-											<span class="desc-note">{item.note}</span>
+											<span class="desc-note" use:matchBands={phraseHits(searchQuery, item.note)}>{item.note}</span>
 										{/if}
 									</div>
 									<div class="keys-wrap">

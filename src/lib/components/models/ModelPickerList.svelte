@@ -1,10 +1,16 @@
 <script lang="ts" generics="T extends SharedModelItem = SharedModelItem">
+	import { tick } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
-	import { IconContextWindow, IconRoleSlow, IconRoleVision, IconCheck, IconSearch, IconClose, IconChevronDown, IconHistory } from '#lib/icons.ts';
+	import { IconRoleSlow, IconRoleVision, IconSearch, IconClose, IconHistory } from '#lib/icons.ts';
 	import ProviderLogo from './ProviderLogo.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
+	import { rowFold } from '#lib/agent/motion.ts';
+	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
+	import { matchBands } from '#lib/matchBands.ts';
+	import { looseHits } from '#lib/textHits.ts';
 	import {
 		type SharedModelItem,
+		getEffectiveProvider,
 		getEffectiveSelector,
 		isSameModel,
 		modelSupportsVision,
@@ -14,14 +20,18 @@
 		filterAndGroupModels
 	} from './modelPicker';
 	import { recentModelsStore, resolveRecentModels } from './recentModels.svelte';
-	import { matchesLooseQuery } from '../../looseSearch.ts';
 
+	/**
+	 * L'unico elenco in cui si sceglie un modello (GRA-023): provider a sinistra,
+	 * modelli a destra. Senza ricerca mostra un gruppo per volta, con la ricerca
+	 * tutti quelli che hanno risultati. L'altezza resta ferma mentre si scrive;
+	 * chi lo ospita in uno spazio suo la cambia con `--picker-height`.
+	 */
 	let {
 		catalog = [],
 		value = '',
 		placeholder = m.models_picker_search_placeholder(),
 		autoFocus = true,
-		showFooter = false,
 		loading = false,
 		onSelect,
 		onClose
@@ -30,23 +40,46 @@
 		value?: string;
 		placeholder?: string;
 		autoFocus?: boolean;
-		showFooter?: boolean;
 		/** L'elenco e' stato chiesto e non e' ancora arrivato (TM-6). */
 		loading?: boolean;
 		onSelect?: (selector: string, model: T) => void;
 		onClose?: () => void;
 	}>();
 
+	interface Section {
+		key: string;
+		label: string;
+		/** `null` per i Recenti, che non sono un provider. */
+		provider: string | null;
+		models: T[];
+	}
+	type Entry =
+		| { id: string; section: Section; model?: undefined }
+		| { id: string; section: Section; model: T };
+
+	const RECENT = ':recent';
+	/** Oltre questa soglia le righe compaiono subito: animarne centinaia farebbe scattare la digitazione. */
+	const ANIMATED_ROWS = 80;
+	/** Righe montate per volta: un catalogo ne ha centinaia e ogni lettera le ripasserebbe tutte. */
+	const PAGE = 100;
+
+	const uid = $props.id();
 	let searchQuery = $state('');
-	let highlightedIndex = $state(0);
+	let chosenTab = $state<string | null>(null);
+	let tabEpoch = $state(0);
+	let activeId = $state<string | null>(null);
+	let mounted = $state(PAGE);
 	let searchInputEl = $state<HTMLInputElement | null>(null);
 	let listEl = $state<HTMLDivElement | null>(null);
-	let collapsedProviders = $state<Record<string, boolean>>({});
-	let isRecentCollapsed = $state(false);
+	let railEl = $state<HTMLDivElement | null>(null);
 
+	// L'ordine dei Recenti e' quello di quando il selettore si apre: sul telefono
+	// resta aperto dopo la scelta e la riga toccata non deve scappare in cima.
+	let recentSelectors = $state.raw(recentModelsStore.selectors);
 	$effect(() => {
-		if (value && recentModelsStore.selectors.length === 0) {
+		if (value && recentSelectors.length === 0) {
 			recentModelsStore.record(value);
+			recentSelectors = recentModelsStore.selectors;
 		}
 	});
 
@@ -55,79 +88,120 @@
 			const timer = setTimeout(() => searchInputEl?.focus(), 40);
 			return () => clearTimeout(timer);
 		}
+		// Sul telefono il fuoco va all'elenco: `MenuButton` lo darebbe al primo
+		// campo, aprendo la tastiera sopra il pannello.
+		const frame = requestAnimationFrame(() => listEl?.focus({ preventScroll: true }));
+		return () => cancelAnimationFrame(frame);
 	});
 
 	const q = $derived(searchQuery.trim());
-	const resolvedRecent = $derived(resolveRecentModels<T>(catalog, recentModelsStore.selectors));
 
-	// Modelli recenti che corrispondono alla query
-	const matchingRecent = $derived.by(() => {
-		if (resolvedRecent.length === 0) return [];
-		if (!q) return resolvedRecent;
-		return resolvedRecent.filter((m) =>
-			matchesLooseQuery(
-				q,
-				m.name,
-				m.id,
-				m.provider,
-				m.selector || (m.provider && m.id ? `${m.provider}/${m.id}` : m.id)
-			)
-		);
+	function toSections(recent: T[], groups: Array<[string, T[]]>): Section[] {
+		const providers = groups.map(([provider, models]) => ({ key: provider, label: provider, provider, models }));
+		return recent.length === 0
+			? providers
+			: [{ key: RECENT, label: m.chat_v2_composer_model_recent(), provider: null, models: recent }, ...providers];
+	}
+
+	const recentModels = $derived(resolveRecentModels<T>(catalog, recentSelectors));
+	const sections = $derived(toSections(recentModels, filterAndGroupModels<T>(catalog, '').groupedModels));
+
+	// Un modello recente che corrisponde compare solo fra i Recenti, non anche sotto il suo provider.
+	const matches = $derived.by(() => {
+		if (!q) return [];
+		const recent = filterAndGroupModels<T>(recentModels, q).visibleModels;
+		const ordered = recentModels.filter((model) => recent.includes(model));
+		const others = catalog.filter((model: T) => !ordered.some((seen) => isSameModel(seen, model)));
+		return toSections(ordered, filterAndGroupModels<T>(others, q).groupedModels);
 	});
 
-	// Se stiamo cercando, escludiamo dai provider gli elementi gia mostrati nei recenti
-	const catalogForProviders = $derived.by(() => {
-		if (!q || matchingRecent.length === 0) return catalog;
-		return catalog.filter((m: T) => !matchingRecent.some((r: T) => isSameModel(r, m)));
-	});
+	const currentModel = $derived((catalog as T[]).find(isSelected));
+	const currentProvider = $derived(currentModel ? getEffectiveProvider(currentModel) : null);
+	const activeTab = $derived(
+		(sections.find((section) => section.key === chosenTab) ??
+			(sections[0]?.key === RECENT
+				? sections[0]
+				: sections.find((section) => section.key === currentProvider) ?? sections[0]))?.key
+	);
+	const activeTabIndex = $derived(sections.findIndex((section) => section.key === activeTab));
 
-	const groupedResult = $derived(filterAndGroupModels<T>(catalogForProviders, q));
-	const groupedModels = $derived(groupedResult.groupedModels);
-
-	// Modelli effettivamente visibili a schermo per navigazione con frecce
-	const visibleModels = $derived.by(() => {
-		const result: T[] = [];
-		if (matchingRecent.length > 0 && (!isRecentCollapsed || q)) {
-			result.push(...matchingRecent);
-		}
-		for (const [provider, models] of groupedModels) {
-			const isCollapsed = Boolean(collapsedProviders[provider]) && !q;
-			if (!isCollapsed) {
-				result.push(...models);
-			}
-		}
-		return result;
+	const shown = $derived(q ? matches : sections.filter((section) => section.key === activeTab));
+	const matchedKeys = $derived(new Set(matches.map((section) => section.key)));
+	const allEntries = $derived(
+		shown.flatMap((section): Entry[] => [
+			{ id: `head:${section.key}`, section },
+			...section.models.map((model) => ({ id: `${section.key}/${getEffectiveSelector(model)}`, section, model }))
+		])
+	);
+	const resultCount = $derived(shown.reduce((total, section) => total + section.models.length, 0));
+	const entries = $derived.by(() => {
+		// Il gruppo si apre sulla riga in uso: deve esserci anche se sta oltre la prima pagina.
+		const current = q ? -1 : allEntries.findIndex((entry) => entry.model !== undefined && isSelected(entry.model));
+		return allEntries.slice(0, Math.max(mounted, current + PAGE / 2));
 	});
-
-	// Mappa indice opzione -> indice in visibleModels per keyboard & scroll
-	const modelIndexMap = $derived.by(() => {
-		const map = new Map<string, number>();
-		let idx = 0;
-		if (matchingRecent.length > 0 && (!isRecentCollapsed || q)) {
-			for (const m of matchingRecent) {
-				map.set(`recent:${getEffectiveSelector(m)}`, idx++);
-			}
-		}
-		for (const [provider, models] of groupedModels) {
-			const isCollapsed = Boolean(collapsedProviders[provider]) && !q;
-			if (!isCollapsed) {
-				for (const m of models) {
-					map.set(`${provider}:${getEffectiveSelector(m)}`, idx++);
-				}
-			}
-		}
-		return map;
+	const options = $derived(entries.filter((entry) => entry.model !== undefined));
+	const activeIndex = $derived.by(() => {
+		const chosen = options.findIndex((entry) => entry.id === activeId);
+		if (chosen !== -1) return chosen;
+		// All'apertura si parte dal modello in uso, durante la ricerca dal primo risultato.
+		return q ? 0 : Math.max(0, options.findIndex((entry) => isSelected(entry.model!)));
 	});
-	// Scorrimento automatico per rivelare la voce attiva nella lista
+	const activeOption = $derived(options[activeIndex]);
+	const animated = $derived(entries.length <= ANIMATED_ROWS);
+
+	const optionIndexes = $derived(new Map(options.map((entry, index) => [entry.id, index])));
+	const optionDomId = (id: string) => `${uid}-${optionIndexes.get(id)}`;
+
+	function revealActive() {
+		void tick().then(() => {
+			listEl?.querySelector<HTMLElement>('.model-option.active')?.scrollIntoView({ block: 'nearest' });
+		});
+	}
+
+	// Ogni gruppo si apre sulla propria riga in uso, anche se sta in fondo.
 	$effect(() => {
-		if (!listEl) return;
-		const index = highlightedIndex;
-		if (index < 0 || visibleModels.length === 0) return;
-		const targetOption = listEl.querySelector<HTMLElement>(`[data-index="${index}"]`);
-		if (targetOption && typeof targetOption.scrollIntoView === 'function') {
-			targetOption.scrollIntoView({ block: 'nearest' });
-		}
+		void activeTab;
+		void tabEpoch;
+		revealActive();
 	});
+
+	function openTab(key: string) {
+		if (q) {
+			mounted = Infinity;
+			void tick().then(() => {
+				listEl
+					?.querySelector(`[data-section="${CSS.escape(key)}"]`)
+					?.scrollIntoView({ block: 'start', behavior: motionReduced() ? 'auto' : 'smooth' });
+			});
+			return;
+		}
+		if (key === activeTab) return;
+		chosenTab = key;
+		mounted = PAGE;
+		activeId = null;
+		tabEpoch++;
+		if (listEl) listEl.scrollTop = 0;
+		void tick().then(() => {
+			railEl?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' });
+		});
+	}
+
+	function mountMore() {
+		if (!listEl || entries.length === allEntries.length) return;
+		if (listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < listEl.clientHeight) mounted = entries.length + PAGE;
+	}
+
+	function queryChanged() {
+		activeId = null;
+		mounted = PAGE;
+		if (listEl) listEl.scrollTop = 0;
+	}
+
+	function clearSearch() {
+		searchQuery = '';
+		queryChanged();
+		searchInputEl?.focus();
+	}
 
 	function cleanSelectorValue(raw: string): string {
 		if (!raw) return '';
@@ -162,10 +236,6 @@
 		onSelect?.(selector, model);
 	}
 
-	function toggleProvider(provider: string) {
-		collapsedProviders[provider] = !collapsedProviders[provider];
-	}
-
 	function handleKeydown(e: KeyboardEvent) {
 		if (e.key === 'Escape') {
 			e.preventDefault();
@@ -174,28 +244,31 @@
 			return;
 		}
 
-		if (visibleModels.length === 0) return;
-
-		if (e.key === 'ArrowDown') {
+		if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !searchQuery && sections.length > 0) {
 			e.preventDefault();
 			e.stopPropagation();
-			highlightedIndex = (highlightedIndex + 1) % visibleModels.length;
+			const step = e.key === 'ArrowRight' ? 1 : -1;
+			openTab(sections[(activeTabIndex + step + sections.length) % sections.length].key);
 			return;
 		}
 
-		if (e.key === 'ArrowUp') {
+		if (options.length === 0) return;
+
+		if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
 			e.preventDefault();
 			e.stopPropagation();
-			highlightedIndex = (highlightedIndex - 1 + visibleModels.length) % visibleModels.length;
+			const step = e.key === 'ArrowDown' ? 1 : -1;
+			// Dai bordi si passa all'altro capo dell'elenco intero, non a quello montato.
+			if (options[activeIndex + step] === undefined) mounted = Infinity;
+			activeId = options[(activeIndex + step + options.length) % options.length].id;
+			revealActive();
 			return;
 		}
 
 		if (e.key === 'Enter') {
 			e.preventDefault();
 			e.stopPropagation();
-			if (highlightedIndex >= 0 && highlightedIndex < visibleModels.length) {
-				chooseModel(visibleModels[highlightedIndex]);
-			}
+			if (activeOption?.model) chooseModel(activeOption.model);
 		}
 	}
 </script>
@@ -211,36 +284,70 @@
 			bind:value={searchQuery}
 			{placeholder}
 			aria-label={placeholder}
+			role="combobox"
+			aria-expanded="true"
+			aria-controls="{uid}-listbox"
+			aria-activedescendant={activeOption ? optionDomId(activeOption.id) : undefined}
+			autocomplete="off"
+			spellcheck="false"
 			class="search-input"
 			onclick={(e) => e.stopPropagation()}
-			oninput={() => (highlightedIndex = 0)}
+			oninput={queryChanged}
 			onkeydown={handleKeydown}
 		/>
 		{#if searchQuery}
+			<span class="result-count" role="status">{m.model_picker_list_results({ count: resultCount })}</span>
 			<button
 				type="button"
 				class="clear-btn"
 				aria-label={m.model_picker_list_clear_search()}
-				onclick={() => {
-					searchQuery = '';
-					highlightedIndex = 0;
-					searchInputEl?.focus();
-				}}
+				onclick={clearSearch}
 			>
 				<IconClose />
 			</button>
 		{/if}
 	</div>
 
-	<div
-		class="results-list"
-		role="listbox"
-		id="picker-listbox"
-		aria-label={m.model_picker_list_available_models()}
-		bind:this={listEl}
-	>
-		{#if visibleModels.length === 0}
-			{#if loading}
+	<div class="picker-body">
+		{#if sections.length > 0}
+			<!-- Il fuoco resta nella ricerca: cambiare provider con il mouse non interrompe la scrittura. -->
+			<div class="provider-rail" class:searching={q} role="group" aria-label={m.model_picker_list_providers()} bind:this={railEl}>
+				<span class="rail-pill" style="--i: {activeTabIndex}" aria-hidden="true"></span>
+				{#each sections as section (section.key)}
+					<Tooltip text="{section.label} · {section.models.length}" placement="right-start">
+						<button
+							type="button"
+							class="rail-btn"
+							aria-pressed={!q && section.key === activeTab}
+							aria-label={section.label}
+							disabled={Boolean(q) && !matchedKeys.has(section.key)}
+							onmousedown={(e) => e.preventDefault()}
+							onclick={() => openTab(section.key)}
+						>
+							{#if section.provider === null}
+								<IconHistory />
+							{:else}
+								<ProviderLogo provider={section.provider} />
+								{#if section.provider === currentProvider}
+									<span class="rail-dot" aria-hidden="true"></span>
+								{/if}
+							{/if}
+						</button>
+					</Tooltip>
+				{/each}
+			</div>
+		{/if}
+
+		<div
+			class="results-list"
+			role="listbox"
+			id="{uid}-listbox"
+			tabindex="-1"
+			aria-label={m.model_picker_list_available_models()}
+			bind:this={listEl}
+			onscroll={mountMore}
+		>
+			{#if options.length === 0 && loading}
 				<!-- TM-6: finche' `get_available_models` non risponde non si dice
 				     «Nessun modello trovato»: si vedono righe in lettura. -->
 				<div class="loading-results" role="status">
@@ -253,382 +360,419 @@
 					<div class="loading-skeleton" aria-hidden="true"></div>
 				</div>
 			{:else}
-				<div class="empty-results">
-					{m.chat_v2_composer_model_empty()}
-				</div>
+				{#key tabEpoch}
+					<div class="rows" class:sw-dissolve={tabEpoch > 0} role="presentation">
+						{#each entries as entry (entry.id)}
+							{#if entry.model === undefined}
+								<div class="section-header" role="presentation" data-section={entry.section.key} transition:rowFold={{ enabled: animated }}>
+									{#if entry.section.provider === null}
+										<IconHistory />
+										<span>{entry.section.label}</span>
+									{:else}
+										<ProviderLogo provider={entry.section.provider} size={13} />
+										<span class="section-name" use:matchBands={looseHits(q, entry.section.label)}>{entry.section.label}</span>
+									{/if}
+									<span class="section-count">{entry.section.models.length}</span>
+								</div>
+							{:else}
+								{@render modelOption(entry.id, entry.model, entry.section.provider === null)}
+							{/if}
+						{/each}
+					</div>
+				{/key}
+				{#if options.length === 0}
+					<div class="empty-results">
+						<p>{q ? m.model_picker_list_no_match({ query: q }) : m.chat_v2_composer_model_empty()}</p>
+						{#if q}
+							<button type="button" class="ui-button ui-button-ghost" onclick={clearSearch}>
+								{m.model_picker_list_clear_search()}
+							</button>
+						{/if}
+					</div>
+				{/if}
 			{/if}
-		{:else}
-			{#if matchingRecent.length > 0}
-				{@const isCollapsed = isRecentCollapsed && !q}
-				<div class="provider-group recent-group">
-					<button
-						type="button"
-						class="group-header"
-						onclick={() => (isRecentCollapsed = !isRecentCollapsed)}
-						aria-expanded={!isCollapsed}
-					>
-						<span class="group-provider-title">
-							<span class="group-collapse-icon" class:collapsed={isCollapsed}>
-								<IconChevronDown />
-							</span>
-							<span class="recent-icon"><IconHistory /></span>
-							<span class="group-provider-name">{m.chat_v2_composer_model_recent()}</span>
-						</span>
-						<span class="group-count">{matchingRecent.length}</span>
-					</button>
-					{#if !isCollapsed}
-						<div class="group-items">
-							{#each matchingRecent as model (getEffectiveSelector(model))}
-								{@const idx = modelIndexMap.get(`recent:${getEffectiveSelector(model)}`) ?? -1}
-								{@render modelOption(model, idx, true)}
-							{/each}
-						</div>
-					{/if}
-				</div>
-			{/if}
-
-			{#each groupedModels as [provider, models] (provider)}
-				{@const isCollapsed = Boolean(collapsedProviders[provider]) && !q}
-				<div class="provider-group">
-					<button
-						type="button"
-						class="group-header"
-						onclick={() => toggleProvider(provider)}
-						aria-expanded={!isCollapsed}
-					>
-						<span class="group-provider-title">
-							<span class="group-collapse-icon" class:collapsed={isCollapsed}>
-								<IconChevronDown />
-							</span>
-							<ProviderLogo {provider} size={13} />
-							<span class="group-provider-name">{provider}</span>
-						</span>
-						<span class="group-count">{models.length}</span>
-					</button>
-					{#if !isCollapsed}
-						<div class="group-items">
-							{#each models as model (getEffectiveSelector(model))}
-								{@const idx = modelIndexMap.get(`${provider}:${getEffectiveSelector(model)}`) ?? -1}
-								{@render modelOption(model, idx, false)}
-							{/each}
-						</div>
-					{/if}
-				</div>
-			{/each}
-		{/if}
-	</div>
-
-	{#if showFooter}
-		<div class="menu-footer">
-			<span class="legend-item"><IconRoleVision /> {m.chat_v2_composer_model_vision()}</span>
-			<span class="legend-item"><IconRoleSlow /> {m.chat_v2_composer_model_reasoning()}</span>
-			<span class="legend-item"><IconContextWindow /> {m.chat_v2_composer_model_context()}</span>
 		</div>
-	{/if}
+	</div>
 </div>
-{#snippet modelOption(model: T, idx: number, isRecent: boolean)}
+
+{#snippet modelOption(id: string, model: T, isRecent: boolean)}
 	{@const selected = isSelected(model)}
-	{@const isHighlighted = highlightedIndex === idx}
+	{@const name = model.name || model.id || ''}
+	{@const detail = model.id && model.id !== name ? model.id : model.selector && model.selector !== name ? model.selector : ''}
 	<button
 		type="button"
 		role="option"
-		data-index={idx}
+		tabindex="-1"
+		id={optionDomId(id)}
 		aria-selected={selected}
 		class="model-option"
 		class:selected
-		class:highlighted={isHighlighted}
+		class:active={activeOption?.id === id}
+		transition:rowFold={{ enabled: animated }}
 		onclick={() => chooseModel(model)}
-		onmouseenter={() => {
-			if (idx !== -1) highlightedIndex = idx;
-		}}
+		onpointermove={() => (activeId = id)}
 	>
-		<div class="option-main">
-			<span class="option-name">
+		<span class="option-main">
+			<span class="option-title">
 				{#if isRecent && model.provider}
-					<ProviderLogo provider={model.provider} size={12} />
+					<ProviderLogo provider={model.provider} size="var(--option-logo)" />
 				{/if}
-				<span>{model.name || model.id}</span>
+				<span class="option-name" use:matchBands={looseHits(q, name)}>{name}</span>
 			</span>
-			{#if model.id && model.name && model.id !== model.name}
-				<span class="option-id">{model.id}</span>
-			{:else if model.selector && model.selector !== model.name}
-				<span class="option-id">{model.selector}</span>
+			{#if detail}
+				<span class="option-id" use:matchBands={looseHits(q, detail)}>{detail}</span>
 			{/if}
-		</div>
+		</span>
 
-		<div class="option-badges">
-			{#if model.contextWindow}
-				<Tooltip text={m.model_picker_list_context_tooltip({ tokens: formatContextTokens(model.contextWindow) })} placement="top">
-					<span
-						class="ui-cap ctx"
-						role="img"
-						aria-label={m.model_picker_list_context_aria({ tokens: formatContextTokens(model.contextWindow) })}
-					>
-						<IconContextWindow />
-						<small>{formatContextTokens(model.contextWindow)}</small>
-					</span>
-				</Tooltip>
-			{/if}
-			{#if modelSupportsVision(model)}
-				<Tooltip text={m.chat_v2_composer_model_vision()} placement="top">
-					<span
-						class="ui-cap"
-						role="img"
-						aria-label={m.chat_v2_composer_model_vision()}
-					>
-						<IconRoleVision />
-					</span>
-				</Tooltip>
-			{/if}
-			{#if modelSupportsReasoning(model)}
-				<Tooltip text={thinkingTitle(model)} placement="top">
-					<span
-						class="ui-cap"
-						role="img"
-						aria-label={thinkingTitle(model)}
-					>
-						<IconRoleSlow />
-					</span>
-				</Tooltip>
-			{/if}
-			{#if model.isCustom}
-				<span class="custom-chip">{m.model_picker_list_custom_badge()}</span>
-			{/if}
-			{#if selected}
-				<span class="check-icon" aria-hidden="true">
-					<IconCheck />
-				</span>
-			{/if}
-		</div>
+		{#if model.isCustom}
+			<span class="custom-chip">{m.model_picker_list_custom_badge()}</span>
+		{/if}
+		{#if model.contextWindow}
+			<Tooltip text={m.model_picker_list_context_tooltip({ tokens: formatContextTokens(model.contextWindow) })} placement="top">
+				<span
+					class="option-context"
+					role="img"
+					aria-label={m.model_picker_list_context_aria({ tokens: formatContextTokens(model.contextWindow) })}
+				>{formatContextTokens(model.contextWindow)}</span>
+			</Tooltip>
+		{/if}
+		<!-- Colonne fisse: una capacita' che manca lascia il suo posto vuoto, cosi' le icone restano incolonnate. -->
+		<span class="option-caps">
+			<span class="cap">
+				{#if modelSupportsVision(model)}
+					<Tooltip text={m.chat_v2_composer_model_vision()} placement="top">
+						<span class="cap-icon" role="img" aria-label={m.chat_v2_composer_model_vision()}><IconRoleVision /></span>
+					</Tooltip>
+				{/if}
+			</span>
+			<span class="cap">
+				{#if modelSupportsReasoning(model)}
+					<Tooltip text={thinkingTitle(model)} placement="top">
+						<span class="cap-icon" role="img" aria-label={thinkingTitle(model)}><IconRoleSlow /></span>
+					</Tooltip>
+				{/if}
+			</span>
+		</span>
 	</button>
 {/snippet}
 
-
 <style>
+	/* La colonna dei provider arriva al bordo: via il margine che il browser da' ai popover. */
+	:global(.menu-popover:has(.model-picker-list)) {
+		padding: 0;
+	}
+
 	.model-picker-list {
+		/* Il bordo del popover (2 px) resta fuori dalla misura: scorre l'elenco, non il popover. */
+		--picker-fit: min(424px, calc(var(--anchored-space, 100vh) - 2px));
+		--rail-btn: 33px;
+		--rail-gap: 2px;
+		--rail-pad: 6px;
+		--option-height: 42px;
+		--option-logo: 13px;
 		display: flex;
 		flex-direction: column;
 		width: 100%;
+		height: var(--picker-height, var(--picker-fit));
 		min-width: 0;
 		color: var(--ink);
-		background: transparent;
 	}
 
 	.search-box {
 		flex-shrink: 0;
 		display: flex;
 		align-items: center;
-		position: relative;
-		height: 38px;
-		padding: 0 10px;
+		gap: 9px;
+		height: 40px;
+		padding: 0 10px 0 12px;
 		border-bottom: 1px solid var(--line);
-		background: var(--bg-base);
 	}
 
 	.search-icon {
-		position: absolute;
-		left: 12px;
-		color: var(--ink-faint);
-		pointer-events: none;
 		display: inline-flex;
-		align-items: center;
+		color: var(--ink-faint);
+		transition: color var(--dur-fast) var(--ease-out);
 		--icon-size: 13px;
 	}
 
+	.search-box:focus-within .search-icon {
+		color: var(--ink);
+	}
+
 	.search-input {
-		width: 100%;
+		flex: 1;
+		min-width: 0;
 		height: 100%;
+		padding: 0;
 		background: transparent;
 		border: none;
-		border-radius: 0;
-		padding: 0 28px 0 28px;
 		font-family: inherit;
-		font-size: var(--text-xs);
+		font-size: var(--text-body);
 		color: var(--ink);
-		outline: none;
+		caret-color: var(--brand-ink);
+	}
+
+	.search-input::placeholder {
+		color: var(--ink-faint);
+	}
+
+	.result-count {
+		flex-shrink: 0;
+		font-size: var(--text-caption);
+		font-variant-numeric: tabular-nums;
+		color: var(--ink-faint);
 	}
 
 	.clear-btn {
-		position: absolute;
-		right: 10px;
+		flex-shrink: 0;
+		display: inline-grid;
+		place-items: center;
+		width: 20px;
+		height: 20px;
+		padding: 0;
 		background: transparent;
 		border: none;
+		border-radius: var(--radius-md);
 		color: var(--ink-faint);
 		cursor: pointer;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		padding: 2px;
-		--icon-size: 10px;
-	}
-	.results-list {
-		flex: 1;
-		min-height: 0;
-		/* 75px: ricerca, legenda e bordi. Cosi' scorre solo l'elenco, non anche il popover. */
-		max-height: min(360px, calc(var(--anchored-space, 100vh) - 75px));
-		overflow-y: auto;
-		padding: 4px;
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
+		--icon-size: 12px;
 	}
 
-	.provider-group {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-	}
-
-	.group-header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		padding: 4px 6px;
-		background: transparent;
-		border: none;
-		border-radius: var(--radius-sm);
-		font-family: inherit;
-		font-size: var(--text-group-label);
-		font-weight: 600;
-		color: var(--ink-faint);
-		text-transform: uppercase;
-		letter-spacing: 0.05em;
-		cursor: pointer;
-		width: 100%;
-		text-align: left;
-		transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
-	}
-
-	.group-header:hover {
+	.clear-btn:hover {
 		background: var(--bg-hover);
 		color: var(--ink);
 	}
 
-	.group-collapse-icon {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		--icon-size: 11px;
-		color: var(--ink-faint);
-		transition: transform var(--dur-fast) var(--ease-out);
+	.picker-body {
+		flex: 1;
+		min-height: 0;
+		display: flex;
 	}
 
-	.group-collapse-icon.collapsed {
-		transform: rotate(-90deg);
-	}
-
-	.recent-icon {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		--icon-size: 13px;
-		color: var(--brand-ink);
-	}
-
-	.group-provider-title {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-	}
-
-	.group-items {
+	.provider-rail {
+		position: relative;
+		flex-shrink: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 1px;
+		gap: var(--rail-gap);
+		padding: var(--rail-pad);
+		overflow-y: auto;
+		scrollbar-width: none;
+		overscroll-behavior: contain;
+		border-right: 1px solid var(--line);
+		background: var(--bg-base);
+	}
+
+	.provider-rail::-webkit-scrollbar {
+		display: none;
+	}
+
+	.rail-pill {
+		position: absolute;
+		top: var(--rail-pad);
+		left: var(--rail-pad);
+		width: var(--rail-btn);
+		height: var(--rail-btn);
+		border-radius: var(--radius-md);
+		background: var(--bg-active);
+		transform: translateY(calc(var(--i) * (var(--rail-btn) + var(--rail-gap))));
+		transition: transform var(--dur-move) var(--ease-reveal), opacity var(--dur-gesture) var(--ease-out);
+	}
+
+	.provider-rail.searching .rail-pill {
+		opacity: 0;
+	}
+
+	.rail-btn {
+		position: relative;
+		display: grid;
+		place-items: center;
+		width: var(--rail-btn);
+		height: var(--rail-btn);
+		padding: 0;
+		background: transparent;
+		border: none;
+		border-radius: var(--radius-md);
+		color: var(--ink-muted);
+		cursor: pointer;
+		transition: opacity var(--dur-row) var(--ease-reveal), color var(--dur-fast) var(--ease-out);
+		--icon-size: 16px;
+	}
+
+	.rail-btn:hover:not(:disabled),
+	.rail-btn[aria-pressed='true'] {
+		color: var(--ink);
+	}
+
+	.rail-btn:disabled {
+		opacity: 0.28;
+		cursor: default;
+	}
+
+	/* Il provider del modello in uso, riconoscibile anche quando si guarda altrove. */
+	.rail-dot {
+		position: absolute;
+		right: 3px;
+		bottom: 3px;
+		width: 5px;
+		height: 5px;
+		border-radius: var(--radius-full);
+		background: var(--brand-ink);
+		box-shadow: 0 0 0 2px var(--bg-base);
+	}
+
+	.results-list {
+		flex: 1;
+		min-width: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		padding: 4px 6px 6px;
+	}
+
+	.section-header {
+		display: flex;
+		align-items: center;
+		gap: 7px;
+		box-sizing: border-box;
+		height: 28px;
+		padding: 0 8px;
+		overflow: hidden;
+		font-size: var(--text-group-label);
+		font-weight: 600;
+		color: var(--ink-muted);
+		--icon-size: 13px;
+	}
+
+	.section-count {
+		margin-left: auto;
+		font-family: var(--font-mono);
+		font-weight: 450;
+		font-variant-numeric: tabular-nums;
+		color: var(--ink-faint);
 	}
 
 	.model-option {
 		display: flex;
 		align-items: center;
-		justify-content: space-between;
-		gap: var(--space-2);
-		padding: 5px 8px;
+		gap: 6px;
+		box-sizing: border-box;
+		width: 100%;
+		height: var(--option-height);
+		padding: 0 8px;
+		overflow: hidden;
 		background: transparent;
-		border: 1px solid transparent;
+		border: none;
 		border-radius: var(--radius-md);
 		color: var(--ink);
-		font-size: var(--text-xs);
 		font-family: var(--font-ui);
-		cursor: pointer;
 		text-align: left;
-		width: 100%;
-		transition: background var(--dur-fast), border-color var(--dur-fast);
-	}
-	.model-option:focus-visible {
-		box-shadow: var(--focus-wash);
+		cursor: pointer;
+		transition: background-color var(--dur-fast) var(--ease-out);
 	}
 
-
-	.model-option:hover,
-	.model-option.highlighted {
+	.model-option.active {
 		background: var(--bg-hover);
-		border-color: var(--line);
 	}
 
+	/* In uso: tinta del tema, distinta dal grigio della riga attiva. */
 	.model-option.selected {
-		background: var(--bg-active);
-		border-color: var(--brand);
-		font-weight: 500;
+		background: color-mix(in oklab, var(--brand) 15%, transparent);
+		transition-duration: var(--dur-row);
+	}
+
+	.model-option.selected.active {
+		background: color-mix(in oklab, var(--brand) 23%, transparent);
 	}
 
 	.option-main {
+		flex: 1;
+		min-width: 0;
 		display: flex;
 		flex-direction: column;
 		gap: 1px;
+	}
+
+	.option-title {
+		display: flex;
+		align-items: center;
+		gap: 6px;
 		min-width: 0;
-		flex: 1;
 	}
 
 	.option-name {
+		font-size: var(--text-trace);
 		font-weight: 500;
-		color: var(--ink);
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		display: inline-flex;
-		align-items: center;
-		gap: 5px;
+	}
+
+	.selected .option-name {
+		font-weight: 600;
 	}
 
 	.option-id {
 		font-family: var(--font-mono);
 		font-size: var(--text-caption);
 		color: var(--ink-faint);
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
 	}
 
-	.option-badges {
-		display: flex;
-		align-items: center;
-		gap: 4px;
+	.option-name,
+	.option-id {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.option-context {
+		min-width: 4ch;
+		font-family: var(--font-mono);
+		font-size: var(--text-caption);
+		font-variant-numeric: tabular-nums;
+		text-align: right;
+		color: var(--ink-faint);
+	}
+
+	.option-caps {
 		flex-shrink: 0;
+		display: flex;
+		color: var(--ink-faint);
+		--icon-size: 13px;
+	}
+
+	.cap {
+		display: grid;
+		place-items: center;
+		width: 20px;
+	}
+
+	.cap-icon {
+		display: inline-flex;
+	}
+
+	.selected :is(.option-id, .option-context, .option-caps),
+	.active :is(.option-context, .option-caps) {
+		color: var(--ink-muted);
 	}
 
 	.custom-chip {
+		flex-shrink: 0;
 		font-family: var(--font-mono);
 		font-size: var(--text-caption);
-		font-weight: 600;
-		color: var(--brand-ink);
-		background: var(--bg-base);
-		padding: 1px 4px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--line);
-	}
-
-	.check-icon {
-		color: var(--brand-ink);
-		display: inline-flex;
-		align-items: center;
-		--icon-size: 14px;
+		color: var(--ink-muted);
 	}
 
 	.empty-results {
-		padding: var(--space-4) var(--space-2);
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: var(--space-2);
+		padding: var(--space-5) var(--space-4);
 		text-align: center;
-		color: var(--ink-faint);
-		font-size: var(--text-xs);
+		color: var(--ink-muted);
+		font-size: var(--text-label);
+	}
+
+	.empty-results p {
+		margin: 0;
+		overflow-wrap: anywhere;
 	}
 
 	.loading-results {
@@ -668,25 +812,5 @@
 	@keyframes model-loading-pulse {
 		from { opacity: 0.35; }
 		to { opacity: 0.8; }
-	}
-
-	.menu-footer {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-		padding: var(--space-2) var(--space-3);
-		border-top: 1px solid var(--line);
-		background: var(--bg-base);
-		font-size: var(--text-caption);
-		color: var(--ink-faint);
-		border-bottom-left-radius: var(--radius-md);
-		border-bottom-right-radius: var(--radius-md);
-	}
-
-	.legend-item {
-		display: inline-flex;
-		align-items: center;
-		gap: 3px;
-		--icon-size: 12px;
 	}
 </style>

@@ -11,6 +11,8 @@
 	import Segmented, { type SegmentedOption } from '#lib/ui/Segmented.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import { chatReveal, trayFold } from '#lib/agent/motion.ts';
+	import { matchBands } from '#lib/matchBands.ts';
+	import { phraseHits } from '#lib/textHits.ts';
 	import SessionList from './SessionList.svelte';
 	import type { CommitInfo } from './git/types.ts';
 	import type { SessionCopy } from '#lib/agent/sessionCopies.ts';
@@ -286,7 +288,7 @@
 		onclick={() => openSession(link)}
 	>
 		<IconComment />
-		<span class="grow">{sessionLinkTitle(link)}</span>
+		<span class="grow" use:matchBands={link.entry?.title || link.entry?.prompt ? phraseHits(query, sessionLinkTitle(link)) : []}>{sessionLinkTitle(link)}</span>
 		{#if link.entry}
 			<time>{formatEntryDate(link.entry.created_at)}</time>
 		{:else}
@@ -381,8 +383,9 @@
 									>
 										<span class="entry-icon" aria-hidden="true"><IconNote /></span>
 										<span class="entry-body">
-											<span class="entry-title">{work.text}</span>
-											<small class="entry-meta">{workCaption(work)}</small>
+											<span class="entry-title" use:matchBands={phraseHits(query, work.text)}>{work.text}</span>
+											<!-- Il dettaglio apre la didascalia: i suoi indici valgono anche li'. -->
+											<small class="entry-meta" use:matchBands={phraseHits(query, work.detail ?? '')}>{workCaption(work)}</small>
 										</span>
 										<span class="chevron" class:open aria-hidden="true"><IconChevronRight /></span>
 									</button>
@@ -400,14 +403,14 @@
 														onclick={() => onCommit(link.hash)}
 													>
 														<IconCommit />
-														<code>{link.short || link.hash}</code>
-														<span class="grow">{link.subject}</span>
+														<code use:matchBands={phraseHits(query, link.short || link.hash)}>{link.short || link.hash}</code>
+														<span class="grow" use:matchBands={phraseHits(query, link.subject)}>{link.subject}</span>
 													</button>
 												{:else}
 													<span class="link-row static">
 														<IconCommit />
-														<code>{link.short || link.hash}</code>
-														<span class="grow">{link.subject}</span>
+														<code use:matchBands={phraseHits(query, link.short || link.hash)}>{link.short || link.hash}</code>
+														<span class="grow" use:matchBands={phraseHits(query, link.subject)}>{link.subject}</span>
 													</span>
 												{/if}
 											{/each}
@@ -451,8 +454,9 @@
 								>
 									<span class="entry-icon" aria-hidden="true"><IconCommit /></span>
 									<span class="entry-body">
-										<span class="entry-title">{item.subject || item.short}</span>
-										<small class="entry-meta">{commitCaption(item)}</small>
+										<span class="entry-title" use:matchBands={phraseHits(query, item.subject || item.short)}>{item.subject || item.short}</span>
+										<!-- Hash e autore aprono la didascalia: il resto il filtro non lo guarda. -->
+										<small class="entry-meta" use:matchBands={phraseHits(query, [item.short, item.author].filter(Boolean).join(' · '))}>{commitCaption(item)}</small>
 									</span>
 								</button>
 								<button
@@ -472,7 +476,7 @@
 										{#each item.works as work (work.id)}
 											<button type="button" class="link-row" onclick={() => openWork(work.id)}>
 												<IconNote />
-												<span class="grow">{work.text}</span>
+												<span class="grow" use:matchBands={phraseHits(query, work.text)}>{work.text}</span>
 											</button>
 										{/each}
 									{/if}

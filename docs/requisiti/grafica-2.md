@@ -18,6 +18,8 @@ Ambito: linguaggio visivo «di pietra» esteso dalla finestra Aggiornamenti al r
 
 - **F10 (2026-12-28), sul contorno di fuoco da 2 px chiesto da `DESIGN.md`:** «toglimi sta cosa che mi dà fastidio ovunque».
 
+- **F11 (2026-12-28), sul selettore dei modelli (Studio Design «selettore-modelli», V1…V3):** «non mi piace il ring focus bello carico rettangolare sulla ricerca [...] il modello selezionato ha uno stile di selezione che trovo orribile vecchio [...] sto footer sempre visibile con la spiegazione delle icone è una rottura»; sulla spunta «lascia uno spazio a destra su tutte le card»; sul testo trovato «sono d'accordo sul fondo ma col colore tema, non ambra, e l'evidenziazione anche deve essere smooth animata a coprire e scoprire le lettere»; «preferisco C1 va benissimo»; «implementa ovunque. Implementa lo sfondo animato anche nelle altre ricerche sì ottimo».
+
 ## Requisiti
 
 Nessuno è implementato nell'app.
@@ -46,6 +48,8 @@ Nessuno è implementato nell'app.
 | GRA-020 | attivo, scelto (F8); per la forma degli interruttori sostituito da GRA-021 (F9) | Controlli comuni come nella scheda «Elementi»: azione principale piena, raggio 4 px, interruttori e caselle squadrati, scelte alternative con sottolineatura, righe divise da linee per coda e avvisi, trame di caratteri per vuoto e caricamento. | Finestra di conferma, impostazioni e coda hanno gli stessi pulsanti. |
 | GRA-021 | attivo, scelto (F9) | Tutti gli interruttori sono a pillola, come nel menu Assistente del progetto: traccia piena da accesi, cursore tondo. Le caselle restano squadrate. | Unione di più task, Impostazioni e menu Assistente mostrano lo stesso interruttore. |
 | GRA-022 | attivo, scelto (F10) | Nessun contorno di fuoco, su desktop e Remote. Pulsanti, righe e schede prendono un velo neutro da tastiera; caselle, interruttori e cursori un alone neutro; i campi di testo al massimo il bordo da 1 px. Il contorno resta solo con i temi a contrasto elevato di Windows. | Cliccare una ricerca e un campo, poi muoversi con Tab: non compare mai un riquadro colorato e il controllo attivo resta riconoscibile. |
+| GRA-023 | attivo, scelto (F11) | Un solo selettore di modelli, ovunque si sceglie un modello: provider in una colonna di loghi a sinistra, Recenti in cima, riga del modello in uso in tinta leggera del tema. Niente legenda fissa, riquadri attorno alle icone né spunta. La ricerca guarda in tutti i provider, attenua quelli senza risultati e fa entrare e uscire le righe in modo fluido, ad altezza ferma. Sul telefono la ricerca sta in basso, le capacità del modello scelto sono scritte sopra il ragionamento e la scelta non chiude il pannello. | Aprire il selettore dal composer, passare ad Anthropic con un clic o con →, scrivere «gpt 6», scegliere con Invio; ripetere in un task, in Prewalk e da Remote sul telefono. |
+| GRA-024 | attivo, scelto (F11) | In ogni ricerca il testo trovato ha un fondo nel colore del tema che si allunga sotto le lettere mentre si scrive e si ritira quando si cancella. Niente ambra né sottolineature. | Cercare un file, un progetto, una sessione, un comando con `/`: scrivere una lettera in più e poi cancellarla. |
 
 ## Implementazione e verifica
 
@@ -61,6 +65,9 @@ Codice scritto il 2026-12-25 per GRA-001…020. «Superata» vale per lo scenari
 | 2026-12-25 | GRA-016 | Tabella, codice e SVG con la stessa card | parziale: in chat un diagramma con errore mostra riga e motivo, non l'ultima versione valida |
 | 2026-12-25 | GRA-015, 017, 020 | Targhette nel testo, SVG disegnato, controlli delle Impostazioni | superata; conferme e coda non viste. `svg-block.test.ts` copre script, incompleto e non valido |
 | 2026-12-28 | GRA-021 | `Switch` vero montato in WebKit via Vite: acceso, spento, disabilitato, fuoco | superata sul componente, con colori scuri e con colori chiari simulati; unione dei task, Impostazioni e menu Assistente da vedere nell'app |
+| 2026-12-28 | GRA-022 | Tab in Companion e nella superficie di Studio Design (WebKit, Vite) | parziale: nessun contorno; finestra principale e Remote da vedere nell'app |
+| 2026-12-28 | GRA-023 | `ModelPickerList` vero in WebKit via Vite: apertura, ← →, «gpt 6», nessun risultato, scelta con Invio, campo con voce predefinita, spazio da 280 px, telefono a 390 px, catalogo da 600 modelli | superata sul componente, scuro e chiaro; per Remote una copia di `ConfigChips` nella stessa pagina. Da vedere nell'app installata e su un telefono |
+| 2026-12-28 | GRA-024 | Selettore modelli, palette `/`, testo a capo, percorso da destra a sinistra: scrivere, allungare, cancellare | superata; file, progetti, storico, rami, impostazioni e novità collegati ma non visti a schermo |
 
 Scelte fatte nel codice: la percentuale della quota è visibile per impostazione iniziale, anche per chi aggiorna; un subagente fermato su richiesta ha un trattino e non tiene aperto il vassoio.
 

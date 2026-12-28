@@ -14,6 +14,8 @@
 	import { scrim, bottomSheet } from '../motion.ts';
 	import MachineGlyph from './MachineGlyph.svelte';
 	import { reachableCopies, type ProjectGroup } from '../multiMachine.ts';
+	import { matchBands } from '#lib/matchBands.ts';
+	import { phraseHits } from '#lib/textHits.ts';
 
 	let {
 		group,
@@ -245,15 +247,14 @@
 				<div class="sessions-list">
 					{#each displaySessions as row (row.session.sessionId)}
 						{@const s = row.session}
+						{@const title = s.title || (s.prompt.length > 60 ? s.prompt.slice(0, 59) + '…' : s.prompt)}
 						<button
 							type="button"
 							class="session-item"
 							onclick={() => handleOpenSession(row)}
 						>
 							<div class="session-info">
-								<span class="session-title">
-									{s.title || (s.prompt.length > 60 ? s.prompt.slice(0, 59) + '…' : s.prompt)}
-								</span>
+								<span class="session-title" use:matchBands={phraseHits(searchQuery, title)}>{title}</span>
 								<span class="session-meta">
 									<MachineGlyph glyph={{ kind: 'remote' }} size={10} />
 									<span class="session-machine">{row.hostName}</span>

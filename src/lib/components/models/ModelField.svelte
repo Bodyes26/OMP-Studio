@@ -2,7 +2,7 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import type { ModelDto } from '#lib/stores/modelSettings.svelte.ts';
 import { splitModelSelector, resolveCatalogModel } from '#lib/stores/modelSettingsHelpers.ts';
-import { IconChevronDown, IconCheck } from '#lib/icons.ts';
+import { IconChevronDown } from '#lib/icons.ts';
 import ProviderLogo from './ProviderLogo.svelte';
 	import MenuButton from '#lib/ui/MenuButton.svelte';
 	import ModelPickerList from './ModelPickerList.svelte';
@@ -79,7 +79,8 @@ import ProviderLogo from './ProviderLogo.svelte';
 		{ariaLabel}
 		hasPopup="dialog"
 		contentRole="dialog"
-		width="400px"
+		width="min(420px, calc(100vw - 16px))"
+		maxHeight="440px"
 		className="ui-select model-trigger"
 		{disabled}
 		onToggle={handleToggle}
@@ -107,12 +108,10 @@ import ProviderLogo from './ProviderLogo.svelte';
 						type="button"
 						class="empty-option-btn"
 						class:selected={!value || value === emptyOption.value}
+						aria-pressed={!value || value === emptyOption.value}
 						onclick={() => handleSelect(emptyOption.value, { selector: emptyOption.value, name: emptyOption.label, provider: '', id: emptyOption.value, kind: 'chat', isCustom: false })}
 					>
 						<span class="empty-option-label">{emptyOption.label}</span>
-						{#if !value || value === emptyOption.value}
-							<span class="empty-option-check" aria-hidden="true"><IconCheck /></span>
-						{/if}
 					</button>
 				</div>
 			{/if}
@@ -226,15 +225,14 @@ import ProviderLogo from './ProviderLogo.svelte';
 		background: var(--bg-hover);
 	}
 
+	/* Stesso segno del modello in uso nell'elenco (GRA-023). */
 	.empty-option-btn.selected {
-		background: var(--bg-active);
-		font-weight: 500;
+		background: color-mix(in oklab, var(--brand) 15%, transparent);
+		font-weight: 600;
 	}
 
-	.empty-option-check {
-		display: inline-flex;
-		align-items: center;
-		color: var(--brand-ink);
-		--icon-size: 14px;
+	/* La voce sopra l'elenco e' alta 42 px: i due insieme restano nel popover. */
+	.empty-option-container + :global(.model-picker-list) {
+		--picker-height: min(396px, calc(var(--anchored-space, 100vh) - 44px));
 	}
 </style>

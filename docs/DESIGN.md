@@ -608,7 +608,7 @@ Altre coppie misurate:
 
 ### Semantici
 
-- **Ambra** (`--warn`, `--warn-dim`): attenzione. Domanda in attesa (riga del vassoio a fondo `--warn` 15%, ping), quota al limite, contesto oltre il 60%, avviso di visione, scadenza della domanda, evidenziazione delle lettere trovate nella palette.
+- **Ambra** (`--warn`, `--warn-dim`): attenzione. Domanda in attesa (riga del vassoio a fondo `--warn` 15%, ping), quota al limite, contesto oltre il 60%, avviso di visione, scadenza della domanda.
 - **Ambra dei segni grafici** (`--warn-glyph`): glifi e fondi tinti senza testo in ambra, come il segno ≠ delle copie divergenti (R-MI-19) e la loro striscia sopra il composer. Sul tema scuro coincide con `--warn`; sui temi chiari è più chiara (luminanza 0.64), perché `--warn` a 0.42 è tarato per il testo e accanto ai grigi della barra sembra marrone. Il testo in ambra resta `--warn`.
 - **Verde** (`--success`): esito positivo esplicito. Righe aggiunte di un diff (`+N`), passo di domanda completato, etichetta «Consigliata».
 - **Rosso** (`--danger`): esito negativo o azione che interrompe. Righe rimosse (`−N`), chiamata fallita, todo bloccato, quota esaurita, contesto oltre l'85%, pulsante Stop. Negli esiti di riga è testo meta senza fondo («fallito», «bloccato»), mai una pillola piena.
@@ -803,7 +803,7 @@ Strumento di scrittura e cruscotto della sessione in una sola superficie.
 
 Un'unica primitiva condivisa (`MenuButton` in `src/lib/ui/MenuButton.svelte`, che
 sostituisce integralmente la vecchia implementazione locale rimossa senza shim) per
-allegati (260 px), ruolo (420 px), modello (400 px), thinking (300 px al massimo) e contesto (300 px):
+allegati (260 px), ruolo (420 px), modello (420 px), thinking (300 px al massimo) e contesto (300 px):
 
 - **Superficie:** si apre verso l'alto a 8 px dal trigger tramite `anchoredPopover` (`src/lib/anchoredPopover.ts`) ancorato nel top-layer nativo (`popover="manual"`), con ribaltamento automatico verso il basso se manca spazio; `--bg-raised`, bordo `--line-strong`, `--radius-lg`, `--shadow-overlay`, altezza massima 380 px.
 - **Ingresso:** transizione condivisa `rv-lift` con `--dur-menu` (150 ms) e blur 3 px.
@@ -812,11 +812,24 @@ allegati (260 px), ruolo (420 px), modello (400 px), thinking (300 px al massimo
 - **Intestazioni e piedi:** intestazioni in etichetta di gruppo; piedi in didascalia `--ink-faint` su `--bg-base`.
 - **Primi consumatori:** `Composer` con menu allegati (`AttachMenu`, menuitem), popover del thinking (dialog con lo slider, si chiude solo con click esterno o `Esc` perché ogni passo si applica subito) e split button invio (menuitemradio).
 - **Menu contestuale (`ContextMenu`):** stessa superficie, stesse righe (`7px 8px`, corpo 13/450, `--radius-md`), stesso `rv-lift` e stesso motore di piazzamento. `anchoredPopover` accetta un'ancora a punto (`point: {x, y}`): il menu nasce al puntatore e si ribalta a sinistra o in alto come un menu nativo; aperto da tastiera si aggancia sotto l'elemento che lo invoca. Larghezza dal contenuto fra 260 e 320 px, poi ellissi. «Pericolo» a riposo resta `--ink-muted`; in hover e a fuoco fondo `--danger` al 10% e testo `--danger` (4,62–4,70:1 sui temi scuri misurati, 7,0:1 su Alabaster; al 14% scendeva a 4,39:1). Fuoco con il velo globale `--focus-wash`.
+### Selettore dei modelli (ModelPickerList)
+
+- **Dove:** uno solo per composer, task, ruoli, automazioni, impostazioni, Prewalk e Remote (GRA-023). Popover da 420 px, elenco alto 424 px; chi lo ospita altrove imposta `--picker-height`.
+- **Struttura:** ricerca da 40 px in alto, colonna dei provider a sinistra (loghi da 16 px in pulsanti da 33 px, Recenti per primi), righe da 42 px con nome, id in mono e contesto. Il fondo `--bg-active` scorre fra i provider; un punto `--brand-ink` segna quello del modello in uso.
+- **Stati:** in uso `--brand` al 15%, riga attiva `--bg-hover`, i due insieme al 23%. Nessun bordo, nessuna spunta, nessuna legenda: le icone delle capacità hanno il `Tooltip`.
+- **Ricerca:** guarda in tutti i provider, attenua quelli senza risultati e piega le righe con `rowFold` (210 ms, solo fino a 80 righe). L'altezza resta ferma.
+- **Tastiera:** il fuoco resta nel campo; su e giù scorrono le righe, a campo vuoto sinistra e destra cambiano provider, Invio sceglie, Esc chiude.
+- **Telefono:** pannello dal basso con ricerca in fondo, bersagli da 46 e 54 px, capacità scritte sopra il ragionamento; con la tastiera aperta il ragionamento lascia posto ai risultati.
+
+### Testo trovato (matchBands)
+
+Ogni ricerca evidenzia ciò che ha trovato con l'azione `matchBands` (GRA-024): una fascia `--brand` al 30% dietro alle lettere, che si allunga e si sposta in `--dur-row` e si ritira quando si cancella. Gli intervalli vengono da `src/lib/textHits.ts`, con la stessa regola del filtro. Il testo resta un nodo solo: niente `<mark>`, sottolineature, grassetto o `--warn`.
+
 ### Palette `@` e `/`
 
 - **Superficie e posizione:** larga 440 px, ancorata al cursore, stessa superficie dei menu. Si apre sopra la riga in cui si scrive; quando sopra non c'è spazio nella vista (editor in cima alla colonna, come nel Task Editor) si apre sotto, come un menu ribaltato. Le voci e i tasti vengono da `src/lib/agent/suggestItems.ts`, condiviso dai due editor.
 - **Righe:** in didascalia. Il nome file va in peso 500 con la cartella in mono `--ink-faint`; il comando va in mono 600 con l'argomento suggerito e la descrizione, che si espande sulla riga attiva.
-- **Lettere trovate:** sottolineate in `--warn` (2 px), testo in peso 700.
+- **Lettere trovate:** fascia `matchBands`.
 - **Piede:** scorciatoie in `kbd`.
 
 ### Schermata nuovo task (TaskEditor)
@@ -882,7 +895,7 @@ valido nel vassoio, nel transcript e nelle viste di dettaglio.
 - **Struttura:** i file hanno uno spazio vuoto largo quanto la freccia, così il loro nome si allinea a quello delle cartelle sorelle. Sotto la freccia di ogni cartella aperta (radice esclusa) una guida verticale da 1 px in `--line-strong` mostra fin dove arriva il contenuto; diventa `--ink-faint` quando puntatore o fuoco stanno su un figlio diretto.
 - **Esclusi da Git:** `project_git_ignored` (`git ls-files --others --ignored --exclude-standard --directory`) restituisce i percorsi ignorati, con le cartelle ignorate per intero ridotte a una voce; un nodo è escluso se lo è lui o un antenato. Righe escluse e cartelle rumorose (`bin`, `obj`, `node_modules`) hanno il nome `--ink-faint` e l'icona a opacità 0,55.
 - **Cartelle:** si aprono con `tray-in`/`tray-out` a `--dur-row`; la radice che nasce aperta resta ferma. Allo switch di progetto o di corsia dissolvono solo le righe nuove (Targeted-Dissolve Rule).
-- **Ricerca:** lettere trovate sottolineate in `--warn` da 2 px, peso 700, testo `--ink`; a fuoco l'involucro del campo prende `--bg-hover`.
+- **Ricerca:** lettere trovate con la fascia `matchBands`; a fuoco l'involucro del campo prende `--bg-hover`.
 - **Git e storico:** testata compatta con il ramo, Pull e Push. Lo stato di GitHub Actions distingue esito e attività con testo e icona. Sotto, un selettore Lavori / Sessioni / Commit e una ricerca comune. Il lavoro collega le conversazioni e i commit documentati, senza dedurli dalla sola data. Senza repository rimane lo storico. Le operazioni Git di dettaglio non devono togliere spazio alla lettura quotidiana.
 - **`GitDiffBadge`:** `+N` in `--success`, `−N` (U+2212) in `--danger`; meta 11,5 px (alto 18 px), compatto in didascalia 11 px (alto 16 px).
 
@@ -975,11 +988,11 @@ Classi CSS opt-in definite a livello globale in `src/lib/styles/studio.css` per 
 - **Casella `.ui-checkbox`:** checkbox nativo (tastiera e `indeterminate` dal browser) da 16 px, `--radius-sm`, bordo `--ink-faint` su `--bg-sunken` (hover `--ink-muted`); scelto o indeterminato fondo e bordo `--brand` con spunta o trattino `--on-brand`. Il bordo a riposo è `--ink-faint` perché il contorno di un controllo vuoto deve reggere 3:1: misurato 4,79:1 su Titanium e 5,97:1 su Alabaster, contro 2,06 e 1,61 di `--line-strong`. Spunta `--on-brand` su `--brand` 5,41 / 4,53. Serve la selezione multipla dentro una lista (file da copiare in una corsia, correzioni del Model Health); una preferenza binaria resta uno `Switch`.
 - **Tasto `.ui-kbd`:** piatto (Flat-By-Default Rule), mono 11 px tabulare, bordo `--line`, `--radius-sm`, padding `0 5px`, testo `--ink-faint`. Dove il tasto è il contenuto (guida scorciatoie) il testo sale a `--ink-muted`; nessun bordo inferiore spesso né ombra «3D». Lo usano scheda domanda, guida scorciatoie e testata del ciclo modelli.
 - **Capacità `.ui-cap`:** chip in linea da 4 px, `--bg-base`, bordo `--line`, testo `--ink-muted`, icona da 11 px; il contesto (`.ctx`) in `--ink-faint` con il valore in mono tabulare. La descrizione sta nel `Tooltip`.
-- **Primi consumatori:** `.ui-select` in `GeneralSection`; `.ui-button` (tutte e 3 le varianti) in `CloseConfirmModal`; `.ui-input` in `ShortcutsHelpModal`; `.ui-chip` in `SuggestionChips` e nel Task Editor («Usati spesso», direttive); `.ui-checkbox` in `LaneProfileDialog` e `ModelHealthModal`; `.ui-cap` in `ModelPickerList`, Ruoli e Catalogo.
+- **Primi consumatori:** `.ui-select` in `GeneralSection`; `.ui-button` (tutte e 3 le varianti) in `CloseConfirmModal`; `.ui-input` in `ShortcutsHelpModal`; `.ui-chip` in `SuggestionChips` e nel Task Editor («Usati spesso», direttive); `.ui-checkbox` in `LaneProfileDialog` e `ModelHealthModal`; `.ui-cap` in Ruoli e Catalogo.
 
 ### Gestione modelli nei form (ModelField, CycleDrawer)
 
-- **Campo modello (`ModelField`, `src/lib/components/models/ModelField.svelte`):** trigger a sagoma `.ui-select` (30 px, `--bg-sunken`, raggio 6 px `--radius-md`, bordo `--line`, hover `--line-strong`), nome del modello in mono `--ink` con ellissi, provider in meta `--ink-faint` (11 px), chevron Lucide `IconChevronDown` a destra. Apre `MenuButton` da 400 px ancorato a 8 px con `ModelPickerList` dentro. Sostituisce `ModelPickerDropdown` (eliminato) e le copie locali nel Task Editor, nei Ruoli (modello primario e catena di riserva) e nel ciclo Ctrl+P.
+- **Campo modello (`ModelField`, `src/lib/components/models/ModelField.svelte`):** trigger a sagoma `.ui-select` (30 px, `--bg-sunken`, raggio 6 px `--radius-md`, bordo `--line`, hover `--line-strong`), nome del modello in mono `--ink` con ellissi, provider in meta `--ink-faint` (11 px), chevron Lucide `IconChevronDown` a destra. Apre `MenuButton` da 420 px ancorato a 8 px con `ModelPickerList` dentro. Sostituisce `ModelPickerDropdown` (eliminato) e le copie locali nel Task Editor, nei Ruoli (modello primario e catena di riserva) e nel ciclo Ctrl+P.
 - **Ciclo rapido (`CycleDrawer`, `src/lib/components/models/CycleDrawer.svelte`):** colonna da 270 px che si piega in larghezza nel layout di RolesTab con `--ease-reveal` a 240 ms (`--dur-slow`) e dissolvenza della sfocatura a 3 px (`rvLift` From-Only Rule). Testata 32 px con `IconCycle` neutra `--ink-muted`, titolo in etichetta 12/600 in frase, scorciatoia `Ctrl+P` in `<kbd class="ui-kbd">`, chiusura iconica da 28 px con `Tooltip`. All'apertura porta il fuoco all'interno; Esc chiude senza propagarsi al dialogo padre; alla chiusura restituisce il fuoco al trigger nei Ruoli. Niente colori `--warn` sulle rimozioni: pulsante cestino con hover `--danger`.
 
 ### Conteggi e card di scelta (ui-count, ui-choice)
@@ -1264,7 +1277,7 @@ un'icona, mai un'emoji.
 - **Do** risolvere i colori del tema in esadecimale tramite `tokenHex()` per canvas e parser esterni (Mermaid/khroma).
 - **Do** mantenere lo Slider privo di ombre (`box-shadow: none`) con traccia 20 px e cursore 22 px che sporge, staccato da un anello nel colore della superficie.
 - **Do** scegliere il thinking sempre con lo slider (Thinking-Slider Rule), inline o nel popover del composer.
-- **Do** scegliere un modello in un form con `ModelField` (sagoma `.ui-select`, `MenuButton` da 400 px, `ModelPickerList`), lo stesso nel Task Editor, nei Ruoli e nel ciclo Ctrl+P.
+- **Do** scegliere un modello in un form con `ModelField` (sagoma `.ui-select`, `MenuButton` da 420 px, `ModelPickerList`), lo stesso nel Task Editor, nei Ruoli e nel ciclo Ctrl+P.
 - **Do** usare `ConfirmDialog` per ogni conferma semplice e una riga di traccia, non una card, per un avviso dentro un dialogo.
 
 ### Don't:

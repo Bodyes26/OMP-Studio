@@ -7,6 +7,8 @@
 	import { IconSparkles } from '../../icons.ts';
 	import { t } from '../../i18n.ts';
 	import { popFloat } from '../../motion.ts';
+	import { matchBands } from '#lib/matchBands.ts';
+	import { indexHits } from '#lib/textHits.ts';
 
 	let {
 		items = [],
@@ -28,21 +30,6 @@
 		el?.scrollIntoView({ block: 'nearest' });
 	});
 </script>
-
-{#snippet highlightText(text: string, hits: number[] = [])}
-	{#if hits.length === 0}
-		{text}
-	{:else}
-		{@const hitSet = new Set(hits)}
-		{#each [...text] as ch, i}
-			{#if hitSet.has(i)}
-				<mark class="highlight-char">{ch}</mark>
-			{:else}
-				<span>{ch}</span>
-			{/if}
-		{/each}
-	{/if}
-{/snippet}
 
 <div class="suggest-tray" transition:popFloat role="listbox" tabindex="-1">
 	<div bind:this={listEl} class="suggest-list">
@@ -84,11 +71,7 @@
 					<div class="cmd-content">
 						<div class="cmd-top">
 							<span class="cmd-name font-mono">
-								{#if item.isSkill}
-									/skill:{@render highlightText(cmd.name, item.hits)}
-								{:else}
-									/{@render highlightText(cmd.name, item.hits)}
-								{/if}
+								{item.isSkill ? '/skill:' : '/'}<span use:matchBands={indexHits(cmd.name, item.hits)}>{cmd.name}</span>
 							</span>
 							{#if cmd.hint}
 								<span class="cmd-args font-mono">‹{cmd.hint}›</span>
@@ -237,13 +220,5 @@
 
 	.suggest-row.active .cmd-desc {
 		white-space: normal;
-	}
-
-	.highlight-char {
-		background: color-mix(in oklch, var(--brand) 22%, transparent);
-		color: var(--brand-ink);
-		font-weight: 700;
-		border-radius: 2px;
-		padding: 0 1px;
 	}
 </style>

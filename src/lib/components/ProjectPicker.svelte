@@ -8,6 +8,8 @@
 	import { githubStore, type GithubRemoteRepo, type DetectedGithubRemote } from '#lib/stores/github.svelte.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { trapFocus } from '#lib/focusTrap.ts';
+	import { matchBands } from '#lib/matchBands.ts';
+	import { phraseHits } from '#lib/textHits.ts';
 	import { IconGithub, IconFolderOpen, IconPlus, IconGlobe, IconLock, IconArrowLeft } from '#lib/icons.ts';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
@@ -626,21 +628,6 @@
 	}
 </script>
 
-{#snippet highlight(text: string, q: string)}
-	{#if !q.trim()}
-		{text}
-	{:else}
-		{@const lowerQ = q.trim().toLowerCase()}
-		{@const lowerText = text.toLowerCase()}
-		{@const idx = lowerText.indexOf(lowerQ)}
-		{#if idx === -1}
-			{text}
-		{:else}
-			{text.slice(0, idx)}<mark class="highlight-char">{text.slice(idx, idx + lowerQ.length)}</mark>{text.slice(idx + lowerQ.length)}
-		{/if}
-	{/if}
-{/snippet}
-
 {#if open}
 	<button
 		type="button"
@@ -883,8 +870,8 @@
 							onclick={() => void openEntry(entry)}
 							onkeydown={(event) => { if (event.key === 'Enter') void openEntry(entry); }}
 						>
-							<span class="entry-code" style={entry.hue !== null ? `--proj-hue: ${entry.hue}` : undefined}>{entry.label ?? entry.name.slice(0, 2).toUpperCase()}</span>
-							<span class="name">{@render highlight(entry.name, query)}</span>
+							<span class="entry-code" style={entry.hue !== null ? `--proj-hue: ${entry.hue}` : undefined} use:matchBands={entry.label ? phraseHits(query, entry.label) : []}>{entry.label ?? entry.name.slice(0, 2).toUpperCase()}</span>
+							<span class="name" use:matchBands={phraseHits(query, entry.name)}>{entry.name}</span>
 							{#if entry.diverged}<span class="entry-diverged">{m.project_picker_diverged()}</span>{/if}
 							<span class="entry-machines">
 								{#each entry.copies as copy (copy.machineId)}
@@ -962,12 +949,12 @@
 						disabled={isCloning}
 					>
 						<span class="row-icon gh-icon"><IconGithub /></span>
-						<span class="name font-mono">{@render highlight(r.name, query)}</span>
+						<span class="name font-mono" use:matchBands={phraseHits(query, r.name)}>{r.name}</span>
 						{#if r.isPrivate}
 							<span class="badge private-badge" title={m.project_picker_private_title()}>{m.project_picker_private_badge()}</span>
 						{/if}
 						{#if r.description}
-							<span class="repo-desc" title={r.description}>{@render highlight(r.description, query)}</span>
+							<span class="repo-desc" title={r.description} use:matchBands={phraseHits(query, r.description)}>{r.description}</span>
 						{/if}
 					</button>
 				{/each}
@@ -1292,16 +1279,6 @@
 		padding: 2px var(--space-3) 4px;
 		color: var(--danger);
 		font-size: var(--text-xs);
-	}
-
-	.highlight-char {
-		background: transparent;
-		color: var(--ink);
-		font-weight: 700;
-		text-decoration: underline;
-		text-decoration-color: var(--warn);
-		text-decoration-thickness: 2px;
-		text-underline-offset: 2px;
 	}
 
 	.badge {

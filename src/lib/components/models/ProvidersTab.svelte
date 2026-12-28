@@ -21,6 +21,8 @@
 		IconPlug
 	} from '#lib/icons.ts';
 	import ProviderLogo from './ProviderLogo.svelte';
+	import { matchBands } from '#lib/matchBands.ts';
+	import { phraseHits } from '#lib/textHits.ts';
 	import Terminal from '#lib/terminal/Terminal.svelte';
 	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
@@ -451,7 +453,7 @@
 					<div class="provider-item-top">
 						<span class="provider-item-title">
 							<ProviderLogo provider={p.id} size={15} />
-							<span class="provider-item-name">{p.name}</span>
+							<span class="provider-item-name" use:matchBands={phraseHits(searchQuery, p.name)}>{p.name}</span>
 						</span>
 						<span class="origin-badge origin-{p.source}">
 							{#if p.source === 'plugin'}
@@ -460,7 +462,7 @@
 							<span>{sourceLabel(p.source)}</span>
 						</span>
 					</div>
-					<div class="provider-item-id">{p.id}</div>
+					<div class="provider-item-id" use:matchBands={phraseHits(searchQuery, p.id)}>{p.id}</div>
 					<div class="provider-item-bottom">
 						<span class="provider-status">
 							<StatusMark status={enabled ? authenticationMark(p) : 'pending'} active={false} />

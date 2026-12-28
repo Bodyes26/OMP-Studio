@@ -2,6 +2,8 @@
 	import { untrack } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import { IconClose } from '#lib/icons.ts';
+	import { matchBands } from '#lib/matchBands.ts';
+	import { phraseHits } from '#lib/textHits.ts';
 	import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
 	import { ompChangelogStore } from '#lib/stores/ompChangelog.svelte.ts';
 	import { ompVersionStore } from '#lib/stores/ompVersion.svelte.ts';
@@ -104,10 +106,10 @@
 			{#each visible as entry, index (`${entry.key}-${index}`)}
 				<article>
 					<div class="copy">
-						{#if entry.title}<h3>{entry.title}</h3>{/if}
+						{#if entry.title}<h3 use:matchBands={phraseHits(query, entry.title)}>{entry.title}</h3>{/if}
 						<p>
 							{#each entry.text.split('`') as part, partIndex (partIndex)}
-								{#if partIndex % 2}<code>{part}</code>{:else}{part}{/if}
+								{#if partIndex % 2}<code use:matchBands={phraseHits(query, part)}>{part}</code>{:else}<span use:matchBands={phraseHits(query, part)}>{part}</span>{/if}
 							{/each}
 						</p>
 					</div>

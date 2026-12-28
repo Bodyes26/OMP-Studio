@@ -2348,7 +2348,7 @@ $effect(() => {
 								tooltip={modelTooltip}
 								hasPopup="dialog"
 								contentRole="dialog"
-								width="min(400px, calc(100vw - 16px))"
+								width="min(420px, calc(100vw - 16px))"
 								maxHeight="440px"
 								onToggle={() => (activeMenu = activeMenu === 'model' ? null : 'model')}
 								onClose={() => (activeMenu = null)}
@@ -2368,7 +2368,6 @@ $effect(() => {
 											? `${session.model.provider}/${session.model.id}`
 											: session.model?.id || ''}
 										placeholder={m.chat_v2_composer_model_search()}
-										showFooter
 										onSelect={(selector, mod) => {
 											activeMenu = null;
 											const provider = mod.provider || (selector.includes('/') ? selector.split('/')[0] : '');

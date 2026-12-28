@@ -329,9 +329,7 @@
 	}
 
 	.picker {
-		max-height: 280px;
-		display: flex;
-		flex-direction: column;
+		--picker-height: 280px;
 		overflow: hidden;
 		border: 1px solid var(--line);
 		border-radius: var(--radius-md);

@@ -150,6 +150,21 @@ export function trayFold(node: Element, { delay = 0 }: { delay?: number } = {}):
 	});
 }
 
+/**
+ * Riga di un elenco filtrato mentre si scrive (GRA-023): altezza e opacita', senza
+ * sfocatura, perche' se ne muovono decine insieme. Le righe hanno altezza fissa e
+ * `overflow: hidden`, quindi basta piegare quella.
+ */
+export function rowFold(node: HTMLElement, { enabled = true }: { enabled?: boolean } = {}): TransitionConfig {
+	if (!enabled || motionReduced()) return { duration: 0 };
+	const height = node.offsetHeight;
+	return {
+		duration: 210,
+		easing: revealEase,
+		css: (t) => `height: ${t * height}px; min-height: 0; opacity: ${t};`
+	};
+}
+
 export interface BadgeRevealParams {
 	delay?: number;
 	duration?: number;

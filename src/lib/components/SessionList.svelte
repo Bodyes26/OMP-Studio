@@ -24,6 +24,8 @@
 	import Segmented, { type SegmentedOption } from '#lib/ui/Segmented.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import { chatReveal } from '#lib/agent/motion.ts';
+	import { matchBands } from '#lib/matchBands.ts';
+	import { phraseHits } from '#lib/textHits.ts';
 
 	let {
 		projectPath,
@@ -74,6 +76,8 @@
 	let loading = $state(false);
 	let loadError = $state<string | null>(null);
 	let reconciliationTimer: number | null = null;
+	/** Query delle righe mostrate: il campo corre avanti rispetto al debounce. */
+	let shownQuery = $state('');
 	let searchTimer: number | null = null;
 	let reconciliationAttempts = 0;
 
@@ -321,6 +325,7 @@
 			sessionMachines = machines;
 			machineNames = names;
 			sessions = result;
+			shownQuery = q;
 			lastLoadedAt = Date.now();
 			scheduleReconciliation();
 		} catch (error) {
@@ -524,7 +529,7 @@
 									onclick={() => onResume(session.id, sessionMachine ?? backend.machine)}
 								>
 									<span class="line">
-										<span class="title">{primary}</span>
+										<span class="title" use:matchBands={session.title || session.prompt ? phraseHits(shownQuery, primary) : []}>{primary}</span>
 										<span class="time">
 											{#if session.optimistic || isPending}
 												<StatusMark status="running" />
@@ -534,7 +539,7 @@
 										</span>
 									</span>
 									<span class="line secondary">
-										<span class="subtitle">{secondary}</span>
+										<span class="subtitle" use:matchBands={showsPrompt ? phraseHits(shownQuery, secondary) : []}>{secondary}</span>
 										{#if showsPrompt && taskStore.isTaskSession(projectPath, session.id)}
 											<span class="mark" title={m.session_list_from_queue()}><IconListTodo /></span>
 										{/if}

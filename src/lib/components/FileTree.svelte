@@ -50,6 +50,8 @@
 	import { buildDirStatusMap, remapRepoPaths } from '#lib/git/branchDiffTree.ts';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import { contextMenu, type ContextMenuEntry } from '#lib/contextMenu.svelte.ts';
+	import { matchBands } from '#lib/matchBands.ts';
+	import { indexHits } from '#lib/textHits.ts';
 	import { joinProjectPath, isWindows, normalizeProjectPath } from '#lib/utils/paths.ts';
 	import {
 		provisionalEntry,
@@ -1292,35 +1294,6 @@
 		}
 	}
 
-	function renderHighlightedText(text: string, indices: number[]): { text: string; match: boolean }[] {
-		if (!indices || indices.length === 0) {
-			return [{ text, match: false }];
-		}
-		const matchSet = new Set(indices);
-		const segments: { text: string; match: boolean }[] = [];
-		const chars = Array.from(text);
-		let currentSegment = '';
-		let currentIsMatch = false;
-
-		for (let i = 0; i < chars.length; i++) {
-			const isMatch = matchSet.has(i);
-			if (i === 0) {
-				currentSegment = chars[i];
-				currentIsMatch = isMatch;
-			} else if (isMatch === currentIsMatch) {
-				currentSegment += chars[i];
-			} else {
-				segments.push({ text: currentSegment, match: currentIsMatch });
-				currentSegment = chars[i];
-				currentIsMatch = isMatch;
-			}
-		}
-		if (currentSegment) {
-			segments.push({ text: currentSegment, match: currentIsMatch });
-		}
-		return segments;
-	}
-
 	function handleSearchKeyDown(e: KeyboardEvent) {
 		if (e.key === 'ArrowDown') {
 			e.preventDefault();
@@ -1587,19 +1560,9 @@
 					>
 						{@render typeIcon(res.name, res.is_dir, false)}
 						<div class="result-info">
-							<span class="result-name">
-								{#each renderHighlightedText(res.name, res.name_indices) as seg}
-									{#if seg.match}
-										<mark class="match">{seg.text}</mark>
-									{:else}
-										{seg.text}
-									{/if}
-								{/each}
-							</span>
+							<span class="result-name" use:matchBands={indexHits(res.name, res.name_indices)}>{res.name}</span>
 							{#if parentDir}
-								<span class="result-path" title={res.path}>
-									{parentDir}
-								</span>
+								<span class="result-path" title={res.path} use:matchBands={indexHits(parentDir, res.path_indices)}>{parentDir}</span>
 							{/if}
 						</div>
 						{#if resStatus}
@@ -2220,16 +2183,6 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-
-	/* Lettere trovate come nelle palette: sottolineatura --warn da 2 px. */
-	mark.match {
-		background: transparent;
-		color: inherit;
-		font-weight: 700;
-		text-decoration: underline 2px var(--warn);
-		text-underline-offset: 2px;
-	}
-
 
 	.search-state {
 		display: flex;

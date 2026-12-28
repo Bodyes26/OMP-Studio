@@ -3118,8 +3118,6 @@
   "chat_v2_composer_model_search": "Cerca un modello…",
   "chat_v2_composer_model_empty": "Nessun modello trovato",
   "chat_v2_composer_model_vision": "legge immagini",
-  "chat_v2_composer_model_reasoning": "ragiona",
-  "chat_v2_composer_model_context": "finestra di contesto",
   "chat_v2_composer_model_recent": "Recenti",
   "chat_v2_composer_thinking_title": "Livello di thinking (Maiusc+Tab)",
   "chat_v2_composer_thinking_unsupported": "{model} non ha un livello di thinking regolabile. Scegli un altro modello per attivarlo.",
@@ -3515,6 +3513,23 @@
   "providers_tab_copied_toast": "Copiato: \"{envVar}\"",
   "providers_tab_variable_toast": "Variabile: {envVar}",
   "model_picker_list_clear_search": "Cancella ricerca",
+  "model_picker_list_results": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural"
+      ],
+      "selectors": [
+        "countPlural"
+      ],
+      "match": {
+        "countPlural=one": "{count} modello",
+        "countPlural=other": "{count} modelli"
+      }
+    }
+  ],
+  "model_picker_list_no_match": "Nessun modello trovato per «{query}»",
+  "model_picker_list_providers": "Provider",
   "model_picker_list_available_models": "Elenco modelli disponibili",
   "model_picker_list_context_tooltip": "Finestra di contesto: {tokens} token",
   "model_picker_list_context_aria": "Contesto {tokens} token",

@@ -24,6 +24,8 @@
 		IconContextWindow
 	} from '#lib/icons.ts';
 	import { matchesLooseQuery } from '#lib/looseSearch.ts';
+	import { matchBands } from '#lib/matchBands.ts';
+	import { looseHits } from '#lib/textHits.ts';
 	import ProviderLogo from './ProviderLogo.svelte';
 	import { freeModelsStore } from '#lib/freeModels/store.svelte.ts';
 
@@ -294,17 +296,17 @@
 					<div class="model-row">
 						<div class="model-meta-cell">
 							<div class="name-row">
-								<span class="m-name">{mDto.name}</span>
+								<span class="m-name" use:matchBands={looseHits(searchQuery, mDto.name)}>{mDto.name}</span>
 								<span class="m-provider">
 									<ProviderLogo provider={mDto.provider} size={11} />
-									<span>{providerName(mDto.provider)}</span>
+									<span use:matchBands={looseHits(searchQuery, providerName(mDto.provider))}>{providerName(mDto.provider)}</span>
 								</span>
 								{#if mDto.isCustom}
 									<span class="m-custom-badge">{m.catalog_tab_custom_badge()}</span>
 								{/if}
 							</div>
 							<div class="m-selector-row">
-								<span class="m-selector">{mDto.selector}</span>
+								<span class="m-selector" use:matchBands={looseHits(searchQuery, mDto.selector)}>{mDto.selector}</span>
 							</div>
 						</div>
 

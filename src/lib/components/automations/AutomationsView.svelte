@@ -12,6 +12,8 @@
 	import AutomationWizard from './AutomationWizard.svelte';
 	import IconAutomation from './IconAutomation.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
+	import { matchBands } from '#lib/matchBands.ts';
+	import { phraseHits } from '#lib/textHits.ts';
 	import {
 		IconSearch,
 		IconPlus,
@@ -378,7 +380,7 @@
 							>
 								<div class="item-top">
 									<span class="item-state-dot state-{def.state}"></span>
-									<span class="item-name font-medium">{def.name || t('automation_untitled')}</span>
+									<span class="item-name font-medium" use:matchBands={phraseHits(searchQuery, def.name)}>{def.name || t('automation_untitled')}</span>
 									{#if needsAttention}
 										<span class="attention-badge" title={t('view_needs_attention_title')}>
 											<IconWarning />

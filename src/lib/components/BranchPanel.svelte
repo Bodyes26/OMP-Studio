@@ -10,6 +10,8 @@
 	import type { BranchOverview, BranchInfo, RemoteBranchInfo } from '#lib/git/api.ts';
 	import { formatRelativeDate } from '#lib/lanes/laneActions.ts';
 	import type { PeerBranchInput } from '#lib/lanes/branchPills.ts';
+	import { matchBands } from '#lib/matchBands.ts';
+	import { phraseHits, type TextHit } from '#lib/textHits.ts';
 
 	let {
 		open,
@@ -107,6 +109,12 @@
 		return [...byBranch.entries()];
 	});
 
+	/** Il filtro guarda il nome senza il remote: le fasce partono dopo il prefisso di `ref`. */
+	function refHits(branch: RemoteBranchInfo): TextHit[] {
+		const offset = branch.ref.length - branch.name.length;
+		return phraseHits(search, branch.name).map((hit) => hit && [hit[0] + offset, hit[1] + offset]);
+	}
+
 	function publishedRef(branch: string): string | null {
 		return (
 			overview?.remoteBranches.find(
@@ -136,7 +144,7 @@
 		<button type="button" class="branch-row ui-press" onclick={() => rowClick(branch.name)}>
 			<span class="branch-name">
 				<IconGitBranch />
-				<span class="branch-label">{branch.name}</span>
+				<span class="branch-label" use:matchBands={phraseHits(search, branch.name)}>{branch.name}</span>
 				{#if branch.isPrimary}
 					<span class="branch-badge primary">{m.branches_primary_badge()}</span>
 				{:else if branch.worktreePath}
@@ -160,7 +168,7 @@
 					<span class="branch-track">↓{branch.behind}</span>
 				{/if}
 				{#if branch.authorEmail}
-					<span class="branch-author" title={branch.authorEmail}>{branch.authorEmail}</span>
+					<span class="branch-author" title={branch.authorEmail} use:matchBands={phraseHits(search, branch.authorEmail)}>{branch.authorEmail}</span>
 				{/if}
 				<span class="branch-date">{formatRelativeDate(branch.committerDate * 1000)}</span>
 			</span>
@@ -209,12 +217,12 @@
 			<button type="button" class="branch-row ui-press" onclick={() => rowClick(local)}>
 				<span class="branch-name">
 					<IconGitBranch />
-					<span class="branch-label">{branch.ref}</span>
+					<span class="branch-label" use:matchBands={refHits(branch)}>{branch.ref}</span>
 					<span class="branch-badge">{m.branches_tracked_by({ branch: local })}</span>
 				</span>
 				<span class="branch-meta">
 					{#if branch.authorEmail}
-						<span class="branch-author">{branch.authorEmail}</span>
+						<span class="branch-author" use:matchBands={phraseHits(search, branch.authorEmail)}>{branch.authorEmail}</span>
 					{/if}
 					<span class="branch-date">{formatRelativeDate(branch.committerDate * 1000)}</span>
 				</span>
@@ -223,7 +231,7 @@
 			<div class="branch-row-wrap-inner">
 				<span class="branch-name">
 					<IconGitBranch />
-					<span class="branch-label">{branch.ref}</span>
+					<span class="branch-label" use:matchBands={refHits(branch)}>{branch.ref}</span>
 				</span>
 				<button
 					type="button"
@@ -359,7 +367,10 @@
 											}
 										}}
 									>
-										<span class="branch-name"><IconGitBranch /> {branch}</span>
+										<span class="branch-name">
+											<IconGitBranch />
+											<span class="branch-label" use:matchBands={phraseHits(search, branch)}>{branch}</span>
+										</span>
 										<span class="branch-machines">
 											{#each entries as peer (peer.machineId)}
 												<span class="branch-machine" title={peer.machineName}>
