@@ -4,10 +4,11 @@
   Mostra la superficie vera (DesignSurface) su un archivio in memoria costruito
   con i prototipi di test/fixtures/design: la 5D come livelli, poi interattiva,
   poi una versione con opzioni, varianti e tavole chiaro/scuro, con la sua
-  specifica. `?dal-vivo` aggiunge una versione nuova dopo qualche secondo. Serve
-  a provare griglia, versioni, confronto e opzioni nel browser, dove i comandi
-  Tauri non ci sono. Nella build di produzione le fixture non vengono incluse e
-  la pagina lo dice.
+  specifica. `?dal-vivo` aggiunge una versione nuova dopo qualche secondo.
+  `?scavo` simula invece un turno che costruisce a parti e scrive una tavola in
+  streaming (`?scavo=passi`: un passo per volta da `window.scavo`). Serve a
+  provare la superficie nel browser, dove i comandi Tauri non ci sono. Nella
+  build di produzione le fixture non vengono incluse e la pagina lo dice.
 -->
 <script lang="ts">
 	import DesignSurface from '#lib/design/DesignSurface.svelte';
@@ -16,6 +17,8 @@
 	import type { DesignEvent, DesignSave } from '#lib/design/rounds.ts';
 	import { mergeRows, SPEC_FILE, specText } from '#lib/design/spec.ts';
 	import { designFiles } from '#lib/design/folder.ts';
+	import { liveBuilds } from '#lib/design/liveBuild.svelte.ts';
+	import type { DesignOverview } from '#lib/design/archive.ts';
 	import type { PaperDocument } from '#lib/design/core.ts';
 	import type { BoardChanges, DesignStorage } from '#lib/design/archive.ts';
 	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
@@ -42,6 +45,9 @@
 	let error = $state<string | null>(null);
 	let sent = $state('');
 	let count = 0;
+	let working: DesignOverview['working'] = [];
+	let revision = $state(0);
+	let shownTab = $state(true);
 
 	function save(entry: Entry, turn: string, title: string | null, doc: PaperDocument, minutesAgo: number, meta?: BoardsMeta, event: DesignEvent | null = null, spec?: string) {
 		const hash = (++count).toString(16).padStart(40, 'a');
@@ -71,8 +77,84 @@
 <p><input id="nota" placeholder="Scrivi qui"></p><div class="bar" id="out"></div>
 <script>const draw=()=>{const o=studioOptions.get();document.body.dataset.tema=o.tema;out.textContent=(o.T1?'Titolo compatto':'Titolo intero')+' · '+(o.T2?'barra ridotta':'barra intera')};studioOptions.onChange(draw);draw()<\/script></body></html>`;
 
+	const PARTS = [
+		['testata', 'Testata', 'left:0;top:0;width:900px;height:56px', '<h1>Conversazioni</h1>'],
+		['elenco', 'Elenco', 'left:0;top:56px;width:240px;height:584px', '<p>Rilascio 2.4</p><p>Disegno della barra</p><p>Prove su Windows</p><p>Note di lavoro</p>'],
+		['messaggi', 'Messaggi', 'left:240px;top:56px;width:660px;height:440px', '<p class="bolla">Puoi preparare la nota di rilascio?</p><p class="bolla">Ecco la bozza: tre correzioni e una funzione nuova.</p><p class="bolla">Aggiungi anche il sito.</p>'],
+		['composer', 'Composer', 'left:240px;top:496px;width:660px;height:104px', '<textarea placeholder="Scrivi un messaggio"></textarea> <button>Invia</button>'],
+		['stato', 'Stato', 'left:240px;top:600px;width:660px;height:40px', '<small>Collegato · 2 agenti al lavoro</small>']
+	] as const;
+
+	const chat = (ready: readonly string[]) =>
+		`<!doctype html><html><head><style>body{margin:0;width:900px;height:640px;position:relative;background:#161a22;color:#e8e8ea;font:14px system-ui}section{position:absolute;box-sizing:border-box;padding:10px 16px;border:1px solid #333a48;overflow:hidden}h1{margin:4px 0;font-size:18px}.bolla{padding:12px;border-radius:8px;background:#252b38}textarea{width:520px;height:64px}</style></head><body>${PARTS.map(([id, label, place, content]) => `<section style="${place}"><!--part:${id} ${label}-->${ready.includes(id) ? content : ''}<!--/part:${id}--></section>`).join('')}</body></html>`;
+
+	const page = (title: string) =>
+		`<!doctype html><html><head><style>body{margin:0;padding:24px;background:#10131a;color:#e8e8ea;font:15px system-ui}article{margin:12px 0;padding:14px;border-radius:8px;background:#232936}button{padding:8px 16px}</style></head><body><h2>${title}</h2>${[1, 2, 3, 4, 5].map((n) => `<article><strong>Voce ${n}</strong><p>Una riga di spiegazione abbastanza lunga da andare a capo nella tavola.</p></article>`).join('')}<button>Conferma</button></body></html>`;
+
+	/** Il turno simulato: ogni passo e' cio' che farebbe l'agente. */
+	function scavoSteps(entry: Entry): Record<string, () => void> {
+		let doc = entry.saves[0]!.doc;
+		const ready: string[] = [];
+		const publish = (name: string, html: string, width: number, height: number) => {
+			working = [{ designId: 'scavo', sessionId: 'prova', turn: 'scavo' }];
+			doc = putBoard(doc, { name, html, width, height, interactive: true }).doc;
+			save(entry, 'scavo', 'Chat a parti', doc, 0);
+			liveBuilds.set('prova', null);
+			revision++;
+		};
+		const fill = (...ids: string[]) => () => {
+			ready.push(...ids);
+			publish('Chat', chat(ready), 900, 640);
+		};
+		const write = (name: string, share: number, phase: 'writing' | 'saving' = 'writing') => () => {
+			const html = page(name);
+			liveBuilds.set('prova', {
+				projectKey: 'prova',
+				machine: LOCAL_MACHINE,
+				sessionId: 'prova',
+				toolCallId: name,
+				tool: 'publish_boards',
+				phase,
+				fileId: 'scavo',
+				name: null,
+				title: null,
+				sharedCss: null,
+				boards: [{ id: null, name, html: html.slice(0, Math.round(html.length * share)), width: 420, height: 640, interactive: true, shared: null, complete: share === 1 }]
+			});
+		};
+		return {
+			scheletro: fill(),
+			messaggi: fill('messaggi'),
+			testataElenco: fill('testata', 'elenco'),
+			stile: write('Dettaglio', 0.12),
+			meta: write('Dettaglio', 0.55),
+			intera: write('Dettaglio', 1, 'saving'),
+			salvata: () => publish('Dettaglio', page('Dettaglio'), 420, 640),
+			altra: write('Impostazioni', 0.6),
+			interrotta: () => liveBuilds.set('prova', null),
+			composer: fill('composer'),
+			stato: fill('stato'),
+			fine: () => {
+				working = [];
+				revision++;
+			}
+		};
+	}
+
 	async function build() {
 		const load = (name: string) => fixtures[`../../../test/fixtures/design/${name}`]!();
+		const mode = new URLSearchParams(location.search).get('scavo');
+		if (mode !== null) {
+			const entry: Entry = { name: 'Scavo', saves: [] };
+			archive.set('scavo', entry);
+			const first = importPrototype(newDesign('Scavo'), await load('button-variants.html'), { name: 'Pulsanti', width: 640, height: 420 }).doc;
+			save(entry, 'prima', 'Prima proposta', first, 40);
+			const steps = scavoSteps(entry);
+			Object.assign(window, { scavo: steps, scavoScheda: (shown: boolean) => (shownTab = shown) });
+			ready = true;
+			if (mode !== 'passi') Object.values(steps).forEach((step, index) => setTimeout(step, 1500 * (index + 1)));
+			return;
+		}
 		const [questionario, raw, rings, buttons] = await Promise.all(
 			['ask-studio-v5d.questionario.html', 'ask-studio-v5d.html', 'anelli-stato.html', 'button-variants.html'].map(load)
 		);
@@ -132,7 +214,7 @@
 					return {
 						storage,
 						busy: [],
-						working: [],
+						working,
 						designs: [...archive].map(([id, e]) => ({ id, name: e.name, tip: e.saves[0]!.hash, updated: e.saves[0]!.date, subject: e.saves[0]!.subject }))
 					} as T;
 				case 'design_history':
@@ -182,7 +264,7 @@
 
 <main class="design-prova">
 	{#if ready}
-		<DesignSurface projectPath="/prova" sessionId="prova" detached onToChat={(text) => void (sent = text)} onOpenChat={(id, prompt) => void (sent = `${id}: ${prompt}`)} />
+		<DesignSurface projectPath="/prova" projectId="prova" sessionId="prova" {revision} active={shownTab} detached onToChat={(text) => void (sent = text)} onOpenChat={(id, prompt) => void (sent = `${id}: ${prompt}`)} />
 		{#if sent}<pre class="sent" data-testid="composer">{sent}</pre>{/if}
 	{:else}
 		<p class="empty">{error ?? 'Importazione dei prototipi…'}</p>

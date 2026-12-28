@@ -9,16 +9,16 @@
 
   Le versioni le scrive l'agente: la superficie rilegge l'archivio quando
   arriva una notifica (`revision`) e, mentre e' visibile, controlla le cime
-  ogni pochi secondi. La griglia segue l'agente dal vivo; da quando l'utente
-  apre una tavola, la versione che ha davanti resta ferma finche' non sceglie
-  lui di passare a quella nuova.
+  ogni pochi secondi. La griglia segue l'agente dal vivo; finche' l'utente ha
+  una tavola aperta, la versione che ha davanti resta ferma, a meno che non
+  scelga lui di passare a quella nuova.
 
   Le versioni gia' lette stanno in un lettore per progetto (SD-025): il numero
   cambia al clic e la tavola vecchia resta a video finche' la nuova non c'e'.
   Il controllo periodico non annulla mai un cambio chiesto dall'utente.
 -->
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import { useProjectBackend } from '#lib/backend/projectScope.ts';
 	import { invoke as invokeLocal } from '#lib/backend/ipc.ts';
@@ -26,8 +26,22 @@
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import GhostText from '#lib/ui/GhostText.svelte';
+	import CharWave from '#lib/ui/CharWave.svelte';
 	import { rvLift, trayFold } from '#lib/agent/motion.ts';
-	import { IconChevronLeft, IconChevronRight, IconClose, IconLayoutGrid, IconMore, IconPlay, IconRefresh } from '#lib/icons.ts';
+	import {
+		IconCheck,
+		IconChevronDown,
+		IconChevronLeft,
+		IconChevronRight,
+		IconClose,
+		IconColumns3,
+		IconLayoutGrid,
+		IconListTodo,
+		IconMore,
+		IconPlay,
+		IconRefresh,
+		IconSend
+	} from '#lib/icons.ts';
 	import DesignCanvas from './DesignCanvas.svelte';
 	import SpecPanel from './SpecPanel.svelte';
 	import VersionsMenu from './VersionsMenu.svelte';
@@ -45,9 +59,13 @@
 		type DesignStorage,
 		type DesignView
 	} from './archive.ts';
-	import { defaultValues, type OptionValues } from './boards.ts';
+	import { boardKey, defaultValues, KEY_OWNERS, type BoardKey, type OptionValues } from './boards.ts';
+	import { IS_MAC } from '#lib/utils/platform.ts';
 	import { approvalMessage, implementMessage, optionsMessage, type DesignRef } from './chatMessage.ts';
+	import { boardStatus, nextStreams, progressOf, showsConstruction, showsStreams, streamBoards, type BoardStatus, type StreamBoard, type WorkingMark } from './construction.ts';
 	import { containsEmbed, pageFrames, type FrameBox } from './document.ts';
+	import { liveBuilds } from './liveBuild.svelte.ts';
+	import { listParts, type Part } from './parts.ts';
 	import { designJobs } from './jobs.svelte.ts';
 	import { latestRound, roundsOf, type DesignEvent, type DesignRound, type DesignSave } from './rounds.ts';
 	import { openRows, specText, type DesignSpec } from './spec.ts';
@@ -63,6 +81,8 @@
 		active = true,
 		onDetached,
 		onDesignChange,
+		openDesigns = [],
+		onOpenDesign,
 		onToChat,
 		onOpenChat
 	}: {
@@ -72,6 +92,7 @@
 		laneId?: string | null;
 		/** Chat aperta nella corsia. */
 		sessionId?: string | null;
+		/** Il design della scheda; `null`: quello aggiornato per ultimo. */
 		designId?: string | null;
 		/** Cresce quando l'agente annuncia una versione nuova. */
 		revision?: number;
@@ -80,8 +101,12 @@
 		active?: boolean;
 		/** La finestra staccata si e' aperta: la scheda si chiude. */
 		onDetached?: () => void;
-		/** La scelta del design (e il suo nome) resta alla scheda: tornandoci si ritrova. */
-		onDesignChange?: (id: string, name?: string) => void;
+		/** Il design mostrato e il suo nome, per la scheda o il titolo della finestra. */
+		onDesignChange?: (id: string, name: string) => void;
+		/** Design gia' aperti in una scheda: non si ripropongono. */
+		openDesigns?: readonly string[];
+		/** Apre un altro design nella sua scheda; senza, lo mostra qui. */
+		onOpenDesign?: (id: string, name: string) => void;
 		/** Prepara il testo nel composer, senza inviarlo. */
 		onToChat?: (text: string) => void | Promise<void>;
 		onOpenChat?: (sessionId: string, prompt: string | null) => void;
@@ -104,8 +129,12 @@
 		retry: () => void;
 	}
 
+	const uid = $props.id();
+
 	let overview = $state<DesignOverview | null>(null);
-	let selected = $state<string | null>(null);
+	let selected = $state<string | null>(untrack(() => designId));
+	/** Il design della scheda non e' (piu') nell'archivio. */
+	let missing = $state(false);
 	let history = $state.raw<DesignSave[]>([]);
 	/** Versione davanti all'utente. */
 	let view = $state.raw<DesignView | null>(null);
@@ -130,7 +159,12 @@
 	let failure = $state.raw<{ message: string; retry: () => void } | null>(null);
 	let tasks = $state.raw<Partial<Record<Action, Task>>>({});
 	let canvas = $state<DesignCanvas | null>(null);
+	let sidePane = $state<HTMLElement | null>(null);
+	let surface = $state<HTMLDivElement | null>(null);
+	const previousKeys = IS_MAC ? 'Ctrl+Fn+↑' : m.design_keys_previous();
+	const nextKeys = IS_MAC ? 'Ctrl+Fn+↓' : m.design_keys_next();
 	let moreOpen = $state(false);
+	let boardsOpen = $state(false);
 	let liveOpen = $state(false);
 	let liveNote = $state('');
 	let storageOpen = $state(false);
@@ -140,6 +174,16 @@
 	let slow = $state(false);
 	let preload = $state.raw<Array<{ key: string; doc: DesignView['doc']; meta: DesignView['meta'] }>>([]);
 	let flash = $state.raw<{ token: number; ids: string[] } | null>(null);
+	/** Turni al lavoro; `undefined`: la macchina abbinata non lo dice. */
+	let marks = $state.raw<WorkingMark[] | undefined>(undefined);
+	/** Tavole che stanno arrivando in streaming, comprese quelle in attesa del salvataggio. */
+	let streams = $state.raw<StreamBoard[]>([]);
+	/** Quelle che hanno gia' qualcosa da vedere. */
+	let visibleStreams = $state.raw<ReadonlySet<string>>(new Set());
+	/** Tavole del turno in corso; null: tutte, o non ancora note. */
+	let stoneNames = $state.raw<ReadonlySet<string> | null>(null);
+	/** L'ultima versione guardata mentre veniva costruita: a turno finito si scava li'. */
+	let builtRound = $state<string | null>(null);
 	// Ogni richiesta asincrona ha un numero: una risposta arrivata dopo un'
 	// altra scelta non deve sostituire la versione che l'utente sta vedendo.
 	// `epoch` cambia con il design o il progetto e scarta le letture di prima.
@@ -173,6 +217,158 @@
 	const options = $derived(board ? (view?.meta[board.id]?.options ?? []) : []);
 	const jobs = $derived(selected ? designJobs.for(projectPath, backend.machine, selected) : []);
 	const busyBoards = $derived((overview?.busy ?? []).filter((b) => b.designId === selected).map((b) => b.boardId));
+	const working = $derived(board !== null && busyBoards.includes(board.id));
+	const chatOptions = $derived(!working && options.length > 0 && onToChat !== undefined);
+
+	// ---- costruzione a vista (SD-031) ------------------------------------------
+	/** Le chiamate `publish_boards` in corso che riguardano questo design. */
+	const sources = $derived(
+		selected && projectId ? liveBuilds.forDesign({ projectKey: projectId, machine: backend.machine }, selected, overview?.designs.length === 1) : []
+	);
+	const progress = $derived(progressOf(selected ?? '', marks, rounds, sources));
+	const shownWorked = $derived(shown !== null && progress.keys.has(shown.key));
+	const following = $derived(
+		showsConstruction({
+			pinned,
+			viewHash: view?.hash ?? null,
+			latestHash: latest?.hash ?? null,
+			open: openId !== null,
+			worked: shownWorked || (shown !== null && shown.key === builtRound)
+		})
+	);
+	const construction = $derived(following ? { live: shownWorked, names: stoneNames } : null);
+	const streaming = $derived(showsStreams({ construction: following, open: openId !== null, held, worked: shownWorked }));
+	const agentAtWork = $derived(shownWorked || (streaming && progress.active));
+
+	// Spezzato: il preprocessore scambierebbe il tag scritto qui per lo stile del componente.
+	const SHARED_CSS = new RegExp(`<${'style'} data-studio-shared>([\\s\\S]*?)</${'style'}>`);
+	/** Le tavole a video, come le vede chi le riconosce in una scrittura. */
+	const streamFrames = $derived(
+		frames.map((frame) => {
+			const interactive = containsEmbed(view!.doc, frame.id);
+			return { ...frame, interactive, css: (interactive && SHARED_CSS.exec(view!.doc.nodes[frame.id]?.html ?? '')?.[1]) || null };
+		})
+	);
+
+	/** Ricaricate e in scrittura: una chiamata finita resta finche' l'archivio non e' riletto. */
+	const settling = new Set<string>();
+	$effect(() => {
+		const current = streamBoards(sources, streamFrames);
+		const shownTab = active;
+		untrack(() => {
+			const next = nextStreams(streams, current, shownTab);
+			if (!next.list.length && !streams.length) return;
+			if (!shownTab && next.list.length === streams.length) return;
+			streams = next.list;
+			const saved = next.settling.filter((key) => !settling.has(key));
+			if (!saved.length) return;
+			for (const key of saved) settling.add(key);
+			void refresh().then(() => {
+				for (const key of saved) settling.delete(key);
+				streams = streams.filter((board) => !saved.includes(board.key));
+			});
+		});
+	});
+
+	$effect(() => {
+		if (shownWorked) builtRound = shown!.key;
+	});
+
+	// Le tavole del turno: solo quelle nuove o cambiate nelle versioni al lavoro.
+	let workedKeys = '';
+	/** Cambia solo con un salvataggio del turno, non a ogni frammento in arrivo. */
+	const workedSaves = $derived(rounds.filter((round) => progress.keys.has(round.key)).map((round) => `${round.key}:${round.hash}`).join(' '));
+	$effect(() => {
+		if (!workedSaves) return;
+		untrack(() => {
+			const worked = rounds.filter((round) => progress.keys.has(round.key));
+			const keys = worked.map((round) => round.key).join(' ');
+			if (keys !== workedKeys) stoneNames = null;
+			workedKeys = keys;
+			if (worked.some((round) => !round.base)) return;
+			void loadChanges(worked).then(
+				(diffs) => {
+					if (keys === workedKeys) stoneNames = new Set([...diffs.values()].flatMap((diff) => [...diff.added, ...diff.changed]));
+				},
+				// Senza il confronto restano candidate tutte: la pietra copre solo parti vuote.
+				() => {}
+			);
+		});
+	});
+
+	const partsByNode = new WeakMap<object, Part[]>();
+	function savedParts(id: string): Part[] {
+		const node = view?.doc.nodes[id];
+		if (node?.component !== 'Embed' || !node.html) return [];
+		let parts = partsByNode.get(node);
+		if (!parts) partsByNode.set(node, (parts = listParts(node.html)));
+		return parts;
+	}
+
+	function statusText(status: BoardStatus): string {
+		if (status.kind === 'writing') return m.design_writing_code({ size: Math.max(1, Math.round(status.bytes / 1024)) });
+		if (status.kind === 'incomplete') return m.design_incomplete({ parts: status.missing.join(', ') });
+		return status.part ? m.design_working_part(status.part) : m.design_in_progress();
+	}
+
+	const labels = $derived.by(() => {
+		const out: Record<string, { kind: 'working' | 'incomplete'; text: string }> = {};
+		const arriving = streaming ? streams : [];
+		const put = (id: string, parts: readonly Part[], working: boolean, stream: StreamBoard | undefined) => {
+			const status = boardStatus({
+				parts,
+				working,
+				// I byte servono solo finche' non c'e' niente da vedere: poi non si ricodifica tutto a ogni frammento.
+				stream: stream ? { visible: visibleStreams.has(stream.key), bytes: visibleStreams.has(stream.key) ? 0 : new Blob([stream.html]).size } : null
+			});
+			if (status) out[id] = { kind: status.kind === 'incomplete' ? 'incomplete' : 'working', text: statusText(status) };
+		};
+		for (const frame of frames) {
+			const parts = savedParts(frame.id);
+			// Senza le differenze del turno si sa solo di chi ha ancora parti vuote.
+			const inRound =
+				shownWorked &&
+				following &&
+				(stoneNames?.has(frame.name) || (stoneNames === null && (!shown!.base || parts.some((part) => !part.done))));
+			put(frame.id, parts, inRound || busyBoards.includes(frame.id), arriving.find((stream) => stream.frameId === frame.id));
+		}
+		for (const stream of arriving) if (stream.frameId === null) put(stream.key, [], true, stream);
+		return out;
+	});
+
+	// A turno finito la griglia accende una volta sola le tavole cambiate (SD-028).
+	let wasWorked: string | null = null;
+	$effect(() => {
+		const worked = shownWorked ? shown!.key : null;
+		const ended = wasWorked !== null && worked === null && shown?.key === wasWorked;
+		wasWorked = worked;
+		if (!ended) return;
+		untrack(() => {
+			if (openId === null && following) void flashChanged(shown!, view!, showRequest);
+		});
+	});
+
+	async function flashChanged(round: DesignRound, target: DesignView, mine: number) {
+		const diff = (await loadChanges([round])).get(round.hash);
+		if (mine !== showRequest || !diff) return;
+		const ids = pageFrames(target.doc)
+			.filter((f) => !round.base || diff.added.includes(f.name) || diff.changed.includes(f.name))
+			.map((f) => f.id);
+		if (ids.length) flash = { token: ++flashToken, ids };
+	}
+	/** Vicine della tavola aperta; in tondo, come le frecce della tastiera. */
+	const previousBoard = $derived(board && frames.length > 1 ? frames[(boardIndex - 1 + frames.length) % frames.length]! : null);
+	const nextBoard = $derived(board && frames.length > 1 ? frames[(boardIndex + 1) % frames.length]! : null);
+	const boardLabel = $derived(
+		board ? board.name : frames.length === 1 ? m.design_board_count_one() : m.design_board_count({ count: frames.length })
+	);
+	const specDone = $derived.by(() => {
+		if (!spec) return null;
+		const counted = spec.spec.rows.filter((row) => !row.excluded).length;
+		return `${counted - openRows(spec.spec).length}/${counted}`;
+	});
+	/** Gli altri design, dal piu' recente (l'ordine dell'archivio). */
+	const others = $derived((overview?.designs ?? []).filter((d) => d.id !== selected && !openDesigns.includes(d.id)));
 	const specRound = $derived(spec ? (rounds.find((round) => round.saves.includes(spec!.spec.rev)) ?? null) : null);
 	const shotUrl = $derived(shot && shot.name === spec?.spec.shot ? shot.url : null);
 
@@ -192,6 +388,8 @@
 
 	/** Un controllo per volta; chi chiede nel frattempo ne ottiene uno in coda. */
 	function refresh(): Promise<void> {
+		// Una scheda nascosta non interroga l'archivio: rilegge quando torna.
+		if (!active) return Promise.resolve();
 		if (refreshing) {
 			refreshAgain = true;
 			return refreshing;
@@ -209,8 +407,19 @@
 		return refreshing;
 	}
 
-	/** Vero se la griglia deve raggiungere l'ultima versione da sola. */
-	const behind = () => !wanted && !pinned && !held && !!latest && view?.hash !== latest.hash;
+	/**
+	 * Una versione nuova prende da sola il posto di quella davanti: finche'
+	 * l'utente non ne tiene una, oppure sta guardando costruire proprio questa
+	 * (la griglia, o una tavola con parti ancora da scrivere).
+	 */
+	function follows(next: DesignRound): boolean {
+		if (!held) return true;
+		if (next.key !== shown?.key || !progress.keys.has(next.key)) return false;
+		return openId === null || streams.some((s) => s.frameId === openId) || savedParts(openId).some((part) => !part.done);
+	}
+
+	/** Vero se la superficie deve raggiungere l'ultima versione da sola. */
+	const behind = () => !wanted && !pinned && !!latest && view?.hash !== latest.hash && follows(latest);
 
 	/** Rilegge le cime; se il design seguito e' cambiato rilegge la storia. */
 	async function poll() {
@@ -220,15 +429,26 @@
 			if (path !== projectPath) return;
 			overview = next;
 			error = null;
-			if (!selected || !next.designs.some((d) => d.id === selected)) {
-				const asked = designId && next.designs.some((d) => d.id === designId) ? designId : (next.designs[0]?.id ?? null);
-				if (asked !== selected) {
-					reset(asked);
-					await load();
-				}
+			if (!selected) {
+				const newest = next.designs[0]?.id;
+				if (!newest) return;
+				reset(newest);
+				marks = next.working;
+				await load();
 				return;
 			}
-			if ((current?.tip ?? null) !== loadedTip || !view || behind()) await load();
+			// Chi comincia vale subito; chi finisce solo dopo aver riletto la storia,
+			// altrimenti la versione di prima parrebbe finita con le parti vuote.
+			if (next.working) marks = [...(marks ?? []), ...next.working.filter((w) => !marks?.some((k) => k.turn === w.turn && k.designId === w.designId))];
+			if (!current) {
+				// Sparito: non si passa a un altro. Le tavole lette si liberano.
+				if (view || history.length) reset(selected);
+				missing = true;
+				return;
+			}
+			missing = false;
+			if (current.tip !== loadedTip || !view || behind()) await load();
+			if (path === projectPath) marks = next.working;
 		} catch (err) {
 			if (path === projectPath) error = describe(err);
 		}
@@ -247,6 +467,7 @@
 		failure = null;
 		tasks = {};
 		selected = id;
+		missing = false;
 		history = [];
 		view = null;
 		pinned = false;
@@ -259,6 +480,13 @@
 		shot = null;
 		values = {};
 		changed = null;
+		marks = undefined;
+		streams = [];
+		visibleStreams = new Set();
+		stoneNames = null;
+		workedKeys = '';
+		builtRound = null;
+		wasWorked = null;
 	}
 
 	const isSpec = (save: DesignSave) => save.event?.kind === 'spec';
@@ -276,6 +504,13 @@
 			]);
 			const nextSpec = early !== undefined ? early : saves.some(isSpec) ? await designSpec(backend.invoke, projectPath, id) : null;
 			if (at !== epoch) return;
+			const coming = latestRound(roundsOf(saves), saves);
+			// La versione che arrivera' da sola si legge prima di toccare la storia:
+			// storia e tavole cambiano insieme e la pietra non sparisce nel mezzo.
+			if (view && coming && coming.hash !== view.hash && !wanted && !pinned && follows(coming)) {
+				await reader.at(id, coming.hash).catch(() => {});
+				if (at !== epoch) return;
+			}
 			history = saves;
 			spec = nextSpec;
 			loadedTip = tip;
@@ -306,7 +541,7 @@
 				if (mine !== showRequest) return false;
 			}
 			// Durante la lettura l'utente puo' aver aperto una tavola: non si cambia sotto.
-			if (auto && view && (pinned || held)) return false;
+			if (auto && view && (pinned || !follows(round))) return false;
 			apply(next, round, auto, old, mine);
 			return true;
 		} catch (err) {
@@ -348,7 +583,8 @@
 			const diff = (await loadChanges([round])).get(round.hash);
 			if (mine !== showRequest || !diff || !round.base) return;
 			changed = diff;
-			if (!arrived || openId !== null) return;
+			// Mentre il turno scrive non si lampeggia a ogni salvataggio: una volta, alla fine.
+			if (!arrived || openId !== null || progress.keys.has(round.key)) return;
 			const ids = pageFrames(next.doc)
 				.filter((f) => diff.added.includes(f.name) || diff.changed.includes(f.name))
 				.map((f) => f.id);
@@ -394,8 +630,27 @@
 
 	function openBoard(id: string | null) {
 		openId = id;
-		if (id) held = true;
-		else side = null;
+		if (!id) {
+			side = null;
+			// In griglia non si prova niente: si torna a seguire l'agente, anche
+			// verso una versione arrivata intanto. La prova lasciata resta viva
+			// nei livelli tenuti (SD-026) e si ritrova con la freccia.
+			held = false;
+			if (pending && !pinned) void show(pending);
+			return;
+		}
+		held = true;
+		// Il riquadro cliccato nella griglia sparisce: senza fuoco qui, le frecce non arrivano.
+		void tick().then(() => {
+			if (document.activeElement === document.body) surface?.focus({ preventScroll: true });
+		});
+	}
+
+	/** Torna alla griglia con il fuoco sulla tavola da cui si esce. */
+	function leaveBoard() {
+		const from = openId;
+		openBoard(null);
+		if (from) void canvas?.focusBoard(from);
 	}
 
 	function step(by: number) {
@@ -403,9 +658,30 @@
 		openBoard(frames[(boardIndex + by + frames.length) % frames.length]!.id);
 	}
 
-	function pickDesign(id: string) {
+	/** Nel riquadro affiancato i tasti cambiano la sua tavola; il fuoco resta li'. */
+	function stepSide(key: BoardKey) {
+		if (key === 'grid' || !side) return;
+		const list = pageFrames(side.view.doc);
+		if (list.length < 2) return;
+		const at = list.findIndex((f) => f.id === sideId);
+		sideId = list[(at + (key === 'next' ? 1 : -1) + list.length) % list.length]!.id;
+		sidePane?.focus({ preventScroll: true });
+	}
+
+	function onSideKeydown(event: KeyboardEvent) {
+		if (event.defaultPrevented) return;
+		const key = boardKey(event, KEY_OWNERS);
+		if (!key || key === 'grid') return;
+		stepSide(key);
+		event.preventDefault();
+	}
+
+	/** Un altro design: nella sua scheda, o qui nella finestra che non ne ha. */
+	function chooseDesign(id: string, name: string) {
+		moreOpen = false;
+		if (onOpenDesign) return onOpenDesign(id, name);
 		reset(id);
-		onDesignChange?.(id);
+		onDesignChange?.(id, name);
 		void refresh();
 	}
 
@@ -569,13 +845,21 @@
 	}
 
 	function onKeydown(event: KeyboardEvent) {
-		if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || !board) return;
-		if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [role="dialog"], [role="menu"]')) return;
-		if (event.key === 'Escape') openBoard(null);
-		else if (event.key === 'ArrowRight') step(1);
-		else if (event.key === 'ArrowLeft') step(-1);
-		else return;
+		if (event.defaultPrevented || !board) return;
+		const key = boardKey(event, KEY_OWNERS);
+		if (!key) return;
+		if (key === 'grid') leaveBoard();
+		else step(key === 'next' ? 1 : -1);
 		event.preventDefault();
+	}
+
+	/** Lo stesso tasto premuto dentro il prototipo, che e' un documento a parte. */
+	function onPrototypeKey(key: BoardKey) {
+		if (key === 'grid') return leaveBoard();
+		if (frames.length < 2) return;
+		step(key === 'next' ? 1 : -1);
+		// Il prototipo che aveva il fuoco esce di scena.
+		surface?.focus({ preventScroll: true });
 	}
 
 	// Un altro progetto e' un altro archivio: il lettore di prima si svuota.
@@ -634,8 +918,8 @@
 		return () => (alive = false);
 	});
 
-	// Il nome del design mostrato va sulla scheda. Se la corsia ne chiede un
-	// altro non ancora letto, quello vecchio non la riporta indietro.
+	// Il nome del design mostrato va sulla scheda. Se se ne chiede un altro non
+	// ancora letto, quello vecchio non riporta indietro la finestra.
 	$effect(() => {
 		const shownDesign = current;
 		if (!shownDesign) return;
@@ -644,10 +928,22 @@
 		});
 	});
 
-	// Un design chiesto dalla corsia (notifica dell'agente) prende il posto di quello mostrato.
+	// La scheda in attesa riceve il suo design; la finestra staccata uno nuovo.
 	$effect(() => {
-		const wanted = designId;
-		if (wanted && wanted !== selected && overview?.designs.some((d) => d.id === wanted)) pickDesign(wanted);
+		const asked = designId;
+		untrack(() => {
+			if (!asked || asked === selected) return;
+			reset(asked);
+			void refresh();
+		});
+	});
+
+	// I menu stanno nel top layer: una scheda che si nasconde li chiude.
+	$effect(() => {
+		if (active) return;
+		moreOpen = false;
+		boardsOpen = false;
+		liveOpen = false;
 	});
 
 	// Mentre la superficie e' visibile si controllano le cime: un salvataggio
@@ -667,134 +963,184 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="design-surface" onkeydown={onKeydown}>
+<div bind:this={surface} class="design-surface" tabindex="-1" onkeydown={onKeydown}>
+	<!-- Tre zone: versione, tavola, azioni (SD-032). Il nome del design sta sulla scheda. -->
 	<div class="design-toolbar">
-		<!-- Nella colonna centrale il titolo sta sulla scheda. -->
-		{#if detached}
-			<span class="design-title">{m.design_title()}</span>
-		{/if}
-		{#if overview && overview.designs.length > 1}
-			<select class="ui-select pick" aria-label={m.design_pick()} value={selected} onchange={(e) => pickDesign(e.currentTarget.value)}>
-				{#each overview.designs as design (design.id)}
-					<option value={design.id}>{design.name}</option>
-				{/each}
-			</select>
-		{/if}
-		{#if picked}
-			<span class="group" aria-busy={slow}>
-				<button type="button" class="ui-button ui-button-ghost" disabled={pickedIndex >= rounds.length - 1} aria-label={m.design_previous_version()} onclick={() => void show(rounds[pickedIndex + 1]!)}><IconChevronLeft /></button>
-				<VersionsMenu
-					{rounds}
-					shown={picked}
-					{latest}
-					{sessionId}
-					{loadChanges}
-					onShow={(round) => void show(round)}
-					onCompare={(round) => void beside(round)}
-					onRename={(round, title) => mark({ kind: 'title', rev: round.hash, title })}
-					onOpenChat={onOpenChat ? (round) => onOpenChat(round.sessionId!, history.find((save) => save.hash === round.hash)?.prompt ?? null) : undefined}
-				/>
-				{#if slow}<StatusMark status="running" label={m.design_loading()} />{/if}
-				<button type="button" class="ui-button ui-button-ghost" disabled={pickedIndex <= 0} aria-label={m.design_next_version()} onclick={() => void show(rounds[pickedIndex - 1]!)}><IconChevronRight /></button>
-			</span>
-		{/if}
-		{#if board}
-			<span class="group boards">
-				<Tooltip text={m.design_all_boards()} placement="bottom">
-					<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_all_boards()} onclick={() => openBoard(null)}><IconLayoutGrid /></button>
-				</Tooltip>
-				<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_previous_board()} onclick={() => step(-1)}><IconChevronLeft /></button>
-				<select class="ui-select pick" aria-label={m.design_board()} value={openId} onchange={(e) => openBoard(e.currentTarget.value)}>
-					{#each frames as frame (frame.id)}
-						<option value={frame.id}>{frame.name}</option>
-					{/each}
-				</select>
-				<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_next_board()} onclick={() => step(1)}><IconChevronRight /></button>
-			</span>
-			<span class="kind" class:live>{live ? m.design_kind_live() : m.design_kind_still()}</span>
-			{#if live}
-				<Tooltip text={m.design_restart()} placement="bottom">
-					<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_restart()} onclick={() => canvas?.restart(openId!)}><IconRefresh /></button>
-				</Tooltip>
+		<div class="zone">
+			{#if picked}
+				<span class="version-nav" aria-busy={slow}>
+					<button type="button" class="ui-button ui-button-ghost" disabled={pickedIndex >= rounds.length - 1} aria-label={m.design_previous_version()} onclick={() => void show(rounds[pickedIndex + 1]!)}><IconChevronLeft /></button>
+					<VersionsMenu
+						{rounds}
+						shown={picked}
+						{latest}
+						{sessionId}
+						loading={slow}
+						working={progress.keys}
+						atWork={agentAtWork}
+						{loadChanges}
+						onShow={(round) => void show(round)}
+						onCompare={(round) => void beside(round)}
+						onRename={(round, title) => mark({ kind: 'title', rev: round.hash, title })}
+						onOpenChat={onOpenChat ? (round) => onOpenChat(round.sessionId!, history.find((save) => save.hash === round.hash)?.prompt ?? null) : undefined}
+					/>
+					<button type="button" class="ui-button ui-button-ghost" disabled={pickedIndex <= 0} aria-label={m.design_next_version()} onclick={() => void show(rounds[pickedIndex - 1]!)}><IconChevronRight /></button>
+				</span>
 			{/if}
-		{/if}
-		<span class="toolbar-spacer"></span>
-		{#if board && options.length && onToChat}
-			{@const task = tasks.chat}
-			<button type="button" class="ui-button ui-button-primary" disabled={task?.status === 'running'} aria-busy={task?.status === 'running'} onclick={toChat}>
-				{#if task}<StatusMark status={markOf(task)} />{/if}
-				{m.design_to_chat()}
-			</button>
-		{:else if board && !live}
-			{#if busyBoards.includes(board.id)}
-				<span class="kind">{m.design_busy()}</span>
-			{:else if !pinned}
-				<MenuButton open={liveOpen} title={m.design_make_live()} hasPopup="dialog" align="right" width="320px" onToggle={() => (liveOpen = !liveOpen)} onClose={() => (liveOpen = false)}>
-					{#snippet trigger()}<IconPlay aria-hidden="true" />{m.design_make_live()}{/snippet}
+		</div>
+		<div class="zone">
+			{#if view}
+				<Tooltip text={m.design_all_boards()} placement="bottom">
+					<button type="button" class="ui-button ui-button-ghost" aria-pressed={!board} aria-label={m.design_all_boards()} onclick={() => openBoard(null)}><IconLayoutGrid /></button>
+				</Tooltip>
+				<MenuButton
+					open={boardsOpen}
+					className="board-picker"
+					title={board ? (live ? m.design_kind_live() : m.design_kind_still()) : m.design_board()}
+					ariaLabel={`${m.design_board()}: ${boardLabel}`}
+					hasPopup="listbox"
+					dropdown
+					width="280px"
+					onToggle={() => (boardsOpen = !boardsOpen)}
+					onClose={() => (boardsOpen = false)}
+				>
+					{#snippet trigger()}
+						{#if live}<span class="play"><IconPlay aria-hidden="true" /></span>{/if}
+						<span class="board-name">{boardLabel}</span>
+						<IconChevronDown aria-hidden="true" />
+					{/snippet}
 					{#snippet children()}
-						<form
-							class="live-form"
-							onsubmit={(event) => {
-								event.preventDefault();
-								makeLive();
-							}}
-						>
-							<label for="design-live-note">{m.design_make_live_question()}</label>
-							<textarea id="design-live-note" class="ui-input" rows="3" bind:value={liveNote} placeholder={m.design_make_live_hint()}></textarea>
-							<p>{m.design_make_live_info()}</p>
-							{#if tasks.live?.status === 'failed'}<p class="error" role="alert">{tasks.live.error}</p>{/if}
-							<button type="submit" class="ui-button ui-button-primary" disabled={tasks.live?.status === 'running'}>
-								{#if tasks.live}<StatusMark status={markOf(tasks.live)} />{/if}
-								{tasks.live?.status === 'running' ? m.design_make_live_starting() : tasks.live?.status === 'failed' ? m.design_retry() : m.design_make_live_start()}
-							</button>
-						</form>
+						<div class="more" role="listbox" aria-label={m.design_board()}>
+							{#each frames as frame (frame.id)}
+								<button type="button" role="option" aria-selected={frame.id === openId} onclick={() => { boardsOpen = false; openBoard(frame.id); }}>
+									<span class="row-name">{frame.name}</span>
+									<small>{view && containsEmbed(view.doc, frame.id) ? m.design_kind_live() : m.design_kind_still()}</small>
+								</button>
+							{/each}
+						</div>
 					{/snippet}
 				</MenuButton>
 			{/if}
-		{/if}
-		{#if spec}
-			{@const counted = spec.spec.rows.filter((row) => !row.excluded).length}
-			<button type="button" class="ui-button ui-button-ghost" aria-pressed={specOpen} onclick={() => { specOpen = !specOpen; side = null; }}>
-				{m.design_spec()} {counted - openRows(spec.spec).length}/{counted}
-			</button>
-		{/if}
-		{#if view}
-			<span class="group zoom">
-				<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_zoom_out()} onclick={() => canvas?.zoomBy(1 / 1.25)}>−</button>
-				<Tooltip text={m.design_fit()} placement="bottom">
-					<button type="button" class="ui-button ui-button-ghost percent" aria-label={m.design_fit()} onclick={() => canvas?.fit()}>{Math.round((canvas?.scale() ?? 1) * 100)}%</button>
+		</div>
+		<div class="zone actions">
+			{#if board}
+				{@const note = labels[board.id]}
+				<span class="contextual" in:rvLift={{ x: 8, distance: 0 }}>
+					{#if note}
+						<Tooltip text={note.text} placement="bottom">
+							<span class="working" role="status">
+								{#if note.kind === 'working'}<CharWave cells={5} />{/if}
+								<span class="label" class:live-label={note.kind === 'working'}>{note.kind === 'working' ? note.text : m.design_incomplete_tag()}</span>
+							</span>
+						</Tooltip>
+					{/if}
+					{#if !working}
+						{#if live}
+							<Tooltip text={m.design_restart()} placement="bottom">
+								<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_restart()} onclick={() => canvas?.restart(openId!)}><IconRefresh /></button>
+							</Tooltip>
+						{/if}
+						{#if chatOptions}
+							{@const task = tasks.chat}
+							<Tooltip text={m.design_to_chat()} placement="bottom">
+								<button type="button" class="ui-button ui-button-primary" aria-label={m.design_to_chat()} disabled={task?.status === 'running'} aria-busy={task?.status === 'running'} onclick={toChat}>
+									{#if task}<StatusMark status={markOf(task)} />{:else}<IconSend />{/if}
+									<span class="label chat">{m.design_to_chat()}</span>
+								</button>
+							</Tooltip>
+						{:else if !live && !pinned && note?.kind !== 'working'}
+							<MenuButton open={liveOpen} title={m.design_make_live()} hasPopup="dialog" align="right" width="320px" onToggle={() => (liveOpen = !liveOpen)} onClose={() => (liveOpen = false)}>
+								{#snippet trigger()}<span class="trigger-icon"><IconPlay aria-hidden="true" /></span><span class="label live-label">{m.design_make_live()}</span>{/snippet}
+								{#snippet children()}
+									<form
+										class="live-form"
+										onsubmit={(event) => {
+											event.preventDefault();
+											makeLive();
+										}}
+									>
+										<label for="{uid}-note">{m.design_make_live_question()}</label>
+										<textarea id="{uid}-note" class="ui-input" rows="3" bind:value={liveNote} placeholder={m.design_make_live_hint()}></textarea>
+										<p>{m.design_make_live_info()}</p>
+										{#if tasks.live?.status === 'failed'}<p class="error" role="alert">{tasks.live.error}</p>{/if}
+										<button type="submit" class="ui-button ui-button-primary" disabled={tasks.live?.status === 'running'}>
+											{#if tasks.live}<StatusMark status={markOf(tasks.live)} />{/if}
+											{tasks.live?.status === 'running' ? m.design_make_live_starting() : tasks.live?.status === 'failed' ? m.design_retry() : m.design_make_live_start()}
+										</button>
+									</form>
+								{/snippet}
+							</MenuButton>
+						{/if}
+					{/if}
+				</span>
+			{/if}
+			{#if specDone}
+				<Tooltip text={m.design_spec()} placement="bottom">
+					<button type="button" class="ui-button ui-button-ghost" aria-label={`${m.design_spec()} ${specDone}`} aria-pressed={specOpen} onclick={() => { specOpen = !specOpen; side = null; }}>
+						<IconListTodo />
+						<span class="label count">{specDone}</span>
+					</button>
 				</Tooltip>
-				<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_zoom_in()} onclick={() => canvas?.zoomBy(1.25)}>+</button>
-			</span>
-		{/if}
-		{#if overview}
-			<MenuButton open={moreOpen} title={m.design_more()} align="right" width="250px" onToggle={() => (moreOpen = !moreOpen)} onClose={() => (moreOpen = false)}>
-				{#snippet trigger()}<IconMore aria-hidden="true" />{/snippet}
-				{#snippet children()}
-					<div class="more">
-						{#if shown}
-							{@const task = tasks.approve}
-							<button type="button" role="menuitem" disabled={task?.status === 'running'} aria-busy={task?.status === 'running'} onclick={approve}>
-								{#if task}<StatusMark status={markOf(task)} />{/if}
-								{shown.approved ? m.design_unapprove() : m.design_approve({ number: shown.number })}
-							</button>
-							<button type="button" role="menuitem" onclick={() => { moreOpen = false; void beside(rounds[shownIndex + 1] ?? shown); }}>{m.design_mode_compare()}</button>
-						{/if}
-						{#if !detached}
-							<button type="button" role="menuitem" disabled={tasks.detach?.status === 'running'} onclick={detach}>{m.design_detach()}</button>
-						{/if}
-						<button type="button" role="menuitem" onclick={openStorage}>{m.design_storage()} · {overview?.storage.mode === 'project' ? overview.storage.folder : m.design_storage_studio_short()}</button>
-					</div>
-				{/snippet}
-			</MenuButton>
-		{/if}
+			{/if}
+			{#if shown}
+				{@const task = tasks.approve}
+				<Tooltip text={m.design_beside()} placement="bottom">
+					<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_beside()} aria-pressed={side !== null} onclick={() => (side ? (side = null) : void beside(rounds[shownIndex + 1] ?? shown))}><IconColumns3 /></button>
+				</Tooltip>
+				<!-- Mai pieno: l'unico pulsante pieno della barra e' «Porta in chat». -->
+				<Tooltip text={shownWorked ? m.design_approve_busy() : shown.approved ? m.design_unapprove() : m.design_approve({ number: shown.number })} placement="bottom">
+					<!-- `aria-disabled`: il pulsante resta raggiungibile e il suggerimento dice perche'. -->
+					<button
+						type="button"
+						class="ui-button ui-button-ghost approve"
+						aria-label={shown.approved ? m.design_unapprove() : m.design_approve({ number: shown.number })}
+						disabled={task?.status === 'running'}
+						aria-disabled={shownWorked || undefined}
+						aria-busy={task?.status === 'running'}
+						onclick={() => {
+							if (!shownWorked) approve();
+						}}
+					>
+						{#if task}<StatusMark status={markOf(task)} />{:else}<IconCheck />{/if}
+						<span class="label approve-label">{shown.approved ? m.design_approved() : m.design_approve_short()}</span>
+					</button>
+				</Tooltip>
+			{/if}
+			{#if overview}
+				<MenuButton open={moreOpen} title={m.design_more()} align="right" width="250px" onToggle={() => (moreOpen = !moreOpen)} onClose={() => (moreOpen = false)}>
+					{#snippet trigger()}<span class="trigger-icon"><IconMore aria-hidden="true" /></span>{/snippet}
+					{#snippet children()}
+						<div class="more">
+							{#if others.length}
+								<div class="others" role="group" aria-labelledby="{uid}-others">
+									<span class="heading" id="{uid}-others">{m.design_open_other()}</span>
+									{#each others as design (design.id)}
+										<button type="button" role="menuitem" onclick={() => chooseDesign(design.id, design.name)}><span class="row-name">{design.name}</span></button>
+									{/each}
+								</div>
+							{/if}
+							{#if !detached}
+								<button type="button" role="menuitem" disabled={tasks.detach?.status === 'running'} onclick={detach}>{m.design_detach()}</button>
+							{/if}
+							<button type="button" role="menuitem" onclick={openStorage}>{m.design_storage()} · {overview?.storage.mode === 'project' ? overview.storage.folder : m.design_storage_studio_short()}</button>
+						</div>
+					{/snippet}
+				</MenuButton>
+			{/if}
+		</div>
 	</div>
 
-	{#if pending && !pinned && held && side?.round.key !== pending.key}
+	{#if progress.active && !pinned && held && !(shownWorked && !pending)}
+		<div class="bar" role="status" transition:trayFold>
+			<CharWave cells={5} />
+			<span>{m.design_agent_working({ number: progress.number! })}</span>
+		</div>
+	{:else if pending && !pinned && held && side?.round.key !== pending.key}
 		<div class="bar" role="status" transition:trayFold>
 			<span>
 				{#if pending.key === shown?.key}{m.design_version_updated({ number: pending.number })}
 				{:else if pending.titled}{m.design_version_ready({ number: pending.number, title: pending.title })}
+				{:else if marks}{m.design_version_ready_plain({ number: pending.number })}
 				{:else}{m.design_version_coming({ number: pending.number })}{/if}
 			</span>
 			<button type="button" class="ui-button ui-button-sm ui-button-secondary" onclick={() => void show(pending)}>{m.design_open_version()}</button>
@@ -896,7 +1242,9 @@
 				<p>{failure?.message ?? m.design_error({ error: error! })}</p>
 				<button type="button" class="ui-button ui-button-sm ui-button-secondary" onclick={() => (failure ? failure.retry() : void refresh())}>{m.design_retry()}</button>
 			</div>
-		{:else if overview && overview.designs.length === 0}
+		{:else if missing}
+			<p class="empty" role="status">{m.design_missing()}</p>
+		{:else if !selected && overview && overview.designs.length === 0}
 			<p class="empty">{m.design_empty()}</p>
 		{:else if !view}
 			<div class="empty loading" role="status">
@@ -914,26 +1262,56 @@
 					</header>
 				{/if}
 				{#if board && view.meta[board.id]?.note}<p class="note">{view.meta[board.id]!.note}</p>{/if}
-				{#key selected}
-					<DesignCanvas
-						bind:this={canvas}
-						doc={view.doc}
-						versionKey={view.hash}
-						meta={view.meta}
-						{preload}
-						{flash}
-						bind:openId={() => openId, openBoard}
-						bind:zoom
-						initialValues={initial}
-						busy={busyBoards}
-						{changed}
-						onValues={(id, next) => (values[id] = next)}
-					/>
-				{/key}
+				<div class="stage">
+					<!-- La finestra staccata cambia design: la tela riparte da capo. -->
+					{#key selected}
+						<!-- Nascosta, la scheda non tiene pronte le versioni vicine. -->
+						<DesignCanvas
+							bind:this={canvas}
+							doc={view.doc}
+							versionKey={view.hash}
+							meta={view.meta}
+							preload={active ? preload : []}
+							{flash}
+							{construction}
+							streams={streaming ? streams : []}
+							{labels}
+							paused={!active}
+							onStreamVisible={(key) => (visibleStreams = new Set([...visibleStreams, key]))}
+							bind:openId={() => openId, openBoard}
+							bind:zoom
+							initialValues={initial}
+							{changed}
+							onValues={(id, next) => (values[id] = next)}
+							onKey={onPrototypeKey}
+							onBack={leaveBoard}
+						/>
+					{/key}
+					{#if previousBoard && nextBoard}
+						<span class="side-step previous">
+							<Tooltip text={`${previousBoard.name} · ← · ${previousKeys}`} placement="right-start">
+								<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_previous_board()} onclick={() => step(-1)}><IconChevronLeft /></button>
+							</Tooltip>
+						</span>
+						<span class="side-step next">
+							<Tooltip text={`${nextBoard.name} · → · ${nextKeys}`} placement="bottom-end">
+								<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_next_board()} onclick={() => step(1)}><IconChevronRight /></button>
+							</Tooltip>
+						</span>
+					{/if}
+					<span class="zoom">
+						<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_zoom_out()} onclick={() => canvas?.zoomBy(1 / 1.25)}>−</button>
+						<Tooltip text={m.design_fit()}>
+							<button type="button" class="ui-button ui-button-ghost percent" aria-label={m.design_fit()} onclick={() => canvas?.fit()}>{Math.round((canvas?.scale() ?? 1) * 100)}%</button>
+						</Tooltip>
+						<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_zoom_in()} onclick={() => canvas?.zoomBy(1.25)}>+</button>
+					</span>
+				</div>
 			</section>
 			{#if side}
 				{@const other = sideShown!}
-				<section class="pane second" aria-label={m.design_compare_right()} transition:rvLift={{ x: 16, distance: 0 }}>
+				<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+				<section bind:this={sidePane} class="pane second" tabindex="-1" onkeydown={onSideKeydown} aria-label={m.design_compare_right()} transition:rvLift={{ x: 16, distance: 0 }}>
 					<header class="pane-head">
 						<select class="ui-select pick" aria-label={m.design_compare_right()} value={other.round.key} onchange={(e) => { const next = rounds.find((r) => r.key === e.currentTarget.value); if (next) void beside(next); }}>
 							{#each rounds as round (round.key)}
@@ -949,7 +1327,7 @@
 						<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_beside_close()} onclick={() => (side = null)}><IconClose /></button>
 					</header>
 					{#if sideId && other.view.meta[sideId]?.note}<p class="note">{other.view.meta[sideId]!.note}</p>{/if}
-					<DesignCanvas doc={other.view.doc} versionKey={other.view.hash} meta={other.view.meta} bind:openId={sideId} bind:zoom initialValues={other.initial} label={m.design_compare_right()} />
+					<DesignCanvas doc={other.view.doc} versionKey={other.view.hash} meta={other.view.meta} bind:openId={sideId} bind:zoom initialValues={other.initial} label={m.design_compare_right()} paused={!active} onKey={stepSide} />
 				</section>
 			{/if}
 			{#if !side && specOpen && spec && shotUrl}
@@ -984,18 +1362,24 @@
 		background: var(--bg-sunken);
 	}
 
-	/* Stessa testata da 32 px dell'anteprima e dell'editor. */
+	/* Riceve il fuoco solo per i tasti fra tavole: nessun anello. */
+	.design-surface:focus {
+		outline: none;
+	}
+
+	/* Stessa testata da 32 px dell'anteprima e dell'editor. Le colonne laterali
+	   sono uguali finche' c'e' posto; se a destra ne serve di piu' il centro si
+	   sposta, prima che un testo lasci il posto alla sola icona. */
 	.design-toolbar {
+		container: design-toolbar / inline-size;
 		height: 32px;
-		display: flex;
+		display: grid;
+		grid-template-columns: minmax(min-content, 1fr) auto minmax(min-content, 1fr);
 		align-items: center;
-		gap: var(--space-2);
-		padding: 0 var(--space-1) 0 var(--space-3);
+		column-gap: var(--space-2);
+		padding: 0 var(--space-1);
 		border-bottom: 1px solid var(--line);
 		flex-shrink: 0;
-		overflow-x: auto;
-		overflow-y: hidden;
-		scrollbar-width: none;
 	}
 
 	.design-toolbar .ui-button {
@@ -1004,15 +1388,187 @@
 		white-space: nowrap;
 	}
 
-	.design-title {
-		color: var(--ink);
-		font-size: var(--text-label);
-		font-weight: 500;
+	.zone,
+	.contextual,
+	.working {
+		display: flex;
+		align-items: center;
+		min-width: 0;
+	}
+
+	.zone.actions {
+		justify-content: flex-end;
+		gap: 2px;
+	}
+
+	.contextual {
+		gap: 2px;
+	}
+
+	.working .label {
+		min-width: 0;
+		max-width: 28ch;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.approve[aria-disabled='true'] {
+		opacity: 0.5;
+		cursor: default;
+	}
+
+	.working {
+		gap: var(--space-1);
+		padding-inline: var(--space-1);
+		color: var(--ink-muted);
+		font-size: var(--text-caption);
 		white-space: nowrap;
 	}
 
-	.toolbar-spacer {
+	/* La larghezza dipende solo dalla colonna, mai dal titolo: le frecce restano
+	   ferme. Il titolo e' il primo a cedere spazio (VersionsMenu). */
+	.version-nav {
+		container: design-version / inline-size;
+		display: flex;
+		align-items: center;
+		width: clamp(112px, 100cqw - 534px, 240px);
+	}
+
+	.version-nav > .ui-button {
+		flex: none;
+		padding-inline: 5px;
+	}
+
+	/* Solo il pulsante delle versioni: l'elenco aperto e' anche lui un discendente. */
+	.version-nav > :global(.menu-button-container),
+	.version-nav > :global(.menu-button-container > .tooltip-wrapper) {
 		flex: 1;
+		min-width: 0;
+	}
+
+	.version-nav :global(.versions-button) {
+		width: 100%;
+	}
+
+	.design-toolbar :global(.board-picker) {
+		max-width: clamp(96px, 18cqw, 200px);
+		--icon-size: 12px;
+	}
+
+	.board-name,
+	.row-name {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.play,
+	.trigger-icon {
+		display: inline-flex;
+		flex: none;
+	}
+
+	.play {
+		color: var(--brand-ink);
+	}
+
+	.count {
+		font-variant-numeric: tabular-nums;
+	}
+
+	.zone .ui-button,
+	.zone :global(.menu-button) {
+		padding-inline: 6px;
+	}
+
+	/* Il testo lascia il posto a icona e suggerimento, un pezzo alla volta:
+	   Rendi interattiva, Approva, conteggio della specifica, per ultimo «Porta
+	   in chat», l'azione principale. */
+	@container design-toolbar (max-width: 659px) {
+		.label.live-label {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+		}
+	}
+
+	@container design-toolbar (max-width: 639px) {
+		.label.approve-label {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+		}
+	}
+
+	@container design-toolbar (max-width: 559px) {
+		.label.count {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+		}
+	}
+
+	@container design-toolbar (max-width: 539px) {
+		.label.chat {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+		}
+	}
+
+	.stage {
+		position: relative;
+		display: flex;
+		flex: 1;
+		min-height: 0;
+	}
+
+	.side-step,
+	.zoom {
+		position: absolute;
+		display: flex;
+		border: 1px solid var(--line);
+		border-radius: var(--radius-md);
+		background: var(--bg-raised);
+		box-shadow: var(--shadow-raise);
+		--icon-size: 14px;
+	}
+
+	.side-step {
+		top: 50%;
+		translate: 0 -50%;
+	}
+
+	.side-step.previous {
+		left: var(--space-1);
+	}
+
+	/* A destra lascia libera la barra di scorrimento della lettura. */
+	.side-step.next {
+		right: var(--space-3);
+	}
+
+	.side-step .ui-button {
+		padding-inline: 4px;
+	}
+
+	.zoom {
+		right: var(--space-3);
+		bottom: var(--space-3);
+	}
+
+	.zoom .ui-button {
+		padding-inline: 8px;
 	}
 
 	.storage-panel {
@@ -1127,16 +1683,6 @@
 		width: 100%;
 	}
 
-	.group {
-		display: inline-flex;
-		align-items: center;
-		min-width: 0;
-	}
-
-	.group .ui-button {
-		padding-inline: 5px;
-	}
-
 	.percent {
 		min-width: 42px;
 		font-variant-numeric: tabular-nums;
@@ -1147,17 +1693,6 @@
 		min-height: 24px;
 		padding-block: 2px;
 		font-size: var(--text-caption);
-	}
-
-	.kind {
-		flex: none;
-		color: var(--ink-muted);
-		font-size: var(--text-caption);
-		white-space: nowrap;
-	}
-
-	.kind.live {
-		color: var(--brand-ink);
 	}
 
 	.bar {
@@ -1172,10 +1707,14 @@
 		font-size: var(--text-label);
 	}
 
-	.bar span {
+	.bar > span {
 		flex: 1;
 		min-width: 0;
 		overflow-wrap: anywhere;
+	}
+
+	.bar > :global(.wave) {
+		flex: none;
 	}
 
 	.bar.failed span {
@@ -1192,6 +1731,11 @@
 
 	.pane.second {
 		border-left: 1px solid var(--line);
+	}
+
+	/* Riceve il fuoco solo per i tasti fra tavole: nessun anello. */
+	.pane.second:focus {
+		outline: none;
 	}
 
 	.pane-head {
@@ -1278,5 +1822,34 @@
 	.more button:hover,
 	.more button:focus-visible {
 		background: var(--bg-hover);
+	}
+
+	.more button[aria-selected='true'] {
+		background: color-mix(in oklch, var(--brand) 12%, transparent);
+	}
+
+	.more .row-name {
+		flex: 1;
+	}
+
+	.more small {
+		flex: none;
+		color: var(--ink-muted);
+		font-size: var(--text-caption);
+	}
+
+	.others {
+		display: flex;
+		flex-direction: column;
+		margin-bottom: var(--space-1);
+		padding-bottom: var(--space-1);
+		border-bottom: 1px solid var(--line);
+	}
+
+	.heading {
+		padding: var(--space-1) var(--space-2);
+		color: var(--ink-muted);
+		font-size: var(--text-caption);
+		font-weight: 500;
 	}
 </style>

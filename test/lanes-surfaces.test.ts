@@ -340,11 +340,86 @@ describe('W06 — Isolamento Browser, diagrammi e anteprime per corsia', () => {
 			// Ogni versione annunciata fa rileggere la superficie.
 			surfaceStore.routePreviewEvent({ ...note, id: 'design-note-2' }, context);
 			assert.equal(design().revision, first.revision + 1);
-			// La scelta dell'utente nella superficie resta alla scheda senza rileggere.
-			surfaceStore.rememberLaneDesign('proj-1', 'lane-feature', first.key, 'altro', 'Altro');
-			assert.equal(design().designId, 'altro');
-			assert.equal(design().title, 'Altro');
+			// Il nome letto dalla superficie va sulla scheda senza rileggere.
+			surfaceStore.rememberLaneDesign('proj-1', 'lane-feature', first.key, 'coda', 'Coda lunga');
+			assert.equal(design().title, 'Coda lunga');
 			assert.equal(design().revision, first.revision + 1);
+		});
+
+		/** Le schede di design della Principale. */
+		const designTabs = () =>
+			surfaceStore
+				.getLaneSurface('proj-1', 'main')
+				.tabs.flatMap((tab) => (tab.kind === 'design' ? [tab] : []));
+		const publish = (designId: string, title: string) =>
+			surfaceStore.routePreviewEvent(
+				{
+					id: `note-${designId}`,
+					title,
+					file_path: '',
+					cwd: 'C:/repos/proj1',
+					session_id: 'sess-main',
+					design_id: designId,
+					render: false
+				},
+				context
+			);
+
+		it('due design hanno due schede, lo stesso design aperto due volte una sola', () => {
+			surfaceStore.setLaneDesign('proj-1', 'main', 'a');
+			surfaceStore.setLaneDesign('proj-1', 'main', 'b');
+			surfaceStore.setLaneDesign('proj-1', 'main', 'a');
+			const [a, b] = designTabs();
+			assert.deepEqual(designTabs().map((tab) => tab.designId), ['a', 'b']);
+			assert.equal(shown(surfaceStore, 'proj-1', 'main')?.key, a.key);
+			assert.notEqual(a.key, b.key);
+		});
+
+		it('la pubblicazione su un design aggiorna solo la sua scheda, col nome del design', () => {
+			publish('x', 'Studio Design · Coda');
+			publish('y', 'Studio Design · Card');
+			const before = designTabs()[1];
+			publish('x', 'Studio Design · Coda');
+			const [x, y] = designTabs();
+			assert.equal(x.title, 'Coda');
+			assert.equal(x.revision, 2);
+			assert.equal(y, before, 'la scheda di y resta la stessa');
+			assert.equal(shown(surfaceStore, 'proj-1', 'main')?.key, x.key);
+		});
+
+		it('la scheda in attesa diventa quella del primo design che arriva', () => {
+			surfaceStore.setLaneDesign('proj-1', 'main', null);
+			surfaceStore.setLaneDesign('proj-1', 'main', null);
+			assert.equal(designTabs().length, 1);
+			const waiting = designTabs()[0];
+			publish('x', 'Studio Design · Coda');
+			assert.deepEqual(designTabs().map((tab) => [tab.key, tab.designId]), [[waiting.key, 'x']]);
+		});
+
+		it('/design da solo che risolve su un design gia aperto torna alla sua scheda', () => {
+			surfaceStore.setLaneDesign('proj-1', 'main', 'a', 'A');
+			surfaceStore.setLaneDesign('proj-1', 'main', 'b', 'B');
+			const [a, b] = designTabs();
+			surfaceStore.setLaneDesign('proj-1', 'main', null);
+			const waiting = designTabs()[2];
+			assert.equal(waiting.designId, null);
+			// La superficie legge l'archivio: il piu' recente e' `a`.
+			surfaceStore.rememberLaneDesign('proj-1', 'main', waiting.key, 'a', 'A');
+			assert.deepEqual(designTabs().map((tab) => tab.key), [a.key, b.key]);
+			assert.equal(shown(surfaceStore, 'proj-1', 'main')?.key, a.key);
+			// Una scheda con un design non ne prende un altro.
+			surfaceStore.rememberLaneDesign('proj-1', 'main', b.key, 'a', 'A');
+			assert.deepEqual(designTabs().map((tab) => tab.designId), ['a', 'b']);
+		});
+
+		it('chiudere una scheda di design passa alla vicina e la riapre nuova', () => {
+			surfaceStore.setLaneDesign('proj-1', 'main', 'a');
+			surfaceStore.setLaneDesign('proj-1', 'main', 'b');
+			const [a, b] = designTabs();
+			surfaceStore.closeSurface('proj-1', 'main', b.key);
+			assert.equal(shown(surfaceStore, 'proj-1', 'main')?.key, a.key);
+			surfaceStore.setLaneDesign('proj-1', 'main', 'b');
+			assert.notEqual(designTabs()[1].key, b.key);
 		});
 
 		it('commutando tra corsie lo stato superficie e indipendente e istantaneo', () => {
@@ -397,7 +472,7 @@ describe('W06 — Isolamento Browser, diagrammi e anteprime per corsia', () => {
 			assert.equal(again.key, a.key);
 			assert.equal(again.revision, 2);
 			assert.equal(again.title, 'A');
-			surfaceStore.setLaneDesign('proj-1', 'main', null);
+			surfaceStore.setLaneDesign('proj-1', 'main', 'coda');
 			assert.equal(current()?.key, design.key);
 			assert.equal(tabs().length, 3);
 
@@ -421,15 +496,6 @@ describe('W06 — Isolamento Browser, diagrammi e anteprime per corsia', () => {
 			const state = surfaceStore.getLaneSurface('proj-1', 'main');
 			assert.equal(activeSurfaceTab(state, true), null);
 			assert.equal(activeSurfaceTab(state, false)?.kind, 'preview');
-		});
-
-		it('un design scelto in una scheda non lascia due schede dello stesso design', () => {
-			surfaceStore.setLaneDesign('proj-1', 'main', 'a');
-			surfaceStore.setLaneDesign('proj-1', 'main', 'b');
-			const second = surfaceStore.getLaneSurface('proj-1', 'main').tabs[1];
-			surfaceStore.rememberLaneDesign('proj-1', 'main', second.key, 'a');
-			const { tabs } = surfaceStore.getLaneSurface('proj-1', 'main');
-			assert.deepEqual(tabs.map((tab) => tab.key), [second.key]);
 		});
 	});
 

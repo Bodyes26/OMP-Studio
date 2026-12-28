@@ -70,7 +70,7 @@
 		} else if (item.payload.design_id) {
 			// Stessa regola di routePreviewEvent: un evento di Studio Design apre
 			// il design, non un'anteprima vuota (R-MI-96, R-MI-77).
-			laneSurfaceStore.setLaneDesign(projectId, laneId, item.payload.design_id);
+			laneSurfaceStore.setLaneDesign(projectId, laneId, item.payload.design_id, item.title);
 		} else {
 			laneSurfaceStore.setLanePreview(projectId, laneId, item.filePath ?? '', {
 				title: item.title,

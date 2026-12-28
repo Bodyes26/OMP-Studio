@@ -58,7 +58,11 @@ export type SurfaceTab =
 	| {
 			key: string;
 			kind: 'design';
-			/** Studio Design (SD-001, ritmo rapido); `null` finche' la superficie non ne sceglie uno. */
+			/**
+			 * Studio Design (SD-033): una scheda per design. `null` e' la scheda in
+			 * attesa (`/design` da solo, o progetto ancora senza design): la superficie
+			 * le assegna un design con `rememberLaneDesign`.
+			 */
 			designId: string | null;
 			title: string | null;
 			/** Cresce a ogni versione annunciata: la superficie rilegge l'archivio. */
@@ -226,36 +230,47 @@ export class LaneSurfaceManager {
 	}
 
 	/**
-	 * Il design scelto dall'utente nella superficie (o il suo nome): la scheda
-	 * lo segue, senza riaprire ne' rileggere. Un'altra scheda dello stesso
-	 * design si chiude, per non averne due.
+	 * La superficie dice quale design mostra e come si chiama: la scheda lo
+	 * ricorda, senza riaprire ne' rileggere. Una scheda non cambia design; quella
+	 * in attesa che risolve su un design gia' aperto lascia il posto all'altra,
+	 * per non averne due.
 	 */
 	rememberLaneDesign(projectId: string, laneId: string, tabKey: string, designId: string, title?: string): void {
 		const current = this.getLaneSurface(projectId, laneId);
 		const tab = current.tabs.find((entry) => entry.key === tabKey);
-		if (tab?.kind !== 'design') return;
-		const name = title ?? (tab.designId === designId ? tab.title : null);
+		if (tab?.kind !== 'design' || (tab.designId !== null && tab.designId !== designId)) return;
+		const twin = current.tabs.find((entry) => entry !== tab && entry.kind === 'design' && entry.designId === designId);
+		if (twin) {
+			this.write(projectId, laneId, {
+				tabs: current.tabs.filter((entry) => entry !== tab),
+				active: current.active === tab.key ? twin.key : current.active
+			});
+			return;
+		}
+		const name = title ?? tab.title;
 		if (tab.designId === designId && tab.title === name) return;
 		this.write(projectId, laneId, {
 			...current,
-			tabs: current.tabs
-				.filter((entry) => entry === tab || entry.kind !== 'design' || entry.designId !== designId)
-				.map((entry) => (entry === tab ? { ...tab, designId, title: name } : entry))
+			tabs: current.tabs.map((entry) => (entry === tab ? { ...tab, designId, title: name } : entry))
 		});
 	}
 
-	/** Apre Studio Design sulla corsia; `designId` null torna al design gia' aperto. */
+	/**
+	 * Apre la scheda di un design, o quella in attesa se `designId` e' null: il
+	 * design aggiornato per ultimo lo conosce solo la superficie, che legge
+	 * l'archivio. La scheda in attesa diventa quella del primo design che arriva.
+	 */
 	setLaneDesign(projectId: string, laneId: string, designId: string | null, title?: string | null): void {
-		const state = this.getLaneSurface(projectId, laneId);
-		const designs = state.tabs.filter((tab) => tab.kind === 'design');
-		const current = designId
-			? (designs.find((tab) => tab.designId === designId) ?? designs.find((tab) => tab.designId === null))
-			: (designs.find((tab) => tab.key === state.active) ?? designs.at(-1));
+		const designs = this.getLaneSurface(projectId, laneId).tabs.filter((tab) => tab.kind === 'design');
+		const current =
+			(designId ? designs.find((tab) => tab.designId === designId) : undefined) ??
+			designs.find((tab) => tab.designId === null);
 		this.openTab(projectId, laneId, {
 			key: current?.key ?? this.newTabKey(),
 			kind: 'design',
-			designId: designId ?? current?.designId ?? null,
-			title: title || current?.title || null,
+			designId,
+			// L'estensione annuncia «Studio Design · Nome»: sulla scheda sta il nome.
+			title: title?.replace(/^Studio Design · /, '') || current?.title || null,
 			revision: (current?.revision ?? 0) + 1
 		});
 	}

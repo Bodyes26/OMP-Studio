@@ -1283,7 +1283,7 @@ export class AgentSession {
 	private deferredFormUiRequest: { id: string; formRequest: AskFormRequest; timeout?: number } | null = null;
 	private readonly askTracker = new AskStreamTracker();
 	/** SD-031: la tavola di `publish_boards` che il modello sta scrivendo. */
-	private readonly liveBuild = new LiveBuildFeed();
+	private readonly liveBuild = new LiveBuildFeed(() => ({ projectKey: this.projectKey, machine: this.machineId }));
 	/**
 	 * Voci di stato delle estensioni (`setStatus`), per `statusKey`. Nella TUI
 	 * stanno nel piede; qui nella riga di stato del composer.

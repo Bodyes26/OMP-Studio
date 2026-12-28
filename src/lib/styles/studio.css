@@ -55,6 +55,9 @@
   --on-project:  var(--bg-sunken);
 
 
+  /* Ocra della pietra: passaggio fra macchine e scavo delle tavole. */
+  --transit-glow: light-dark(oklch(0.49 0.1 78), rgb(227 192 106));
+
   /* Focus semantico */
   --focus:       var(--brand);
   --focus-inset: inset 0 0 0 2px var(--brand);

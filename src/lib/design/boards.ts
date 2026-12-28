@@ -184,13 +184,192 @@ function optionsRuntime(defs: BoardOption[], messageType: string, setType: strin
 	else start();
 }
 
-/** Lo script delle opzioni su una riga: le righe degli errori restano quelle dell'agente. */
-export function optionsScript(options: readonly BoardOption[], values?: OptionValues): string {
-	const defs = options.map((o) => ({ ...o, value: values?.[o.id] ?? o.value }));
-	const data = JSON.stringify(defs).replace(/</g, '\\u003c');
-	const source = optionsRuntime
+export const PARTS_MESSAGE = 'studio-design-parts';
+
+/** Funzione eseguita dentro il prototipo: dice dove stanno gli elementi che racchiudono le parti (SD-031). */
+function partsRuntime(messageType: string) {
+	let targets: Array<{ id: string; element: Element }> = [];
+	let last = '';
+	const report = () => {
+		const parts = targets.map(({ id, element }) => {
+			const box = element.getBoundingClientRect();
+			return { id, x: box.left + window.scrollX, y: box.top + window.scrollY, w: box.width, h: box.height };
+		});
+		const text = JSON.stringify(parts);
+		if (text === last) return;
+		last = text;
+		window.parent.postMessage({ type: messageType, parts }, '*');
+	};
+	const start = () => {
+		const walker = document.createTreeWalker(document, NodeFilter.SHOW_COMMENT);
+		targets = [];
+		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+			const match = /^\s*part:([a-z0-9-]+)/.exec(node.nodeValue || '');
+			if (match && node.parentElement) targets.push({ id: match[1]!, element: node.parentElement });
+		}
+		const observer = new ResizeObserver(report);
+		observer.observe(document.documentElement);
+		if (document.body) observer.observe(document.body);
+		for (const target of targets) observer.observe(target.element);
+		report();
+	};
+	if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+	else start();
+	window.addEventListener('load', report);
+	window.addEventListener('resize', report);
+}
+
+export const STREAM_MESSAGE = 'studio-design-stream';
+export const STREAM_BOTTOM_MESSAGE = 'studio-design-stream-bottom';
+
+/**
+ * L'unico script della tavola in scrittura: riceve la pagina parziale, ne
+ * sostituisce stili e corpo senza ricaricare e dice fin dove arriva cio' che si
+ * vede. Gli script dell'agente qui non girano mai.
+ */
+function streamRuntime(contentType: string, bottomType: string) {
+	const PAINTED = new Set(['IMG', 'SVG', 'CANVAS', 'VIDEO', 'INPUT', 'TEXTAREA', 'SELECT', 'HR', 'PROGRESS', 'METER']);
+	const visibleBottom = () => {
+		let bottom = 0;
+		const limit = window.innerHeight;
+		const shown = (element: Element) => element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+		const range = document.createRange();
+		const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+			if (node.nodeType === 3) {
+				if (!node.nodeValue!.trim() || !shown(node.parentElement!)) continue;
+				range.selectNodeContents(node);
+				for (const box of range.getClientRects()) if (box.width) bottom = Math.max(bottom, box.bottom);
+				continue;
+			}
+			const element = node as Element;
+			const name = element.tagName.toUpperCase();
+			const painted = PAINTED.has(name);
+			// Un contenitore col suo sfondo arriva in fondo prima del contenuto: contano le foglie.
+			if (!painted && element.childElementCount) continue;
+			const box = element.getBoundingClientRect();
+			if (!box.width || !box.height || !shown(element)) continue;
+			if (!painted) {
+				const style = getComputedStyle(element);
+				const bare = style.backgroundImage === 'none' && /rgba\(.*, 0\)|transparent/.test(style.backgroundColor) && style.borderStyle === 'none' && style.boxShadow === 'none';
+				if (bare || box.height > limit * 0.6) continue;
+			}
+			bottom = Math.max(bottom, box.bottom);
+		}
+		range.detach();
+		return Math.min(limit, Math.ceil(bottom + window.scrollY));
+	};
+	const clean = (root: Document) => {
+		for (const element of root.querySelectorAll('script, iframe, object, embed, base, meta')) element.remove();
+		for (const element of root.querySelectorAll('*')) {
+			for (const attribute of [...element.attributes]) {
+				if (attribute.name.startsWith('on') || /^\s*javascript:/i.test(attribute.value)) element.removeAttribute(attribute.name);
+			}
+		}
+	};
+	const copyAttributes = (from: Element, to: Element) => {
+		for (const attribute of [...to.attributes]) to.removeAttribute(attribute.name);
+		for (const attribute of from.attributes) to.setAttribute(attribute.name, attribute.value);
+	};
+	window.addEventListener('message', (event) => {
+		if (event.source !== window.parent || event.data?.type !== contentType) return;
+		const next = new DOMParser().parseFromString(String(event.data.html), 'text/html');
+		clean(next);
+		for (const old of document.head.querySelectorAll('[data-stream]')) old.remove();
+		for (const style of next.querySelectorAll('style, link[rel="stylesheet"]')) {
+			const copy = document.importNode(style, true) as Element;
+			copy.setAttribute('data-stream', '');
+			document.head.append(copy);
+			style.remove();
+		}
+		copyAttributes(next.documentElement, document.documentElement);
+		copyAttributes(next.body, document.body);
+		document.body.replaceChildren(...[...next.body.childNodes].map((node) => document.importNode(node, true)));
+		window.parent.postMessage({ type: bottomType, bottom: visibleBottom() }, '*');
+	});
+	window.parent.postMessage({ type: bottomType, ready: true }, '*');
+}
+
+export const KEY_MESSAGE = 'studio-design-key';
+export type BoardKey = 'previous' | 'next' | 'grid';
+
+/** Dove frecce ed Esc servono a chi ha il fuoco: campi e ruoli che si muovono con la tastiera. */
+export const KEY_OWNERS = [
+	'input',
+	'textarea',
+	'select',
+	'[contenteditable]:not([contenteditable="false"])',
+	'dialog[open]',
+	...['combobox', 'dialog', 'grid', 'gridcell', 'listbox', 'menu', 'menubar', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'radiogroup', 'searchbox', 'slider', 'spinbutton', 'tab', 'tablist', 'textbox', 'toolbar', 'tree', 'treeitem'].map((role) => `[role="${role}"]`)
+].join(', ');
+
+export interface BoardKeyEvent {
+	key: string;
+	ctrlKey: boolean;
+	metaKey: boolean;
+	altKey: boolean;
+	shiftKey: boolean;
+	defaultPrevented: boolean;
+	target: unknown;
+}
+
+/**
+ * Il comando fra tavole di un tasto, o null se il tasto resta a chi lo ha
+ * ricevuto. Ctrl+PagSu/PagGiu' vale ovunque, anche mentre si scrive; frecce ed
+ * Esc solo se nessuno li usa. Viaggia come sorgente dentro il prototipo: non
+ * puo' dipendere da nulla fuori dai suoi argomenti.
+ */
+export function boardKey(event: BoardKeyEvent, owners: string): BoardKey | null {
+	if (event.metaKey || event.altKey || event.shiftKey) return null;
+	if (event.ctrlKey) return event.key === 'PageUp' ? 'previous' : event.key === 'PageDown' ? 'next' : null;
+	const key = event.key === 'ArrowLeft' ? 'previous' : event.key === 'ArrowRight' ? 'next' : event.key === 'Escape' ? 'grid' : null;
+	const target = event.target as { closest?: (selector: string) => unknown } | null;
+	return !key || event.defaultPrevented || target?.closest?.(owners) ? null : key;
+}
+
+/** Funzione eseguita dentro il prototipo: inoltra a Studio i tasti fra tavole. */
+function keysRuntime(decide: typeof boardKey, owners: string, messageType: string) {
+	const send = (key: BoardKey) => window.parent.postMessage({ type: messageType, key }, '*');
+	window.addEventListener('keydown', (event) => {
+		const key = event.ctrlKey ? decide(event, owners) : null;
+		if (!key) return;
+		event.preventDefault();
+		send(key);
+	}, true);
+	window.addEventListener('keydown', (event) => {
+		const key = event.ctrlKey ? null : decide(event, owners);
+		if (key) setTimeout(() => { if (!event.defaultPrevented) send(key); }, 0);
+	});
+}
+
+/** La sorgente di una funzione su una riga: le righe degli errori restano quelle dell'agente. */
+const inline = (fn: (...args: never[]) => unknown) =>
+	fn
 		.toString()
 		.replace(/^\s*\/\/.*$/gm, '')
 		.replace(/\n\s*/g, ' ');
-	return `<script>(${source})(${data},${JSON.stringify(OPTIONS_MESSAGE)},${JSON.stringify(OPTIONS_SET_MESSAGE)});</script>`;
+
+export function partsScript(): string {
+	return `<script>(${inline(partsRuntime)})(${JSON.stringify(PARTS_MESSAGE)});</script>`;
+}
+
+/**
+ * La pagina vuota della tavola in scrittura. La politica sul nonce blocca anche
+ * gestori e script che il testo parziale si portasse dietro. Le animazioni
+ * d'ingresso saltano alla fine: a ogni aggiornamento ripartirebbero da capo.
+ */
+export function streamDocument(nonce: string): string {
+	return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="script-src 'nonce-${nonce}'; frame-src 'none'"><style>body{margin:0}*,*::before,*::after{animation-duration:0s!important;animation-delay:0s!important;transition:none!important}</style></head><body><script nonce="${nonce}">(${inline(streamRuntime)})(${JSON.stringify(STREAM_MESSAGE)},${JSON.stringify(STREAM_BOTTOM_MESSAGE)});</script></body></html>`;
+}
+
+export function keysScript(): string {
+	const data = JSON.stringify(KEY_OWNERS).replace(/</g, '\\u003c');
+	return `<script>(${inline(keysRuntime)})(${inline(boardKey)},${data},${JSON.stringify(KEY_MESSAGE)});</script>`;
+}
+
+/** Lo script delle opzioni su una riga. */
+export function optionsScript(options: readonly BoardOption[], values?: OptionValues): string {
+	const defs = options.map((o) => ({ ...o, value: values?.[o.id] ?? o.value }));
+	const data = JSON.stringify(defs).replace(/</g, '\\u003c');
+	return `<script>(${inline(optionsRuntime)})(${data},${JSON.stringify(OPTIONS_MESSAGE)},${JSON.stringify(OPTIONS_SET_MESSAGE)});</script>`;
 }

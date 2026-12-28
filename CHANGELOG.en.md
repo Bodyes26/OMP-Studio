@@ -14,10 +14,18 @@ released: items are closed into a version via `npm run release -- <version>`.
 ### Added
 
 - **Questions: Answer later** — If you close Studio while a question is waiting, the form reopens by itself when you resume the session. The last unanswered question also has an “Answer now” button (ASK-033, ASK-034).
+- **Design: Watch a board take shape** — While the agent works, the parts still to be written are stone made of characters, in their real position, and are uncovered when they actually arrive. You see which part is being written and when the version is finished; until then it can't be approved (SD-031).
+- **Design: Several agents on one board** — The agent can hand different boards, or different parts of the same board, to several subagents at once: everything lands in the same version. An agent about to overwrite another's work is stopped (SD-035).
+- **Design: Start over and shortcuts** — “Start over” returns a prototype to its initial state. Ctrl+PageUp and Ctrl+PageDown move between boards even while you type; double-clicking outside the board goes back to all boards (SD-026, SD-034).
 
 ### Changed
 
 - **Design: Matching switches everywhere** — All switches, including the one shown when you merge several tasks, now have the same pill shape as the project’s Assistant menu (GRA-021).
+- **Design: One tab per design** — Each design has its own tab next to your files, with its name. Open the others from the “…” menu or with `/design` (SD-033).
+- **Design: Tidier toolbar** — Version on the left, board in the centre, actions on the right, with Compare and Approve always visible. Zoom now sits on the canvas (SD-032).
+- **Design: Instant version switching** — Going back to a version you have already seen reloads nothing, and the prototype is as you left it. Only changed boards move, and a board opens by growing from its place (SD-025, SD-026, SD-027, SD-029).
+- **Design: Feedback on every action** — Approve, rename, specification, archive and Add to chat show progress and result where you clicked. If something fails you can retry without typing it again (SD-030).
+- **Design: Faster prototypes** — The agent writes shared styles once per design and fixes a single part without resending the whole board (SD-036).
 - **Composer: Consistent line spacing** — Adding a `/` command, a file or an attachment no longer increases the space between lines, in chat and in the companion (CMP-087).
 
 ### Fixed

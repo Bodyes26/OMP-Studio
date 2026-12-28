@@ -1,4 +1,4 @@
-// Studio Design: lettore delle versioni con cache LRU e prefetch (SD-025).
+// Studio Design: lettore delle versioni con cache LRU (SD-025).
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDesignReader } from '../src/lib/design/archive.ts';
@@ -117,33 +117,5 @@ describe('lettore delle versioni', () => {
 		assert.equal(calls.length, 2);
 		assert.equal(fresh.hash, 'dddd4444');
 		assert.equal(reader.peek('chat', 'dddd4444'), fresh);
-	});
-
-	it('prefetch legge una versione alla volta, assorbe gli errori e non ritarda il primo piano', async () => {
-		const gates = new Map<string, Gate<Files>>();
-		const { invoke, calls } = readerInvoke((rev) => {
-			const gate = deferred<Files>();
-			gates.set(rev, gate);
-			return gate.promise;
-		});
-		const reader = createDesignReader(invoke, '/progetto');
-		reader.prefetch('chat', ['pa', 'pb']);
-		await tick();
-		assert.deepEqual(calls, ['pa']);
-
-		const foreground = reader.at('chat', 'pf');
-		await tick();
-		assert.deepEqual(calls, ['pa', 'pf']);
-		gates.get('pf')!.resolve(filesFor('pf'));
-		assert.equal((await foreground).hash, 'pf');
-
-		gates.get('pa')!.reject(new Error('lettura in secondo piano fallita'));
-		await tick();
-		assert.deepEqual(calls, ['pa', 'pf', 'pb']);
-		gates.get('pb')!.resolve(filesFor('pb'));
-		await tick();
-		assert.equal(reader.peek('chat', 'pa'), null);
-		assert.equal(reader.peek('chat', 'pb')?.hash, 'pb');
-		assert.equal(reader.peek('chat', 'pf')?.hash, 'pf');
 	});
 });

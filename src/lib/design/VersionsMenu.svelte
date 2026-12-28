@@ -20,6 +20,9 @@
 		shown,
 		latest,
 		sessionId = null,
+		loading = false,
+		working = new Set(),
+		atWork = false,
 		loadChanges,
 		onShow,
 		onCompare,
@@ -31,6 +34,12 @@
 		latest: DesignRound | null;
 		/** Chat aperta nella corsia: la sua richiesta si raggiunge senza cambiare chat. */
 		sessionId?: string | null;
+		/** La versione scelta tarda ad arrivare: il segno sta nel pulsante, le frecce non si spostano. */
+		loading?: boolean;
+		/** Versioni il cui turno non e' finito. */
+		working?: ReadonlySet<string>;
+		/** L'agente sta lavorando a cio' che si vede. */
+		atWork?: boolean;
 		loadChanges: (rounds: DesignRound[]) => Promise<Map<string, BoardChanges>>;
 		onShow: (round: DesignRound) => void;
 		onCompare: (round: DesignRound) => void;
@@ -162,6 +171,7 @@
 	className="versions-button"
 	title={m.design_versions()}
 	ariaLabel={`${m.design_versions()}: V${shown.number} ${shown.title}`}
+	tooltip={`V${shown.number} · ${shown.title || m.design_untitled()}`}
 	hasPopup="dialog"
 	width="420px"
 	maxHeight="min(60vh, 520px)"
@@ -169,8 +179,13 @@
 	onClose={close}
 >
 	{#snippet trigger()}
-		<span class="number">V{shown.number}</span>
-		<span class="title">{shown.title || m.design_untitled()}</span>
+		<span class="number" class:busy={atWork}>V{shown.number}</span>
+		{#if atWork}
+			<StatusMark status="running" label={m.design_round_working()} />
+		{:else if loading}
+			<StatusMark status="running" label={m.design_loading()} />
+		{/if}
+		<span class="title current">{shown.title || m.design_untitled()}</span>
 		{#if shown.approved}<IconCheck aria-label={m.design_approved()} />{/if}
 		<IconChevronDown aria-hidden="true" />
 	{/snippet}
@@ -222,7 +237,9 @@
 							<span class="line">
 								<span class="number">V{round.number}</span>
 								<span class="title">{round.title || m.design_untitled()}</span>
-								{#if round.approved}<span class="ok">{m.design_approved()}</span>{/if}
+								{#if working.has(round.key)}
+									<span class="busy"><StatusMark status="running" />{m.design_round_working()}</span>
+								{:else if round.approved}<span class="ok">{m.design_approved()}</span>{/if}
 							</span>
 							<span class="meta" title={boardNames(round)}>
 								{when(round.date)}{#if round.key === latest?.key}{` · ${m.design_latest()}`}{/if}
@@ -263,7 +280,7 @@
 <style>
 	:global(.versions-button) {
 		min-width: 0;
-		max-width: 34ch;
+		--icon-size: 12px;
 	}
 
 	.number {
@@ -274,10 +291,36 @@
 		transition: color var(--dur-fast) var(--ease-out);
 	}
 
+	/* In lavorazione il numero e' in colore d'avviso, poi si assesta nell'inchiostro. */
+	.number.busy {
+		color: var(--warn);
+	}
+
+	.busy:not(.number) {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-1);
+		flex: none;
+		color: var(--warn);
+		font-size: var(--text-caption);
+	}
+
 	.title {
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+
+	/* Nella barra stretta del pulsante resta il numero (il titolo e' nel suggerimento). */
+	@container design-version (max-width: 139px) {
+		.title.current {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+		}
 	}
 
 	.versions {

@@ -66,6 +66,8 @@ Le scorciatoie globali catturate dall'app vivono dietro il modificatore **`Ctrl+
 | `Alt+I` | Anteprima del Laboratorio | Attiva o spegne «Punta» (Indica e disegna); `Maiusc+clic` aggiunge l'elemento alla nota aperta, `Esc` esce |
 | `Ctrl+0` | Diagramma a fuoco | Adatta il diagramma alla finestra |
 | `→` / `←` | Diagramma con percorso attivo | Passo successivo (non sceglie ai bivi) / precedente; `Esc` chiude il percorso |
+| `←` / `→` / `Esc` | Studio Design, tavola aperta | Tavola precedente / successiva; `Esc` torna alla griglia, come il doppio clic fuori dalla tavola. Dentro il prototipo valgono se non li usa lui |
+| `Ctrl+PagSu` / `Ctrl+PagGiù` | Studio Design, tavola aperta | Tavola precedente / successiva, anche mentre si scrive in un campo. Su Mac `Ctrl+Fn+↑` / `Ctrl+Fn+↓` |
 | `Ctrl+O` | Editor / Globale | Apre uno o più file tramite il selettore del sistema operativo |
 | `Ctrl+S` | Editor | Salva il file corrente e lo notifica |
 | `Ctrl+W` | Editor | Chiude il file corrente |

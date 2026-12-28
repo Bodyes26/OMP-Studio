@@ -42,11 +42,20 @@ describe('argomenti parziali di publish_boards', () => {
 			fileId: 'app',
 			name: null,
 			title: 'Due tavole',
+			sharedCss: null,
 			boards: [
-				{ id: null, name: 'A', html: HTML, width: 400, height: 1200, interactive: null, complete: true },
-				{ id: 'n2', name: 'B', html: '<p/>', width: 30, height: 20, interactive: true, complete: true }
+				{ id: null, name: 'A', html: HTML, width: 400, height: 1200, interactive: null, shared: null, complete: true },
+				{ id: 'n2', name: 'B', html: '<p/>', width: 30, height: 20, interactive: true, shared: null, complete: true }
 			]
 		});
+	});
+
+	it('il css comune vale solo intero, e la tavola puo farne a meno', () => {
+		const raw = '{"shared":{"css":"body{margin:0}","js":"x()"},"boards":[{"name":"A","shared":false,"html":"x"}]}';
+		assert.equal(parsePartialBoards(raw.slice(0, 25)).sharedCss, null);
+		const { sharedCss, boards } = parsePartialBoards(raw);
+		assert.equal(sharedCss, 'body{margin:0}');
+		assert.equal(boards[0]!.shared, false);
 	});
 
 	it('la tavola aperta non e completa e quella chiusa si', () => {
@@ -118,7 +127,11 @@ describe('liveBuilds nella sessione', () => {
 		// La forma ricomposta dal backend non porta il nome del tool.
 		emit({ type: 'studio_delta', kind: 'toolcall', contentIndex: 1, delta: '{"fileId":"d-run","boards":[{"html":"<p>' });
 		assert.equal(liveBuilds.for('s-run')?.phase, 'writing');
-		assert.equal(liveBuilds.forDesign('d-run')?.boards[0].html, '<p>');
+		const own = { projectKey: '/tmp/s-run', machine: 'local' };
+		assert.equal(liveBuilds.forDesign(own, 'd-run', false)[0]?.boards[0].html, '<p>');
+		// Un altro progetto o un'altra macchina col design omonimo non vedono niente.
+		assert.equal(liveBuilds.forDesign({ ...own, projectKey: '/tmp/altro' }, 'd-run', false).length, 0);
+		assert.equal(liveBuilds.forDesign({ ...own, machine: 'pc' }, 'd-run', false).length, 0);
 
 		emit(toolcall('toolcall_end', { toolCall: { ...call, arguments: { fileId: 'd-run', title: 't', boards: [{ name: 'A', html: '<p></p>' }] } } }));
 		assert.equal(liveBuilds.for('s-run')?.phase, 'saving');
@@ -128,7 +141,7 @@ describe('liveBuilds nella sessione', () => {
 		assert.equal(liveBuilds.for('s-run')?.phase, 'saving');
 		emit({ type: 'tool_execution_end', toolCallId: 'call-1', toolName: 'publish_boards', result: { content: [] } });
 		assert.equal(liveBuilds.for('s-run'), null);
-		assert.equal(liveBuilds.forDesign('d-run'), null);
+		assert.equal(liveBuilds.forDesign(own, 'd-run', false).length, 0);
 	});
 
 	it('lo Stop toglie l anteprima', async () => {
@@ -163,7 +176,7 @@ describe('liveBuilds nella sessione', () => {
 
 	it('un altro tool sullo stesso indice non alimenta l anteprima; aggiornamenti al piu ogni 100 ms', () => {
 		let now = 1000;
-		const feed = new LiveBuildFeed(() => now);
+		const feed = new LiveBuildFeed(() => ({ projectKey: 'p', machine: 'local' }), () => now);
 		feed.event('s-feed', { type: 'toolcall_start', contentIndex: 0, toolCall: call });
 		feed.delta('s-feed', 0, '{"boards":[{"html":"a');
 		const first = liveBuilds.for('s-feed');

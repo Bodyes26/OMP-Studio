@@ -6,7 +6,8 @@
 -->
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
-	import { emit, invoke, listen, LOCAL_MACHINE } from '#lib/backend/ipc.ts';
+	import { getCurrentWindow } from '@tauri-apps/api/window';
+	import { emit, invoke, isTauri, listen, LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import ProjectScope from '#lib/backend/ProjectScope.svelte';
 	import DesignSurface from '#lib/design/DesignSurface.svelte';
 
@@ -24,6 +25,19 @@
 	let revision = $state(0);
 
 	const toChat = (text: string) => emit('studio-design-to-chat', { projectId: args?.projectId, laneId: args?.laneId, text });
+
+	/** Senza schede, il design scelto si mostra in questa finestra. */
+	function follow(id: string, name: string) {
+		if (!args) return;
+		args.designId = id;
+		args.title = name;
+	}
+
+	// `<title>` non arriva alla barra della finestra: il titolo nativo va detto.
+	$effect(() => {
+		const title = args?.title;
+		if (title && isTauri()) void getCurrentWindow().setTitle(`Studio Design · ${title}`);
+	});
 
 	$effect(() => {
 		void invoke<DesignWindowArgs | null>('design_window_args').then(
@@ -48,7 +62,7 @@
 	{#if args}
 		{#key `${args.machine ?? LOCAL_MACHINE}:${args.projectPath}`}
 			<ProjectScope machine={args.machine ?? LOCAL_MACHINE}>
-				<DesignSurface onToChat={args.projectId && args.laneId ? toChat : undefined} projectPath={args.projectPath} designId={args.designId} {revision} detached onDesignChange={(id) => { if (args) args.designId = id; }} />
+				<DesignSurface onToChat={args.projectId && args.laneId ? toChat : undefined} projectPath={args.projectPath} designId={args.designId} {revision} detached onDesignChange={follow} />
 			</ProjectScope>
 		{/key}
 	{:else if missing}

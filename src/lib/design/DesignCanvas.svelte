@@ -19,6 +19,10 @@
   `allow-scripts` e senza `allow-same-origin`. Lo stato delle opzioni passa da
   postMessage: vale solo il messaggio dell'iframe di quella tavola.
 
+  Costruzione a vista (SD-031, F26): le parti ancora vuote sono pietra, misurate
+  dentro il loro iframe; la tavola che l'agente sta scrivendo ha un iframe suo
+  dove gira solo lo script di Studio. Si scava solo cio' che c'e' davvero.
+
   Griglia: rotella sposta, Ctrl/Cmd + rotella (o pizzico) zooma, clic apre.
   Lettura: il prototipo riceve subito puntatore e tastiera.
 -->
@@ -38,8 +42,13 @@
 	import { IconPlay } from '#lib/icons.ts';
 	import type { BoardChanges } from './archive.ts';
 	import type { PaperDocument } from './core.ts';
+	import CharWave from '#lib/ui/CharWave.svelte';
 	import { containsEmbed, frameSource, pageFrames, type FrameBox } from './document.ts';
-	import { acceptedValues, OPTIONS_MESSAGE, OPTIONS_SET_MESSAGE, type BoardMeta, type BoardOption, type BoardsMeta, type OptionValues } from './boards.ts';
+	import { acceptedValues, KEY_MESSAGE, OPTIONS_MESSAGE, OPTIONS_SET_MESSAGE, PARTS_MESSAGE, STREAM_BOTTOM_MESSAGE, STREAM_MESSAGE, streamDocument, type BoardKey, type BoardMeta, type BoardOption, type BoardsMeta, type OptionValues } from './boards.ts';
+	import { measureState, stoneRegions, streamContent, type StoneRegion, type StreamBoard } from './construction.ts';
+	import Excavation from './Excavation.svelte';
+	import type { Rect } from './excavation.ts';
+	import { listParts, type Part } from './parts.ts';
 	import { LayerStack, type BoardSource, type Layer } from './layers.ts';
 	import { gridLayout, type GridCell } from './layout.ts';
 
@@ -50,12 +59,18 @@
 		openId = $bindable(null),
 		zoom = $bindable(null),
 		initialValues = {},
-		busy = [],
 		changed = null,
+		construction = null,
+		streams = [],
+		labels = {},
+		paused = false,
+		onStreamVisible,
 		preload = [],
 		flash = null,
 		label,
-		onValues
+		onValues,
+		onKey,
+		onBack
 	}: {
 		doc: PaperDocument;
 		/** Hash del commit della versione mostrata. */
@@ -67,8 +82,20 @@
 		zoom?: number | null;
 		/** Scelte salvate con la versione, per tavola. */
 		initialValues?: Record<string, OptionValues>;
-		/** Tavole su cui lavora un agente a parte. */
-		busy?: readonly string[];
+		/**
+		 * La versione mostrata puo' avere pietra. `live`: il turno e' in corso
+		 * (finito, si scava tutto). `names`: le tavole del turno, null se tutte o
+		 * non ancora note. Null: versione vecchia o confronto, mai pietra.
+		 */
+		construction?: { live: boolean; names: ReadonlySet<string> | null } | null;
+		/** Tavole che stanno arrivando dall'agente. */
+		streams?: readonly StreamBoard[];
+		/** Stato di lavorazione scritto accanto al nome, per tavola. */
+		labels?: Record<string, { kind: 'working' | 'incomplete'; text: string }>;
+		/** Scheda nascosta: la scrittura non si aggiorna. */
+		paused?: boolean;
+		/** La tavola in scrittura ha qualcosa da vedere. */
+		onStreamVisible?: (key: string) => void;
 		/** Cosa e' cambiato in questa versione, per nome della tavola. */
 		changed?: BoardChanges | null;
 		/** Versioni vicine da preparare di nascosto. */
@@ -78,6 +105,10 @@
 		label?: string;
 		/** Stato delle opzioni di una tavola, a ogni cambiamento. */
 		onValues?: (boardId: string, values: OptionValues) => void;
+		/** Tasto fra tavole premuto dentro il prototipo aperto. */
+		onKey?: (key: BoardKey) => void;
+		/** Doppio clic sullo sfondo con una tavola aperta. */
+		onBack?: () => void;
 	} = $props();
 
 	const MIN_ZOOM = 0.03;
@@ -87,6 +118,8 @@
 	const LABEL_SPACE = 28;
 	/** Oltre, una tavola che non risponde si mostra comunque. */
 	const LOAD_FALLBACK_MS = 1500;
+	/** PERF: la tavola in scrittura si ridisegna al massimo cinque volte al secondo. */
+	const STREAM_INTERVAL_MS = 200;
 
 	type View = { zoom: number; x: number; y: number };
 
@@ -100,8 +133,61 @@
 	let autoFit = $state(true);
 
 	const frames = $derived(pageFrames(doc));
-	const grid = $derived(gridLayout(frames, meta, width > 0 && height > 0 ? width / height : 1.4));
-	const reading = $derived(openId === null ? null : (frames.find((f) => f.id === openId) ?? null));
+	// ---- costruzione a vista ---------------------------------------------------
+	/** Una chiamata in scrittura su una tavola, dalla prima misura allo scavo finito. */
+	interface Build {
+		key: string;
+		/** Null finche' la tavola nuova non e' salvata. */
+		frameId: string | null;
+		name: string;
+		width: number;
+		height: number;
+		/** Null dopo il passaggio al livello salvato: resta la pietra da scavare. */
+		stream: StreamBoard | null;
+		/** Il documento che la tavola aveva quando e' cominciata la scrittura. */
+		base: string | undefined;
+		/** La versione salvata e' arrivata. */
+		handing: boolean;
+		/** Fondo di cio' che si vede, in pixel di tavola: guida il fronte. */
+		bottom: number;
+		/** Indirizzo (app) o documento (browser) dell'iframe di scrittura. */
+		source: { src?: string; srcdoc?: string };
+		publication: string;
+		ready: boolean;
+		onScreen: boolean;
+		sent: string;
+		sentAt: number;
+		timer: ReturnType<typeof setTimeout> | undefined;
+	}
+	const builds = new Map<string, Build>();
+	/** Chiamate gia' scavate: se la superficie le tiene ancora, non tornano pietra. */
+	const finished = new Set<string>();
+	/** Parti che sono pietra, per tavola; `gone` quando la tela si e' potuta togliere. */
+	const stones = new Map<string, { regions: StoneRegion[]; gone: boolean }>();
+	const partRects = new Map<number, Map<string, Rect>>();
+	const layerParts = new Map<number, Part[]>();
+	/** La tavola nuova salvata tiene il posto di quella in scrittura: stesso nodo, nessun iframe spostato. */
+	const alias = new Map<string, string>();
+	/** Ordine dei posti nel DOM: si aggiunge soltanto. */
+	const order: string[] = [];
+	const streamEls: Record<string, HTMLIFrameElement | null> = {};
+	const digs: Record<string, ReturnType<typeof Excavation> | null> = {};
+	/** Cresce quando cambiano le tavole in scrittura: la griglia le dispone. */
+	let buildRevision = $state(0);
+
+	const laidFrames = $derived.by(() => {
+		void buildRevision;
+		const sized = frames.map((frame) => {
+			const build = [...builds.values()].find((b) => b.frameId === frame.id && b.stream);
+			return build ? { ...frame, width: build.width, height: build.height } : frame;
+		});
+		const fresh = [...builds.values()]
+			.filter((b) => b.frameId === null)
+			.map((b): FrameBox => ({ id: b.key, name: b.name, component: 'Embed', x: 0, y: 0, width: b.width, height: b.height }));
+		return [...sized, ...fresh];
+	});
+	const grid = $derived(gridLayout(laidFrames, meta, width > 0 && height > 0 ? width / height : 1.4));
+	const reading = $derived(openId === null ? null : (laidFrames.find((f) => f.id === openId) ?? null));
 	const fitReadScale = (boardWidth: number) => zoom ?? Math.min(1, Math.max(0.1, (width - FIT_PADDING * 2) / boardWidth));
 	const readScale = $derived(reading ? fitReadScale(reading.width) : 1);
 	const interactiveFrames = $derived(new Set(frames.filter((f) => containsEmbed(doc, f.id)).map((f) => f.id)));
@@ -130,7 +216,19 @@
 	let revision = $state(0);
 	const slots = $derived.by(() => {
 		void revision;
-		return stack.slots();
+		const found = new Map(stack.slots().map((slot) => [alias.get(slot.frameId) ?? slot.frameId, { ...slot, temp: false }]));
+		for (const build of builds.values()) {
+			if (build.frameId === null) found.set(build.key, { frameId: build.key, present: true, layers: [], temp: true });
+		}
+		for (const key of found.keys()) if (!order.includes(key)) order.push(key);
+		return order.flatMap((key) => {
+			const slot = found.get(key);
+			if (!slot) return [];
+			const build = [...builds.values()].find((b) => (b.frameId ?? b.key) === slot.frameId);
+			const stone = stones.get(slot.frameId);
+			// Copie: il registro non e' reattivo, i posti si.
+			return [{ ...slot, key, build: build ? { ...build } : null, stone: stone && !stone.gone ? stone.regions : null }];
+		});
 	});
 	const loaded = $derived.by(() => {
 		void revision;
@@ -164,11 +262,22 @@
 		return board;
 	}
 
-	const unpublish = (id: number) => void invoke('lab_preview_unpublish', { key: `${canvasKey}:${id}` }).catch(() => {});
+	const unpublish = (id: number | string) => void invoke('lab_preview_unpublish', { key: `${canvasKey}:${id}` }).catch(() => {});
 
 	function armFallback(id: number) {
-		fallbacks.set(id, setTimeout(() => layerReady(id), LOAD_FALLBACK_MS));
+		fallbacks.set(id, setTimeout(() => layerReady(id, true), LOAD_FALLBACK_MS));
 	}
+
+	function partsOf(layer: Layer): Part[] {
+		let parts = layerParts.get(layer.id);
+		if (!parts) layerParts.set(layer.id, (parts = layer.interactive ? listParts(layer.html) : []));
+		return parts;
+	}
+
+	/** La pietra deve arrivare insieme al livello nuovo: servono prima le misure. */
+	const measured = (layer: Layer) => measureState(partsOf(layer), partRects.has(layer.id), expired.has(layer.id));
+	/** Livelli le cui misure non sono arrivate in tempo: la loro pietra non si disegna. */
+	const expired = new Set<number>();
 
 	async function publish(layer: Layer): Promise<void> {
 		// Solo sviluppo nel browser (pagina /design-prova): senza Tauri il server
@@ -198,6 +307,10 @@
 	function release(id: number) {
 		known.delete(id);
 		failed.delete(id);
+		partRects.delete(id);
+		layerParts.delete(id);
+		expired.delete(id);
+		loadedEls.delete(id);
 		clearTimeout(fallbacks.get(id));
 		fallbacks.delete(id);
 		if (urls[id] !== undefined) {
@@ -206,11 +319,207 @@
 		}
 	}
 
-	function layerReady(id: number) {
+	/** Livelli gia' caricati che aspettano le misure delle parti. */
+	const loadedEls = new Set<number>();
+
+	function layerReady(id: number, forced = false) {
+		const layer = stack.layers.find((l) => l.id === id);
+		if (!forced && construction?.live && layer && measured(layer) === 'wait') return void loadedEls.add(id);
+		if (forced) expired.add(id);
+		loadedEls.delete(id);
 		clearTimeout(fallbacks.get(id));
 		fallbacks.delete(id);
 		stack.ready(id);
 		commit();
+	}
+
+	const unseen = (frameId: string) => laid !== null && laid !== frameId;
+
+	/** Le parti vuote della tavola a video, con le misure; finito il turno si scava tutto. */
+	function updateStones() {
+		if (!construction) return stones.clear();
+		for (const frame of frames) {
+			const layer = stack.visible(frame.id);
+			if (!layer) continue;
+			const entry = stones.get(frame.id);
+			// Dietro la tavola aperta nessuno scava: a turno finito la pietra va via subito.
+			if (!construction.live && (entry?.gone || unseen(frame.id))) {
+				stones.delete(frame.id);
+				continue;
+			}
+			if (measured(layer) === 'drop') {
+				stones.delete(frame.id);
+				continue;
+			}
+			const eligible = construction.live && (entry !== undefined || construction.names === null || construction.names.has(frame.name));
+			const regions = stoneRegions(entry?.regions ?? [], partsOf(layer), partRects.get(layer.id) ?? new Map(), eligible);
+			if (regions.length) stones.set(frame.id, { regions, gone: !!entry?.gone && regions.every((region) => region.done) });
+		}
+		for (const frameId of stones.keys()) if (!frames.some((f) => f.id === frameId)) stones.delete(frameId);
+	}
+
+	function stoneDone(frameId: string) {
+		const entry = stones.get(frameId);
+		if (!entry) return;
+		if (construction?.live) entry.gone = true;
+		else stones.delete(frameId);
+		revision++;
+	}
+
+	function releaseStream(build: Build) {
+		clearTimeout(build.timer);
+		build.stream = null;
+		if (build.publication) unpublish(build.publication);
+		build.publication = '';
+		delete streamEls[build.key];
+	}
+
+	function removeBuild(build: Build) {
+		releaseStream(build);
+		builds.delete(build.key);
+		delete digs[build.key];
+		buildRevision++;
+		revision++;
+	}
+
+	function buildDone(key: string) {
+		const build = builds.get(key);
+		if (!build) return;
+		finished.add(key);
+		removeBuild(build);
+	}
+
+	/** Il livello salvato e' a video: la scrittura gli lascia il posto e si scava il resto. */
+	function handOver() {
+		for (const build of builds.values()) {
+			if (!build.handing || !build.stream || build.frameId === null) continue;
+			const layer = stack.visible(build.frameId);
+			if (!layer || layer !== stack.target(build.frameId) || stack.role(layer) !== 'shown') continue;
+			if (construction?.live && measured(layer) === 'wait') continue;
+			// Una tela nascosta non avanza: lo scavo non finirebbe mai.
+			if (unseen(build.frameId)) {
+				finished.add(build.key);
+				removeBuild(build);
+				continue;
+			}
+			releaseStream(build);
+			const { key } = build;
+			void tick().then(() => digs[key]?.finish());
+		}
+	}
+
+	async function openStream(build: Build) {
+		const html = streamDocument(crypto.randomUUID());
+		if (!inTauri) {
+			build.source = { srcdoc: html };
+			return;
+		}
+		const publication = `stream:${build.key}`;
+		try {
+			const served = await ensurePreviewVendorPublished();
+			const { url } = await invoke<{ url: string }>('studio_preview_publish', { key: `${canvasKey}:${publication}`, html, legacy: !served });
+			if (destroyed || builds.get(build.key) !== build || !build.stream) return unpublish(publication);
+			build.publication = publication;
+			build.source = { src: url };
+			revision++;
+		} catch (error) {
+			// Senza anteprima resta la pietra ferma: la tavola arriva col salvataggio.
+			console.error('[DesignCanvas] anteprima della scrittura non pubblicata:', error);
+		}
+	}
+
+	/** Manda il testo arrivato, al massimo ogni STREAM_INTERVAL_MS. */
+	function scheduleStream(build: Build) {
+		if (paused || !build.ready || !build.stream || build.timer !== undefined) return;
+		build.timer = setTimeout(() => {
+			build.timer = undefined;
+			const stream = build.stream;
+			if (!stream || paused) return;
+			// Con il CSS comune: puo' arrivare dopo le tavole, a testo invariato.
+			const html = streamContent(stream);
+			if (!html || html === build.sent) return;
+			build.sent = html;
+			build.sentAt = performance.now();
+			streamEls[build.key]?.contentWindow?.postMessage({ type: STREAM_MESSAGE, html }, '*');
+		}, Math.max(0, build.sentAt + STREAM_INTERVAL_MS - performance.now()));
+	}
+
+	function syncBuilds() {
+		if (!construction) {
+			for (const build of builds.values()) removeBuild(build);
+			stones.clear();
+			finished.clear();
+			return;
+		}
+		for (const stream of streams) {
+			let build = builds.get(stream.key);
+			if (build) {
+				if (!build.stream) continue;
+				if (build.width !== stream.width || build.height !== stream.height) buildRevision++;
+				build.stream = stream;
+				build.width = stream.width;
+				build.height = stream.height;
+				scheduleStream(build);
+				continue;
+			}
+			const stone = stream.frameId === null ? undefined : stones.get(stream.frameId);
+			// Le parti gia' costruite non tornano pietra per una riscrittura.
+			if (finished.has(stream.key) || (stone && !stone.gone)) continue;
+			build = {
+				key: stream.key,
+				frameId: stream.frameId,
+				name: stream.name,
+				width: stream.width,
+				height: stream.height,
+				stream,
+				base: stream.frameId === null ? undefined : stack.target(stream.frameId)?.html,
+				handing: false,
+				bottom: 0,
+				source: {},
+				publication: '',
+				ready: false,
+				onScreen: false,
+				sent: '',
+				sentAt: -STREAM_INTERVAL_MS,
+				timer: undefined
+			};
+			builds.set(build.key, build);
+			buildRevision++;
+			void openStream(build);
+		}
+		// Sparita senza salvataggio (interrotta o fallita): via pietra e posto.
+		for (const build of builds.values()) {
+			if (build.stream && !build.handing && !streams.some((s) => s.key === build.key)) removeBuild(build);
+		}
+	}
+
+	/** Le tavole nuove appena salvate, riconosciute per nome, prendono il posto di quelle in scrittura. */
+	function claimSaved() {
+		for (const build of builds.values()) {
+			if (build.frameId !== null) continue;
+			const frame = frames.find((f) => f.name === build.name && !stack.present(f.id) && ![...builds.values()].some((b) => b.frameId === f.id));
+			if (!frame) continue;
+			build.frameId = frame.id;
+			build.handing = true;
+			alias.set(frame.id, build.key);
+			buildRevision++;
+		}
+	}
+
+	/** La tavola in scrittura fuori dallo schermo non tiene un iframe vivo. */
+	function watchScreen(node: HTMLElement, key: string) {
+		const observer = new IntersectionObserver((entries) => {
+			const build = builds.get(key);
+			if (!build) return;
+			build.onScreen = entries[entries.length - 1]!.isIntersecting;
+			if (!build.onScreen) {
+				build.ready = false;
+				build.sent = '';
+			}
+			revision++;
+		});
+		observer.observe(node);
+		return { destroy: () => observer.disconnect() };
 	}
 
 	/** Allinea pubblicazioni, dissolvenze, opzioni e schermo al registro. */
@@ -238,6 +547,8 @@
 			settling.set(frameId, { id, timer });
 		}
 		syncValues();
+		updateStones();
+		handOver();
 		if (endSpan && stack.loaded) {
 			endSpan(`${grid.cells.length} boards`);
 			endSpan = null;
@@ -248,7 +559,8 @@
 	let shownInitial: Record<string, OptionValues> | null = null;
 
 	function sync(key: string) {
-		const boards = grid.cells.map((cell) => boardSource(doc, cell, meta[cell.id]));
+		claimSaved();
+		const boards = frames.map((frame) => boardSource(doc, frame, meta[frame.id]));
 		const switched = key !== stack.key;
 		if (switched) {
 			endSpan?.('superseded');
@@ -257,12 +569,35 @@
 		for (const id of failed) known.delete(id);
 		failed.clear();
 		stack.show(key, boards, !motionReduced());
+		for (const build of builds.values()) {
+			if (build.frameId !== null && !build.handing && stack.target(build.frameId)?.html !== build.base) build.handing = true;
+		}
 		const restate = switched || initialValues !== shownInitial;
 		shownInitial = initialValues;
 		if (restate) sent.clear();
 		commit();
 		if (restate) for (const frame of frames) reportValues(frame.id);
 	}
+
+	// Prima della versione: chi comincia a scrivere ricorda il documento di adesso.
+	$effect(() => {
+		void streams;
+		void construction;
+		untrack(() => {
+			syncBuilds();
+			// Le misure attese non servono piu' se qui non c'e' pietra.
+			for (const id of [...loadedEls]) layerReady(id);
+			commit();
+			void tick().then(glide);
+		});
+	});
+
+	$effect(() => {
+		if (paused) return;
+		untrack(() => {
+			for (const build of builds.values()) scheduleStream(build);
+		});
+	});
 
 	$effect(() => {
 		const key = versionKey;
@@ -310,6 +645,7 @@
 	onDestroy(() => {
 		destroyed = true;
 		for (const id of known) release(id);
+		for (const build of builds.values()) releaseStream(build);
 		for (const entry of settling.values()) clearTimeout(entry.timer);
 		clearTimeout(flashTimer);
 		cancelAnimationFrame(panFrame);
@@ -347,11 +683,52 @@
 		}
 	}
 
+	function onStreamMessage(event: MessageEvent) {
+		const build = [...builds.values()].find((b) => b.stream && streamEls[b.key]?.contentWindow === event.source);
+		if (!build) return;
+		if (event.data.ready === true) {
+			build.ready = true;
+			build.sent = '';
+			scheduleStream(build);
+			return;
+		}
+		const bottom: unknown = event.data.bottom;
+		if (typeof bottom !== 'number' || !(bottom > build.bottom)) return;
+		if (!build.bottom) onStreamVisible?.(build.key);
+		build.bottom = bottom;
+		revision++;
+	}
+
+	function onPartsMessage(layer: Layer, parts: unknown) {
+		if (!Array.isArray(parts)) return;
+		const rects = new Map(partRects.get(layer.id));
+		for (const part of parts as Array<{ id: string } & Rect>) {
+			const { x, y, w, h } = part;
+			// Una tavola non disposta misura zero: valgono le misure di prima.
+			if (typeof part.id === 'string' && [x, y, w, h].every(Number.isFinite) && w > 0 && h > 0) rects.set(part.id, { x, y, w, h });
+		}
+		partRects.set(layer.id, rects);
+		if (loadedEls.has(layer.id)) layerReady(layer.id);
+		else commit();
+	}
+
 	function onMessage(event: MessageEvent) {
-		if (event.data?.type !== OPTIONS_MESSAGE) return;
+		const type = event.data?.type;
+		if (type === STREAM_BOTTOM_MESSAGE) return onStreamMessage(event);
+		if (type !== OPTIONS_MESSAGE && type !== KEY_MESSAGE && type !== PARTS_MESSAGE) return;
 		const layer = stack.layers.find((l) => frameEls[l.id]?.contentWindow === event.source);
+		if (!layer) return;
+		// Le misure servono anche al livello che sta ancora caricando.
+		if (type === PARTS_MESSAGE) return onPartsMessage(layer, event.data.parts);
 		// Solo il livello a video parla per la tavola: quelli tenuti vivi no.
-		if (!layer || stack.visible(layer.frameId) !== layer) return;
+		if (stack.visible(layer.frameId) !== layer) return;
+		if (type === KEY_MESSAGE) {
+			// Solo l'utente preme tasti: scheda davanti e fuoco in quell'iframe.
+			if (paused || document.activeElement !== frameEls[layer.id]) return;
+			const key: unknown = event.data.key;
+			if (layer.frameId === openId && (key === 'previous' || key === 'next' || key === 'grid')) onKey?.(key);
+			return;
+		}
 		const entry = sent.get(layer.frameId);
 		if (entry?.id !== layer.id) return;
 		if (event.data.ready === true) {
@@ -388,8 +765,9 @@
 
 	$effect.pre(() => {
 		void versionKey;
+		void streams;
 		untrack(() => {
-			before = laid === null ? new Map(presentSlots().map((el) => [el.dataset.frame!, { x: el.offsetLeft, y: el.offsetTop }])) : null;
+			before = laid === null ? new Map(presentSlots().map((el) => [el.dataset.key!, { x: el.offsetLeft, y: el.offsetTop }])) : null;
 		});
 	});
 
@@ -398,7 +776,7 @@
 		before = null;
 		if (!old?.size || laid !== null || motionReduced()) return;
 		for (const el of presentSlots()) {
-			const from = old.get(el.dataset.frame!);
+			const from = old.get(el.dataset.key!);
 			if (!from) animate(el, [{ opacity: 0 }, { opacity: 1 }], '--dur-base');
 			else if (from.x !== el.offsetLeft || from.y !== el.offsetTop) {
 				animate(el, [{ transform: `translate(${from.x - el.offsetLeft}px, ${from.y - el.offsetTop}px)` }, { transform: 'none' }], '--dur-base');
@@ -581,11 +959,12 @@
 	let fittedKey: string | null = null;
 
 	$effect(() => {
+		const count = grid.cells.length;
+		const key = `${versionKey}:${count}`;
 		void grid;
-		const key = versionKey;
 		if (!width || !height || reading) return;
 		untrack(() => {
-			// Solo una versione nuova si inquadra con dolcezza; il ridimensionamento segue subito.
+			// Solo una versione o una tavola nuova si inquadra con dolcezza; il ridimensionamento segue subito.
 			if (autoFit) applyFit(fittedKey !== null && key !== fittedKey);
 			fittedKey = key;
 		});
@@ -611,12 +990,32 @@
 	}
 
 	let last: { x: number; y: number } | null = null;
+	/** Se le ultime due pressioni, in lettura, sono cadute sullo sfondo. */
+	let downs = [false, false];
+
+	/** Lo sfondo della tela: non una tavola, ne' la sua barra di scorrimento. */
+	function onBackdrop(event: MouseEvent): boolean {
+		if (event.target !== viewport) return (event.target as HTMLElement).dataset.world !== undefined;
+		return event.offsetX < viewport!.clientWidth && event.offsetY < viewport!.clientHeight;
+	}
+
+	// Entrambi i clic sullo sfondo: il doppio clic che apre una tavola dalla
+	// griglia non la richiude subito.
+	function onDoubleClick() {
+		if (reading && downs[0] && downs[1]) onBack?.();
+	}
+
+	/** Porta il fuoco sulla tavola della griglia, per esempio quella da cui si esce. */
+	export async function focusBoard(id: string) {
+		await tick();
+		slotEl(id)?.querySelector<HTMLButtonElement>('button.hit')?.focus({ preventScroll: true });
+	}
 
 	function onPointerDown(event: PointerEvent) {
+		downs = [downs[1]!, reading !== null && event.button === 0 && onBackdrop(event)];
 		if (reading) return;
 		// Solo lo sfondo (o il tasto centrale ovunque) sposta la vista.
-		const onBackground = event.target === viewport || (event.target as HTMLElement).dataset.world !== undefined;
-		if (!(onBackground && event.button === 0) && event.button !== 1) return;
+		if (!(onBackdrop(event) && event.button === 0) && event.button !== 1) return;
 		finishMotion();
 		settleView();
 		panning = true;
@@ -680,6 +1079,7 @@
 	onpointermove={onPointerMove}
 	onpointerup={onPointerUp}
 	onpointercancel={onPointerUp}
+	ondblclick={onDoubleClick}
 >
 	<div
 		bind:this={world}
@@ -688,13 +1088,16 @@
 		style:transform={layoutId !== null ? 'none' : viewTransform(view)}
 		style:--zoom={layoutId !== null ? 1 : view.zoom}
 	>
-		{#each slots as slot (slot.frameId)}
+		{#each slots as slot (slot.key)}
 			{@const cell = cells.get(slot.frameId)}
 			{@const interactive = interactiveFrames.has(slot.frameId)}
 			{@const open = layoutId === slot.frameId}
+			{@const note = labels[slot.frameId] ?? (slot.build ? labels[slot.build.key] : undefined)}
+			{@const scale = open ? readScale : view.zoom}
 			<div
 				class="slot"
 				data-frame={slot.frameId}
+				data-key={slot.key}
 				class:away={layoutId !== null && !open}
 				class:gone={!slot.present}
 				class:moving={moving === slot.frameId}
@@ -707,8 +1110,10 @@
 					<div class="frame-label" style:max-width="{cell.width}px">
 						{#if interactive}<span class="kind" title={m.design_kind_live()}><IconPlay aria-hidden="true" /></span>{/if}
 						<span class="name">{cell.name}</span>
-						{#if busy.includes(cell.id)}
-							<span class="tag working">{m.design_busy()}</span>
+						{#if note?.kind === 'working'}
+							<span class="tag working"><CharWave cells={5} />{note.text}</span>
+						{:else if note}
+							<span class="tag incomplete">{note.text}</span>
 						{:else if changed?.added.includes(cell.name)}
 							<span class="tag">{m.design_added_tag()}</span>
 						{:else if changed?.changed.includes(cell.name)}
@@ -733,7 +1138,39 @@
 						></iframe>
 					{/if}
 				{/each}
-				{#if openId === null && slot.present && cell}
+				{#if slot.build && cell}
+					{@const build = slot.build}
+					<!-- Un'altra chiamata sulla stessa tavola riparte da capo, osservatore compreso. -->
+					{#key build.key}
+					{#if build.stream}
+						<div class="stream" use:watchScreen={build.key}>
+							{#if build.onScreen && (build.source.src || build.source.srcdoc)}
+								<iframe
+									bind:this={streamEls[build.key]}
+									class:empty={!build.bottom}
+									title={cell.name}
+									src={build.source.src}
+									srcdoc={build.source.srcdoc}
+									sandbox="allow-scripts"
+									inert
+									style:width="{cell.width}px"
+									style:height="{cell.height}px"
+									style:transform={open ? `scale(${readScale})` : 'none'}
+								></iframe>
+							{/if}
+						</div>
+					{/if}
+					<div class="stone">
+						<Excavation bind:this={digs[build.key]} width={cell.width} height={cell.height} {scale} front={build.bottom} onDone={() => buildDone(build.key)} />
+					</div>
+					{/key}
+				{/if}
+				{#if slot.stone && cell}
+					<div class="stone">
+						<Excavation width={cell.width} height={cell.height} {scale} regions={slot.stone} onDone={() => stoneDone(slot.frameId)} />
+					</div>
+				{/if}
+				{#if openId === null && slot.present && cell && !slot.temp}
 					<button
 						type="button"
 						class="hit"
@@ -856,6 +1293,30 @@
 		animation: layer-in var(--dur-base) var(--ease-out) both;
 	}
 
+	/* La tavola in scrittura sta sopra quella salvata, la pietra sopra entrambe. */
+	.stream {
+		position: absolute;
+		inset: 0;
+		z-index: 3;
+		pointer-events: none;
+	}
+
+	/* Una pagina senza sfondo e' bianca, come la tavola salvata. */
+	.slot .stream iframe {
+		background: #fff;
+	}
+
+	.slot .stream iframe.empty {
+		visibility: hidden;
+	}
+
+	.stone {
+		position: absolute;
+		inset: 0;
+		z-index: 4;
+		pointer-events: none;
+	}
+
 	@keyframes layer-in {
 		from {
 			opacity: 0;
@@ -900,13 +1361,31 @@
 	}
 
 	.tag.working {
+		display: inline-flex;
+		align-items: center;
+		gap: calc(5px / var(--zoom));
 		color: var(--warn);
+		font-variant-numeric: tabular-nums;
+	}
+
+	/* L'onda ha misura fissa: dentro la griglia va riportata a quella dello schermo. */
+	.tag.working :global(.wave) {
+		height: calc(16px / var(--zoom));
+		font-size: calc(11px / var(--zoom));
+		line-height: calc(16px / var(--zoom));
+	}
+
+	.tag.incomplete {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		color: var(--ink-muted);
 	}
 
 	.hit {
 		position: absolute;
 		inset: 0;
-		z-index: 3;
+		z-index: 5;
 		padding: 0;
 		border: 0;
 		background: transparent;
@@ -934,7 +1413,7 @@
 	.flash {
 		position: absolute;
 		inset: 0;
-		z-index: 4;
+		z-index: 6;
 		outline: calc(3px / var(--zoom, 1)) solid var(--brand-ink);
 		pointer-events: none;
 		animation: board-flash var(--dur-flash) var(--ease-out) both;

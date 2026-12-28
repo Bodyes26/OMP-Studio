@@ -9,8 +9,8 @@ import { join } from 'node:path';
 import studioDesign from '../extensions/studio-design.ts';
 import { buildGuide, documentAdvice, editRules } from '../extensions/design/guide.ts';
 import { openStore, studioProjectDir } from '../extensions/design/store.ts';
-import { acceptedValues, BOARDS_FILE, cleanOptions, optionsScript, parseBoards } from '../src/lib/design/boards.ts';
-import { frameSource, pageFrames } from '../src/lib/design/document.ts';
+import { acceptedValues, boardKey, BOARDS_FILE, cleanOptions, KEY_MESSAGE, KEY_OWNERS, optionsScript, parseBoards } from '../src/lib/design/boards.ts';
+import { frameSource, newDesign, pageFrames, putBoard } from '../src/lib/design/document.ts';
 import { latestRound, promptLine, roundsOf, type DesignSave } from '../src/lib/design/rounds.ts';
 
 type Part = { type: string; text?: string };
@@ -128,6 +128,39 @@ describe('tavole', () => {
 		const script = optionsScript([{ id: 'x', label: '</script><b>', type: 'toggle', value: true }]);
 		assert.equal(script.split('</script>').length, 2, 'un\'etichetta non chiude lo script');
 		assert.ok(!script.includes('\n'));
+	});
+});
+
+describe('tasti fra tavole dentro il prototipo', () => {
+	/** Un tasto premuto su un elemento di quel tipo (un selettore di KEY_OWNERS). */
+	const press = (key: string, more: Partial<Parameters<typeof boardKey>[0]> = {}, on = 'body') =>
+		boardKey(
+			{ key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, defaultPrevented: false, target: { closest: (owners: string) => (owners.split(', ').includes(on) ? {} : null) }, ...more },
+			KEY_OWNERS
+		);
+
+	it('frecce ed Esc passano solo se nessuno li usa', () => {
+		assert.deepEqual(['ArrowLeft', 'ArrowRight', 'Escape', 'ArrowDown', 'a'].map((key) => press(key)), ['previous', 'next', 'grid', null, null]);
+		for (const on of ['input', 'textarea', 'select', '[contenteditable]:not([contenteditable="false"])', '[role="slider"]', '[role="tab"]', '[role="radio"]', '[role="menu"]', '[role="listbox"]', '[role="grid"]'])
+			assert.equal(press('ArrowLeft', {}, on), null, on);
+		assert.equal(press('Escape', { defaultPrevented: true }), null);
+		for (const modifier of ['ctrlKey', 'metaKey', 'altKey', 'shiftKey'] as const) assert.equal(press('ArrowRight', { [modifier]: true }), null, modifier);
+	});
+
+	it('Ctrl+PagSu e PagGiu\' passano anche mentre si scrive, PagSu da solo no', () => {
+		assert.equal(press('PageUp', { ctrlKey: true }, 'textarea'), 'previous');
+		assert.equal(press('PageDown', { ctrlKey: true, defaultPrevented: true }, 'input'), 'next');
+		assert.equal(press('PageDown'), null);
+		assert.equal(press('PageDown', { ctrlKey: true, shiftKey: true }), null);
+	});
+
+	it('lo script sta nella tavola mostrata, non nell\'HTML salvato ne\' nelle tavole ferme', () => {
+		const html = '<!doctype html><html><head></head><body><input></body></html>';
+		const live = putBoard(newDesign('x'), { name: 'Viva', html, width: 100, height: 100, interactive: true });
+		const both = putBoard(live.doc, { name: 'Ferma', html: '<p>.</p>', width: 100, height: 100 });
+		assert.ok(frameSource(both.doc, live.id).includes(KEY_MESSAGE));
+		assert.ok(!frameSource(both.doc, both.id).includes(KEY_MESSAGE));
+		assert.equal(both.doc.nodes[live.id]!.html, html);
 	});
 });
 

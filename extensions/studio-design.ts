@@ -22,15 +22,20 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { extname, isAbsolute, join, resolve } from "node:path";
-import { basicInfo, displayName, firstPageId, pageIdOfNode, readerOf, tokensContentHash, treeSummary, type PaperDocument } from "../src/lib/design/core.ts";
-import { boardContent, newDesign, pageFrames, putBoard, removeBoards, restoreBoard, topLevelOf, writeHtml } from "../src/lib/design/document.ts";
+import { basicInfo, displayName, firstPageId, pageIdOfNode, readerOf, tokensContentHash, Transaction, treeSummary, type PaperDocument } from "../src/lib/design/core.ts";
+import { newDesign, pageFrames, putBoard, removeBoards, restoreBoard, topLevelOf, writeHtml } from "../src/lib/design/document.ts";
+import { hasPartMarkers, listParts, partContents, partProblems, replacePart } from "../src/lib/design/parts.ts";
+import { parseShared, SHARED_FILE, sharedFor, sharedText, withShared, type SharedStyles } from "../src/lib/design/shared.ts";
 import { acceptedValues, BOARDS_FILE, boardsText, cleanOptions, parseBoards, type BoardOption, type OptionValues } from "../src/lib/design/boards.ts";
 import { roundsOf, type DesignRound } from "../src/lib/design/rounds.ts";
 import { mergeRows, openRows, parseSpec, SPEC_FILE, SPEC_KINDS, specText, type DesignSpec } from "../src/lib/design/spec.ts";
 import { buildGuide, documentAdvice, editRules, readRules, rulesPath, type RuleSection } from "./design/guide.ts";
 import { currentTurn, rememberMainSession, type TurnSession } from "./design/turn.ts";
-import { endWorking, followWorking, openStore, projectRoots, StoreError, type DesignState, type DesignStore } from "./design/store.ts";
+import { endWorking, followWorking, openStore, projectRoots, StoreError, type Change, type DesignState, type DesignStore, type LockedArchive } from "./design/store.ts";
 import { knownLayout, snapshotFrame } from "./design/snapshot.ts";
+import { htmlFrom, writeSource } from "./design/source.ts";
+import { partWarnings } from "./design/lint.ts";
+import { boardHtml, guardedUpdate, markPartSeen, markSeen, markSharedSeen } from "./design/guard.ts";
 
 // ---- tipi dell'API delle estensioni omp (vedi studio-diagram.ts) ------------
 
@@ -99,8 +104,35 @@ function cwdOf(ctx: ToolContext | undefined): string {
 	return ctx?.sessionManager?.getCwd?.() ?? process.cwd();
 }
 
+/** Salvataggi letti per trovare il titolo della richiesta in corso. */
+const RECENT_SAVES = 500;
+
+const isSub = (ctx: ToolContext | undefined) => ctx?.agent?.kind === "sub";
+
 function originOf(ctx: ToolContext | undefined, toolCallId: string, tool: string, summary: string) {
-	return { summary, tool, toolCallId, sessionId: ctx?.sessionManager?.getSessionId?.(), ...currentTurn(ctx?.sessionManager) };
+	return { summary, tool, toolCallId, sessionId: ctx?.sessionManager?.getSessionId?.(), sub: isSub(ctx), ...currentTurn(ctx?.sessionManager) };
+}
+
+/**
+ * Titolo da registrare: quello di un subagente cede a quello gia' dato dal
+ * principale nella stessa richiesta; dal principale vale sempre l'ultimo, anche
+ * quando non cambia nient'altro.
+ */
+function titleOf(ctx: ToolContext | undefined, archive: LockedArchive, raw: unknown): { title?: string; retitle?: () => boolean } {
+	const title = String(raw ?? "").trim().slice(0, 80);
+	if (!title) return {};
+	const inTurn = () => {
+		const { turn } = currentTurn(ctx?.sessionManager);
+		return turn ? archive.history(RECENT_SAVES).filter((save) => save.turn === turn) : [];
+	};
+	if (isSub(ctx)) return inTurn().some((save) => save.title && !save.sub) ? {} : { title };
+	return {
+		title,
+		retitle: () => {
+			const saves = inTurn();
+			return saves.length > 0 && saves.find((save) => save.title)?.title !== title;
+		}
+	};
 }
 
 interface OpenFile {
@@ -110,20 +142,19 @@ interface OpenFile {
 	store: DesignStore;
 }
 
+function onlyDesign(store: DesignStore): string {
+	const all = store.list();
+	if (all.length === 1) return all[0]!;
+	throw new StoreError(all.length ? `Pass fileId: this project has ${all.length} designs (${all.join(", ")}).` : "No design in this project yet. Call create_file first.");
+}
+
 /**
  * `fileId` esplicito, oppure l'unico design del progetto: Studio non ha ancora
  * un «file che l'utente sta guardando» a cui ricadere come fa OpenPaper.
  */
 function openFile(ctx: ToolContext | undefined, fileId: string | undefined): OpenFile {
 	const store = openStore(cwdOf(ctx));
-	let id = fileId;
-	if (id === undefined) {
-		const all = store.list();
-		if (all.length !== 1) {
-			throw new StoreError(all.length ? `Pass fileId: this project has ${all.length} designs (${all.join(", ")}).` : "No design in this project yet. Call create_file first.");
-		}
-		id = all[0]!;
-	}
+	const id = fileId ?? onlyDesign(store);
 	if (!store.exists(id)) throw new StoreError(`File not found: "${id}". Designs here: ${store.list().join(", ") || "none"}.`);
 	const state = store.state(id);
 	return { id, doc: state.doc, state, store };
@@ -143,34 +174,6 @@ const isResult = (value: OpenFile | ToolResult): value is ToolResult => "content
 
 function plainText(html: string): string {
 	return html.replace(/<(style|script|head)\b[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-}
-
-// ---- scritture di piu' chat sullo stesso design (SD-021) --------------------
-
-/** Ultimo contenuto di ogni tavola visto o scritto da una sessione. */
-const seen = new Map<string, string>();
-const contentHash = (doc: PaperDocument, boardId: string) => createHash("sha1").update(boardContent(doc, boardId)).digest("hex");
-const seenKey = (ctx: ToolContext | undefined, store: DesignStore, id: string, boardId: string) => [ctx?.sessionManager?.getSessionId?.() ?? "", store.studioDir, id, boardId].join("\n");
-
-function markSeen(ctx: ToolContext | undefined, file: Pick<OpenFile, "id" | "store">, doc: PaperDocument, boardIds: readonly string[]): void {
-	for (const boardId of boardIds) if (doc.nodes[boardId]) seen.set(seenKey(ctx, file.store, file.id, boardId), contentHash(doc, boardId));
-}
-
-/** Si ferma prima di cancellare il lavoro di un altro agente. */
-function guardBoards(ctx: ToolContext | undefined, store: DesignStore, id: string, doc: PaperDocument, boardIds: readonly string[]): void {
-	const pass = process.env.OMP_DESIGN_CLAIM?.trim();
-	const claims = store.claims(id);
-	for (const boardId of boardIds) {
-		const node = doc.nodes[boardId];
-		if (!node) continue;
-		if (claims.some((claim) => claim.boardId === boardId && claim.token !== pass)) {
-			throw new StoreError(`Another agent is working on the board "${displayName(node)}" right now. Work on other boards and come back to it later.`);
-		}
-		const known = seen.get(seenKey(ctx, store, id, boardId));
-		if (known && known !== contentHash(doc, boardId)) {
-			throw new StoreError(`Another chat changed the board "${displayName(node)}" after you last looked at it. Look at it again (get_screenshot or get_tree_summary) and repeat the change on the new content.`);
-		}
-	}
 }
 
 // ---- guida di design (SD-022) -----------------------------------------------
@@ -194,15 +197,21 @@ function withGuide(ctx: ToolContext | undefined, result: ToolResult): ToolResult
 /** Tetto della storia letta per numerare le versioni: oltre, i numeri cambierebbero. */
 const ALL_SAVES = 100_000;
 
-function versionsOf(file: Pick<OpenFile, "id" | "store">): DesignRound[] {
-	return roundsOf(file.store.history(file.id, ALL_SAVES));
+interface Saves {
+	history(limit: number): ReturnType<LockedArchive["history"]>;
+}
+
+const savesOf = ({ id, store }: Pick<OpenFile, "id" | "store">): Saves => ({ history: (limit) => store.history(id, limit) });
+
+function versionsOf(saves: Saves): DesignRound[] {
+	return roundsOf(saves.history(ALL_SAVES));
 }
 
 /** «V2», «2» o un hash: il salvataggio da leggere. */
-function resolveVersion(file: Pick<OpenFile, "id" | "store">, version: string): string {
+function resolveVersion(saves: Saves, version: string): string {
 	const number = /^v?(\d{1,4})$/i.exec(version.trim())?.[1];
 	if (!number) return version.trim();
-	const round = versionsOf(file).find((r) => r.number === Number(number));
+	const round = versionsOf(saves).find((r) => r.number === Number(number));
 	if (!round) throw new StoreError(`There is no version V${number} of this design.`);
 	return round.hash;
 }
@@ -233,13 +242,33 @@ function describeSpec(spec: DesignSpec, rounds: readonly DesignRound[]): Record<
 	};
 }
 
+/** Sotto questa misura l'HTML sta anche nella risposta. */
+const INLINE_HTML_BYTES = 4096;
+
 const FILE_ID_OPTIONAL = "The file to operate on. Defaults to the only design in this project.";
 
-function freeId(store: DesignStore, name: string): string {
+const NAME_TAKEN = Symbol("name taken");
+
+/**
+ * Il design chiamato `name`: quello creato con lo stesso nome durante questa
+ * richiesta (due subagenti non ne fanno due), altrimenti il primo id libero.
+ * La scelta avviene sotto il lock dell'archivio, quindi vale fra processi.
+ */
+function updateNamed<T>(ctx: ToolContext | undefined, store: DesignStore, name: string, change: (id: string, current: DesignState | null, archive: LockedArchive) => Change<T>) {
 	const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "design";
-	let id = base;
-	for (let n = 2; store.exists(id); n++) id = `${base}-${n}`;
-	return id;
+	const { turn } = currentTurn(ctx?.sessionManager);
+	for (let n = 1; ; n++) {
+		const id = n === 1 ? base : `${base}-${n}`;
+		try {
+			const saved = guardedUpdate(ctx, store, id, (current, archive) => {
+				if (current && !(turn && current.doc.name === name && archive.history(ALL_SAVES).at(-1)?.turn === turn)) throw NAME_TAKEN;
+				return change(id, current, archive);
+			});
+			return { id, ...saved };
+		} catch (error) {
+			if (error !== NAME_TAKEN) throw error;
+		}
+	}
 }
 
 export default function studioDesignExtension(pi: StudioDesignApi): void {
@@ -286,10 +315,24 @@ export default function studioDesignExtension(pi: StudioDesignApi): void {
 				if (error instanceof StoreError) return errorResult(error.message);
 				throw error;
 			}
-			const name = String(params?.name ?? "").trim().slice(0, 120) || "Untitled";
-			const fileId = freeId(store, name);
-			const doc = newDesign(name);
-			store.save(fileId, doc, originOf(ctx, toolCallId, "create_file", `Created “${name}”`));
+			const given = String(params?.name ?? "").trim().slice(0, 120);
+			const name = given || "Untitled";
+			const create = (current: DesignState | null) => ({
+				state: current ?? { doc: newDesign(name), studio: new Map<string, string>() },
+				origin: originOf(ctx, toolCallId, "create_file", `Created “${name}”`),
+				result: null
+			});
+			// Senza nome non c'e' niente per riconoscerlo: ogni chiamata ne crea uno.
+			let fileId = "untitled";
+			let doc: PaperDocument;
+			if (given) {
+				const made = updateNamed(ctx, store, name, (_id, current) => create(current));
+				fileId = made.id;
+				doc = made.state.doc;
+			} else {
+				for (let n = 2; store.exists(fileId); n++) fileId = `untitled-${n}`;
+				doc = guardedUpdate(ctx, store, fileId, create).state.doc;
+			}
 			return withGuide(ctx, { content: [{ type: "text", text: JSON.stringify({ fileId, name: doc.name, storage: store.mode }, null, 2) }] });
 		}
 	});
@@ -312,23 +355,40 @@ export default function studioDesignExtension(pi: StudioDesignApi): void {
 			if (!pageId || !file.doc.pages[pageId]) {
 				return errorResult(`Page not found: "${pageId}". Use get_basic_info to list the pages in the currently open file.`, file);
 			}
-			const layout = knownLayout(file.store, file.id, file.doc, pageId);
+			const layout = knownLayout(file.store, file.id, file.state, pageId);
 			const info = basicInfo(readerOf(file.doc), { pageId, activePageId: firstPageId(file.doc), layout, url: `studio-design:${file.id}` });
 			const boardDetails = parseBoards(file.state.studio.get(BOARDS_FILE));
-			return withGuide(ctx, dataResult(file.id, file.doc, { ...info, ...(Object.keys(boardDetails).length ? { boardDetails } : {}) }));
+			const boardParts = Object.fromEntries(
+				pageFrames(file.doc, pageId)
+					.map((frame) => [frame.id, listParts(boardHtml(file.doc, frame.id))] as const)
+					.filter(([, parts]) => parts.length)
+			);
+			const sharedRaw = file.state.studio.get(SHARED_FILE);
+			markSharedSeen(ctx, file.store, file.id, file.state);
+			return withGuide(
+				ctx,
+				dataResult(file.id, file.doc, {
+					...info,
+					...(Object.keys(boardDetails).length ? { boardDetails } : {}),
+					...(Object.keys(boardParts).length ? { boardParts } : {}),
+					...(sharedRaw ? { shared: parseShared(sharedRaw) } : {})
+				})
+			);
 		}
 	});
 
-	pi.registerTool<{ fileId?: string; nodeId: string; depth?: number }>({
+	pi.registerTool<{ fileId?: string; nodeId: string; depth?: number; part?: string }>({
 		name: "get_tree_summary",
 		label: "Studio Design",
 		description: `A compact, indented outline of a subtree.
 - One line per node with its component type, name, id and size; sizes show "?" when they depend on layout not yet measured (get_screenshot measures the artboard).
 - Use it to orient yourself before reading specific nodes.
+- An interactive board is one node: its HTML (or one part of it) is written to a file, returned as htmlPath: edit that file and publish it back with htmlPath. With shared styles, renderedPath is the page as drawn (read only).
 - Errors if the node does not exist.`,
 		parameters: z.object({
 			nodeId: z.string().describe("Id of the root node."),
 			depth: z.number().optional().describe("How many levels to show (default 3, max 10). Deeper nodes appear as a child count."),
+			part: z.string().optional().describe("Interactive board: the file holds only this part."),
 			fileId: z.string().optional().describe(FILE_ID_OPTIONAL)
 		}),
 		approval: "read",
@@ -342,9 +402,32 @@ export default function studioDesignExtension(pi: StudioDesignApi): void {
 					file
 				);
 			}
-			if (node.component !== "PageRoot") markSeen(ctx, file, file.doc, [topLevelOf(file.doc, node.id).id]);
-			const layout = knownLayout(file.store, file.id, file.doc, pageIdOfNode(readerOf(file.doc), node.id) ?? undefined);
-			return dataResult(file.id, file.doc, treeSummary(readerOf(file.doc), node, params.depth, layout));
+			const layout = knownLayout(file.store, file.id, file.state, pageIdOfNode(readerOf(file.doc), node.id) ?? undefined);
+			const summary = treeSummary(readerOf(file.doc), node, params.depth, layout);
+			const whole = node.component !== "PageRoot" && topLevelOf(file.doc, node.id).id === node.id;
+			const part = String(params.part ?? "").trim();
+			if (node.component !== "Embed") {
+				if (part) return errorResult(`"${displayName(node)}" is not an interactive board: it has no parts.`, file);
+				// Visto solo cio' che arriva: la tavola intera, non un suo livello interno.
+				if (whole) markSeen(ctx, file.store, file.id, file.state, [node.id]);
+				return dataResult(file.id, file.doc, summary);
+			}
+			// Una pagina interattiva e' un livello solo: il suo contenuto e' l'HTML.
+			const page = node.html ?? "";
+			const html = part ? partContents(page).get(part) : page;
+			if (html === undefined) return errorResult(`There is no part "${part}". Parts: ${listParts(page).map((p) => p.id).join(", ") || "none"}.`, file);
+			const htmlPath = writeSource(file.store.renderDir(file.id), ctx?.sessionManager?.getSessionId?.() ?? "", part ? `${node.id}-${part}` : node.id, html);
+			// Consegnare il percorso vale come sguardo su com'e' adesso.
+			if (whole) {
+				if (part) markPartSeen(ctx, file.store, file.id, file.state, node.id, part);
+				else markSeen(ctx, file.store, file.id, file.state, [node.id]);
+			}
+			const bytes = Buffer.byteLength(html, "utf8");
+			const parts = listParts(page);
+			const warnings = partWarnings(page, part || undefined);
+			const styles = sharedFor(parseShared(file.state.studio.get(SHARED_FILE)), node.id);
+			const renderedPath = styles && writeSource(file.store.renderDir(file.id), ctx?.sessionManager?.getSessionId?.() ?? "", node.id, withShared(page, styles), true);
+			return dataResult(file.id, file.doc, { ...summary, htmlPath, bytes, ...(renderedPath ? { renderedPath } : {}), ...(parts.length ? { parts } : {}), ...(warnings.length ? { warnings } : {}), ...(bytes < INLINE_HTML_BYTES ? { html } : {}) });
 		}
 	});
 
@@ -376,19 +459,20 @@ Markup rules:
 			const text = plainText(String(params.html ?? ""));
 			const summary = text ? `Wrote “${text.slice(0, 48)}${text.length > 48 ? "…" : ""}”` : "Wrote HTML";
 			try {
-				const saved = file.store.update(file.id, (current) => {
+				const saved = guardedUpdate(ctx, file.store, file.id, (current, archive) => {
 					if (!current) throw new StoreError(`File not found: "${file.id}".`);
 					const target = current.doc.nodes[params.targetNodeId];
 					const board = target && target.component !== "PageRoot" ? topLevelOf(current.doc, target.id).id : null;
-					if (board) guardBoards(ctx, file.store, file.id, current.doc, [board]);
 					const written = writeHtml(current.doc, { html: String(params.html ?? ""), targetNodeId: params.targetNodeId, mode: params.mode });
 					return {
 						state: { doc: written.doc, studio: current.studio },
-						origin: { ...originOf(ctx, toolCallId, "write_html", summary), title: params.title?.trim() || undefined },
-						result: { data: written.data, board }
+						origin: {
+							...originOf(ctx, toolCallId, "write_html", summary),
+							...titleOf(ctx, archive, params.title)
+						},
+						result: { data: written.data }
 					};
 				});
-				if (saved.result.board) markSeen(ctx, file, saved.state.doc, [saved.result.board]);
 				return withGuide(ctx, dataResult(file.id, saved.state.doc, saved.result.data, { version: saved.version }));
 			} catch (error) {
 				return errorResult(error instanceof Error ? error.message : String(error), file);
@@ -414,7 +498,7 @@ Markup rules:
 			const file = attempt(() => {
 				const open = openFile(ctx, params?.fileId);
 				if (!params.version) return open;
-				const state = open.store.state(open.id, resolveVersion(open, params.version));
+				const state = open.store.state(open.id, resolveVersion(savesOf(open), params.version));
 				return { ...open, state, doc: state.doc };
 			});
 			if (isResult(file)) return file;
@@ -437,7 +521,6 @@ Markup rules:
 					state = { ...state, doc: putBoard(file.doc, { id: board.id, name: displayName(board), html: params.html, width: size.width, height: size.height, interactive: board.component === "Embed" }).doc };
 				}
 				const values = params.options?.length ? valuesFrom(parseBoards(state.studio.get(BOARDS_FILE))[board.id]?.options ?? [], params.options) : undefined;
-				if (!params.version && params.html === undefined) markSeen(ctx, file, file.doc, [board.id]);
 				shot = await snapshotFrame(
 					file.store,
 					file.id,
@@ -456,6 +539,7 @@ Markup rules:
 				return errorResult(`Failed to capture screenshot of node "${node.id}": ${reason}`, file);
 			}
 			const content: ToolContentPart[] = [header(file.id, file.doc), { type: "image", data: ack.snapshot.data, mimeType: ack.snapshot.mimeType || "image/png" }];
+			if (!params.version && params.html === undefined) markSeen(ctx, file.store, file.id, file.state, [frame.id]);
 			if (frame.id !== node.id) content.push({ type: "text", text: `Note: Studio captured the whole artboard "${displayName(frame)}" (${frame.id}) that contains this node.` });
 			return { content, details: { renderPath: shot.renderPath, width: ack.width, height: ack.height, measured: Boolean(ack.layout) } };
 		}
@@ -479,7 +563,7 @@ Markup rules:
 			return dataResult(file.id, file.doc, {
 				tracked: true,
 				storage: file.store.mode,
-				versions: versionsOf(file).map((r) => ({ version: `V${r.number}`, title: r.title, date: r.date, hash: r.hash, ...(r.approved ? { approved: true } : {}) })),
+				versions: versionsOf(savesOf(file)).map((r) => ({ version: `V${r.number}`, title: r.title, date: r.date, hash: r.hash, ...(r.approved ? { approved: true } : {}) })),
 				commits: commits.slice(0, limit), moreCommits: commits.length > limit
 			});
 		}
@@ -488,7 +572,9 @@ Markup rules:
 
 interface BoardParam {
 	name: string;
-	html: string;
+	html?: string;
+	htmlPath?: string;
+	shared?: boolean;
 	width: number;
 	height: number;
 	interactive?: boolean;
@@ -501,7 +587,8 @@ interface BoardParam {
 interface PublishParams {
 	fileId?: string;
 	name?: string;
-	title: string;
+	title?: string;
+	shared?: SharedStyles;
 	boards?: BoardParam[];
 	restore?: Array<{ version: string; board: string }>;
 	remove?: string[];
@@ -520,6 +607,29 @@ function boardId(doc: PaperDocument, key: string): string {
 	return found.id;
 }
 
+/** Rende le tavole indicate e raccoglie immagini e problemi per l'agente. */
+async function lookAt(ctx: ToolContext | undefined, store: DesignStore, fileId: string, state: DesignState, ids: readonly string[], toolCallId: string, signal: AbortSignal | undefined) {
+	const details = parseBoards(state.studio.get(BOARDS_FILE));
+	const images: ToolContentPart[] = [];
+	const problems: string[] = [];
+	for (const id of ids) {
+		const label = displayName(state.doc.nodes[id]!);
+		const { ack } = await snapshotFrame(store, fileId, state, id, { title: `Studio Design · ${state.doc.name}`, sessionId: ctx?.sessionManager?.getSessionId?.() ?? "unknown", toolCallId }, { signal });
+		if (!ack) {
+			problems.push("Studio did not confirm the render in time: tell the user you have not seen the result.");
+			break;
+		}
+		for (const error of ack.errors ?? []) problems.push(`${label}: ${error.message}`);
+		if (ack.snapshotError) problems.push(`${label}: ${ack.snapshotError}`);
+		const deaf = (details[id]?.options ?? []).filter((option) => ack.optionsWired && !ack.optionsWired.includes(option.id));
+		if (deaf.length) problems.push(`${label}: nothing on the page uses the options ${deaf.map((option) => option.id).join(", ")}. Add data-option or studioOptions.onChange.`);
+		if (!ack.snapshot?.data) continue;
+		markSeen(ctx, store, fileId, state, [id]);
+		images.push({ type: "text", text: `${label}:` }, { type: "image", data: ack.snapshot.data, mimeType: ack.snapshot.mimeType || "image/png" });
+	}
+	return { images, problems };
+}
+
 function registerBoardTools(pi: StudioDesignApi): void {
 	const z = pi.zod;
 	pi.registerTool<PublishParams>({
@@ -527,155 +637,236 @@ function registerBoardTools(pi: StudioDesignApi): void {
 		label: "Studio Design",
 		// Montato come comando bash, i suoi argomenti non arrivano in streaming e
 		// la tavola non si puo' mostrare mentre l'agente la scrive (SD-031).
+		// Le spiegazioni stanno nella guida: questa descrizione e' in ogni chat.
 		loadMode: "essential",
-		description: `First choice whenever the user wants to see an interface: mockup, prototype, preview, component, card, dialog, dashboard, flow, redesign, variants. Use it also when they say "prototype" or "preview"; studio_preview is only the fallback for React/JSX code or when Studio Design fails.
-Creates or updates all the boards of one request in one call, saves them as one version, shows them to the user in Studio Design and returns images to check.
-- Call get_design_guide first, once per session: it carries the project's design rules and how boards, variants and options work.
-- New design: pass name. Existing design: pass fileId (not needed when the project has only one). Continue the existing design for the same subject instead of creating another.
-- A board with the same name, or the given id, is rewritten and stays the same board; the others are left alone.
-- Still board (default): HTML and CSS become layers, scripts do not run. Interactive board (interactive: true): a complete HTML page with its scripts and real controls. No external frameworks or network.
-- Everything you publish for the same user request is one version.`,
+		description: `First choice whenever the user wants to see an interface (mockup, prototype, preview, component, dialog, dashboard, flow, redesign, variants), also when they say "prototype" or "preview"; studio_preview is only the fallback.
+Creates or updates boards in one call, as one version per user request, shows them to the user and returns images. Call get_design_guide first, once per session. New design: pass name; existing: fileId. A board with the same name or id is rewritten.`,
 		parameters: z.object({
-			title: z.string().describe("What changed, for the user: 2-6 words in their language, e.g. \"Added Tern options\"."),
-			name: z.string().optional().describe("Name of a new design. Omit to update an existing one."),
-			fileId: z.string().optional().describe("Design to update. Defaults to the only design in this project."),
+			title: z.string().optional().describe("What changed, 2-6 words in the user's language. Required unless you are a subagent."),
+			name: z.string().optional().describe("Name of a new design."),
+			fileId: z.string().optional().describe("Design to update. Defaults to the only one."),
+			shared: z.object({ css: z.string().optional(), js: z.string().optional() }).optional().describe("Styles and script for every interactive board of the design, stored once."),
 			boards: z
 				.array(
 					z.object({
-						name: z.string().describe('Board name, stable across versions, e.g. "Composer · dark" or "A · Compact".'),
-						html: z.string().describe("Page HTML with its <style>. Still boards: flexbox layout."),
-						width: z.number().describe("Width in px."),
-						height: z.number().describe("Height in px, enough to show everything without inner scrolling."),
-						interactive: z.boolean().optional().describe("True for a page with scripts the user can try."),
-						id: z.string().optional().describe("Existing board to rewrite, when the name changes."),
-						note: z.string().optional().describe("One sentence for the user: why this board or variant exists."),
-						group: z.string().optional().describe("Boards with the same group are shown side by side (variants, light/dark)."),
+						// Nome e misure prima dell'HTML: la superficie da' alla tavola il suo
+						// posto mentre il resto e' ancora in arrivo (SD-031).
+						name: z.string().describe("Stable across versions."),
+						id: z.string().optional().describe("Board to rewrite, when the name changes."),
+						width: z.number().describe("px"),
+						height: z.number().describe("px, no inner scrolling."),
+						html: z.string().optional().describe("Page HTML with its <style>."),
+						htmlPath: z.string().optional().describe("File to read instead of html."),
+						interactive: z.boolean().optional().describe("Page with scripts and real controls. Otherwise HTML/CSS layers (flexbox)."),
+						shared: z.boolean().optional().describe("false: without the shared styles."),
+						note: z.string().optional().describe("Why this board or variant exists."),
+						group: z.string().optional().describe("Same group: shown side by side."),
 						options: z
 							.array(
 								z.object({
-									id: z.string().describe("Short id, stable across versions, e.g. T1."),
-									label: z.string().describe("What the user reads."),
+									id: z.string().describe("Stable, e.g. T1."),
+									label: z.string(),
 									type: z.enum(["toggle", "choice"]),
-									value: z.string().optional().describe('Your suggested value: "true"/"false" for a toggle, one of the choices otherwise.'),
-									choices: z.array(z.object({ value: z.string(), label: z.string() })).optional().describe("Only for a choice.")
+									value: z.string().optional().describe('Suggested: "true"/"false" or a choice.'),
+									choices: z.array(z.object({ value: z.string(), label: z.string() })).optional()
 								})
 							)
 							.optional()
-							.describe("Every option the user can switch in an interactive board.")
+							.describe("Switches of an interactive board.")
 					})
 				)
-				.optional()
-				.describe("Boards to create or rewrite."),
+				.optional(),
 			restore: z
-				.array(z.object({ version: z.string().describe('e.g. "V2"'), board: z.string().describe("Board name or id in that version.") }))
+				.array(z.object({ version: z.string().describe('e.g. "V2"'), board: z.string() }))
 				.optional()
 				.describe("Boards to bring back from an older version."),
-			remove: z.array(z.string()).optional().describe("Names or ids of boards to remove; older versions keep them."),
-			dropped: z.string().optional().describe("Redesign of an existing screen: controls, states or hints of the real one that the design leaves out, and why. Omit if none."),
-			check: z.boolean().optional().describe("Return images of the written boards (default true).")
+			remove: z.array(z.string()).optional().describe("Boards to remove."),
+			dropped: z.string().optional().describe("Controls or states of the real screen the design leaves out, and why."),
+			check: z.boolean().optional().describe("Return images (default true).")
 		}),
 		approval: "write",
 		async execute(toolCallId, params, signal, _onUpdate, ctx) {
-			const title = String(params?.title ?? "").trim().slice(0, 80);
-			if (!title) return errorResult("title is required: tell the user in a few words what changed.");
+			const title = String(params?.title ?? "").trim();
+			if (!title && !isSub(ctx)) return errorResult("title is required: tell the user in a few words what changed.");
 			const boards = params.boards ?? [];
 			const restore = params.restore ?? [];
 			const remove = params.remove ?? [];
-			if (!boards.length && !restore.length && !remove.length) return errorResult("Nothing to publish: pass boards, restore or remove.");
+			// Solo il titolo: dà il nome alla versione gia' salvata, per esempio dai subagenti.
+			const titleOnly = !boards.length && !restore.length && !remove.length && !params.shared;
+			const nothing = "Nothing to publish: pass boards, restore, remove or shared. A title alone names the version this request already saved.";
+			if (titleOnly && (!title || (params.name && !params.fileId))) return errorResult(nothing);
 			let file: OpenFile | null = null;
 			let store: DesignStore;
-			let fileId: string;
 			const name = String(params.name ?? "").trim().slice(0, 120);
+			const creating = !!name && !params.fileId;
+			let pages: string[];
 			try {
 				store = openStore(cwdOf(ctx));
-				if (name && !params.fileId) fileId = freeId(store, name);
-				else {
-					file = openFile(ctx, params.fileId);
-					fileId = file.id;
-				}
+				if (!creating) file = openFile(ctx, params.fileId);
+				pages = boards.map((board) => htmlFrom(cwdOf(ctx), ctx?.sessionManager, join(store.studioDir, "render"), board, `Board "${board?.name}"`));
 			} catch (error) {
-				if (error instanceof StoreError) return errorResult(error.message);
-				throw error;
+				return errorResult(error instanceof Error ? error.message : String(error), file ?? undefined);
 			}
-			try {
-				const saved = store.update(fileId, (current) => {
-					if (file && !current) throw new StoreError(`File not found: "${fileId}".`);
-					let doc = current?.doc ?? newDesign(name);
-					const meta = { ...parseBoards(current?.studio.get(BOARDS_FILE)) };
-					const written: string[] = [];
-					const warnings: string[] = [];
-					const removed = remove.map((key) => boardId(doc, key));
-					guardBoards(ctx, store, fileId, doc, removed);
-					if (removed.length) doc = removeBoards(doc, removed);
-					for (const item of restore) {
-						const old = store.state(fileId, resolveVersion({ id: fileId, store }, item.version));
-						const oldId = boardId(old.doc, item.board);
-						const same = pageFrames(doc).find((f) => f.name === displayName(old.doc.nodes[oldId]!));
-						if (same) guardBoards(ctx, store, fileId, doc, [same.id]);
-						const back = restoreBoard(doc, old.doc, oldId);
-						doc = back.doc;
-						const details = parseBoards(old.studio.get(BOARDS_FILE))[oldId];
-						if (details) meta[back.id] = details;
-						else delete meta[back.id];
-						written.push(back.id);
-					}
-					for (const board of boards) {
-						const label = String(board?.name ?? "").trim().slice(0, 120);
-						if (!label) throw new Error("Every board needs a name.");
-						if (!String(board.html ?? "").trim()) throw new Error(`Board "${label}" has no html.`);
-						const width = Math.round(Number(board.width));
-						const height = Math.round(Number(board.height));
-						if (!(width >= 16 && width <= 8000 && height >= 16 && height <= 20000)) throw new Error(`Board "${label}" needs width and height in px.`);
-						const options = cleanOptions(Array.isArray(board.options) ? board.options.map((o) => (o?.type === "toggle" ? { ...o, value: o.value === true || o.value === "true" } : o)) : board.options);
-						if (options.length && !board.interactive) throw new Error(`Board "${label}" declares options but is still: pass interactive: true.`);
-						const target = board.id ?? pageFrames(doc).find((f) => f.name === label)?.id;
-						if (target) guardBoards(ctx, store, fileId, doc, [target]);
-						const put = putBoard(doc, { name: label, html: board.html, width, height, interactive: board.interactive === true, id: board.id });
-						doc = put.doc;
-						meta[put.id] = { ...(board.note?.trim() ? { note: board.note.trim() } : {}), ...(board.group?.trim() ? { group: board.group.trim() } : {}), ...(options.length ? { options } : {}) };
-						written.push(put.id);
-						warnings.push(...put.warnings.map((warning) => `${label}: ${warning}`));
-					}
-					const studio = new Map(current?.studio ?? []);
-					const text = boardsText(meta, (id) => !!doc.nodes[id]);
-					if (text) studio.set(BOARDS_FILE, text);
-					else studio.delete(BOARDS_FILE);
-					const summary = `Published ${written.map((id) => `“${displayName(doc.nodes[id]!)}”`).slice(0, 3).join(", ") || title}`;
-					return { state: { doc, studio }, origin: { ...originOf(ctx, toolCallId, "publish_boards", summary), title, dropped: params.dropped?.trim() || undefined }, result: { written, warnings } };
-				});
-				const { written, warnings } = saved.result;
-				markSeen(ctx, { id: fileId, store }, saved.state.doc, written);
-				const details = parseBoards(saved.state.studio.get(BOARDS_FILE));
-				const images: ToolContentPart[] = [];
-				const problems: string[] = [];
-				const looked = params.check === false ? [] : written.slice(0, MAX_CHECKS);
-				for (const id of looked) {
-					const label = displayName(saved.state.doc.nodes[id]!);
-					const shot = await snapshotFrame(store, fileId, saved.state, id, { title: `Studio Design · ${saved.state.doc.name}`, sessionId: ctx?.sessionManager?.getSessionId?.() ?? "unknown", toolCallId }, { signal });
-					const { ack } = shot;
-					if (!ack) {
-						problems.push("Studio did not confirm the render in time: tell the user you have not seen the result.");
-						break;
-					}
-					for (const error of ack.errors ?? []) problems.push(`${label}: ${error.message}`);
-					if (ack.snapshotError) problems.push(`${label}: ${ack.snapshotError}`);
-					const deaf = (details[id]?.options ?? []).filter((option) => ack.optionsWired && !ack.optionsWired.includes(option.id));
-					if (deaf.length) problems.push(`${label}: nothing on the page uses the options ${deaf.map((option) => option.id).join(", ")}. Add data-option or studioOptions.onChange.`);
-					if (ack.snapshot?.data) images.push({ type: "text", text: `${label}:` }, { type: "image", data: ack.snapshot.data, mimeType: ack.snapshot.mimeType || "image/png" });
+			const change = (fileId: string, current: DesignState | null, archive: LockedArchive) => {
+				if (file && !current) throw new StoreError(`File not found: "${fileId}".`);
+				let doc = current?.doc ?? newDesign(name);
+				const meta = { ...parseBoards(current?.studio.get(BOARDS_FILE)) };
+				const shared = parseShared(current?.studio.get(SHARED_FILE));
+				const own = { ...shared.boards };
+				const written: string[] = [];
+				const warnings: string[] = [];
+				const removed = remove.map((key) => boardId(doc, key));
+				if (removed.length) doc = removeBoards(doc, removed);
+				for (const id of removed) delete own[id];
+				if (params.shared) {
+					for (const key of ["css", "js"] as const) if (params.shared[key] !== undefined) shared[key] = params.shared[key] || undefined;
 				}
-				const round = versionsOf({ id: fileId, store }).find((r) => r.saves.includes(saved.version ?? ""));
-				const data = {
+				for (const item of restore) {
+					const old = archive.state(resolveVersion(archive, item.version));
+					const oldId = boardId(old.doc, item.board);
+					const back = restoreBoard(doc, old.doc, oldId);
+					doc = back.doc;
+					const details = parseBoards(old.studio.get(BOARDS_FILE))[oldId];
+					if (details) meta[back.id] = details;
+					else delete meta[back.id];
+					// La tavola torna com'era: se gli stili comuni di allora erano
+					// diversi, li tiene lei sola.
+					const then = parseShared(old.studio.get(SHARED_FILE));
+					const styles = sharedFor(then, oldId);
+					const now = sharedFor({ css: shared.css, js: shared.js }, back.id);
+					if (then.boards?.[oldId] !== null && styles?.css === now?.css && styles?.js === now?.js) delete own[back.id];
+					else own[back.id] = styles ?? null;
+					written.push(back.id);
+				}
+				for (const [index, board] of boards.entries()) {
+					const label = String(board?.name ?? "").trim().slice(0, 120);
+					if (!label) throw new Error("Every board needs a name.");
+					const html = pages[index]!;
+					const width = Math.round(Number(board.width));
+					const height = Math.round(Number(board.height));
+					if (!(width >= 16 && width <= 8000 && height >= 16 && height <= 20000)) throw new Error(`Board "${label}" needs width and height in px.`);
+					const options = cleanOptions(Array.isArray(board.options) ? board.options.map((o) => (o?.type === "toggle" ? { ...o, value: o.value === true || o.value === "true" } : o)) : board.options);
+					if (options.length && !board.interactive) throw new Error(`Board "${label}" declares options but is still: pass interactive: true.`);
+					const broken = board.interactive ? partProblems(html) : [];
+					if (broken.length) throw new Error(`Board "${label}": ${broken.join("; ")}.`);
+					const put = putBoard(doc, { name: label, html, width, height, interactive: board.interactive === true, id: board.id });
+					doc = put.doc;
+					meta[put.id] = { ...(board.note?.trim() ? { note: board.note.trim() } : {}), ...(board.group?.trim() ? { group: board.group.trim() } : {}), ...(options.length ? { options } : {}) };
+					if (board.shared === false) own[put.id] = null;
+					else delete own[put.id];
+					written.push(put.id);
+					warnings.push(...put.warnings.map((warning) => `${label}: ${warning}`));
+				}
+				const studio = new Map(current?.studio ?? []);
+				const text = boardsText(meta, (id) => !!doc.nodes[id]);
+				if (text) studio.set(BOARDS_FILE, text);
+				else studio.delete(BOARDS_FILE);
+				shared.boards = own;
+				const styles = sharedText(shared);
+				if (styles) studio.set(SHARED_FILE, styles);
+				else studio.delete(SHARED_FILE);
+				const summary = titleOnly ? `Titled “${title}”` : `Published ${written.map((id) => `“${displayName(doc.nodes[id]!)}”`).slice(0, 3).join(", ") || title || "boards"}`;
+				return {
+					state: { doc, studio },
+					origin: { ...originOf(ctx, toolCallId, "publish_boards", summary), ...titleOf(ctx, archive, title), dropped: params.dropped?.trim() || undefined },
+					result: { written, warnings }
+				};
+			};
+			try {
+				const saved = creating ? updateNamed(ctx, store, name, change) : { id: file!.id, ...guardedUpdate(ctx, store, file!.id, (current, archive) => change(file!.id, current, archive)) };
+				const fileId = saved.id;
+				if (titleOnly && !saved.version) return errorResult(nothing, file ?? undefined);
+				const { written, warnings } = saved.result;
+				// Le tavole scritte le ha fornite l'agente, parti comprese.
+				markSeen(ctx, store, fileId, saved.state, written);
+				if (params.shared) markSharedSeen(ctx, store, fileId, saved.state);
+				// Cambiati solo gli stili comuni: si guardano le tavole che li usano.
+				const data = parseShared(saved.state.studio.get(SHARED_FILE));
+				const affected = written.length || !params.shared ? written : pageFrames(saved.state.doc).filter((f) => f.component === "Embed" && sharedFor(data, f.id)).map((f) => f.id);
+				const looked = params.check === false ? [] : affected.slice(0, MAX_CHECKS);
+				const { images, problems } = await lookAt(ctx, store, fileId, saved.state, looked, toolCallId, signal);
+				// Le parti di chi ha ignorato l'avviso si rivedono qui; con il solo titolo, tutte.
+				for (const id of titleOnly ? pageFrames(saved.state.doc).map((f) => f.id) : written) {
+					warnings.push(...partWarnings(boardHtml(saved.state.doc, id)).map((warning) => `${displayName(saved.state.doc.nodes[id]!)}: ${warning}`));
+				}
+				const round = versionsOf(savesOf({ id: fileId, store })).find((r) => r.saves.includes(saved.version ?? ""));
+				const output = {
 					fileId,
 					version: round ? `V${round.number}` : "unchanged",
-					boards: written.map((id) => ({ id, name: displayName(saved.state.doc.nodes[id]!) })),
+					// Con il solo titolo non ci sono tavole da elencare: si dice cosa e' successo.
+					...(titleOnly ? { titled: round?.title === title.slice(0, 80) ? `Saved the title “${round.title}” for this version.` : `Title not saved: the version is already titled “${round?.title ?? ""}” by the main agent.` } : {}),
+					boards: written.map((id) => {
+						const parts = listParts(boardHtml(saved.state.doc, id));
+						return { id, name: displayName(saved.state.doc.nodes[id]!), ...(parts.length ? { parts } : {}) };
+					}),
 					...(warnings.length ? { warnings } : {}),
 					...(problems.length ? { problems } : {}),
-					...(written.length > looked.length && params.check !== false ? { notChecked: written.slice(looked.length).map((id) => displayName(saved.state.doc.nodes[id]!)) } : {})
+					...(affected.length > looked.length && params.check !== false ? { notChecked: affected.slice(looked.length).map((id) => displayName(saved.state.doc.nodes[id]!)) } : {})
 				};
-				const result = dataResult(fileId, saved.state.doc, data, { version: saved.version });
+				const result = dataResult(fileId, saved.state.doc, output, { version: saved.version });
 				return withGuide(ctx, { ...result, content: [...result.content, ...images], ...(problems.length ? { isError: images.length === 0 } : {}) });
 			} catch (error) {
 				return errorResult(error instanceof Error ? error.message : String(error), file ?? undefined);
+			}
+		}
+	});
+
+	pi.registerTool<{ fileId?: string; board: string; part: string; html?: string; htmlPath?: string; title?: string; check?: boolean }>({
+		name: "write_part",
+		label: "Studio Design",
+		description: "Replace the content of one part (between <!--part:ID--> and <!--/part:ID-->) of an interactive board, leaving the rest as it is now: several agents can fill different parts of one board at the same time.",
+		parameters: z.object({
+			board: z.string().describe("Board name or id."),
+			part: z.string().describe("Part id."),
+			html: z.string().optional().describe("Content of the part, without its markers; its <style> and <script> stay with it."),
+			htmlPath: z.string().optional().describe("File to read instead of html."),
+			title: z.string().optional().describe("Version title; a subagent leaves it to the main agent."),
+			check: z.boolean().optional().describe("Return an image of the board (default false)."),
+			fileId: z.string().optional().describe(FILE_ID_OPTIONAL)
+		}),
+		approval: "write",
+		async execute(toolCallId, params, signal, _onUpdate, ctx) {
+			const part = String(params.part ?? "").trim();
+			try {
+				// Il documento si legge una volta sola, sotto il lock: su Windows ogni
+				// processo Git costa.
+				const store = openStore(cwdOf(ctx));
+				const fileId = params.fileId ?? onlyDesign(store);
+				const content = htmlFrom(cwdOf(ctx), ctx?.sessionManager, join(store.studioDir, "render"), params, `Part "${part}"`);
+				if (hasPartMarkers(content)) return errorResult("Pass only the content of the part, without part markers.");
+				const saved = guardedUpdate(ctx, store, fileId, (current, archive) => {
+					if (!current) throw new StoreError(`File not found: "${fileId}".`);
+					const id = boardId(current.doc, params.board);
+					const name = displayName(current.doc.nodes[id]!);
+					const html = boardHtml(current.doc, id);
+					const parts = listParts(html);
+					if (!parts.some((p) => p.id === part)) {
+						const known = parts.map((p) => `${p.id} (${p.done ? "done" : "pending"})`).join(", ");
+						throw new StoreError(known ? `"${name}" has no part "${part}". Parts: ${known}.` : `"${name}" has no parts: publish it interactive with <!--part:ID--><!--/part:ID--> markers.`);
+					}
+					const next = replacePart(html, part, content);
+					// Un commento, uno script o uno stile lasciati aperti si mangiano i marcatori.
+					if (partProblems(next).length || listParts(next).map((p) => p.id).join() !== parts.map((p) => p.id).join()) {
+						throw new Error(`Part "${part}" leaves a comment, <script>, <style> or <textarea> open: close it.`);
+					}
+					const tx = new Transaction(current.doc);
+					tx.updateNode(id, (node) => {
+						node.html = next;
+					});
+					return {
+						state: { doc: tx.commit().doc, studio: current.studio },
+						origin: { ...originOf(ctx, toolCallId, "write_part", `Wrote part ${part} of “${name}”`), ...titleOf(ctx, archive, params.title) },
+						result: { id, name }
+					};
+				});
+				const { id, name } = saved.result;
+				const { images, problems } = await lookAt(ctx, store, fileId, saved.state, params.check === true ? [id] : [], toolCallId, signal);
+				const pending = listParts(boardHtml(saved.state.doc, id)).filter((p) => !p.done).map((p) => p.id);
+				const warnings = partWarnings(boardHtml(saved.state.doc, id), part);
+				const result = dataResult(fileId, saved.state.doc, { board: { id, name }, part, pending, ...(warnings.length ? { warnings } : {}), ...(problems.length ? { problems } : {}) }, { version: saved.version });
+				return withGuide(ctx, { ...result, content: [...result.content, ...images] });
+			} catch (error) {
+				return errorResult(error instanceof Error ? error.message : String(error));
 			}
 		}
 	});
@@ -729,13 +920,13 @@ function registerSpecTools(pi: StudioDesignApi): void {
 			const file = read(ctx, params?.fileId);
 			if (isResult(file)) return file;
 			try {
-				const rounds = versionsOf(file);
-				const rev = params.version ? resolveVersion(file, params.version) : (rounds.find((r) => r.approved) ?? rounds[0])?.hash;
+				const rounds = versionsOf(savesOf(file));
+				const rev = params.version ? resolveVersion(savesOf(file), params.version) : (rounds.find((r) => r.approved) ?? rounds[0])?.hash;
 				if (!rev) return errorResult("This design has no version yet.", file);
 				// Le regole di traduzione si congelano con la versione: l'implementazione le legge da qui (SD-010).
 				const { root, mainRoot } = projectRoots(cwdOf(ctx));
 				const rules = readRules(rulesPath(root, mainRoot));
-				const saved = file.store.update(file.id, (current) => {
+				const saved = guardedUpdate(ctx, file.store, file.id, (current) => {
 					if (!current) throw new StoreError(`File not found: "${file.id}".`);
 					const old = parseSpec(current.studio.get(SPEC_FILE));
 					const spec: DesignSpec = { rev, confirmed: false, rows: mergeRows(old?.rows ?? [], params.rows ?? []) };
@@ -766,7 +957,7 @@ function registerSpecTools(pi: StudioDesignApi): void {
 			if (isResult(file)) return file;
 			const spec = parseSpec(file.state.studio.get(SPEC_FILE));
 			if (!spec) return errorResult("This design has no specification yet: once the user approves a version, call write_spec.", file);
-			const rounds = versionsOf(file);
+			const rounds = versionsOf(savesOf(file));
 			let rules: string | null = null;
 			try {
 				rules = (JSON.parse(file.state.studio.get("studio/rules.json") ?? "{}") as { text?: string }).text ?? null;
@@ -796,7 +987,7 @@ function registerSpecTools(pi: StudioDesignApi): void {
 			if (isResult(file)) return file;
 			try {
 				const shot = params.screenshot ? keepShot(file.store, resolvePath(cwdOf(ctx), params.screenshot)) : undefined;
-				const saved = file.store.update(file.id, (current) => {
+				const saved = guardedUpdate(ctx, file.store, file.id, (current) => {
 					const spec = parseSpec(current?.studio.get(SPEC_FILE));
 					if (!current || !spec) throw new StoreError("This design has no specification yet.");
 					const rows = [...spec.rows];
@@ -813,7 +1004,7 @@ function registerSpecTools(pi: StudioDesignApi): void {
 					return { state: { doc: current.doc, studio }, origin: { ...originOf(ctx, toolCallId, "check_spec", "Specification check"), event: { kind: "spec", rev: spec.rev } }, result: next };
 				});
 				const open = openRows(saved.result);
-				const result = dataResult(file.id, file.doc, describeSpec(saved.result, versionsOf(file)));
+				const result = dataResult(file.id, file.doc, describeSpec(saved.result, versionsOf(savesOf(file))));
 				result.content.push({ type: "text", text: open.length ? `Not finished: ${open.length} rows are still open (${open.map((row) => row.id).join(", ")}). Fix the missing ones; tell the user which ones you could not verify.` : "Every row is met or excluded by the user." });
 				return result;
 			} catch (error) {

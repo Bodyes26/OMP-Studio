@@ -24,7 +24,8 @@ import {
 	type PaperDocument,
 	type RenderContext
 } from './core.ts';
-import { optionsScript, type BoardMeta, type OptionValues } from './boards.ts';
+import { keysScript, optionsScript, partsScript, type BoardMeta, type OptionValues } from './boards.ts';
+import { hasPartMarkers, headStart } from './parts.ts';
 import { liftRootTokens } from './tokens.ts';
 
 /** Colore della tela quando la pagina non ne ha uno (lo stesso di OpenPaper). */
@@ -370,12 +371,12 @@ export function frameDocumentHtml(doc: PaperDocument, nodeId: string): string {
 export function frameSource(doc: PaperDocument, frameId: string, meta?: BoardMeta, values?: OptionValues): string {
 	const node = doc.nodes[frameId];
 	if (node?.component !== 'Embed') return frameDocumentHtml(doc, frameId);
-	// Misura della tavola per lo snapshot e opzioni prima di ogni script della
-	// pagina, sulla stessa riga: gli errori tengono le righe dell'agente.
+	// Misura della tavola per lo snapshot, tasti fra tavole e opzioni prima di
+	// ogni script della pagina, sulla stessa riga: gli errori tengono le righe
+	// dell'agente. L'HTML salvato nell'archivio resta il suo.
 	const size = `<meta name="studio-design-frame" content="${pxValue(node.styles.width) ?? FALLBACK.width} ${pxValue(node.styles.height) ?? FALLBACK.height}">`;
-	const head = size + (meta?.options?.length ? optionsScript(meta.options, values) : '');
 	const html = node.html ?? '';
-	const at = /<head(?:\s[^>]*)?>/i.exec(html) ?? /<html(?:\s[^>]*)?>/i.exec(html) ?? /<!doctype[^>]*>/i.exec(html);
-	const cut = at ? at.index + at[0].length : 0;
+	const head = size + keysScript() + (meta?.options?.length ? optionsScript(meta.options, values) : '') + (hasPartMarkers(html) ? partsScript() : '');
+	const cut = headStart(html);
 	return html.slice(0, cut) + head + html.slice(cut);
 }

@@ -28,7 +28,8 @@ const MANIFEST: &str = "openpaper.json";
 const PAGES_DIR: &str = "pages";
 const SPEC_FILE: &str = "studio/spec.json";
 /// Dati di Studio accanto al design (`isStudioPath`): OpenPaper li ignora.
-const STUDIO_FILES: [&str; 3] = ["studio/boards.json", SPEC_FILE, "studio/rules.json"];
+const SHARED_FILE: &str = "studio/shared.json";
+const STUDIO_FILES: [&str; 4] = ["studio/boards.json", SPEC_FILE, "studio/rules.json", SHARED_FILE];
 
 /// Id di un design: lo stesso vincolo dell'estensione (`DESIGN_ID`).
 pub(crate) fn valid_design_id(id: &str) -> bool {
@@ -832,6 +833,19 @@ fn layer_content(nodes: &HashMap<&str, &serde_json::Value>, id: &str, top: bool)
     serde_json::json!([own, inner])
 }
 
+/// Stili comuni che una tavola riceve quando si disegna (`sharedFor` in
+/// src/lib/design/shared.ts): contano come suo contenuto. None per le tavole
+/// ferme, per chi ne fa a meno e per i design senza, la cui impronta non cambia.
+fn shared_styles(shared: &serde_json::Value, node: &serde_json::Value, id: &str) -> Option<serde_json::Value> {
+    if node["component"] != "Embed" {
+        return None;
+    }
+    // Un'eccezione nulla lascia css e js vuoti: la tavola non riceve niente.
+    let own = shared["boards"].get(id).unwrap_or(shared);
+    let (css, js) = (own["css"].as_str().unwrap_or_default(), own["js"].as_str().unwrap_or_default());
+    (!css.is_empty() || !js.is_empty()).then(|| serde_json::json!([css, js]))
+}
+
 fn boards_at(archive: &Archive, rev: &str) -> Result<Arc<Vec<BoardStamp>>, String> {
     // Un salvataggio non cambia mai: le sue tavole si calcolano una volta.
     static CACHE: LazyLock<Mutex<HashMap<String, Arc<Vec<BoardStamp>>>>> = LazyLock::new(Default::default);
@@ -841,13 +855,18 @@ fn boards_at(archive: &Archive, rev: &str) -> Result<Arc<Vec<BoardStamp>>, Strin
     let files = files_at(archive, rev)?;
     // Note e opzioni fanno parte della tavola.
     let details: serde_json::Value = files.get(STUDIO_FILES[0]).and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
+    let shared: serde_json::Value = files.get(SHARED_FILE).and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
     let mut boards = Vec::new();
     for (path, text) in files.iter().filter(|(path, _)| path.starts_with("pages/")) {
         let page: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("{path}: {e}"))?;
         let nodes: HashMap<&str, &serde_json::Value> = page["nodes"].as_array().into_iter().flatten().filter_map(|node| Some((node["id"].as_str()?, node))).collect();
         let Some(root) = nodes.values().find(|node| node["component"] == "PageRoot") else { continue };
         for id in root["children"].as_array().into_iter().flatten().filter_map(|id| id.as_str()) {
-            let content = serde_json::json!([layer_content(&nodes, id, true), details["boards"][id]]).to_string();
+            let mut content = serde_json::json!([layer_content(&nodes, id, true), details["boards"][id]]);
+            if let (Some(styles), Some(parts)) = (nodes.get(id).and_then(|node| shared_styles(&shared, node, id)), content.as_array_mut()) {
+                parts.push(styles);
+            }
+            let content = content.to_string();
             let name = nodes.get(id).and_then(|node| node["label"].as_str()).unwrap_or(id).to_owned();
             boards.push(BoardStamp { id: id.to_owned(), name, digest: format!("{:x}", Sha256::digest(content.as_bytes())) });
         }
@@ -1438,6 +1457,18 @@ mod tests {
         recover_turns(&dir, &mut again, |_| panic!("la chat non si rilegge"));
         assert_eq!(again[0].prompt.as_deref(), Some("prima"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gli_stili_comuni_contano_solo_per_le_tavole_interattive_che_li_usano() {
+        let live = serde_json::json!({ "component": "Embed" });
+        let still = serde_json::json!({ "component": "Frame" });
+        let shared = serde_json::json!({ "css": "a{}", "boards": { "off": null, "old": { "js": "1" } } });
+        assert_eq!(shared_styles(&shared, &live, "1"), Some(serde_json::json!(["a{}", ""])));
+        assert_eq!(shared_styles(&shared, &live, "old"), Some(serde_json::json!(["", "1"])));
+        assert_eq!(shared_styles(&shared, &live, "off"), None);
+        assert_eq!(shared_styles(&shared, &still, "1"), None);
+        assert_eq!(shared_styles(&serde_json::Value::Null, &live, "1"), None);
     }
 
     #[test]

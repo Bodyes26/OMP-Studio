@@ -534,8 +534,8 @@ export const STUDIO_ENTRIES: readonly CommandManifestEntry[] = [
 					'La superficie si stacca in una finestra propria, per esempio su un altro schermo.'
 				],
 				examples: [
-					{ command: '/design', note: 'Apre l\'ultimo design del progetto' },
-					{ command: '/design coda', note: 'Apre il design con id «coda»' }
+					{ command: '/design', note: 'Apre nella sua scheda il design aggiornato per ultimo' },
+					{ command: '/design coda', note: 'Apre in una scheda il design con id «coda»' }
 				],
 				whenToUse: 'Quando vuoi vedere, confrontare o riprendere i prototipi che l\'agente ha disegnato per questo progetto.'
 			},
@@ -548,8 +548,8 @@ export const STUDIO_ENTRIES: readonly CommandManifestEntry[] = [
 					'The surface can be detached into its own window, for example on another screen.'
 				],
 				examples: [
-					{ command: '/design', note: 'Opens the project\'s latest design' },
-					{ command: '/design queue', note: 'Opens the design with id "queue"' }
+					{ command: '/design', note: 'Opens the most recently updated design in its own tab' },
+					{ command: '/design queue', note: 'Opens the design with id "queue" in a tab' }
 				],
 				whenToUse: 'When you want to see, compare or resume the prototypes the agent drew for this project.'
 			}

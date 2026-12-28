@@ -803,6 +803,11 @@
 		});
 	});
 
+	/** Design gia' aperti in una scheda: il menu «…» propone solo gli altri. */
+	const openDesignIds = $derived(
+		currentLaneSurface.tabs.flatMap((tab) => (tab.kind === 'design' && tab.designId ? [tab.designId] : []))
+	);
+
 	/** Titolo, icona e suggerimento delle schede di superficie, per la barra dell'editor. */
 	const surfaceHeads = $derived(
 		currentLaneSurface.tabs.map((tab) => {
@@ -819,6 +824,7 @@
 		})
 	);
 
+	/** `/design <id>` apre quel design; senza id quello aggiornato per ultimo. */
 	function openDesign(designId: string | null = null) {
 		const proj = projectStore.activeProject;
 		if (!proj) return;
@@ -7726,8 +7732,11 @@
 												revision={tab.revision}
 												active={shown}
 												onDetached={() => laneSurfaceStore.closeSurface(active.id, lane.laneId, tab.key)}
-												onDesignChange={(id: string, name?: string) =>
+												onDesignChange={(id: string, name: string) =>
 													laneSurfaceStore.rememberLaneDesign(active.id, lane.laneId, tab.key, id, name)}
+												openDesigns={openDesignIds}
+												onOpenDesign={(id: string, name: string) =>
+													laneSurfaceStore.setLaneDesign(active.id, lane.laneId, id, name)}
 											/>
 										</SurfaceBoundary>
 									{:else}

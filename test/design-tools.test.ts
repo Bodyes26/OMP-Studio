@@ -122,6 +122,7 @@ describe('Studio Design: strumenti e versioni', () => {
 			'get_version_history',
 			'publish_boards',
 			'write_html',
+			'write_part',
 			'write_spec'
 		]);
 		assert.equal(tools.get('write_html')!.approval, 'write');

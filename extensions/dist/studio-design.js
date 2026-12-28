@@ -2259,9 +2259,9 @@ var require_kiwi = __commonJS({
 });
 
 // extensions/studio-design.ts
-import { existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync4, writeFileSync as writeFileSync4 } from "node:fs";
-import { createHash as createHash3 } from "node:crypto";
-import { extname as extname2, isAbsolute as isAbsolute2, join as join4, resolve as resolve2 } from "node:path";
+import { existsSync as existsSync3, mkdirSync as mkdirSync6, readFileSync as readFileSync5, writeFileSync as writeFileSync4 } from "node:fs";
+import { createHash as createHash5 } from "node:crypto";
+import { extname as extname2, isAbsolute as isAbsolute3, join as join6, resolve as resolve3 } from "node:path";
 
 // vendor/openpaper-core/src/styles/css.ts
 var UNITLESS = /* @__PURE__ */ new Set([
@@ -11696,11 +11696,11 @@ function uniqueSort(nodes) {
     }
   }
   nodes.sort((a, b) => {
-    const relative2 = compareDocumentPosition(a, b);
-    if (relative2 & DocumentPosition.PRECEDING) {
+    const relative3 = compareDocumentPosition(a, b);
+    if (relative3 & DocumentPosition.PRECEDING) {
       return -1;
     }
-    if (relative2 & DocumentPosition.FOLLOWING) {
+    if (relative3 & DocumentPosition.FOLLOWING) {
       return 1;
     }
     return 0;
@@ -12084,8 +12084,8 @@ function cleanNodes(nodes) {
     }
   }
 }
-function sanitizeSvg(markup) {
-  const doc = parseDocument(markup, { xmlMode: true, recognizeSelfClosing: true });
+function sanitizeSvg(markup2) {
+  const doc = parseDocument(markup2, { xmlMode: true, recognizeSelfClosing: true });
   cleanNodes(doc.children);
   return dist_default2(doc.children, { xmlMode: true, selfClosingTags: true });
 }
@@ -12164,8 +12164,8 @@ function normalizeKeyframesBody(body) {
   if (body.length > MAX_BODY) throw new KeyframesError(`Keyframes are limited to ${MAX_BODY} characters.`);
   const parts = [];
   for (const [prelude, decls] of cssBlocks(body)) {
-    const selectors = prelude.split(",").map((s) => s.trim().toLowerCase());
-    if (!selectors.length || !selectors.every((s) => SELECTOR.test(s))) {
+    const selectors2 = prelude.split(",").map((s) => s.trim().toLowerCase());
+    if (!selectors2.length || !selectors2.every((s) => SELECTOR.test(s))) {
       throw new KeyframesError(`"${prelude}" is not a keyframe selector (use from, to or percentages).`);
     }
     const out = [];
@@ -12173,7 +12173,7 @@ function normalizeKeyframesBody(body) {
       const name = toKebabCase(prop);
       if (safeDeclaration(name, value)) out.push(`${name}: ${value};`);
     }
-    parts.push(`${selectors.join(", ")}{${out.join(" ")}}`);
+    parts.push(`${selectors2.join(", ")}{${out.join(" ")}}`);
   }
   if (!parts.length) throw new KeyframesError('Keyframes need at least one step, e.g. "from { opacity: 0 } to { opacity: 1 }".');
   return parts.join(" ");
@@ -12233,7 +12233,7 @@ var NOT_A_NAME = /* @__PURE__ */ new Set([
   "paused",
   "auto"
 ]);
-function splitTop(value, sep) {
+function splitTop(value, sep2) {
   const out = [];
   let depth = 0;
   let quote = null;
@@ -12247,7 +12247,7 @@ function splitTop(value, sep) {
     if (ch === '"' || ch === "'") quote = ch;
     else if (ch === "(") depth++;
     else if (ch === ")") depth = Math.max(0, depth - 1);
-    const splits = depth === 0 && (sep === " " ? /\s/.test(ch) : ch === sep);
+    const splits = depth === 0 && (sep2 === " " ? /\s/.test(ch) : ch === sep2);
     if (splits) {
       if (current.trim()) out.push(current.trim());
       current = "";
@@ -12301,17 +12301,17 @@ function renameAnimationValue(prop, value, renames) {
   return changed ? parts.join(", ") : value;
 }
 var ANIMATION_DECL = /(animation(?:-name)?\s*:\s*)([^;"'>]+)/gi;
-function svgAnimationNames(markup) {
-  if (!markup || !/animation/i.test(markup)) return [];
+function svgAnimationNames(markup2) {
+  if (!markup2 || !/animation/i.test(markup2)) return [];
   const out = [];
-  for (const m of markup.matchAll(ANIMATION_DECL)) {
+  for (const m of markup2.matchAll(ANIMATION_DECL)) {
     out.push(...animationNames(/-name/i.test(m[1]) ? "animationName" : "animation", m[2].trim()));
   }
   return out;
 }
-function renameSvgAnimations(markup, renames) {
-  if (!renames.size || !/animation/i.test(markup)) return markup;
-  return markup.replace(ANIMATION_DECL, (_m, head, value) => {
+function renameSvgAnimations(markup2, renames) {
+  if (!renames.size || !/animation/i.test(markup2)) return markup2;
+  return markup2.replace(ANIMATION_DECL, (_m, head, value) => {
     const trailing = /\s*$/.exec(value)[0];
     return head + renameAnimationValue(/-name/i.test(head) ? "animationName" : "animation", value.trim(), renames) + trailing;
   });
@@ -12434,8 +12434,8 @@ function clean(nodes, inText) {
     clean(n.children, inText || TEXT_ELEMENTS.has(name));
   }
 }
-function cleanSvgMarkup(markup, keyframes) {
-  const safe = sanitizeSvg(markup);
+function cleanSvgMarkup(markup2, keyframes) {
+  const safe = sanitizeSvg(markup2);
   const doc = parseDocument(safe, { xmlMode: true, recognizeSelfClosing: true });
   clean(doc.children, false);
   const root = doc.children.find((n) => n instanceof Element2 && n.name.toLowerCase() === "svg");
@@ -12461,12 +12461,12 @@ function cleanSvgMarkup(markup, keyframes) {
   }
   return dist_default2(doc.children.filter((n) => n === root), { xmlMode: true, selfClosingTags: true });
 }
-function scopeSvgIds(markup, prefix) {
+function scopeSvgIds(markup2, prefix) {
   const ids = /* @__PURE__ */ new Set();
-  for (const m of markup.matchAll(/\bid\s*=\s*["']([^"']+)["']/g)) ids.add(m[1]);
-  if (!ids.size) return markup;
+  for (const m of markup2.matchAll(/\bid\s*=\s*["']([^"']+)["']/g)) ids.add(m[1]);
+  if (!ids.size) return markup2;
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  let out = markup;
+  let out = markup2;
   for (const id of ids) {
     const e4 = esc(id);
     out = out.replace(new RegExp(`(\\bid\\s*=\\s*["'])${e4}(["'])`, "g"), (_, a, b) => `${a}${prefix}${id}${b}`).replace(new RegExp(`url\\(\\s*(["']?)#${e4}\\1\\s*\\)`, "g"), () => `url(#${prefix}${id})`).replace(new RegExp(`((?:xlink:)?href\\s*=\\s*["'])#${e4}(["'])`, "g"), (_, a, b) => `${a}#${prefix}${id}${b}`);
@@ -12950,9 +12950,9 @@ function escapeAttr(s) {
 function escapeStyleText(s) {
   return s.replace(/</g, "\\3c ");
 }
-function decorateSvgRoot(markup, id, style) {
+function decorateSvgRoot(markup2, id, style) {
   const css = styleMapToCss(style);
-  return markup.replace(/^<svg\b([^>]*)>/i, (_m, attrs) => {
+  return markup2.replace(/^<svg\b([^>]*)>/i, (_m, attrs) => {
     let a = attrs.replace(/\sstyle\s*=\s*("[^"]*"|'[^']*')/i, "");
     a = a.replace(/\sdata-op-id\s*=\s*("[^"]*"|'[^']*')/i, "");
     return `<svg${a} data-op-id="${escapeAttr(id)}"${css ? ` style="${escapeAttr(css)}"` : ""}>`;
@@ -13630,6 +13630,172 @@ function parseSelector(subselects2, selector, selectorIndex) {
     throw new Error(`Missing closing parenthesis in :${stack[stack.length - 1].name} (${selector})`);
   }
   return selectorIndex;
+}
+
+// node_modules/css-what/dist/stringify.js
+var attribValueChars = ["\\", '"'];
+var pseudoValueChars = [...attribValueChars, "(", ")"];
+var charsToEscapeInAttributeValue = new Set(attribValueChars.map((c2) => c2.charCodeAt(0)));
+var charsToEscapeInPseudoValue = new Set(pseudoValueChars.map((c2) => c2.charCodeAt(0)));
+var charsToEscapeInName = new Set([
+  ...pseudoValueChars,
+  "~",
+  "^",
+  "$",
+  "*",
+  "+",
+  "!",
+  "|",
+  ":",
+  "[",
+  "]",
+  " ",
+  ".",
+  "%",
+  "'",
+  "#",
+  ">",
+  "<",
+  "/",
+  ",",
+  ";",
+  "=",
+  "&",
+  "?",
+  "@",
+  "`",
+  "{",
+  "}"
+].map((c2) => c2.charCodeAt(0)));
+var pseudosWithNumericArguments = /* @__PURE__ */ new Set([
+  "nth-child",
+  "nth-last-child",
+  "nth-of-type",
+  "nth-last-of-type"
+]);
+function stringify(selector) {
+  let result = "";
+  const stack = [{ selector, group: 0, index: 0 }];
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    const tokens = frame.selector[frame.group];
+    if (frame.group === frame.selector.length) {
+      stack.pop();
+      if (stack.length > 0) {
+        result += ")";
+      }
+    } else if (frame.index === tokens.length) {
+      frame.index = 0;
+      if (++frame.group < frame.selector.length) {
+        result += ", ";
+      }
+    } else {
+      const token = tokens[frame.index];
+      result += stringifyToken(token, frame.index, tokens);
+      if (token.type === SelectorType.Pseudo && Array.isArray(token.data)) {
+        stack.push({ selector: token.data, group: 0, index: 0 });
+      }
+      frame.index++;
+    }
+  }
+  return result;
+}
+function stringifyToken(token, index, array) {
+  switch (token.type) {
+    // Simple types
+    case SelectorType.Child: {
+      return index === 0 ? "> " : " > ";
+    }
+    case SelectorType.Parent: {
+      return index === 0 ? "< " : " < ";
+    }
+    case SelectorType.Sibling: {
+      return index === 0 ? "~ " : " ~ ";
+    }
+    case SelectorType.Adjacent: {
+      return index === 0 ? "+ " : " + ";
+    }
+    case SelectorType.Descendant: {
+      return " ";
+    }
+    case SelectorType.ColumnCombinator: {
+      return index === 0 ? "|| " : " || ";
+    }
+    case SelectorType.Universal: {
+      return token.namespace === "*" && index + 1 < array.length && "name" in array[index + 1] ? "" : `${getNamespace(token.namespace)}*`;
+    }
+    case SelectorType.Tag: {
+      return getNamespacedName(token);
+    }
+    case SelectorType.PseudoElement: {
+      return `::${escapeName(token.name, charsToEscapeInName)}${token.data === null ? "" : `(${escapeName(token.data, charsToEscapeInPseudoValue)})`}`;
+    }
+    case SelectorType.Pseudo: {
+      return `:${escapeName(token.name, charsToEscapeInName)}${token.data === null ? "" : typeof token.data === "string" ? `(${escapeName(token.data, charsToEscapeInPseudoValue, !pseudosWithNumericArguments.has(token.name))})` : "("}`;
+    }
+    case SelectorType.Attribute: {
+      if (token.name === "id" && token.action === AttributeAction.Equals && token.ignoreCase === "quirks" && !token.namespace) {
+        return `#${escapeName(token.value, charsToEscapeInName)}`;
+      }
+      if (token.name === "class" && token.action === AttributeAction.Element && token.ignoreCase === "quirks" && !token.namespace) {
+        return `.${escapeName(token.value, charsToEscapeInName)}`;
+      }
+      const name = getNamespacedName(token);
+      if (token.action === AttributeAction.Exists) {
+        return `[${name}]`;
+      }
+      return `[${name}${getActionValue(token.action)}="${escapeName(token.value, charsToEscapeInAttributeValue)}"${token.ignoreCase === null ? "" : token.ignoreCase ? " i" : " s"}]`;
+    }
+  }
+}
+function getActionValue(action) {
+  switch (action) {
+    case AttributeAction.Equals: {
+      return "";
+    }
+    case AttributeAction.Element: {
+      return "~";
+    }
+    case AttributeAction.Start: {
+      return "^";
+    }
+    case AttributeAction.End: {
+      return "$";
+    }
+    case AttributeAction.Any: {
+      return "*";
+    }
+    case AttributeAction.Not: {
+      return "!";
+    }
+    case AttributeAction.Hyphen: {
+      return "|";
+    }
+    default: {
+      throw new Error("Shouldn't be here");
+    }
+  }
+}
+function getNamespacedName(token) {
+  return `${getNamespace(token.namespace)}${escapeName(token.name, charsToEscapeInName)}`;
+}
+function getNamespace(namespace) {
+  return namespace === null ? "" : `${namespace === "*" ? "*" : escapeName(namespace, charsToEscapeInName)}|`;
+}
+function escapeName(name, charsToEscape, shouldEscapeLeadingDigits = true) {
+  let lastIndex = 0;
+  let escapedName = "";
+  for (let index = 0; index < name.length; index++) {
+    const code = name.charCodeAt(index);
+    const isDigit = code >= 48 && code <= 57;
+    const isNeedsHex = code <= 31 || code === 127 || shouldEscapeLeadingDigits && (isDigit && (index === 0 || index === 1 && name.charCodeAt(0) === 45) || index === 0 && code === 45 && name.length === 1);
+    const escaped = isNeedsHex ? `\\${code === 0 ? "fffd" : code.toString(16)} ` : charsToEscape.has(code) ? `\\${name.charAt(index)}` : void 0;
+    if (escaped !== void 0) {
+      escapedName += name.slice(lastIndex, index) + escaped;
+      lastIndex = index + 1;
+    }
+  }
+  return escapedName.length > 0 ? escapedName + name.slice(lastIndex) : name;
 }
 
 // node_modules/css-select/dist/attributes.js
@@ -14633,6 +14799,11 @@ function convertOptionFormats(options) {
   finalOptions.equals ??= finalOptions.adapter?.equals ?? defaultEquals;
   return finalOptions;
 }
+function compile2(selector, options, context) {
+  const convertedOptions = convertOptionFormats(options);
+  const next = _compileUnsafe(selector, convertedOptions, context);
+  return next === falseFunc ? falseFunc : (element) => convertedOptions.adapter.isTag(element) && next(element);
+}
 function _compileUnsafe(selector, options, context) {
   return compileToken(typeof selector === "string" ? parse2(selector) : selector, convertOptionFormats(options), context);
 }
@@ -14663,6 +14834,9 @@ function appendNextSiblings(element, adapter) {
 }
 var selectAll = getSelectorFunction((query, elements, options) => query === falseFunc || !elements || elements.length === 0 ? [] : findAll2(query, elements, options));
 var selectOne = getSelectorFunction((query, elements, options) => query === falseFunc || !elements || elements.length === 0 ? null : findOne2(query, elements, options));
+function is2(element, query, options) {
+  return (typeof query === "function" ? query : compile2(query, options))(element);
+}
 
 // vendor/openpaper-core/src/html/stylesheet.ts
 var IMPORT_VIEWPORT_WIDTH = 1440;
@@ -14874,15 +15048,15 @@ function collectRules(css, c2, layer) {
       } else if (kind === "scope") collectRules(body, c2, layer);
       continue;
     }
-    let selectors;
+    let selectors2;
     try {
-      selectors = parse2(prelude);
+      selectors2 = parse2(prelude);
     } catch {
       continue;
     }
     const decls = parseDeclarations(body);
     if (!decls.length) continue;
-    for (const selector of selectors) {
+    for (const selector of selectors2) {
       if (!usable(selector)) continue;
       c2.rules.push({ selector, decls, specificity: specificityOf(selector), layer: layer === null ? Infinity : layerRank(c2, layer), order: c2.rules.length });
     }
@@ -14968,13 +15142,13 @@ function parse4(html) {
   collectRules(css, collected, null);
   const matched = /* @__PURE__ */ new Map();
   for (const rule of collected.rules) {
-    let hits;
+    let hits2;
     try {
-      hits = selectAll([rule.selector], doc);
+      hits2 = selectAll([rule.selector], doc);
     } catch {
       continue;
     }
-    for (const el of hits) {
+    for (const el of hits2) {
       const list = matched.get(el);
       if (list) list.push(rule);
       else matched.set(el, [rule]);
@@ -14987,12 +15161,12 @@ function parse4(html) {
       const tag = n.name.toLowerCase();
       if (tag === "style" || tag === "script" || tag === "template") continue;
       const own = matched.get(n) ?? [];
-      const inline = parseDeclarations(n.attribs.style);
+      const inline2 = parseDeclarations(n.attribs.style);
       const ordered = [
         ...[...own].sort(cascadeOrder(false)).flatMap((r2) => r2.decls.filter((d) => !d.important)),
-        ...inline.filter((d) => !d.important),
+        ...inline2.filter((d) => !d.important),
         ...[...own].sort(cascadeOrder(true)).flatMap((r2) => r2.decls.filter((d) => d.important)),
-        ...inline.filter((d) => d.important)
+        ...inline2.filter((d) => d.important)
       ];
       let scope = env;
       const custom = ordered.filter((d) => d.prop.startsWith("--"));
@@ -15075,8 +15249,8 @@ function isTextLike(n) {
   const own = inlineStyle(n);
   if (own.position === "absolute" || own.position === "fixed") return false;
   const display = own.display;
-  const inline = display ? /^inline(-block)?$/.test(display) || display === "contents" : INLINE_TAGS.has(tag);
-  if (!inline) return false;
+  const inline2 = display ? /^inline(-block)?$/.test(display) || display === "contents" : INLINE_TAGS.has(tag);
+  if (!inline2) return false;
   if (display === "inline-block" && hasBoxStyles(own)) return false;
   return n.children.every(isTextLike);
 }
@@ -15228,9 +15402,9 @@ function importHtml(html, opts = {}) {
   const keyframes = new Map(styled.keyframes.map((k4) => [k4.name, k4]));
   const topLevel = [];
   const rootCtx = { inherited: pickInherited(styled.rootStyles), whiteSpace: whiteSpaceOf(styled.rootStyles, "body", "normal") };
-  const svgMarkup = (markup) => {
+  const svgMarkup = (markup2) => {
     const found = [];
-    const clean2 = cleanSvgMarkup(markup, found);
+    const clean2 = cleanSvgMarkup(markup2, found);
     for (const k4 of found) if (!keyframes.has(k4.name)) keyframes.set(k4.name, k4);
     return clean2;
   };
@@ -16229,14 +16403,14 @@ function insertHtml(tx, src, target, opts) {
   if ("into" in target && target.index !== void 0) result.topLevelIds.forEach((id, i) => moveNode(tx, id, parent.id, target.index + i));
   return { ...result, keyframesDefined, warnings };
 }
-function appendToSvg(tx, nodeId, markup) {
+function appendToSvg(tx, nodeId, markup2) {
   const node = tx.getNode(nodeId);
   if (!node) throw new OpError(`Node not found: ${nodeId}`);
   if (node.component !== "SVG") throw new OpError(`Node "${displayName(node)}" is a ${node.component}, not an SVG layer`);
   const keyframes = [];
   tx.updateNode(nodeId, (n) => {
     const drawing = n.svg ?? '<svg xmlns="http://www.w3.org/2000/svg"></svg>';
-    n.svg = cleanSvgMarkup(drawing.replace(/<\/svg>\s*$/i, `${markup}</svg>`), keyframes);
+    n.svg = cleanSvgMarkup(drawing.replace(/<\/svg>\s*$/i, `${markup2}</svg>`), keyframes);
   });
   const merged = mergeKeyframes(tx.getKeyframes(), keyframes, "replace");
   if (merged.changed) tx.setKeyframes(merged.keyframes);
@@ -16648,11 +16822,179 @@ function optionsRuntime(defs, messageType, setType) {
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
   else start();
 }
+var PARTS_MESSAGE = "studio-design-parts";
+function partsRuntime(messageType) {
+  let targets = [];
+  let last2 = "";
+  const report = () => {
+    const parts = targets.map(({ id, element }) => {
+      const box = element.getBoundingClientRect();
+      return { id, x: box.left + window.scrollX, y: box.top + window.scrollY, w: box.width, h: box.height };
+    });
+    const text2 = JSON.stringify(parts);
+    if (text2 === last2) return;
+    last2 = text2;
+    window.parent.postMessage({ type: messageType, parts }, "*");
+  };
+  const start = () => {
+    const walker = document.createTreeWalker(document, NodeFilter.SHOW_COMMENT);
+    targets = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const match = /^\s*part:([a-z0-9-]+)/.exec(node.nodeValue || "");
+      if (match && node.parentElement) targets.push({ id: match[1], element: node.parentElement });
+    }
+    const observer = new ResizeObserver(report);
+    observer.observe(document.documentElement);
+    if (document.body) observer.observe(document.body);
+    for (const target of targets) observer.observe(target.element);
+    report();
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+  else start();
+  window.addEventListener("load", report);
+  window.addEventListener("resize", report);
+}
+var KEY_MESSAGE = "studio-design-key";
+var KEY_OWNERS = [
+  "input",
+  "textarea",
+  "select",
+  '[contenteditable]:not([contenteditable="false"])',
+  "dialog[open]",
+  ...["combobox", "dialog", "grid", "gridcell", "listbox", "menu", "menubar", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "radio", "radiogroup", "searchbox", "slider", "spinbutton", "tab", "tablist", "textbox", "toolbar", "tree", "treeitem"].map((role) => `[role="${role}"]`)
+].join(", ");
+function boardKey(event, owners) {
+  if (event.metaKey || event.altKey || event.shiftKey) return null;
+  if (event.ctrlKey) return event.key === "PageUp" ? "previous" : event.key === "PageDown" ? "next" : null;
+  const key = event.key === "ArrowLeft" ? "previous" : event.key === "ArrowRight" ? "next" : event.key === "Escape" ? "grid" : null;
+  const target = event.target;
+  return !key || event.defaultPrevented || target?.closest?.(owners) ? null : key;
+}
+function keysRuntime(decide, owners, messageType) {
+  const send = (key) => window.parent.postMessage({ type: messageType, key }, "*");
+  window.addEventListener("keydown", (event) => {
+    const key = event.ctrlKey ? decide(event, owners) : null;
+    if (!key) return;
+    event.preventDefault();
+    send(key);
+  }, true);
+  window.addEventListener("keydown", (event) => {
+    const key = event.ctrlKey ? null : decide(event, owners);
+    if (key) setTimeout(() => {
+      if (!event.defaultPrevented) send(key);
+    }, 0);
+  });
+}
+var inline = (fn5) => fn5.toString().replace(/^\s*\/\/.*$/gm, "").replace(/\n\s*/g, " ");
+function partsScript() {
+  return `<script>(${inline(partsRuntime)})(${JSON.stringify(PARTS_MESSAGE)});</script>`;
+}
+function keysScript() {
+  const data = JSON.stringify(KEY_OWNERS).replace(/</g, "\\u003c");
+  return `<script>(${inline(keysRuntime)})(${inline(boardKey)},${data},${JSON.stringify(KEY_MESSAGE)});</script>`;
+}
 function optionsScript(options, values) {
   const defs = options.map((o) => ({ ...o, value: values?.[o.id] ?? o.value }));
   const data = JSON.stringify(defs).replace(/</g, "\\u003c");
-  const source = optionsRuntime.toString().replace(/^\s*\/\/.*$/gm, "").replace(/\n\s*/g, " ");
-  return `<script>(${source})(${data},${JSON.stringify(OPTIONS_MESSAGE)},${JSON.stringify(OPTIONS_SET_MESSAGE)});</script>`;
+  return `<script>(${inline(optionsRuntime)})(${data},${JSON.stringify(OPTIONS_MESSAGE)},${JSON.stringify(OPTIONS_SET_MESSAGE)});</script>`;
+}
+
+// src/lib/design/parts.ts
+var TOKEN = /<!--|<(\/?)([a-zA-Z][^\s/>]*)(?:=\s*"[^"]*"|=\s*'[^']*'|=(?!\s*["'])|[^>=])*>/g;
+var RAW = /* @__PURE__ */ new Set(["script", "style", "textarea", "title", "iframe", "xmp", "noembed", "noframes"]);
+var OPEN = /^\s*part:([a-z0-9-]{1,32})(?:\s+([\s\S]*?))?\s*$/;
+var CLOSE = /^\s*\/part:([a-z0-9-]{1,32})\s*$/;
+var MARKER = /^\s*\/?part:/;
+function* markup(html) {
+  const token = new RegExp(TOKEN);
+  let templates = 0;
+  for (let match = token.exec(html); match; match = token.exec(html)) {
+    if (match[0] === "<!--") {
+      const close = html.indexOf("-->", match.index + 4);
+      if (close < 0) return;
+      token.lastIndex = close + 3;
+      if (!templates) yield { kind: "comment", start: match.index, end: close + 3, body: html.slice(match.index + 4, close) };
+      continue;
+    }
+    const name = match[2].toLowerCase();
+    if (name === "template") {
+      templates = Math.max(0, templates + (match[1] ? -1 : 1));
+      continue;
+    }
+    if (match[1]) continue;
+    if (!templates) yield { kind: "tag", name, end: token.lastIndex };
+    if (!RAW.has(name)) continue;
+    const closing = new RegExp(`</${name}(?=[\\s/>])[^>]*>`, "gi");
+    closing.lastIndex = token.lastIndex;
+    if (!closing.exec(html)) return;
+    token.lastIndex = closing.lastIndex;
+  }
+}
+function headStart(html) {
+  let root = null;
+  for (const node of markup(html)) {
+    if (node.kind !== "tag") continue;
+    if (node.name === "head") return node.end;
+    if (node.name === "html") root = node.end;
+    else break;
+  }
+  return root ?? /^\s*(?:<!--[\s\S]*?-->\s*)*<!doctype[^>]*>/i.exec(html)?.[0].length ?? 0;
+}
+function scan(html) {
+  const spans = [];
+  const problems = [];
+  const ids = /* @__PURE__ */ new Set();
+  let open = null;
+  let markers = 0;
+  if (!html.includes("part:")) return { spans, problems, markers };
+  for (const node of markup(html)) {
+    if (node.kind !== "comment" || !MARKER.test(node.body)) continue;
+    markers++;
+    const start = OPEN.exec(node.body);
+    const end = CLOSE.exec(node.body);
+    if (start) {
+      const id = start[1];
+      if (open) problems.push(`part "${id}" starts inside part "${open.id}": parts cannot be nested`);
+      else if (ids.has(id)) problems.push(`part "${id}" appears twice`);
+      else {
+        open = { id, label: start[2] ?? "", start: node.end };
+        ids.add(id);
+      }
+    } else if (end) {
+      if (open?.id === end[1]) {
+        spans.push({ ...open, end: node.start });
+        open = null;
+      } else problems.push(`closing marker of part "${end[1]}" without its opening one`);
+    } else problems.push(`invalid part marker "<!--${node.body}-->": ids are [a-z0-9-], at most 32`);
+  }
+  if (open) problems.push(`part "${open.id}" is not closed`);
+  return { spans, problems, markers };
+}
+function listParts(html) {
+  return scan(html).spans.map(({ id, label, start, end }) => ({ id, label, done: html.slice(start, end).trim() !== "" }));
+}
+function partContents(html) {
+  return new Map(scan(html).spans.map(({ id, start, end }) => [id, html.slice(start, end)]));
+}
+function partProblems(html) {
+  return scan(html).problems;
+}
+function hasPartMarkers(html) {
+  return scan(html).markers > 0;
+}
+function replacePart(html, id, content) {
+  const span = scan(html).spans.find((s) => s.id === id);
+  if (!span) throw new Error(`There is no part "${id}".`);
+  return html.slice(0, span.start) + content + html.slice(span.end);
+}
+function withoutParts(html) {
+  let out = "";
+  let done = 0;
+  for (const { start, end } of scan(html).spans) {
+    out += html.slice(done, start);
+    done = end;
+  }
+  return out + html.slice(done);
 }
 
 // src/lib/design/tokens.ts
@@ -16921,11 +17263,55 @@ function frameSource(doc, frameId, meta, values) {
   const node = doc.nodes[frameId];
   if (node?.component !== "Embed") return frameDocumentHtml(doc, frameId);
   const size = `<meta name="studio-design-frame" content="${pxValue(node.styles.width) ?? FALLBACK.width} ${pxValue(node.styles.height) ?? FALLBACK.height}">`;
-  const head = size + (meta?.options?.length ? optionsScript(meta.options, values) : "");
   const html = node.html ?? "";
-  const at = /<head(?:\s[^>]*)?>/i.exec(html) ?? /<html(?:\s[^>]*)?>/i.exec(html) ?? /<!doctype[^>]*>/i.exec(html);
-  const cut = at ? at.index + at[0].length : 0;
+  const head = size + keysScript() + (meta?.options?.length ? optionsScript(meta.options, values) : "") + (hasPartMarkers(html) ? partsScript() : "");
+  const cut = headStart(html);
   return html.slice(0, cut) + head + html.slice(cut);
+}
+
+// src/lib/design/shared.ts
+var SHARED_FILE = "studio/shared.json";
+function parseShared(text2) {
+  if (!text2) return {};
+  try {
+    const data = JSON.parse(text2);
+    return data && typeof data === "object" ? data : {};
+  } catch {
+    return {};
+  }
+}
+function sharedText(data) {
+  const boards = data.boards && Object.keys(data.boards).length ? data.boards : void 0;
+  if (!data.css && !data.js && !boards) return null;
+  return `${JSON.stringify({ css: data.css || void 0, js: data.js || void 0, boards }, null, 2)}
+`;
+}
+function sharedFor(data, boardId2) {
+  const own = data.boards?.[boardId2];
+  if (own === null) return void 0;
+  const { css, js } = own ?? data;
+  return css || js ? { css: css || void 0, js: js || void 0 } : void 0;
+}
+function withShared(html, shared) {
+  if (!shared?.css && !shared?.js) return html;
+  const css = shared.css ? `<style data-studio-shared>${shared.css.replace(/\r?\n/g, " ").replace(/<\/(style)/gi, "<\\/$1")}</style>` : "";
+  const js = shared.js ? `<script data-studio-shared>${shared.js.replace(/<\/(script)/gi, "<\\/$1")}</script>` : "";
+  const cut = headStart(html);
+  return html.slice(0, cut) + css + js + html.slice(cut);
+}
+function docWithShared(doc, data) {
+  let nodes = null;
+  for (const page of Object.values(doc.pages)) {
+    for (const id of doc.nodes[page.rootId]?.children ?? []) {
+      const node = doc.nodes[id];
+      if (node?.component !== "Embed" || node.html === void 0) continue;
+      const html = withShared(node.html, sharedFor(data, id));
+      if (html === node.html) continue;
+      nodes ??= { ...doc.nodes };
+      nodes[id] = { ...node, html };
+    }
+  }
+  return nodes ? { ...doc, nodes } : doc;
 }
 
 // src/lib/design/rounds.ts
@@ -17156,12 +17542,24 @@ var BASE = `## Always
 - Look at your render (get_screenshot, or the images publish_boards returns) and compare it with these rules and the request before presenting it. Never open a browser or a server.
 
 ## Boards
-- One request = one version. Use publish_boards with every board of the request in a single call and a short \`title\` in the user's language (2-6 words saying what changed). Fix small things with write_html in the same turn.
+- One request = one version, with a short \`title\` in the user's language (2-6 words saying what changed). Fix small things with write_html in the same turn.
+- Still boards are laid out with flexbox: no margin, grid, inline or table.
+- In each board of publish_boards write name, width and height before html: the user sees the board take its place while you are still writing it.
 - Same name = same board: reuse names across versions. Variants are boards of the same version with the same \`group\`, names "A \xB7 \u2026", "B \xB7 \u2026" and a \`note\` saying why each exists. Light and dark of the same screen share a group too.
 - Decide what each board needs. Still board: exploring look and layout, inventories of elements, states, light/dark. Interactive board: the user has to judge a behavior (typing, opening, dragging, animating) or compare options live. If the user said which, do that.
 - Options the user can switch in an interactive board must be declared in \`options\`. In the page put data-option="ID" on the control (native checkbox, radio, select, or a button; add data-value="x" on each button of a choice) and Studio wires it; or draw your own and use window.studioOptions: get(id), set(id, value), onChange((id, value, all) => \u2026). Re-render from onChange. Don't add a second click handler that toggles the same option.
 - The user sends feedback from the board with the full state of the options. An option that is on is only what they were looking at, not approval: their written feedback decides.
-- To check a state or try an idea without touching the design, use get_screenshot with \`options\` or \`html\`: nothing is saved.`;
+- To check a state or try an idea without touching the design, use get_screenshot with \`options\` or \`html\`: nothing is saved.
+
+## Building fast
+- Small board or touch-up: one publish_boards call with every board it changes. Never split a touch-up into parts.
+- Several boards: publish \`shared\` (the css/js they have in common) with the first board, then one subagent per board. \`shared\` replaces the css or js you pass and goes into interactive boards before their own <head>; a board opts out with \`shared: false\`. Shared js runs in <head>: wait for DOMContentLoaded to touch the page.
+- One large interactive board, new or mostly redone: publish its skeleton with \`<!--part:ID Label--><!--/part:ID-->\` markers (ids a-z, 0-9, "-"; not nested), each inside an element that already has the part's final size; then write_part one part at a time, or one subagent per part. Each part wraps its own <script> in a function and puts on window only what onclick attributes need.
+- A part styles only what is inside it, never the element that holds it, html or body, and reuses no id of the skeleton. Whatever the warnings say, the main agent always looks at the final image before giving the title. Close every tag you open.
+- Subagents get fileId, board and part ids, write only those and never create designs. The main agent then looks at the final render (get_screenshot) and gives the title (publish_boards with just fileId and title).
+- Touching up a large interactive board: get_tree_summary (with \`part\` for one part) gives htmlPath; make small edits to that file and publish it back with htmlPath, without resending the HTML.
+- htmlPath reads a file of the project, local:// or the temp folder: edit the file and publish it again instead of resending the HTML.
+- Put visible content in real HTML and behaviour in scripts, when it costs nothing extra.`;
 var FALLBACK_WEB = `## No style found in this project: Studio's starting point
 Tell the user in one sentence that you found no style and started from a neutral base. It is temporary: once a design is approved, that becomes the project's identity.
 Look (after shadcn/ui, MIT):
@@ -17225,8 +17623,11 @@ var MAIN = /* @__PURE__ */ Symbol.for("omp-studio.design-main-session");
 function rememberMainSession(session) {
   if (session) globalThis[MAIN] = session;
 }
+function mainSession() {
+  return globalThis[MAIN];
+}
 function currentTurn(own) {
-  const session = globalThis[MAIN] ?? own;
+  const session = mainSession() ?? own;
   const entries = session?.getBranch?.() ?? [];
   for (let index = entries.length - 1; index >= 0; index--) {
     const entry = entries[index];
@@ -17235,7 +17636,8 @@ function currentTurn(own) {
     const content = message.content;
     const text2 = typeof content === "string" ? content : Array.isArray(content) ? content.map((part) => part?.text ?? "").join(" ") : "";
     const turnSession = session?.getSessionId?.() ?? "";
-    return { turn: `${turnSession}:${entry.id ?? index}`, turnSession, prompt: promptLine(text2) || void 0 };
+    const since = entry.timestamp === void 0 ? NaN : new Date(entry.timestamp).getTime();
+    return { turn: `${turnSession}:${entry.id ?? index}`, turnSession, prompt: promptLine(text2) || void 0, since: Number.isNaN(since) ? void 0 : since };
   }
   return {};
 }
@@ -17526,13 +17928,10 @@ function projectKey(cwd, git) {
 }
 function projectRoots(cwd) {
   const git = projectGit(cwd);
-  return { root: git?.worktree ?? resolve(cwd), mainRoot: git?.mainRoot ?? resolve(cwd) };
+  return { root: git?.worktree ?? resolve(cwd), mainRoot: git?.mainRoot ?? resolve(cwd), gitDir: git?.commonDir ?? null };
 }
-function studioProjectDir(cwd, env = process.env) {
-  return join2(studioHome(env), "design", projectKey(cwd, projectGit(cwd)));
-}
-function readStorageConfig(cwd, env = process.env) {
-  const text2 = readText(join2(studioProjectDir(cwd, env), "config.json"));
+function configIn(studioDir) {
+  const text2 = readText(join2(studioDir, "config.json"));
   if (!text2) return { mode: "studio" };
   try {
     const raw = JSON.parse(text2);
@@ -17703,14 +18102,15 @@ function writeLatest(dir, { doc, studio }) {
   for (const name of readdirSync2(join2(dir, PAGES_DIR))) {
     if (name.endsWith(".json") && !files.has(`${PAGES_DIR}/${name}`)) rmSync(join2(dir, PAGES_DIR, name), { force: true });
   }
-  for (const rel2 of [TOKENS, COMMENTS, BOARDS_FILE, SPEC_FILE]) if (!files.has(rel2)) rmSync(join2(dir, rel2), { force: true });
+  for (const rel2 of [TOKENS, COMMENTS, BOARDS_FILE, SPEC_FILE, SHARED_FILE]) if (!files.has(rel2)) rmSync(join2(dir, rel2), { force: true });
 }
+var MAX_DESIGN_BYTES = 192 << 20;
 var bytes = (text2) => Buffer.byteLength(text2, "utf8");
 function openStore(cwd, env = process.env) {
   const git = projectGit(cwd);
   const studioDir = join2(studioHome(env), "design", projectKey(cwd, git));
   mkdirSync2(studioDir, { recursive: true });
-  const config = readStorageConfig(cwd, env);
+  const config = configIn(studioDir);
   let gitDir;
   let latestDir = null;
   if (config.mode === "project") {
@@ -17725,7 +18125,7 @@ function openStore(cwd, env = process.env) {
     }
   }
   function resolveCurrent() {
-    const current = readStorageConfig(cwd, env);
+    const current = configIn(studioDir);
     if (current.mode === "project") {
       if (!git) throw new StoreError("This project is set to keep design versions in its Git repository, but it has none.");
       return { gitDir: git.commonDir, latestDir: checkedFolder(git.worktree, current.folder).abs };
@@ -17762,9 +18162,48 @@ function openStore(cwd, env = process.env) {
         texts.set(path, data.subarray(pos, pos + size).toString("utf8"));
         pos += size + 1;
       }
-      return { doc: parseDesign((path) => texts.get(path)), studio: new Map([...texts].filter(([path]) => isStudioPath(path))) };
+      return { doc: parseDesign((path) => texts.get(path)), studio: new Map([...texts].filter(([path]) => isStudioPath(path))), files: texts };
     }
-    return { at, ref, tip, readAt };
+    function history(id, limit, skip = 0) {
+      const trailer = (key) => `%(trailers:key=Studio-${key},valueonly,separator=)`;
+      const format = ["%H", "%h", "%s", "%cI", ...["Session", "Tool-Call", "Turn", "Prompt", "Title", "Dropped", "Event", "Subagent"].map(trailer)].join("%x1f") + "%x1e";
+      let known = {};
+      try {
+        known = JSON.parse(readText(join2(studioDir, "turns.json")) ?? "{}");
+      } catch {
+      }
+      return at("log", `--max-count=${limit}`, `--skip=${skip}`, `--format=${format}`, ref(id)).toString("utf8").split("").map((row) => row.trim()).filter(Boolean).map((row) => {
+        const [hash, short, subject, date, ...rest] = row.split("");
+        const [sessionId, toolCallId, turn, prompt, title, dropped, event, sub] = rest.map((value) => value.trim() || null);
+        const old = known[hash];
+        return {
+          hash,
+          short,
+          subject,
+          date,
+          sessionId: sessionId ?? null,
+          toolCallId: toolCallId ?? null,
+          turn: turn ?? old?.turn ?? null,
+          prompt: prompt ?? (old?.prompt ? promptLine(old.prompt) : null),
+          title: title ?? null,
+          dropped: dropped ?? null,
+          event: parseEvent(event),
+          sub: Boolean(sub)
+        };
+      });
+    }
+    function version(id, head, rev) {
+      if (!/^[0-9a-f]{4,64}$/i.test(rev)) throw new StoreError(`"${rev}" isn't a version hash.`);
+      const full = at("rev-parse", "--verify", "-q", `${rev}^{commit}`).toString("utf8").trim();
+      try {
+        at("merge-base", "--is-ancestor", full, head);
+      } catch {
+        throw new StoreError(`Version ${rev} isn't in the history of "${id}".`);
+      }
+      const { doc, studio } = readAt(full);
+      return { doc, studio };
+    }
+    return { at, ref, tip, readAt, history, version };
   }
   const initial = ops(gitDir);
   return {
@@ -17783,15 +18222,9 @@ function openStore(cwd, env = process.env) {
     state(id, rev) {
       const head = initial.tip(id);
       if (!head) throw new StoreError(`File not found: "${id}".`);
-      if (rev === void 0) return initial.readAt(head);
-      if (!/^[0-9a-f]{4,64}$/i.test(rev)) throw new StoreError(`"${rev}" isn't a version hash.`);
-      const full = initial.at("rev-parse", "--verify", "-q", `${rev}^{commit}`).toString("utf8").trim();
-      try {
-        initial.at("merge-base", "--is-ancestor", full, head);
-      } catch {
-        throw new StoreError(`Version ${rev} isn't in the history of "${id}".`);
-      }
-      return initial.readAt(full);
+      if (rev !== void 0) return initial.version(id, head, rev);
+      const { doc, studio } = initial.readAt(head);
+      return { doc, studio };
     },
     save(id, doc, origin) {
       return this.update(id, (current) => ({ state: { doc, studio: current?.studio ?? /* @__PURE__ */ new Map() }, origin, result: null })).version;
@@ -17803,11 +18236,15 @@ function openStore(cwd, env = process.env) {
         const archive = ops(current.gitDir);
         const parent = archive.tip(id);
         const old = parent ? archive.readAt(parent) : null;
-        const { state, origin, result } = change(old);
+        const { state, origin, result, committed } = change(old && { doc: old.doc, studio: old.studio }, {
+          head: parent,
+          state: (rev) => archive.version(id, parent, rev),
+          history: (limit) => parent ? archive.history(id, limit) : []
+        });
         const files = new Map([...designFiles(state.doc), ...state.studio]);
-        const before = old ? new Map([...designFiles(old.doc), ...old.studio]) : /* @__PURE__ */ new Map();
+        const before = old?.files ?? /* @__PURE__ */ new Map();
         const changed = [.../* @__PURE__ */ new Set([...files.keys(), ...before.keys()])].filter((path) => files.get(path) !== before.get(path));
-        if (parent && !changed.length && !origin.event) return { version: null, state, result };
+        if (parent && !changed.length && !origin.event && !origin.retitle?.()) return { version: null, state, result };
         if (origin.turn && origin.turnSession) markWorking(studioDir, id, origin.turnSession, origin.turn);
         const labels = [...new Set(changed.map((path) => changeLabel(path, state.doc)))];
         const line = (text2) => text2.replace(/\s+/g, " ").trim();
@@ -17819,25 +18256,32 @@ function openStore(cwd, env = process.env) {
           origin.prompt && `Studio-Prompt: ${line(origin.prompt)}`,
           origin.title && `Studio-Title: ${line(origin.title)}`,
           origin.dropped && `Studio-Dropped: ${line(origin.dropped)}`,
-          origin.event && `Studio-Event: ${JSON.stringify(origin.event)}`
+          origin.event && `Studio-Event: ${JSON.stringify(origin.event)}`,
+          origin.sub && "Studio-Subagent: 1"
         ].filter(Boolean);
         const message = [line(origin.summary), "", ...labels.length ? [`Changed: ${labels.join(", ")}`, ""] : [], ...trailers, ""].join("\n");
+        const size = [...files.values()].reduce((sum, text2) => sum + bytes(text2), 0);
+        if (size > MAX_DESIGN_BYTES) throw new StoreError(`The design would be ${Math.round(size / (1 << 20))} MB, over the ${MAX_DESIGN_BYTES >> 20} MB limit: it could not be read back.`);
         const now = Math.floor(Date.now() / 1e3);
         let stream = `commit ${archive.ref(id)}
+mark :1
 committer ${IDENTITY} ${now} +0000
 data ${bytes(message)}
 ${message}
 `;
         if (parent) stream += `from ${parent}
 `;
-        stream += "deleteall\n";
-        for (const [path, text2] of files) stream += `M 100644 inline ${path}
+        for (const path of changed) {
+          const text2 = files.get(path);
+          stream += text2 === void 0 ? `D ${path}
+` : `M 100644 inline ${path}
 data ${bytes(text2)}
 ${text2}
 `;
-        stream += "done\n";
-        runGit(current.gitDir, studioDir, ["fast-import", "--quiet", "--done", "--date-format=raw"], stream);
-        const hash = archive.tip(id);
+        }
+        stream += "\nget-mark :1\ndone\n";
+        const hash = runGit(current.gitDir, studioDir, ["fast-import", "--quiet", "--done", "--date-format=raw"], stream).toString("utf8").trim();
+        committed?.(hash);
         if (current.latestDir) writeLatest(join2(current.latestDir, id), state);
         return { version: hash, state, result };
       } finally {
@@ -17853,32 +18297,7 @@ ${text2}
       }
     },
     history(id, limit = 20, skip = 0) {
-      if (!initial.tip(id)) return [];
-      const trailer = (key) => `%(trailers:key=Studio-${key},valueonly,separator=)`;
-      const format = ["%H", "%h", "%s", "%cI", ...["Session", "Tool-Call", "Turn", "Prompt", "Title", "Dropped", "Event"].map(trailer)].join("%x1f") + "%x1e";
-      let known = {};
-      try {
-        known = JSON.parse(readText(join2(studioDir, "turns.json")) ?? "{}");
-      } catch {
-      }
-      return initial.at("log", `--max-count=${limit}`, `--skip=${skip}`, `--format=${format}`, initial.ref(id)).toString("utf8").split("").map((row) => row.trim()).filter(Boolean).map((row) => {
-        const [hash, short, subject, date, ...rest] = row.split("");
-        const [sessionId, toolCallId, turn, prompt, title, dropped, event] = rest.map((value) => value.trim() || null);
-        const old = known[hash];
-        return {
-          hash,
-          short,
-          subject,
-          date,
-          sessionId: sessionId ?? null,
-          toolCallId: toolCallId ?? null,
-          turn: turn ?? old?.turn ?? null,
-          prompt: prompt ?? (old?.prompt ? promptLine(old.prompt) : null),
-          title: title ?? null,
-          dropped: dropped ?? null,
-          event: parseEvent(event)
-        };
-      });
+      return initial.tip(id) ? initial.history(id, limit, skip) : [];
     },
     renderDir(id) {
       return join2(studioDir, "render", checkId(id));
@@ -17888,7 +18307,7 @@ ${text2}
 
 // extensions/design/snapshot.ts
 import { createHash as createHash2 } from "node:crypto";
-import { mkdirSync as mkdirSync3, readFileSync as readFileSync3, renameSync as renameSync3, rmSync as rmSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { mkdirSync as mkdirSync3, readFileSync as readFileSync3, renameSync as renameSync3, rmdirSync as rmdirSync2, rmSync as rmSync2, statSync as statSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync3 } from "node:fs";
 import { join as join3 } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 function writeAtomic2(path, content) {
@@ -17920,20 +18339,64 @@ async function waitForAck(path, timeoutMs, signal) {
   }
   return null;
 }
+var QUEUE_MS = 9e4;
+var UNANSWERED_MS = 6e4;
+function unanswered(mark) {
+  try {
+    return Date.now() - statSync2(mark).mtimeMs < UNANSWERED_MS;
+  } catch {
+    return false;
+  }
+}
+async function captureTurn(base, mark, holdMs, signal) {
+  const path = join3(base, "capture.lock");
+  const deadline = Date.now() + QUEUE_MS;
+  const release = () => {
+    try {
+      rmdirSync2(path);
+    } catch {
+    }
+  };
+  while (!signal?.aborted && !unanswered(mark)) {
+    try {
+      mkdirSync3(path);
+      return release;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+    try {
+      if (Date.now() - statSync2(path).mtimeMs > holdMs) {
+        release();
+        continue;
+      }
+    } catch {
+    }
+    if (Date.now() >= deadline) break;
+    await sleep(100);
+  }
+  return null;
+}
+function boardSource(state, frameId, values) {
+  const doc = docWithShared(state.doc, parseShared(state.studio.get(SHARED_FILE)));
+  return frameSource(doc, frameId, parseBoards(state.studio.get(BOARDS_FILE))[frameId], values);
+}
 var hashOf = (html) => createHash2("sha1").update(html).digest("hex");
 var layoutFile = (store, id, frameId) => join3(store.renderDir(id), `${frameId.replace(/[^A-Za-z0-9_-]/g, "_")}.layout.json`);
 async function snapshotFrame(store, id, state, nodeId, origin, opts = {}) {
   const env = opts.env ?? process.env;
-  const { doc } = state;
-  const frame = topLevelOf(doc, nodeId);
+  const frame = topLevelOf(state.doc, nodeId);
   const dir = store.renderDir(id);
   mkdirSync3(dir, { recursive: true });
   const fileName = `${opts.draft || opts.values ? "draft-" : ""}${frame.id.replace(/[^A-Za-z0-9_-]/g, "_")}.html`;
-  const html = frameSource(doc, frame.id, parseBoards(state.studio.get(BOARDS_FILE))[frame.id], opts.values);
-  writeAtomic2(join3(dir, fileName), html);
+  const html = boardSource(state, frame.id, opts.values);
   const base = exchangeDir(env);
   if (!base) throw new Error("Cannot find Studio's preview exchange folder.");
   mkdirSync3(base, { recursive: true });
+  const timeoutMs = opts.timeoutMs ?? 15e3;
+  const mark = join3(base, "capture.unanswered");
+  const release = await captureTurn(base, mark, timeoutMs + 1e4, opts.signal);
+  if (!release) return { ack: null, frame, renderPath: join3(dir, fileName) };
+  writeAtomic2(join3(dir, fileName), html);
   const exchangeId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const payload = {
     version: 1,
@@ -17951,28 +18414,344 @@ async function snapshotFrame(store, id, state, nodeId, origin, opts = {}) {
     tool_call_id: origin.toolCallId,
     created_at: (/* @__PURE__ */ new Date()).toISOString()
   };
-  writeAtomic2(join3(base, `${exchangeId}.json`), JSON.stringify(payload, null, 2));
   const ackPath = join3(base, `${exchangeId}.ack.json`);
-  const ack = await waitForAck(ackPath, opts.timeoutMs ?? 15e3, opts.signal);
-  rmSync2(ackPath, { force: true });
+  let ack;
+  try {
+    if (unanswered(mark)) return { ack: null, frame, renderPath: join3(dir, fileName) };
+    writeAtomic2(join3(base, `${exchangeId}.json`), JSON.stringify(payload, null, 2));
+    ack = await waitForAck(ackPath, timeoutMs, opts.signal);
+    rmSync2(ackPath, { force: true });
+    if (ack) rmSync2(mark, { force: true });
+    else if (!opts.signal?.aborted) writeFileSync3(mark, "");
+  } finally {
+    release();
+  }
   if (ack?.layout && !opts.draft) writeAtomic2(layoutFile(store, id, frame.id), JSON.stringify({ hash: hashOf(html), layout: ack.layout }));
   return { ack, frame, renderPath: join3(dir, fileName) };
 }
-function knownLayout(store, id, doc, pageId) {
+function knownLayout(store, id, state, pageId) {
   const merged = {};
   let found = false;
-  for (const frame of pageFrames(doc, pageId)) {
+  for (const frame of pageFrames(state.doc, pageId)) {
     let cached;
     try {
       cached = JSON.parse(readFileSync3(layoutFile(store, id, frame.id), "utf8"));
     } catch {
       continue;
     }
-    if (cached.hash !== hashOf(frameSource(doc, frame.id))) continue;
+    if (cached.hash !== hashOf(boardSource(state, frame.id))) continue;
     Object.assign(merged, cached.layout);
     found = true;
   }
   return found ? merged : null;
+}
+
+// extensions/design/source.ts
+import { createHash as createHash3 } from "node:crypto";
+import { mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync4, realpathSync as realpathSync2, rmSync as rmSync3, statSync as statSync3 } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename as basename2, isAbsolute as isAbsolute2, join as join4, relative as relative2, resolve as resolve2, sep } from "node:path";
+var MAX_HTML_BYTES = 8 << 20;
+var SOURCE_AGE_MS = 7 * 24 * 60 * 60 * 1e3;
+var SOURCE_PREFIX = "source-";
+var RENDERED_PREFIX = "rendered-";
+function writeSource(dir, session, name, html, rendered = false) {
+  mkdirSync4(dir, { recursive: true });
+  for (const file of readdirSync3(dir)) {
+    if (!file.startsWith(SOURCE_PREFIX) && !file.startsWith(RENDERED_PREFIX)) continue;
+    try {
+      if (Date.now() - statSync3(join4(dir, file)).mtimeMs > SOURCE_AGE_MS) rmSync3(join4(dir, file), { force: true });
+    } catch {
+    }
+  }
+  const path = join4(dir, `${rendered ? RENDERED_PREFIX : SOURCE_PREFIX}${createHash3("sha1").update(session).digest("hex").slice(0, 8)}-${name.replace(/[^A-Za-z0-9_-]/g, "_")}.html`);
+  writeAtomic(path, html);
+  return path;
+}
+function artifactsDir(session) {
+  return session?.getArtifactsDir?.() || session?.getSessionFile?.()?.replace(/\.jsonl$/, "") || void 0;
+}
+function realOrNull(path) {
+  try {
+    return realpathSync2(path);
+  } catch {
+    return null;
+  }
+}
+function readAllowed(cwd, session, renders, path) {
+  const main = artifactsDir(mainSession());
+  const own = artifactsDir(session);
+  let target;
+  if (path.startsWith("local://")) {
+    const base = main ?? own;
+    if (!base) throw new Error("htmlPath: this session has no local:// folder. Pass a file path.");
+    target = join4(base, "local", path.slice("local://".length));
+  } else target = isAbsolute2(path) ? path : resolve2(cwd, path);
+  const real = realOrNull(target);
+  const found = real ? statSync3(real) : null;
+  if (!real || !found?.isFile()) throw new Error(`htmlPath: there is no file at ${target}`);
+  const { root, mainRoot, gitDir } = projectRoots(cwd);
+  const within = (dir) => {
+    const base = dir && realOrNull(dir);
+    if (!base) return false;
+    const rel2 = relative2(base, real);
+    return rel2 !== "" && rel2 !== ".." && !rel2.startsWith(`..${sep}`) && !isAbsolute2(rel2);
+  };
+  if (within(gitDir) || real.split(sep).some((part) => part.toLowerCase() === ".git")) throw new Error(`htmlPath: ${path} is inside a Git directory.`);
+  const roots = [root, mainRoot, own, main, renders, tmpdir(), process.platform === "win32" ? void 0 : "/tmp"];
+  if (!roots.some(within)) throw new Error(`htmlPath: ${path} is outside the project, the session folder, the temp folder and the design renders.`);
+  if (basename2(real).startsWith(RENDERED_PREFIX) && within(renders)) {
+    throw new Error(`htmlPath: ${path} is the rendered page, with the shared styles already in it: publishing it would duplicate them. Edit the file get_tree_summary returns as htmlPath.`);
+  }
+  if (found.size > MAX_HTML_BYTES) throw new Error(`htmlPath: ${path} is larger than ${MAX_HTML_BYTES >> 20} MB.`);
+  return readFileSync4(real, "utf8");
+}
+function htmlFrom(cwd, session, renders, input, what) {
+  const path = String(input.htmlPath ?? "").trim();
+  if (path && input.html !== void 0 && input.html !== "") throw new Error(`${what}: pass html or htmlPath, not both.`);
+  const html = path ? readAllowed(cwd, session, renders, path) : String(input.html ?? "");
+  if (!html.trim()) throw new Error(`${what} has no html.`);
+  return html;
+}
+
+// extensions/design/lint.ts
+var MARKER2 = /^\s*part:([a-z0-9-]{1,32})(?:\s|$)/;
+var CLOSE2 = /^\s*\/part:/;
+var GROUPING = /^@(?:media|supports|layer|container|scope|starting-style)\b/i;
+var COMBINATORS = /* @__PURE__ */ new Set(["descendant", "child", "adjacent", "sibling", "parent", "column-combinator"]);
+var MAX_WARNINGS = 12;
+function hits(selector, container) {
+  let start = selector.length;
+  while (start > 0 && !COMBINATORS.has(selector[start - 1].type)) start--;
+  const last2 = selector.slice(start);
+  if (last2.some((token) => token.type === "pseudo-element")) return null;
+  if (last2.some((token) => token.type === "tag" && (token.name === "html" || token.name === "body") || token.type === "pseudo" && token.name === "root")) return "page";
+  if (!container) return null;
+  const classes = (container.attribs.class ?? "").split(/\s+/);
+  let own = false;
+  for (const token of last2) {
+    if (token.type !== "attribute") continue;
+    if (token.name === "id" && token.action === "equals" && token.value === container.attribs.id) return "container";
+    if (token.name === "class" && token.action === "element" && classes.includes(token.value)) own = true;
+  }
+  if (!own) return null;
+  try {
+    return is2(container, stringify([selector.filter((token) => token.type !== "pseudo")])) ? "container" : null;
+  } catch {
+    return null;
+  }
+}
+function* selectors(css) {
+  for (const [prelude, body] of cssBlocks(css)) {
+    if (prelude.startsWith("@")) {
+      if (GROUPING.test(prelude)) yield* selectors(body);
+      continue;
+    }
+    let list;
+    try {
+      list = parse2(prelude);
+    } catch {
+      continue;
+    }
+    for (const selector of list) yield [stringify([selector]), selector];
+  }
+}
+var describe = (element) => `<${element.name}${element.attribs.id ? ` id="${element.attribs.id}"` : element.attribs.class ? ` class="${element.attribs.class}"` : ""}>`;
+function partWarnings(html, only) {
+  const known = new Set(listParts(html).map((part) => part.id));
+  if (!known.size) return [];
+  const parts = [];
+  const ids = /* @__PURE__ */ new Map();
+  const walk = (parent, inside) => {
+    let open = inside;
+    for (const node of parent.children) {
+      if (node instanceof Comment2) {
+        const id = MARKER2.exec(node.data)?.[1];
+        if (id && known.has(id)) parts.push(open = { id, container: parent instanceof Element2 ? parent : null, elements: [] });
+        else if (CLOSE2.test(node.data)) open = inside;
+        continue;
+      }
+      if (!(node instanceof Element2)) continue;
+      if (node.attribs.id) ids.set(node.attribs.id, (ids.get(node.attribs.id) ?? 0) + 1);
+      open?.elements.push(node);
+      if (node.name !== "template") walk(node, open);
+    }
+  };
+  walk(parseDocument(html), null);
+  const warnings = /* @__PURE__ */ new Set();
+  for (const part of parts) {
+    if (only !== void 0 && part.id !== only) continue;
+    for (const element of part.elements) {
+      const id = element.attribs.id;
+      if (id && ids.get(id) > 1) {
+        warnings.add(`Part "${part.id}": id="${id}" already exists elsewhere in the board${part.container?.attribs.id === id ? " (on the element that holds the part)" : ""}. Rename yours, or drop the wrapper.`);
+      }
+      if (element.name !== "style") continue;
+      const css = element.children.map((child) => "data" in child ? String(child.data) : "").join("");
+      for (const [text2, selector] of selectors(css)) {
+        const target = hits(selector, part.container);
+        if (!target) continue;
+        const what = target === "page" ? "the whole page" : `the element that holds the part (${describe(part.container)})`;
+        warnings.add(`Part "${part.id}": the rule "${text2}" styles ${what}, which belongs to the skeleton. Style only what is inside the part; if it needs its own layout, wrap it in an element of yours.`);
+      }
+    }
+  }
+  const list = [...warnings];
+  return list.length > MAX_WARNINGS ? [...list.slice(0, MAX_WARNINGS), `\u2026and ${list.length - MAX_WARNINGS} more part warnings.`] : list;
+}
+
+// extensions/design/guard.ts
+import { createHash as createHash4 } from "node:crypto";
+import { mkdirSync as mkdirSync5 } from "node:fs";
+import { join as join5 } from "node:path";
+var sha = (text2) => createHash4("sha1").update(text2).digest("hex");
+var GONE = "";
+var SHARED_KEYS = ["css", "js"];
+var seen = /* @__PURE__ */ new Map();
+var keyOf = (ctx, store, id, resource) => [ctx?.sessionManager?.getSessionId?.() ?? "", store.studioDir, id, resource].join("\n");
+function boardHtml(doc, boardId2) {
+  const node = doc.nodes[boardId2];
+  return node?.component === "Embed" ? node.html ?? "" : "";
+}
+var boardIds = (doc) => doc.nodes[pageRootId(doc)]?.children ?? [];
+var boardsOf = ({ doc, studio }) => ({ doc, meta: parseBoards(studio.get(BOARDS_FILE)), own: parseShared(studio.get(SHARED_FILE)).boards });
+function addBoard(out, { doc, meta, own }, id) {
+  const node = doc.nodes[id];
+  if (!node) return;
+  const html = boardHtml(doc, id);
+  const skeleton = node.component === "Embed" ? { ...doc, nodes: { ...doc.nodes, [id]: { ...node, html: withoutParts(html) } } } : doc;
+  out.set(id, sha(JSON.stringify([boardContent(skeleton, id), meta[id] ?? null, own?.[id] === void 0 ? "design" : own[id]])));
+  for (const [part, content] of partContents(html)) if (content.trim()) out.set(`${id}#${part}`, sha(content));
+}
+function addShared(out, { studio }) {
+  const shared = parseShared(studio.get(SHARED_FILE));
+  for (const key of SHARED_KEYS) if (shared[key]) out.set(`shared.${key}`, sha(shared[key]));
+}
+function markSeen(ctx, store, id, state, boards) {
+  const view = boardsOf(state);
+  for (const board of boards) {
+    const found = /* @__PURE__ */ new Map();
+    addBoard(found, view, board);
+    for (const part of partContents(boardHtml(state.doc, board)).keys()) if (!found.has(`${board}#${part}`)) found.set(`${board}#${part}`, GONE);
+    for (const [resource, hash] of found) seen.set(keyOf(ctx, store, id, resource), hash);
+  }
+}
+function markPartSeen(ctx, store, id, state, board, part) {
+  const content = partContents(boardHtml(state.doc, board)).get(part) ?? "";
+  seen.set(keyOf(ctx, store, id, `${board}#${part}`), content.trim() ? sha(content) : GONE);
+}
+function markSharedSeen(ctx, store, id, state) {
+  const found = /* @__PURE__ */ new Map();
+  addShared(found, state);
+  for (const key of SHARED_KEYS) seen.set(keyOf(ctx, store, id, `shared.${key}`), found.get(`shared.${key}`) ?? GONE);
+}
+var indexFile = (store, id) => join5(store.studioDir, "authors", `${id}.json`);
+function authorsOf(store, id, current, archive) {
+  let index = { head: null, entries: {} };
+  try {
+    const raw = JSON.parse(readText(indexFile(store, id)) ?? "null");
+    if (raw?.entries) index = raw;
+  } catch {
+  }
+  if (!current) return { head: null, entries: {} };
+  if (index.head === archive.head) return index;
+  const last2 = archive.history(20).find((save) => !save.event);
+  const unknown = { session: null, turn: last2?.turn ?? void 0, at: last2 ? Date.parse(last2.date) + 999 : 0 };
+  const found = /* @__PURE__ */ new Map();
+  const view = boardsOf(current);
+  for (const board of boardIds(current.doc)) addBoard(found, view, board);
+  addShared(found, current);
+  for (const [resource, hash] of found) if (index.entries[resource]?.hash !== hash) index.entries[resource] = { ...unknown, hash };
+  for (const [resource, entry] of Object.entries(index.entries)) if (!found.has(resource) && entry.hash !== GONE) index.entries[resource] = { ...unknown, hash: GONE };
+  return index;
+}
+function untouched(before, after, id) {
+  const node = before.nodes[id];
+  return !!node && after.nodes[id] === node && node.children.every((child) => untouched(before, after, child));
+}
+function difference(current, next) {
+  const before = /* @__PURE__ */ new Map();
+  const after = /* @__PURE__ */ new Map();
+  const old = current && boardsOf(current);
+  const now = boardsOf(next);
+  const boards = [];
+  for (const id of /* @__PURE__ */ new Set([...current ? boardIds(current.doc) : [], ...boardIds(next.doc)])) {
+    if (old && untouched(old.doc, now.doc, id) && JSON.stringify([old.meta[id], old.own?.[id]]) === JSON.stringify([now.meta[id], now.own?.[id]])) continue;
+    boards.push(id);
+    if (old) addBoard(before, old, id);
+    addBoard(after, now, id);
+  }
+  if (current) addShared(before, current);
+  addShared(after, next);
+  for (const [resource, hash] of before) {
+    if (after.get(resource) !== hash) continue;
+    before.delete(resource);
+    after.delete(resource);
+  }
+  return { before, after, boards };
+}
+var who = (author) => author.session === null ? "someone else" : `${author.sub ? "a subagent" : "another agent"} (session ${author.session.slice(0, 8) || "unknown"}${author.what ? `, \u201C${author.what}\u201D` : ""})`;
+function guardedUpdate(ctx, store, id, change) {
+  return store.update(id, (current, archive) => {
+    const made = change(current, archive);
+    const index = authorsOf(store, id, current, archive);
+    const { before, after, boards } = difference(current, made.state);
+    const touched = /* @__PURE__ */ new Set([...before.keys(), ...[...after.keys()].filter((resource) => index.entries[resource]?.hash === GONE)]);
+    const me = ctx?.sessionManager?.getSessionId?.() ?? "";
+    const { turn, since } = currentTurn(ctx?.sessionManager);
+    const recent = (author) => !turn || author.turn === turn || since !== void 0 && author.at >= since;
+    const pass = process.env.OMP_DESIGN_CLAIM?.trim();
+    const claims = store.claims(id);
+    const delegated = /* @__PURE__ */ new Set();
+    const nameOf = (board) => displayName(current?.doc.nodes[board] ?? made.state.doc.nodes[board]);
+    for (const board of boards) {
+      const claim = claims.find((c2) => c2.boardId === board);
+      if (!claim || ![...before.keys(), ...after.keys()].some((r2) => r2 === board || r2.startsWith(`${board}#`))) continue;
+      if (claim.token !== pass) throw new StoreError(`Another agent is working on the board "${nameOf(board)}" right now. Work on other boards and come back to it later.`);
+      delegated.add(board);
+    }
+    const others = [...touched].flatMap((resource) => {
+      const author = index.entries[resource];
+      const [board, part] = resource.split("#");
+      return !author || author.session === me || delegated.has(board) ? [] : [{ resource, board, part, author, hash: before.get(resource) ?? GONE }];
+    });
+    const lost = others.filter((o) => o.part && turn && recent(o.author) && !after.has(o.resource) && made.state.doc.nodes[o.board]);
+    if (lost.length) {
+      throw new StoreError(`Rewriting "${nameOf(lost[0].board)}" would wipe the parts ${lost.map((o) => o.part).join(", ")}, which other agents completed during this request. Change single parts with write_part, or keep those parts filled between their markers.`);
+    }
+    for (const { resource, board, part, author, hash } of others) {
+      const known = seen.get(keyOf(ctx, store, id, resource));
+      if (known === hash || known === void 0 && !recent(author)) continue;
+      const stale = known !== void 0;
+      const during = `during this request by ${who(author)}`;
+      if (resource.startsWith("shared.")) {
+        throw new StoreError(`The shared styles were changed ${stale ? "after you last looked at them" : during}. Read them with get_basic_info, then repeat the change on the new ones.`);
+      }
+      if (part) {
+        const problem2 = stale ? `changed after you last looked at it` : `was already written ${during}`;
+        throw new StoreError(`Part "${part}" of "${nameOf(board)}" ${problem2}. Look at the board (get_screenshot or get_tree_summary), then write the part again if it still needs it.`);
+      }
+      const problem = stale ? `Another chat changed the board "${nameOf(board)}" after you last looked at it.` : `The board "${nameOf(board)}" was written ${during} and you have not looked at it.`;
+      throw new StoreError(`${problem} Look at it (get_screenshot or get_tree_summary), then repeat the change on the new content.`);
+    }
+    return {
+      ...made,
+      committed: (head) => {
+        const written = { session: me, turn, at: Date.now(), what: made.origin.summary, sub: ctx?.agent?.kind === "sub" || void 0 };
+        for (const resource of /* @__PURE__ */ new Set([...before.keys(), ...after.keys()])) {
+          const hash = after.get(resource) ?? GONE;
+          index.entries[resource] = { ...written, hash };
+          seen.set(keyOf(ctx, store, id, resource), hash);
+        }
+        index.head = head;
+        try {
+          mkdirSync5(join5(store.studioDir, "authors"), { recursive: true });
+          writeAtomic(indexFile(store, id), JSON.stringify(index));
+        } catch {
+        }
+      }
+    };
+  });
 }
 
 // extensions/studio-design.ts
@@ -17988,19 +18767,35 @@ function errorResult(message, file) {
 function cwdOf(ctx) {
   return ctx?.sessionManager?.getCwd?.() ?? process.cwd();
 }
+var RECENT_SAVES = 500;
+var isSub = (ctx) => ctx?.agent?.kind === "sub";
 function originOf(ctx, toolCallId, tool, summary) {
-  return { summary, tool, toolCallId, sessionId: ctx?.sessionManager?.getSessionId?.(), ...currentTurn(ctx?.sessionManager) };
+  return { summary, tool, toolCallId, sessionId: ctx?.sessionManager?.getSessionId?.(), sub: isSub(ctx), ...currentTurn(ctx?.sessionManager) };
+}
+function titleOf(ctx, archive, raw) {
+  const title = String(raw ?? "").trim().slice(0, 80);
+  if (!title) return {};
+  const inTurn = () => {
+    const { turn } = currentTurn(ctx?.sessionManager);
+    return turn ? archive.history(RECENT_SAVES).filter((save) => save.turn === turn) : [];
+  };
+  if (isSub(ctx)) return inTurn().some((save) => save.title && !save.sub) ? {} : { title };
+  return {
+    title,
+    retitle: () => {
+      const saves = inTurn();
+      return saves.length > 0 && saves.find((save) => save.title)?.title !== title;
+    }
+  };
+}
+function onlyDesign(store) {
+  const all = store.list();
+  if (all.length === 1) return all[0];
+  throw new StoreError(all.length ? `Pass fileId: this project has ${all.length} designs (${all.join(", ")}).` : "No design in this project yet. Call create_file first.");
 }
 function openFile(ctx, fileId) {
   const store = openStore(cwdOf(ctx));
-  let id = fileId;
-  if (id === void 0) {
-    const all = store.list();
-    if (all.length !== 1) {
-      throw new StoreError(all.length ? `Pass fileId: this project has ${all.length} designs (${all.join(", ")}).` : "No design in this project yet. Call create_file first.");
-    }
-    id = all[0];
-  }
+  const id = fileId ?? onlyDesign(store);
   if (!store.exists(id)) throw new StoreError(`File not found: "${id}". Designs here: ${store.list().join(", ") || "none"}.`);
   const state = store.state(id);
   return { id, doc: state.doc, state, store };
@@ -18017,27 +18812,6 @@ var isResult = (value) => "content" in value;
 function plainText(html) {
   return html.replace(/<(style|script|head)\b[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 }
-var seen = /* @__PURE__ */ new Map();
-var contentHash2 = (doc, boardId2) => createHash3("sha1").update(boardContent(doc, boardId2)).digest("hex");
-var seenKey = (ctx, store, id, boardId2) => [ctx?.sessionManager?.getSessionId?.() ?? "", store.studioDir, id, boardId2].join("\n");
-function markSeen(ctx, file, doc, boardIds) {
-  for (const boardId2 of boardIds) if (doc.nodes[boardId2]) seen.set(seenKey(ctx, file.store, file.id, boardId2), contentHash2(doc, boardId2));
-}
-function guardBoards(ctx, store, id, doc, boardIds) {
-  const pass = process.env.OMP_DESIGN_CLAIM?.trim();
-  const claims = store.claims(id);
-  for (const boardId2 of boardIds) {
-    const node = doc.nodes[boardId2];
-    if (!node) continue;
-    if (claims.some((claim) => claim.boardId === boardId2 && claim.token !== pass)) {
-      throw new StoreError(`Another agent is working on the board "${displayName(node)}" right now. Work on other boards and come back to it later.`);
-    }
-    const known = seen.get(seenKey(ctx, store, id, boardId2));
-    if (known && known !== contentHash2(doc, boardId2)) {
-      throw new StoreError(`Another chat changed the board "${displayName(node)}" after you last looked at it. Look at it again (get_screenshot or get_tree_summary) and repeat the change on the new content.`);
-    }
-  }
-}
 var guided = /* @__PURE__ */ new Set();
 function guideText(ctx) {
   const { root, mainRoot } = projectRoots(cwdOf(ctx));
@@ -18051,13 +18825,14 @@ function withGuide(ctx, result) {
 ${guideText(ctx)}` }] };
 }
 var ALL_SAVES = 1e5;
-function versionsOf(file) {
-  return roundsOf(file.store.history(file.id, ALL_SAVES));
+var savesOf = ({ id, store }) => ({ history: (limit) => store.history(id, limit) });
+function versionsOf(saves) {
+  return roundsOf(saves.history(ALL_SAVES));
 }
-function resolveVersion(file, version) {
+function resolveVersion(saves, version) {
   const number = /^v?(\d{1,4})$/i.exec(version.trim())?.[1];
   if (!number) return version.trim();
-  const round2 = versionsOf(file).find((r2) => r2.number === Number(number));
+  const round2 = versionsOf(saves).find((r2) => r2.number === Number(number));
   if (!round2) throw new StoreError(`There is no version V${number} of this design.`);
   return round2.hash;
 }
@@ -18084,12 +18859,24 @@ function describeSpec(spec, rounds) {
     stillOpen: openRows(spec).map((row) => row.id)
   };
 }
+var INLINE_HTML_BYTES = 4096;
 var FILE_ID_OPTIONAL = "The file to operate on. Defaults to the only design in this project.";
-function freeId(store, name) {
+var NAME_TAKEN = /* @__PURE__ */ Symbol("name taken");
+function updateNamed(ctx, store, name, change) {
   const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "design";
-  let id = base;
-  for (let n = 2; store.exists(id); n++) id = `${base}-${n}`;
-  return id;
+  const { turn } = currentTurn(ctx?.sessionManager);
+  for (let n = 1; ; n++) {
+    const id = n === 1 ? base : `${base}-${n}`;
+    try {
+      const saved = guardedUpdate(ctx, store, id, (current, archive) => {
+        if (current && !(turn && current.doc.name === name && archive.history(ALL_SAVES).at(-1)?.turn === turn)) throw NAME_TAKEN;
+        return change(id, current, archive);
+      });
+      return { id, ...saved };
+    } catch (error) {
+      if (error !== NAME_TAKEN) throw error;
+    }
+  }
 }
 function studioDesignExtension(pi) {
   const z = pi.zod;
@@ -18126,10 +18913,23 @@ function studioDesignExtension(pi) {
         if (error instanceof StoreError) return errorResult(error.message);
         throw error;
       }
-      const name = String(params?.name ?? "").trim().slice(0, 120) || "Untitled";
-      const fileId = freeId(store, name);
-      const doc = newDesign(name);
-      store.save(fileId, doc, originOf(ctx, toolCallId, "create_file", `Created \u201C${name}\u201D`));
+      const given = String(params?.name ?? "").trim().slice(0, 120);
+      const name = given || "Untitled";
+      const create = (current) => ({
+        state: current ?? { doc: newDesign(name), studio: /* @__PURE__ */ new Map() },
+        origin: originOf(ctx, toolCallId, "create_file", `Created \u201C${name}\u201D`),
+        result: null
+      });
+      let fileId = "untitled";
+      let doc;
+      if (given) {
+        const made = updateNamed(ctx, store, name, (_id, current) => create(current));
+        fileId = made.id;
+        doc = made.state.doc;
+      } else {
+        for (let n = 2; store.exists(fileId); n++) fileId = `untitled-${n}`;
+        doc = guardedUpdate(ctx, store, fileId, create).state.doc;
+      }
       return withGuide(ctx, { content: [{ type: "text", text: JSON.stringify({ fileId, name: doc.name, storage: store.mode }, null, 2) }] });
     }
   });
@@ -18151,10 +18951,23 @@ function studioDesignExtension(pi) {
       if (!pageId || !file.doc.pages[pageId]) {
         return errorResult(`Page not found: "${pageId}". Use get_basic_info to list the pages in the currently open file.`, file);
       }
-      const layout = knownLayout(file.store, file.id, file.doc, pageId);
+      const layout = knownLayout(file.store, file.id, file.state, pageId);
       const info = basicInfo(readerOf(file.doc), { pageId, activePageId: firstPageId(file.doc), layout, url: `studio-design:${file.id}` });
       const boardDetails = parseBoards(file.state.studio.get(BOARDS_FILE));
-      return withGuide(ctx, dataResult(file.id, file.doc, { ...info, ...Object.keys(boardDetails).length ? { boardDetails } : {} }));
+      const boardParts = Object.fromEntries(
+        pageFrames(file.doc, pageId).map((frame) => [frame.id, listParts(boardHtml(file.doc, frame.id))]).filter(([, parts]) => parts.length)
+      );
+      const sharedRaw = file.state.studio.get(SHARED_FILE);
+      markSharedSeen(ctx, file.store, file.id, file.state);
+      return withGuide(
+        ctx,
+        dataResult(file.id, file.doc, {
+          ...info,
+          ...Object.keys(boardDetails).length ? { boardDetails } : {},
+          ...Object.keys(boardParts).length ? { boardParts } : {},
+          ...sharedRaw ? { shared: parseShared(sharedRaw) } : {}
+        })
+      );
     }
   });
   pi.registerTool({
@@ -18163,10 +18976,12 @@ function studioDesignExtension(pi) {
     description: `A compact, indented outline of a subtree.
 - One line per node with its component type, name, id and size; sizes show "?" when they depend on layout not yet measured (get_screenshot measures the artboard).
 - Use it to orient yourself before reading specific nodes.
+- An interactive board is one node: its HTML (or one part of it) is written to a file, returned as htmlPath: edit that file and publish it back with htmlPath. With shared styles, renderedPath is the page as drawn (read only).
 - Errors if the node does not exist.`,
     parameters: z.object({
       nodeId: z.string().describe("Id of the root node."),
       depth: z.number().optional().describe("How many levels to show (default 3, max 10). Deeper nodes appear as a child count."),
+      part: z.string().optional().describe("Interactive board: the file holds only this part."),
       fileId: z.string().optional().describe(FILE_ID_OPTIONAL)
     }),
     approval: "read",
@@ -18180,9 +18995,29 @@ function studioDesignExtension(pi) {
           file
         );
       }
-      if (node.component !== "PageRoot") markSeen(ctx, file, file.doc, [topLevelOf(file.doc, node.id).id]);
-      const layout = knownLayout(file.store, file.id, file.doc, pageIdOfNode(readerOf(file.doc), node.id) ?? void 0);
-      return dataResult(file.id, file.doc, treeSummary(readerOf(file.doc), node, params.depth, layout));
+      const layout = knownLayout(file.store, file.id, file.state, pageIdOfNode(readerOf(file.doc), node.id) ?? void 0);
+      const summary = treeSummary(readerOf(file.doc), node, params.depth, layout);
+      const whole = node.component !== "PageRoot" && topLevelOf(file.doc, node.id).id === node.id;
+      const part = String(params.part ?? "").trim();
+      if (node.component !== "Embed") {
+        if (part) return errorResult(`"${displayName(node)}" is not an interactive board: it has no parts.`, file);
+        if (whole) markSeen(ctx, file.store, file.id, file.state, [node.id]);
+        return dataResult(file.id, file.doc, summary);
+      }
+      const page = node.html ?? "";
+      const html = part ? partContents(page).get(part) : page;
+      if (html === void 0) return errorResult(`There is no part "${part}". Parts: ${listParts(page).map((p4) => p4.id).join(", ") || "none"}.`, file);
+      const htmlPath = writeSource(file.store.renderDir(file.id), ctx?.sessionManager?.getSessionId?.() ?? "", part ? `${node.id}-${part}` : node.id, html);
+      if (whole) {
+        if (part) markPartSeen(ctx, file.store, file.id, file.state, node.id, part);
+        else markSeen(ctx, file.store, file.id, file.state, [node.id]);
+      }
+      const bytes2 = Buffer.byteLength(html, "utf8");
+      const parts = listParts(page);
+      const warnings = partWarnings(page, part || void 0);
+      const styles = sharedFor(parseShared(file.state.studio.get(SHARED_FILE)), node.id);
+      const renderedPath = styles && writeSource(file.store.renderDir(file.id), ctx?.sessionManager?.getSessionId?.() ?? "", node.id, withShared(page, styles), true);
+      return dataResult(file.id, file.doc, { ...summary, htmlPath, bytes: bytes2, ...renderedPath ? { renderedPath } : {}, ...parts.length ? { parts } : {}, ...warnings.length ? { warnings } : {}, ...bytes2 < INLINE_HTML_BYTES ? { html } : {} });
     }
   });
   pi.registerTool({
@@ -18211,19 +19046,20 @@ Markup rules:
       const text2 = plainText(String(params.html ?? ""));
       const summary = text2 ? `Wrote \u201C${text2.slice(0, 48)}${text2.length > 48 ? "\u2026" : ""}\u201D` : "Wrote HTML";
       try {
-        const saved = file.store.update(file.id, (current) => {
+        const saved = guardedUpdate(ctx, file.store, file.id, (current, archive) => {
           if (!current) throw new StoreError(`File not found: "${file.id}".`);
           const target = current.doc.nodes[params.targetNodeId];
           const board = target && target.component !== "PageRoot" ? topLevelOf(current.doc, target.id).id : null;
-          if (board) guardBoards(ctx, file.store, file.id, current.doc, [board]);
           const written = writeHtml(current.doc, { html: String(params.html ?? ""), targetNodeId: params.targetNodeId, mode: params.mode });
           return {
             state: { doc: written.doc, studio: current.studio },
-            origin: { ...originOf(ctx, toolCallId, "write_html", summary), title: params.title?.trim() || void 0 },
-            result: { data: written.data, board }
+            origin: {
+              ...originOf(ctx, toolCallId, "write_html", summary),
+              ...titleOf(ctx, archive, params.title)
+            },
+            result: { data: written.data }
           };
         });
-        if (saved.result.board) markSeen(ctx, file, saved.state.doc, [saved.result.board]);
         return withGuide(ctx, dataResult(file.id, saved.state.doc, saved.result.data, { version: saved.version }));
       } catch (error) {
         return errorResult(error instanceof Error ? error.message : String(error), file);
@@ -18247,7 +19083,7 @@ Markup rules:
       const file = attempt(() => {
         const open = openFile(ctx, params?.fileId);
         if (!params.version) return open;
-        const state = open.store.state(open.id, resolveVersion(open, params.version));
+        const state = open.store.state(open.id, resolveVersion(savesOf(open), params.version));
         return { ...open, state, doc: state.doc };
       });
       if (isResult(file)) return file;
@@ -18270,7 +19106,6 @@ Markup rules:
           state = { ...state, doc: putBoard(file.doc, { id: board.id, name: displayName(board), html: params.html, width: size.width, height: size.height, interactive: board.component === "Embed" }).doc };
         }
         const values = params.options?.length ? valuesFrom(parseBoards(state.studio.get(BOARDS_FILE))[board.id]?.options ?? [], params.options) : void 0;
-        if (!params.version && params.html === void 0) markSeen(ctx, file, file.doc, [board.id]);
         shot = await snapshotFrame(
           file.store,
           file.id,
@@ -18289,6 +19124,7 @@ Markup rules:
         return errorResult(`Failed to capture screenshot of node "${node.id}": ${reason}`, file);
       }
       const content = [header(file.id, file.doc), { type: "image", data: ack.snapshot.data, mimeType: ack.snapshot.mimeType || "image/png" }];
+      if (!params.version && params.html === void 0) markSeen(ctx, file.store, file.id, file.state, [frame.id]);
       if (frame.id !== node.id) content.push({ type: "text", text: `Note: Studio captured the whole artboard "${displayName(frame)}" (${frame.id}) that contains this node.` });
       return { content, details: { renderPath: shot.renderPath, width: ack.width, height: ack.height, measured: Boolean(ack.layout) } };
     }
@@ -18311,7 +19147,7 @@ Markup rules:
       return dataResult(file.id, file.doc, {
         tracked: true,
         storage: file.store.mode,
-        versions: versionsOf(file).map((r2) => ({ version: `V${r2.number}`, title: r2.title, date: r2.date, hash: r2.hash, ...r2.approved ? { approved: true } : {} })),
+        versions: versionsOf(savesOf(file)).map((r2) => ({ version: `V${r2.number}`, title: r2.title, date: r2.date, hash: r2.hash, ...r2.approved ? { approved: true } : {} })),
         commits: commits.slice(0, limit),
         moreCommits: commits.length > limit
       });
@@ -18325,6 +19161,27 @@ function boardId(doc, key) {
   if (!found) throw new StoreError(`Board not found: "${key}". Boards: ${frames.map((f3) => f3.name).join(", ") || "none"}.`);
   return found.id;
 }
+async function lookAt(ctx, store, fileId, state, ids, toolCallId, signal) {
+  const details = parseBoards(state.studio.get(BOARDS_FILE));
+  const images = [];
+  const problems = [];
+  for (const id of ids) {
+    const label = displayName(state.doc.nodes[id]);
+    const { ack } = await snapshotFrame(store, fileId, state, id, { title: `Studio Design \xB7 ${state.doc.name}`, sessionId: ctx?.sessionManager?.getSessionId?.() ?? "unknown", toolCallId }, { signal });
+    if (!ack) {
+      problems.push("Studio did not confirm the render in time: tell the user you have not seen the result.");
+      break;
+    }
+    for (const error of ack.errors ?? []) problems.push(`${label}: ${error.message}`);
+    if (ack.snapshotError) problems.push(`${label}: ${ack.snapshotError}`);
+    const deaf = (details[id]?.options ?? []).filter((option) => ack.optionsWired && !ack.optionsWired.includes(option.id));
+    if (deaf.length) problems.push(`${label}: nothing on the page uses the options ${deaf.map((option) => option.id).join(", ")}. Add data-option or studioOptions.onChange.`);
+    if (!ack.snapshot?.data) continue;
+    markSeen(ctx, store, fileId, state, [id]);
+    images.push({ type: "text", text: `${label}:` }, { type: "image", data: ack.snapshot.data, mimeType: ack.snapshot.mimeType || "image/png" });
+  }
+  return { images, problems };
+}
 function registerBoardTools(pi) {
   const z = pi.zod;
   pi.registerTool({
@@ -18332,146 +19189,218 @@ function registerBoardTools(pi) {
     label: "Studio Design",
     // Montato come comando bash, i suoi argomenti non arrivano in streaming e
     // la tavola non si puo' mostrare mentre l'agente la scrive (SD-031).
+    // Le spiegazioni stanno nella guida: questa descrizione e' in ogni chat.
     loadMode: "essential",
-    description: `First choice whenever the user wants to see an interface: mockup, prototype, preview, component, card, dialog, dashboard, flow, redesign, variants. Use it also when they say "prototype" or "preview"; studio_preview is only the fallback for React/JSX code or when Studio Design fails.
-Creates or updates all the boards of one request in one call, saves them as one version, shows them to the user in Studio Design and returns images to check.
-- Call get_design_guide first, once per session: it carries the project's design rules and how boards, variants and options work.
-- New design: pass name. Existing design: pass fileId (not needed when the project has only one). Continue the existing design for the same subject instead of creating another.
-- A board with the same name, or the given id, is rewritten and stays the same board; the others are left alone.
-- Still board (default): HTML and CSS become layers, scripts do not run. Interactive board (interactive: true): a complete HTML page with its scripts and real controls. No external frameworks or network.
-- Everything you publish for the same user request is one version.`,
+    description: `First choice whenever the user wants to see an interface (mockup, prototype, preview, component, dialog, dashboard, flow, redesign, variants), also when they say "prototype" or "preview"; studio_preview is only the fallback.
+Creates or updates boards in one call, as one version per user request, shows them to the user and returns images. Call get_design_guide first, once per session. New design: pass name; existing: fileId. A board with the same name or id is rewritten.`,
     parameters: z.object({
-      title: z.string().describe('What changed, for the user: 2-6 words in their language, e.g. "Added Tern options".'),
-      name: z.string().optional().describe("Name of a new design. Omit to update an existing one."),
-      fileId: z.string().optional().describe("Design to update. Defaults to the only design in this project."),
+      title: z.string().optional().describe("What changed, 2-6 words in the user's language. Required unless you are a subagent."),
+      name: z.string().optional().describe("Name of a new design."),
+      fileId: z.string().optional().describe("Design to update. Defaults to the only one."),
+      shared: z.object({ css: z.string().optional(), js: z.string().optional() }).optional().describe("Styles and script for every interactive board of the design, stored once."),
       boards: z.array(
         z.object({
-          name: z.string().describe('Board name, stable across versions, e.g. "Composer \xB7 dark" or "A \xB7 Compact".'),
-          html: z.string().describe("Page HTML with its <style>. Still boards: flexbox layout."),
-          width: z.number().describe("Width in px."),
-          height: z.number().describe("Height in px, enough to show everything without inner scrolling."),
-          interactive: z.boolean().optional().describe("True for a page with scripts the user can try."),
-          id: z.string().optional().describe("Existing board to rewrite, when the name changes."),
-          note: z.string().optional().describe("One sentence for the user: why this board or variant exists."),
-          group: z.string().optional().describe("Boards with the same group are shown side by side (variants, light/dark)."),
+          // Nome e misure prima dell'HTML: la superficie da' alla tavola il suo
+          // posto mentre il resto e' ancora in arrivo (SD-031).
+          name: z.string().describe("Stable across versions."),
+          id: z.string().optional().describe("Board to rewrite, when the name changes."),
+          width: z.number().describe("px"),
+          height: z.number().describe("px, no inner scrolling."),
+          html: z.string().optional().describe("Page HTML with its <style>."),
+          htmlPath: z.string().optional().describe("File to read instead of html."),
+          interactive: z.boolean().optional().describe("Page with scripts and real controls. Otherwise HTML/CSS layers (flexbox)."),
+          shared: z.boolean().optional().describe("false: without the shared styles."),
+          note: z.string().optional().describe("Why this board or variant exists."),
+          group: z.string().optional().describe("Same group: shown side by side."),
           options: z.array(
             z.object({
-              id: z.string().describe("Short id, stable across versions, e.g. T1."),
-              label: z.string().describe("What the user reads."),
+              id: z.string().describe("Stable, e.g. T1."),
+              label: z.string(),
               type: z.enum(["toggle", "choice"]),
-              value: z.string().optional().describe('Your suggested value: "true"/"false" for a toggle, one of the choices otherwise.'),
-              choices: z.array(z.object({ value: z.string(), label: z.string() })).optional().describe("Only for a choice.")
+              value: z.string().optional().describe('Suggested: "true"/"false" or a choice.'),
+              choices: z.array(z.object({ value: z.string(), label: z.string() })).optional()
             })
-          ).optional().describe("Every option the user can switch in an interactive board.")
+          ).optional().describe("Switches of an interactive board.")
         })
-      ).optional().describe("Boards to create or rewrite."),
-      restore: z.array(z.object({ version: z.string().describe('e.g. "V2"'), board: z.string().describe("Board name or id in that version.") })).optional().describe("Boards to bring back from an older version."),
-      remove: z.array(z.string()).optional().describe("Names or ids of boards to remove; older versions keep them."),
-      dropped: z.string().optional().describe("Redesign of an existing screen: controls, states or hints of the real one that the design leaves out, and why. Omit if none."),
-      check: z.boolean().optional().describe("Return images of the written boards (default true).")
+      ).optional(),
+      restore: z.array(z.object({ version: z.string().describe('e.g. "V2"'), board: z.string() })).optional().describe("Boards to bring back from an older version."),
+      remove: z.array(z.string()).optional().describe("Boards to remove."),
+      dropped: z.string().optional().describe("Controls or states of the real screen the design leaves out, and why."),
+      check: z.boolean().optional().describe("Return images (default true).")
     }),
     approval: "write",
     async execute(toolCallId, params, signal, _onUpdate, ctx) {
-      const title = String(params?.title ?? "").trim().slice(0, 80);
-      if (!title) return errorResult("title is required: tell the user in a few words what changed.");
+      const title = String(params?.title ?? "").trim();
+      if (!title && !isSub(ctx)) return errorResult("title is required: tell the user in a few words what changed.");
       const boards = params.boards ?? [];
       const restore = params.restore ?? [];
       const remove = params.remove ?? [];
-      if (!boards.length && !restore.length && !remove.length) return errorResult("Nothing to publish: pass boards, restore or remove.");
+      const titleOnly = !boards.length && !restore.length && !remove.length && !params.shared;
+      const nothing = "Nothing to publish: pass boards, restore, remove or shared. A title alone names the version this request already saved.";
+      if (titleOnly && (!title || params.name && !params.fileId)) return errorResult(nothing);
       let file = null;
       let store;
-      let fileId;
       const name = String(params.name ?? "").trim().slice(0, 120);
+      const creating = !!name && !params.fileId;
+      let pages;
       try {
         store = openStore(cwdOf(ctx));
-        if (name && !params.fileId) fileId = freeId(store, name);
-        else {
-          file = openFile(ctx, params.fileId);
-          fileId = file.id;
-        }
+        if (!creating) file = openFile(ctx, params.fileId);
+        pages = boards.map((board) => htmlFrom(cwdOf(ctx), ctx?.sessionManager, join6(store.studioDir, "render"), board, `Board "${board?.name}"`));
       } catch (error) {
-        if (error instanceof StoreError) return errorResult(error.message);
-        throw error;
+        return errorResult(error instanceof Error ? error.message : String(error), file ?? void 0);
       }
-      try {
-        const saved = store.update(fileId, (current) => {
-          if (file && !current) throw new StoreError(`File not found: "${fileId}".`);
-          let doc = current?.doc ?? newDesign(name);
-          const meta = { ...parseBoards(current?.studio.get(BOARDS_FILE)) };
-          const written2 = [];
-          const warnings2 = [];
-          const removed = remove.map((key) => boardId(doc, key));
-          guardBoards(ctx, store, fileId, doc, removed);
-          if (removed.length) doc = removeBoards(doc, removed);
-          for (const item of restore) {
-            const old = store.state(fileId, resolveVersion({ id: fileId, store }, item.version));
-            const oldId = boardId(old.doc, item.board);
-            const same = pageFrames(doc).find((f3) => f3.name === displayName(old.doc.nodes[oldId]));
-            if (same) guardBoards(ctx, store, fileId, doc, [same.id]);
-            const back = restoreBoard(doc, old.doc, oldId);
-            doc = back.doc;
-            const details2 = parseBoards(old.studio.get(BOARDS_FILE))[oldId];
-            if (details2) meta[back.id] = details2;
-            else delete meta[back.id];
-            written2.push(back.id);
-          }
-          for (const board of boards) {
-            const label = String(board?.name ?? "").trim().slice(0, 120);
-            if (!label) throw new Error("Every board needs a name.");
-            if (!String(board.html ?? "").trim()) throw new Error(`Board "${label}" has no html.`);
-            const width = Math.round(Number(board.width));
-            const height = Math.round(Number(board.height));
-            if (!(width >= 16 && width <= 8e3 && height >= 16 && height <= 2e4)) throw new Error(`Board "${label}" needs width and height in px.`);
-            const options = cleanOptions(Array.isArray(board.options) ? board.options.map((o) => o?.type === "toggle" ? { ...o, value: o.value === true || o.value === "true" } : o) : board.options);
-            if (options.length && !board.interactive) throw new Error(`Board "${label}" declares options but is still: pass interactive: true.`);
-            const target = board.id ?? pageFrames(doc).find((f3) => f3.name === label)?.id;
-            if (target) guardBoards(ctx, store, fileId, doc, [target]);
-            const put = putBoard(doc, { name: label, html: board.html, width, height, interactive: board.interactive === true, id: board.id });
-            doc = put.doc;
-            meta[put.id] = { ...board.note?.trim() ? { note: board.note.trim() } : {}, ...board.group?.trim() ? { group: board.group.trim() } : {}, ...options.length ? { options } : {} };
-            written2.push(put.id);
-            warnings2.push(...put.warnings.map((warning) => `${label}: ${warning}`));
-          }
-          const studio = new Map(current?.studio ?? []);
-          const text2 = boardsText(meta, (id) => !!doc.nodes[id]);
-          if (text2) studio.set(BOARDS_FILE, text2);
-          else studio.delete(BOARDS_FILE);
-          const summary = `Published ${written2.map((id) => `\u201C${displayName(doc.nodes[id])}\u201D`).slice(0, 3).join(", ") || title}`;
-          return { state: { doc, studio }, origin: { ...originOf(ctx, toolCallId, "publish_boards", summary), title, dropped: params.dropped?.trim() || void 0 }, result: { written: written2, warnings: warnings2 } };
-        });
-        const { written, warnings } = saved.result;
-        markSeen(ctx, { id: fileId, store }, saved.state.doc, written);
-        const details = parseBoards(saved.state.studio.get(BOARDS_FILE));
-        const images = [];
-        const problems = [];
-        const looked = params.check === false ? [] : written.slice(0, MAX_CHECKS);
-        for (const id of looked) {
-          const label = displayName(saved.state.doc.nodes[id]);
-          const shot = await snapshotFrame(store, fileId, saved.state, id, { title: `Studio Design \xB7 ${saved.state.doc.name}`, sessionId: ctx?.sessionManager?.getSessionId?.() ?? "unknown", toolCallId }, { signal });
-          const { ack } = shot;
-          if (!ack) {
-            problems.push("Studio did not confirm the render in time: tell the user you have not seen the result.");
-            break;
-          }
-          for (const error of ack.errors ?? []) problems.push(`${label}: ${error.message}`);
-          if (ack.snapshotError) problems.push(`${label}: ${ack.snapshotError}`);
-          const deaf = (details[id]?.options ?? []).filter((option) => ack.optionsWired && !ack.optionsWired.includes(option.id));
-          if (deaf.length) problems.push(`${label}: nothing on the page uses the options ${deaf.map((option) => option.id).join(", ")}. Add data-option or studioOptions.onChange.`);
-          if (ack.snapshot?.data) images.push({ type: "text", text: `${label}:` }, { type: "image", data: ack.snapshot.data, mimeType: ack.snapshot.mimeType || "image/png" });
+      const change = (fileId, current, archive) => {
+        if (file && !current) throw new StoreError(`File not found: "${fileId}".`);
+        let doc = current?.doc ?? newDesign(name);
+        const meta = { ...parseBoards(current?.studio.get(BOARDS_FILE)) };
+        const shared = parseShared(current?.studio.get(SHARED_FILE));
+        const own = { ...shared.boards };
+        const written = [];
+        const warnings = [];
+        const removed = remove.map((key) => boardId(doc, key));
+        if (removed.length) doc = removeBoards(doc, removed);
+        for (const id of removed) delete own[id];
+        if (params.shared) {
+          for (const key of ["css", "js"]) if (params.shared[key] !== void 0) shared[key] = params.shared[key] || void 0;
         }
-        const round2 = versionsOf({ id: fileId, store }).find((r2) => r2.saves.includes(saved.version ?? ""));
-        const data = {
+        for (const item of restore) {
+          const old = archive.state(resolveVersion(archive, item.version));
+          const oldId = boardId(old.doc, item.board);
+          const back = restoreBoard(doc, old.doc, oldId);
+          doc = back.doc;
+          const details = parseBoards(old.studio.get(BOARDS_FILE))[oldId];
+          if (details) meta[back.id] = details;
+          else delete meta[back.id];
+          const then = parseShared(old.studio.get(SHARED_FILE));
+          const styles2 = sharedFor(then, oldId);
+          const now = sharedFor({ css: shared.css, js: shared.js }, back.id);
+          if (then.boards?.[oldId] !== null && styles2?.css === now?.css && styles2?.js === now?.js) delete own[back.id];
+          else own[back.id] = styles2 ?? null;
+          written.push(back.id);
+        }
+        for (const [index, board] of boards.entries()) {
+          const label = String(board?.name ?? "").trim().slice(0, 120);
+          if (!label) throw new Error("Every board needs a name.");
+          const html = pages[index];
+          const width = Math.round(Number(board.width));
+          const height = Math.round(Number(board.height));
+          if (!(width >= 16 && width <= 8e3 && height >= 16 && height <= 2e4)) throw new Error(`Board "${label}" needs width and height in px.`);
+          const options = cleanOptions(Array.isArray(board.options) ? board.options.map((o) => o?.type === "toggle" ? { ...o, value: o.value === true || o.value === "true" } : o) : board.options);
+          if (options.length && !board.interactive) throw new Error(`Board "${label}" declares options but is still: pass interactive: true.`);
+          const broken = board.interactive ? partProblems(html) : [];
+          if (broken.length) throw new Error(`Board "${label}": ${broken.join("; ")}.`);
+          const put = putBoard(doc, { name: label, html, width, height, interactive: board.interactive === true, id: board.id });
+          doc = put.doc;
+          meta[put.id] = { ...board.note?.trim() ? { note: board.note.trim() } : {}, ...board.group?.trim() ? { group: board.group.trim() } : {}, ...options.length ? { options } : {} };
+          if (board.shared === false) own[put.id] = null;
+          else delete own[put.id];
+          written.push(put.id);
+          warnings.push(...put.warnings.map((warning) => `${label}: ${warning}`));
+        }
+        const studio = new Map(current?.studio ?? []);
+        const text2 = boardsText(meta, (id) => !!doc.nodes[id]);
+        if (text2) studio.set(BOARDS_FILE, text2);
+        else studio.delete(BOARDS_FILE);
+        shared.boards = own;
+        const styles = sharedText(shared);
+        if (styles) studio.set(SHARED_FILE, styles);
+        else studio.delete(SHARED_FILE);
+        const summary = titleOnly ? `Titled \u201C${title}\u201D` : `Published ${written.map((id) => `\u201C${displayName(doc.nodes[id])}\u201D`).slice(0, 3).join(", ") || title || "boards"}`;
+        return {
+          state: { doc, studio },
+          origin: { ...originOf(ctx, toolCallId, "publish_boards", summary), ...titleOf(ctx, archive, title), dropped: params.dropped?.trim() || void 0 },
+          result: { written, warnings }
+        };
+      };
+      try {
+        const saved = creating ? updateNamed(ctx, store, name, change) : { id: file.id, ...guardedUpdate(ctx, store, file.id, (current, archive) => change(file.id, current, archive)) };
+        const fileId = saved.id;
+        if (titleOnly && !saved.version) return errorResult(nothing, file ?? void 0);
+        const { written, warnings } = saved.result;
+        markSeen(ctx, store, fileId, saved.state, written);
+        if (params.shared) markSharedSeen(ctx, store, fileId, saved.state);
+        const data = parseShared(saved.state.studio.get(SHARED_FILE));
+        const affected = written.length || !params.shared ? written : pageFrames(saved.state.doc).filter((f3) => f3.component === "Embed" && sharedFor(data, f3.id)).map((f3) => f3.id);
+        const looked = params.check === false ? [] : affected.slice(0, MAX_CHECKS);
+        const { images, problems } = await lookAt(ctx, store, fileId, saved.state, looked, toolCallId, signal);
+        for (const id of titleOnly ? pageFrames(saved.state.doc).map((f3) => f3.id) : written) {
+          warnings.push(...partWarnings(boardHtml(saved.state.doc, id)).map((warning) => `${displayName(saved.state.doc.nodes[id])}: ${warning}`));
+        }
+        const round2 = versionsOf(savesOf({ id: fileId, store })).find((r2) => r2.saves.includes(saved.version ?? ""));
+        const output = {
           fileId,
           version: round2 ? `V${round2.number}` : "unchanged",
-          boards: written.map((id) => ({ id, name: displayName(saved.state.doc.nodes[id]) })),
+          // Con il solo titolo non ci sono tavole da elencare: si dice cosa e' successo.
+          ...titleOnly ? { titled: round2?.title === title.slice(0, 80) ? `Saved the title \u201C${round2.title}\u201D for this version.` : `Title not saved: the version is already titled \u201C${round2?.title ?? ""}\u201D by the main agent.` } : {},
+          boards: written.map((id) => {
+            const parts = listParts(boardHtml(saved.state.doc, id));
+            return { id, name: displayName(saved.state.doc.nodes[id]), ...parts.length ? { parts } : {} };
+          }),
           ...warnings.length ? { warnings } : {},
           ...problems.length ? { problems } : {},
-          ...written.length > looked.length && params.check !== false ? { notChecked: written.slice(looked.length).map((id) => displayName(saved.state.doc.nodes[id])) } : {}
+          ...affected.length > looked.length && params.check !== false ? { notChecked: affected.slice(looked.length).map((id) => displayName(saved.state.doc.nodes[id])) } : {}
         };
-        const result = dataResult(fileId, saved.state.doc, data, { version: saved.version });
+        const result = dataResult(fileId, saved.state.doc, output, { version: saved.version });
         return withGuide(ctx, { ...result, content: [...result.content, ...images], ...problems.length ? { isError: images.length === 0 } : {} });
       } catch (error) {
         return errorResult(error instanceof Error ? error.message : String(error), file ?? void 0);
+      }
+    }
+  });
+  pi.registerTool({
+    name: "write_part",
+    label: "Studio Design",
+    description: "Replace the content of one part (between <!--part:ID--> and <!--/part:ID-->) of an interactive board, leaving the rest as it is now: several agents can fill different parts of one board at the same time.",
+    parameters: z.object({
+      board: z.string().describe("Board name or id."),
+      part: z.string().describe("Part id."),
+      html: z.string().optional().describe("Content of the part, without its markers; its <style> and <script> stay with it."),
+      htmlPath: z.string().optional().describe("File to read instead of html."),
+      title: z.string().optional().describe("Version title; a subagent leaves it to the main agent."),
+      check: z.boolean().optional().describe("Return an image of the board (default false)."),
+      fileId: z.string().optional().describe(FILE_ID_OPTIONAL)
+    }),
+    approval: "write",
+    async execute(toolCallId, params, signal, _onUpdate, ctx) {
+      const part = String(params.part ?? "").trim();
+      try {
+        const store = openStore(cwdOf(ctx));
+        const fileId = params.fileId ?? onlyDesign(store);
+        const content = htmlFrom(cwdOf(ctx), ctx?.sessionManager, join6(store.studioDir, "render"), params, `Part "${part}"`);
+        if (hasPartMarkers(content)) return errorResult("Pass only the content of the part, without part markers.");
+        const saved = guardedUpdate(ctx, store, fileId, (current, archive) => {
+          if (!current) throw new StoreError(`File not found: "${fileId}".`);
+          const id2 = boardId(current.doc, params.board);
+          const name2 = displayName(current.doc.nodes[id2]);
+          const html = boardHtml(current.doc, id2);
+          const parts = listParts(html);
+          if (!parts.some((p4) => p4.id === part)) {
+            const known = parts.map((p4) => `${p4.id} (${p4.done ? "done" : "pending"})`).join(", ");
+            throw new StoreError(known ? `"${name2}" has no part "${part}". Parts: ${known}.` : `"${name2}" has no parts: publish it interactive with <!--part:ID--><!--/part:ID--> markers.`);
+          }
+          const next = replacePart(html, part, content);
+          if (partProblems(next).length || listParts(next).map((p4) => p4.id).join() !== parts.map((p4) => p4.id).join()) {
+            throw new Error(`Part "${part}" leaves a comment, <script>, <style> or <textarea> open: close it.`);
+          }
+          const tx = new Transaction(current.doc);
+          tx.updateNode(id2, (node) => {
+            node.html = next;
+          });
+          return {
+            state: { doc: tx.commit().doc, studio: current.studio },
+            origin: { ...originOf(ctx, toolCallId, "write_part", `Wrote part ${part} of \u201C${name2}\u201D`), ...titleOf(ctx, archive, params.title) },
+            result: { id: id2, name: name2 }
+          };
+        });
+        const { id, name } = saved.result;
+        const { images, problems } = await lookAt(ctx, store, fileId, saved.state, params.check === true ? [id] : [], toolCallId, signal);
+        const pending = listParts(boardHtml(saved.state.doc, id)).filter((p4) => !p4.done).map((p4) => p4.id);
+        const warnings = partWarnings(boardHtml(saved.state.doc, id), part);
+        const result = dataResult(fileId, saved.state.doc, { board: { id, name }, part, pending, ...warnings.length ? { warnings } : {}, ...problems.length ? { problems } : {} }, { version: saved.version });
+        return withGuide(ctx, { ...result, content: [...result.content, ...images] });
+      } catch (error) {
+        return errorResult(error instanceof Error ? error.message : String(error));
       }
     }
   });
@@ -18523,12 +19452,12 @@ function registerSpecTools(pi) {
       const file = read(ctx, params?.fileId);
       if (isResult(file)) return file;
       try {
-        const rounds = versionsOf(file);
-        const rev = params.version ? resolveVersion(file, params.version) : (rounds.find((r2) => r2.approved) ?? rounds[0])?.hash;
+        const rounds = versionsOf(savesOf(file));
+        const rev = params.version ? resolveVersion(savesOf(file), params.version) : (rounds.find((r2) => r2.approved) ?? rounds[0])?.hash;
         if (!rev) return errorResult("This design has no version yet.", file);
         const { root, mainRoot } = projectRoots(cwdOf(ctx));
         const rules = readRules(rulesPath(root, mainRoot));
-        const saved = file.store.update(file.id, (current) => {
+        const saved = guardedUpdate(ctx, file.store, file.id, (current) => {
           if (!current) throw new StoreError(`File not found: "${file.id}".`);
           const old = parseSpec(current.studio.get(SPEC_FILE));
           const spec = { rev, confirmed: false, rows: mergeRows(old?.rows ?? [], params.rows ?? []) };
@@ -18561,7 +19490,7 @@ ${documentAdvice(projectRoot, main)}` });
       if (isResult(file)) return file;
       const spec = parseSpec(file.state.studio.get(SPEC_FILE));
       if (!spec) return errorResult("This design has no specification yet: once the user approves a version, call write_spec.", file);
-      const rounds = versionsOf(file);
+      const rounds = versionsOf(savesOf(file));
       let rules = null;
       try {
         rules = JSON.parse(file.state.studio.get("studio/rules.json") ?? "{}").text ?? null;
@@ -18591,7 +19520,7 @@ ${documentAdvice(projectRoot, main)}` });
       if (isResult(file)) return file;
       try {
         const shot = params.screenshot ? keepShot(file.store, resolvePath(cwdOf(ctx), params.screenshot)) : void 0;
-        const saved = file.store.update(file.id, (current) => {
+        const saved = guardedUpdate(ctx, file.store, file.id, (current) => {
           const spec = parseSpec(current?.studio.get(SPEC_FILE));
           if (!current || !spec) throw new StoreError("This design has no specification yet.");
           const rows = [...spec.rows];
@@ -18608,7 +19537,7 @@ ${documentAdvice(projectRoot, main)}` });
           return { state: { doc: current.doc, studio }, origin: { ...originOf(ctx, toolCallId, "check_spec", "Specification check"), event: { kind: "spec", rev: spec.rev } }, result: next };
         });
         const open = openRows(saved.result);
-        const result = dataResult(file.id, file.doc, describeSpec(saved.result, versionsOf(file)));
+        const result = dataResult(file.id, file.doc, describeSpec(saved.result, versionsOf(savesOf(file))));
         result.content.push({ type: "text", text: open.length ? `Not finished: ${open.length} rows are still open (${open.map((row) => row.id).join(", ")}). Fix the missing ones; tell the user which ones you could not verify.` : "Every row is met or excluded by the user." });
         return result;
       } catch (error) {
@@ -18620,17 +19549,17 @@ ${documentAdvice(projectRoot, main)}` });
 var SHOT_TYPES = /* @__PURE__ */ new Set([".png", ".jpg", ".jpeg", ".webp"]);
 var MAX_SHOT_BYTES = 12 << 20;
 function resolvePath(cwd, path) {
-  return isAbsolute2(path) ? path : resolve2(cwd, path);
+  return isAbsolute3(path) ? path : resolve3(cwd, path);
 }
 function keepShot(store, path) {
   const extension = extname2(path).toLowerCase();
   if (!SHOT_TYPES.has(extension) || !existsSync3(path)) throw new Error(`Not a readable image: ${path}`);
-  const data = readFileSync4(path);
+  const data = readFileSync5(path);
   if (data.length > MAX_SHOT_BYTES) throw new Error("The image is larger than 12 MB.");
-  const name = `${createHash3("sha1").update(data).digest("hex").slice(0, 16)}${extension}`;
-  const dir = join4(store.studioDir, "shots");
-  mkdirSync4(dir, { recursive: true });
-  writeFileSync4(join4(dir, name), data);
+  const name = `${createHash5("sha1").update(data).digest("hex").slice(0, 16)}${extension}`;
+  const dir = join6(store.studioDir, "shots");
+  mkdirSync6(dir, { recursive: true });
+  writeFileSync4(join6(dir, name), data);
   return name;
 }
 export {

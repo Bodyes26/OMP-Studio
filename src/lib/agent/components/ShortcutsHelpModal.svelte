@@ -130,6 +130,8 @@
 				{ keys: [m.shortcuts_key_middle_click()], description: m.shortcuts_item_middle_click_close() },
 				{ keys: ['Ctrl+0'], description: m.shortcuts_item_fit_diagram() },
 				{ keys: ['←', '→'], description: m.shortcuts_item_diagram_path() },
+				{ keys: ['←', '→', 'Esc'], description: m.shortcuts_item_design_boards() },
+				{ keys: IS_MAC ? ['Ctrl+Fn+↑', 'Ctrl+Fn+↓'] : [m.design_keys_previous(), m.design_keys_next()], description: m.shortcuts_item_design_boards_always() },
 				{ keys: ['Shift+F12'], description: m.shortcuts_item_find_usages() },
 				{ keys: [m.shortcuts_key_right_click(), 'Shift+F10'], description: m.shortcuts_item_context_menu() }
 			]

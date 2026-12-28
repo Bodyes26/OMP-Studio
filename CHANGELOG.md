@@ -14,10 +14,18 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ### Added
 
 - **Domande: Rispondi più tardi** — Se chiudi Studio con una domanda in attesa, alla ripresa della sessione il modulo si riapre da solo. L'ultima domanda rimasta senza risposta ha anche il pulsante «Rispondi ora» (ASK-033, ASK-034).
+- **Design: La tavola si vede nascere** — Mentre l'agente lavora, le parti ancora da scrivere sono pietra in caratteri nella loro posizione vera e si scoprono quando arrivano davvero. Vedi quale parte sta scrivendo e quando la versione è finita; fino ad allora non si può approvare (SD-031).
+- **Design: Più agenti sulla stessa tavola** — L'agente può affidare tavole diverse, o parti diverse della stessa tavola, a più subagenti insieme: tutto finisce nella stessa versione. Chi scriverebbe sopra il lavoro di un altro viene fermato (SD-035).
+- **Design: Ricomincia e scorciatoie** — «Ricomincia» riporta un prototipo allo stato iniziale. Ctrl+PagSu e Ctrl+PagGiù passano da una tavola all'altra anche mentre scrivi; il doppio clic fuori dalla tavola torna alla lavagna completa (SD-026, SD-034).
 
 ### Changed
 
 - **Design: Interruttori uguali ovunque** — Tutti gli interruttori, compreso quello che compare quando unisci più task, hanno la stessa forma a pillola del menu Assistente del progetto (GRA-021).
+- **Design: Una scheda per ogni design** — Ogni design ha la propria scheda accanto ai file, col suo nome. Gli altri si aprono dal menu «…» o con `/design` (SD-033).
+- **Design: Barra riordinata** — A sinistra la versione, al centro la tavola, a destra le azioni, con Affianca e Approva sempre in vista. Lo zoom sta sulla tela (SD-032).
+- **Design: Cambio di versione immediato** — Tornare a una versione già vista non ricarica nulla e ritrovi il prototipo come l'avevi lasciato. Si muovono solo le tavole cambiate, e una tavola si apre crescendo dal suo posto (SD-025, SD-026, SD-027, SD-029).
+- **Design: Riscontro a ogni azione** — Approva, rinomina, specifica, archivio e Porta in chat mostrano l'attesa e l'esito dove hai premuto. Se qualcosa non riesce puoi riprovare senza riscrivere (SD-030).
+- **Design: Prototipi più rapidi** — L'agente scrive gli stili comuni una volta per design e corregge una sola parte senza rimandare l'intera tavola (SD-036).
 - **Composer: Righe sempre alla stessa distanza** — Quando inserisci un comando con `/`, un file o un allegato, lo spazio tra le righe non aumenta più, in chat e nel companion (CMP-087).
 
 ### Fixed

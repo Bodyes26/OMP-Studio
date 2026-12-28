@@ -41,3 +41,21 @@ export function waveFrames(cells: number): string[] {
 		}).join('');
 	});
 }
+
+const smooth = (v: number) => v * v * (3 - 2 * v);
+
+/**
+ * Rumore morbido 0-1: `glyphNoise` interpolato fra i nodi di un reticolo. Con un
+ * periodo (in nodi) si ripete senza giunture, e una sola piastrella basta a
+ * coprire una superficie grande quanto si vuole.
+ */
+export function glyphRelief(x: number, y: number, seed = 0, periodX = 0, periodY = 0): number {
+	const i = Math.floor(x), j = Math.floor(y), u = smooth(x - i), v = smooth(y - j);
+	const i0 = periodX ? ((i % periodX) + periodX) % periodX : i;
+	const i1 = periodX ? (i0 + 1) % periodX : i + 1;
+	const j0 = periodY ? ((j % periodY) + periodY) % periodY : j;
+	const j1 = periodY ? (j0 + 1) % periodY : j + 1;
+	const a = seed * 31;
+	return (glyphNoise(i0 + a, j0) * (1 - u) + glyphNoise(i1 + a, j0) * u) * (1 - v)
+		+ (glyphNoise(i0 + a, j1) * (1 - u) + glyphNoise(i1 + a, j1) * u) * v;
+}

@@ -1146,6 +1146,13 @@ Superfici di officina per la consultazione e modifica del codice, delle immagini
 - **Anteprima sandbox (`PreviewViewer`):** barra strumenti da 32 px sotto le schede, con commutatore vista (anteprima/codice) e dispositivo (desktop/tablet/mobile) su `Segmented`, pulsanti copia, apri nel browser e ricarica fantasma. La vista codice adotta l'evidenziazione Monaco tramite `colorizeCode` in mono 12/1.5 (`--text-mono`) a piena altezza, senza l'accordion della chat.
 - **Whiteboard Mermaid (`DiagramViewer`):** barra strumenti da 32 px sotto le schede, con `Adatta` fantasma, zoom ed esportazioni iconici. I colori di Mermaid passano da `tokenHex()` di `theme.ts` per garantire esadecimali validi al parser `khroma` (sfondo trasparente, testi `--ink`, bordi `--brand`, nodi `--bg-raised`/`--bg-overlay`), eliminando ogni crash da `oklch()`. Re-render reattivo su `onThemeChange`. Etichette SVG pure con `htmlLabels: false` per superare la sanitizzazione DOMPurify. Stato di caricamento con `StatusMark` `running`. Errore in una fascia sopra la figura, con riga e testo; sotto, l'ultima figura valida in grigio. Il percorso passo passo usa una barra da 44 px in basso: nodo attuale con bordo `--brand-ink`, passi visti a piena opacità, resto al 35%.
 
+### Studio Design
+
+- **Schede:** un design per scheda, col suo nome, dopo i file. Nessun selettore di design nella barra; gli altri si aprono da «…».
+- **Barra (32 px), tre zone:** versione con le sue frecce a sinistra, in un blocco che non si sposta quando cambia il titolo; tavola al centro; azioni a destra. Le azioni che dipendono dalla tavola compaiono in un posto fisso. L'unico pulsante pieno è «Porta in chat». Quando lo spazio manca i testi diventano icone con `Tooltip`, «Porta in chat» per ultimo. La barra non scorre mai.
+- **Tela:** zoom in basso a destra, frecce fra tavole ai lati della tavola aperta. Una tavola cresce dal suo posto in `--dur-slow`; fra due tavole solo una dissolvenza in `--dur-fast`. Fra due versioni si muove solo ciò che cambia, in `--dur-base`; la tavola vecchia resta finché la nuova è disegnata.
+- **Scavo (`Excavation`):** è il solo movimento della costruzione. Pietra ferma in caratteri della rampa `GLYPH_RAMP`, nella posizione reale delle parti mancanti; un fronte ocra (`--transit-glow`) la scopre dall'alto quando il contenuto esiste. **Mai un avanzamento finto:** se non arriva niente, non si muove niente. I numeri accanto all'onda sono parti o byte veri. Con movimento ridotto la pietra è ferma e sparisce di colpo.
+
 ### Browser Studio e Laboratorio
 
 - **Cornice:** toolbar da 32 px sul pozzo con controlli da 28 px; Browser e Lab seguono il tema di `omp`. La pagina remota e il canvas dei prototipi restano indipendenti.

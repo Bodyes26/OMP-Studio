@@ -8,9 +8,18 @@
 
 import { SvelteMap } from 'svelte/reactivity';
 import type { AssistantMessageEvent } from '../agent/wire';
+import type { MachineId } from '../backend/ipc';
+import { buildsFor } from './construction';
 import { PartialBoardsParser, publishFromArguments, type PartialPublish } from './partialBoards';
 
-export interface LiveBuild extends PartialPublish {
+/** Di quale archivio parla la chat: gli id dei design vengono dal nome e si ripetono fra progetti. */
+export interface BuildOwner {
+	projectKey: string;
+	machine: MachineId;
+}
+
+export interface LiveBuild extends PartialPublish, BuildOwner {
+	sessionId: string;
 	toolCallId: string | null;
 	tool: 'publish_boards';
 	/** `saving`: argomenti finiti, il tool non ha ancora risposto. */
@@ -27,18 +36,9 @@ class LiveBuilds {
 		return this.#bySession.get(sessionId) ?? null;
 	}
 
-	/**
-	 * Solo se la chiamata nomina il file: un disegno nuovo, o l'unico del
-	 * progetto lasciato implicito, non ha un id finche' il tool non salva.
-	 */
-	forDesign(designId: string): LiveBuild | null {
-		let saving: LiveBuild | null = null;
-		for (const build of this.#bySession.values()) {
-			if (build.fileId !== designId) continue;
-			if (build.phase === 'writing') return build;
-			saving = build;
-		}
-		return saving;
+	/** Le chiamate delle chat di quel progetto e di quella macchina sul design: le corsie condividono l'archivio. */
+	forDesign(owner: BuildOwner, designId: string, only: boolean): LiveBuild[] {
+		return buildsFor({ ...owner, designId, only }, [...this.#bySession.values()]);
 	}
 
 	set(sessionId: string, build: LiveBuild | null): void {
@@ -65,9 +65,11 @@ export class LiveBuildFeed {
 	/** Chiave sotto cui si e' pubblicato: la pulizia vale anche a sessione gia' azzerata. */
 	#sessionId: string | null = null;
 	#publishedAt = -Infinity;
+	readonly #owner: () => BuildOwner;
 	readonly #now: () => number;
 
-	constructor(now: () => number = () => Date.now()) {
+	constructor(owner: () => BuildOwner, now: () => number = () => Date.now()) {
+		this.#owner = owner;
 		this.#now = now;
 	}
 
@@ -163,7 +165,7 @@ export class LiveBuildFeed {
 		liveBuilds.set(
 			this.#sessionId,
 			call && args
-				? { ...args, toolCallId: call.id, tool: 'publish_boards', phase: call.parser ? 'writing' : 'saving' }
+				? { ...args, ...this.#owner(), sessionId: this.#sessionId, toolCallId: call.id, tool: 'publish_boards', phase: call.parser ? 'writing' : 'saving' }
 				: null
 		);
 	}

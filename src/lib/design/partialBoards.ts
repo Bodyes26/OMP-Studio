@@ -14,6 +14,8 @@ export interface PartialBoard {
 	width: number | null;
 	height: number | null;
 	interactive: boolean | null;
+	/** `false`: la tavola fa a meno degli stili comuni. */
+	shared: boolean | null;
 	/** L'oggetto della tavola e' chiuso: non arrivera' altro. */
 	complete: boolean;
 }
@@ -23,6 +25,8 @@ export interface PartialPublish {
 	fileId: string | null;
 	name: string | null;
 	title: string | null;
+	/** Il CSS comune nuovo della chiamata, solo quando e' arrivato intero. */
+	sharedCss: string | null;
 	boards: PartialBoard[];
 }
 
@@ -68,11 +72,13 @@ function publishFrom(
 				width: typeof item.width === 'number' ? item.width : null,
 				height: typeof item.height === 'number' ? item.height : null,
 				interactive: typeof item.interactive === 'boolean' ? item.interactive : null,
+				shared: typeof item.shared === 'boolean' ? item.shared : null,
 				complete: isClosed(item)
 			});
 		}
 	}
-	return { fileId: whole(args, 'fileId'), name: text(args.name), title: text(args.title), boards };
+	const sharedCss = isRecord(args.shared) ? whole(args.shared, 'css') : null;
+	return { fileId: whole(args, 'fileId'), name: text(args.name), title: text(args.title), sharedCss, boards };
 }
 
 /** Argomenti gia' interi, come li porta `toolcall_end`. */

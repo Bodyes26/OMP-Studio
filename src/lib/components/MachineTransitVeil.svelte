@@ -148,7 +148,6 @@
 		place-items: center;
 		min-width: 0;
 		min-height: 0;
-		--transit-glow: light-dark(oklch(0.49 0.1 78), rgb(227 192 106));
 		background: radial-gradient(ellipse 44% 50% at 50% 43%, color-mix(in oklab, var(--transit-glow) 6%, transparent), transparent),
 			color-mix(in oklab, var(--bg-base) 93%, transparent);
 		backdrop-filter: blur(10px) saturate(0.7);

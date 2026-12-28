@@ -152,12 +152,24 @@ const BASE = `## Always
 - Look at your render (get_screenshot, or the images publish_boards returns) and compare it with these rules and the request before presenting it. Never open a browser or a server.
 
 ## Boards
-- One request = one version. Use publish_boards with every board of the request in a single call and a short \`title\` in the user's language (2-6 words saying what changed). Fix small things with write_html in the same turn.
+- One request = one version, with a short \`title\` in the user's language (2-6 words saying what changed). Fix small things with write_html in the same turn.
+- Still boards are laid out with flexbox: no margin, grid, inline or table.
+- In each board of publish_boards write name, width and height before html: the user sees the board take its place while you are still writing it.
 - Same name = same board: reuse names across versions. Variants are boards of the same version with the same \`group\`, names "A · …", "B · …" and a \`note\` saying why each exists. Light and dark of the same screen share a group too.
 - Decide what each board needs. Still board: exploring look and layout, inventories of elements, states, light/dark. Interactive board: the user has to judge a behavior (typing, opening, dragging, animating) or compare options live. If the user said which, do that.
 - Options the user can switch in an interactive board must be declared in \`options\`. In the page put data-option="ID" on the control (native checkbox, radio, select, or a button; add data-value="x" on each button of a choice) and Studio wires it; or draw your own and use window.studioOptions: get(id), set(id, value), onChange((id, value, all) => …). Re-render from onChange. Don't add a second click handler that toggles the same option.
 - The user sends feedback from the board with the full state of the options. An option that is on is only what they were looking at, not approval: their written feedback decides.
-- To check a state or try an idea without touching the design, use get_screenshot with \`options\` or \`html\`: nothing is saved.`;
+- To check a state or try an idea without touching the design, use get_screenshot with \`options\` or \`html\`: nothing is saved.
+
+## Building fast
+- Small board or touch-up: one publish_boards call with every board it changes. Never split a touch-up into parts.
+- Several boards: publish \`shared\` (the css/js they have in common) with the first board, then one subagent per board. \`shared\` replaces the css or js you pass and goes into interactive boards before their own <head>; a board opts out with \`shared: false\`. Shared js runs in <head>: wait for DOMContentLoaded to touch the page.
+- One large interactive board, new or mostly redone: publish its skeleton with \`<!--part:ID Label--><!--/part:ID-->\` markers (ids a-z, 0-9, "-"; not nested), each inside an element that already has the part's final size; then write_part one part at a time, or one subagent per part. Each part wraps its own <script> in a function and puts on window only what onclick attributes need.
+- A part styles only what is inside it, never the element that holds it, html or body, and reuses no id of the skeleton. Whatever the warnings say, the main agent always looks at the final image before giving the title. Close every tag you open.
+- Subagents get fileId, board and part ids, write only those and never create designs. The main agent then looks at the final render (get_screenshot) and gives the title (publish_boards with just fileId and title).
+- Touching up a large interactive board: get_tree_summary (with \`part\` for one part) gives htmlPath; make small edits to that file and publish it back with htmlPath, without resending the HTML.
+- htmlPath reads a file of the project, local:// or the temp folder: edit the file and publish it again instead of resending the HTML.
+- Put visible content in real HTML and behaviour in scripts, when it costs nothing extra.`;
 
 const FALLBACK_WEB = `## No style found in this project: Studio's starting point
 Tell the user in one sentence that you found no style and started from a neutral base. It is temporary: once a design is approved, that becomes the project's identity.

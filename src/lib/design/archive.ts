@@ -8,6 +8,7 @@ import type { ProjectBackend } from '#lib/backend/projectScope.ts';
 import { parseDesign } from './folder.ts';
 import type { PaperDocument } from './core.ts';
 import { BOARDS_FILE, parseBoards, type BoardsMeta } from './boards.ts';
+import { docWithShared, parseShared, SHARED_FILE } from './shared.ts';
 import { parseEvent, promptLine, type DesignEvent, type DesignSave } from './rounds.ts';
 import { parseSpec, SPEC_FILE, type DesignSpec } from './spec.ts';
 
@@ -62,13 +63,13 @@ export async function designHistory(invoke: Invoke, projectPath: string, designI
 /** Una versione letta dalla storia (non da una cartella): resta com'era. */
 export async function designAt(invoke: Invoke, projectPath: string, designId: string, rev: string): Promise<DesignView> {
 	const files = await invoke<Record<string, string>>('design_files', { projectPath, designId, rev });
-	return { hash: rev, doc: parseDesign((path) => files[path]), meta: parseBoards(files[BOARDS_FILE]) };
+	const doc = docWithShared(parseDesign((path) => files[path]), parseShared(files[SHARED_FILE]));
+	return { hash: rev, doc, meta: parseBoards(files[BOARDS_FILE]) };
 }
 
 export interface DesignReader {
 	at(id: string, rev: string): Promise<DesignView>;
 	peek(id: string, rev: string): DesignView | null;
-	prefetch(id: string, revs: string[]): void;
 	clear(): void;
 }
 
@@ -77,15 +78,11 @@ const READER_LIMIT = 6;
 /**
  * Letture delle versioni con cache LRU per `id:rev`: un commit non cambia,
  * quindi la vista gia' analizzata resta valida. Le letture in corso per la
- * stessa chiave si condividono; `prefetch` riempie la cache in secondo piano
- * una alla volta, senza occupare le letture in primo piano.
+ * stessa chiave si condividono.
  */
 export function createDesignReader(invoke: Invoke, projectPath: string): DesignReader {
 	const cache = new Map<string, DesignView>();
 	const pending = new Map<string, Promise<DesignView>>();
-	const queue: Array<{ id: string; rev: string }> = [];
-	const queued = new Set<string>();
-	let pumping = false;
 	let generation = 0;
 
 	const keyOf = (id: string, rev: string) => `${id}:${rev}`;
@@ -132,29 +129,6 @@ export function createDesignReader(invoke: Invoke, projectPath: string): DesignR
 		return promise;
 	};
 
-	const pump = async () => {
-		if (pumping) return;
-		pumping = true;
-		const started = generation;
-		try {
-			while (generation === started && queue.length > 0) {
-				const next = queue.shift()!;
-				const key = keyOf(next.id, next.rev);
-				queued.delete(key);
-				if (generation !== started) break;
-				if (cache.has(key) || pending.has(key)) continue;
-				try {
-					await read(next.id, next.rev);
-				} catch {
-					// In secondo piano un errore non ferma le altre versioni in coda.
-				}
-			}
-		} finally {
-			pumping = false;
-			if (queue.length > 0) void pump();
-		}
-	};
-
 	return {
 		at: (id, rev) => read(id, rev),
 		peek: (id, rev) => {
@@ -164,21 +138,10 @@ export function createDesignReader(invoke: Invoke, projectPath: string): DesignR
 			touch(key);
 			return view;
 		},
-		prefetch: (id, revs) => {
-			for (const rev of revs) {
-				const key = keyOf(id, rev);
-				if (cache.has(key) || pending.has(key) || queued.has(key)) continue;
-				queued.add(key);
-				queue.push({ id, rev });
-			}
-			void pump();
-		},
 		clear: () => {
 			generation += 1;
 			cache.clear();
 			pending.clear();
-			queue.length = 0;
-			queued.clear();
 		}
 	};
 }
