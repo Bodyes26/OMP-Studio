@@ -195,3 +195,5 @@ Task GUI, 27/12 — Un clic sulla riga del task apre la modifica; solo Avvia ric
 Task GUI, 27/12 — L’utente conferma «salvare sempre alla chiusura»: Salva, Esc, X e Torna alla chat salvano e chiudono il task. Il confronto delle riscritture resta nella colonna chat: originale e proposta affiancati se la larghezza lo consente, altrimenti originale sopra e proposta sotto, senza occupare l’editor. [sessione 01a2b8a1]
 
 - 2026-12-28 — Nightly numerate sull'ultima stabile (2.0.0.N), perché Maurizio sceglie solo al rilascio fra patch e minor. Nei file resta la patch successiva (`2.0.1-nightly.N`), altrimenti semver le metterebbe prima della stabile. Passaggio: la prossima è 2.1.0.3, che porta il nuovo ordine a chi ha una 2.1.0.x; poi 2.0.0.4. Sostituisce AGG-009 con AGG-011. [sessione 01a2bc01]
+
+28/12 — CPN-007: il riconoscimento delle domande senza ask esce solo dalla Companion. Resta nella finestra principale (stato, notifiche, pausa della coda) e su Remote, perché la richiesta riguardava la Companion. [sessione 01a2bc35]
