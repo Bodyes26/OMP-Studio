@@ -197,3 +197,5 @@ Task GUI, 27/12 — L’utente conferma «salvare sempre alla chiusura»: Salva,
 - 2026-12-28 — Nightly numerate sull'ultima stabile (2.0.0.N), perché Maurizio sceglie solo al rilascio fra patch e minor. Nei file resta la patch successiva (`2.0.1-nightly.N`), altrimenti semver le metterebbe prima della stabile. Passaggio: la prossima è 2.1.0.3, che porta il nuovo ordine a chi ha una 2.1.0.x; poi 2.0.0.4. Sostituisce AGG-009 con AGG-011. [sessione 01a2bc01]
 
 28/12 — CPN-007: il riconoscimento delle domande senza ask esce solo dalla Companion. Resta nella finestra principale (stato, notifiche, pausa della coda) e su Remote, perché la richiesta riguardava la Companion. [sessione 01a2bc35]
+
+Domande ask riprese (ASK-033/034, 2026-12-28): omp non riapre via RPC una chiamata ask chiusa (ask_reanswer_unsupported), quindi la ripresenta il comando interno /studio-ask di studio-ask.ts e la risposta parte come messaggio studio-ask-answer, mostrato come esito della domanda originale. La cerca l'estensione nel file della sessione e non la GUI, perché dopo un'uccisione secca omp la toglie dallo storico. [sessione 01a2bcac]
