@@ -23,6 +23,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ### Fixed
 
 - **Chat: Prima la descrizione del lavoro** — Nelle righe compatte degli strumenti, il file o il comando occupa solo lo spazio che resta dopo la descrizione dell’agente (ATT-004).
+- **Macchine: Errore 500 cambiando progetto** — Tornando su un progetto di un altro computer con file aperti nell’editor, Studio non si blocca più con la pagina «500» e le chat restano aperte (R-MI-84).
 
 ## [2.0.0] - 2026-12-27
 

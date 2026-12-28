@@ -23,6 +23,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 ### Fixed
 
 - **Chat: Task description first** — In compact tool rows, the file or command uses only the space left after the agent’s description (ATT-004).
+- **Machines: Error 500 when switching projects** — Returning to a project on another computer with files open in the editor no longer crashes Studio to a “500” page, and your chats stay open (R-MI-84).
 
 ## [2.0.0] - 2026-12-27
 

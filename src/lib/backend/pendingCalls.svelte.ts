@@ -12,6 +12,7 @@
  * battito aggiorna `revision` cosi' le eta' avanzano da sole.
  */
 
+import { untrack } from 'svelte';
 import { m } from '#lib/paraglide/messages.js';
 
 /** Sotto questa soglia il gesto e' «immediato» e non merita un indicatore (D-TM3). */
@@ -49,20 +50,31 @@ class PendingCalls {
 	private revision = $state(0);
 	private ticker: number | null = null;
 
-	/** Registra una chiamata e restituisce l'id da passare a `end`. */
+	/**
+	 * Registra una chiamata e restituisce l'id da passare a `end`.
+	 *
+	 * `begin` e `end` girano nella parte sincrona di `ipc.invoke`, quindi anche
+	 * dentro l'`$effect` di chi chiama. Senza `untrack` quell'effetto finirebbe
+	 * per dipendere dal registro che ha appena scritto e si riattiverebbe
+	 * all'infinito (`effect_update_depth_exceeded`).
+	 */
 	begin(machine: string, command: string, background = false): number {
 		const id = this.nextId++;
-		this.entries[id] = { machine, command, background, startedAt: Date.now() };
-		if (!background) this.ensureTicker();
+		untrack(() => {
+			this.entries[id] = { machine, command, background, startedAt: Date.now() };
+			if (!background) this.ensureTicker();
+		});
 		return id;
 	}
 
 	/** Toglie la chiamata, con esito positivo o negativo (il chiamante usa `finally`). */
 	end(id: number): void {
-		if (this.entries[id] === undefined) return;
-		delete this.entries[id];
-		if (!this.hasGestures()) this.stopTicker();
-		else this.ensureTicker();
+		untrack(() => {
+			if (this.entries[id] === undefined) return;
+			delete this.entries[id];
+			if (!this.hasGestures()) this.stopTicker();
+			else this.ensureTicker();
+		});
 	}
 
 	/**
