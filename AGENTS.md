@@ -84,7 +84,9 @@ Il working tree contiene **spesso modifiche non committate dell'utente**. Regole
 - NON usare `git stash`, `git checkout --`, `git restore`, `git reset` su file con
   modifiche non committate: cancellano lavoro dell'utente. Se serve confrontare col
   passato, usa `git show HEAD:<file>` e leggilo, senza toccare il working tree.
-- NON committare né taggare senza richiesta esplicita. Fuori dalla pubblicazione, mai
+- Sui rami diversi da `main`, commit e push sono sempre autorizzati e obbligatori (§2).
+  Su `main` non committare né fare push senza richiesta esplicita. Non creare tag
+  senza richiesta esplicita su nessun ramo. Fuori dalla pubblicazione, mai
   `git add -A`/`git commit -a`: elenca i percorsi esatti (`git add <file1> <file2>`).
   **Eccezione — pubblicazione (Nightly o stabile)**: il commit include **tutte** le
   modifiche presenti nel working tree, comprese quelle parcheggiate da lavori
@@ -92,7 +94,21 @@ Il working tree contiene **spesso modifiche non committate dell'utente**. Regole
 - A fine lavoro mostra `git status --short` e `git diff --stat` dei soli file toccati,
   così la modifica è ispezionabile.
 
-## 2. Versioning: chiedere sempre a fine modifica
+## 2. Fine lavoro: decide il ramo attivo
+
+Controlla il ramo con `git branch --show-current`. La regola vale anche nelle corsie
+e nei worktree, e anche per modifiche di sola documentazione o tooling.
+
+- **Qualunque ramo diverso da `main`: sempre commit e push sul ramo corrente, senza
+  chiedere conferma.** Dopo le verifiche mirate e il changelog quando dovuto, committa
+  solo le modifiche del lavoro svolto e inviale al ramo remoto omonimo (al primo push:
+  `git push -u origin <ramo>`). Non proporre Nightly, stabile o parcheggio. Nessuna
+  build, pubblicazione, modifica di versione o tag. Non fare merge e non inviare
+  modifiche a `main`: a lavoro concluso sarà Studio a proporre all’utente il merge
+  su `main`. Se il push fallisce, segnala il problema senza forzarlo.
+- **Solo su `main`** si applicano la scelta di pubblicazione dei punti 3–4 e il §3.
+- Se il comando non restituisce un nome (`HEAD` scollegato), non scegliere un ramo
+  di destinazione per conto dell’utente.
 
 La versione è in **quattro file** che devono restare allineati:
 `package.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`.
@@ -114,7 +130,7 @@ delle due è vuota o se la versione esiste già in uno dei due file.
    le aree ammesse, nelle due lingue, sono `CHANGELOG_AREAS` in `scripts/release.mjs`.
    Se la voce descrive un'impostazione, aggiungi in fondo la destinazione di «Mostrami»,
    per esempio `<!-- mostra: settings/capture -->`.
-3. **Chiedi all'utente cosa pubblicare usando sempre il tool `ask`** (MAI solo come testo in chat), proponendo le opzioni nell'ordine:
+3. **Solo su `main`: chiedi all'utente cosa pubblicare usando sempre il tool `ask`** (MAI solo come testo in chat), proponendo le opzioni nell'ordine:
    - **A — Pubblica Nightly (predefinita)** (`data-recommended`): non cambia la versione stabile e
      lascia il changelog in `[Unreleased]`. L'agente committa **tutte** le
      modifiche del working tree (lavoro corrente e lavori parcheggiati prima),
@@ -134,7 +150,7 @@ delle due è vuota o se la versione esiste già in uno dei due file.
    già detto cosa fare (es. «commit e push»), esegui quello senza chiedere di nuovo.
    Includi sempre la bozza della voce di
    changelog e l'indicazione che Nightly non chiude `[Unreleased]`.
-4. Non fare mai commit, push o bump senza risposta esplicita. Se l'utente non
+4. **Solo su `main`:** non fare mai commit, push o bump senza risposta esplicita. Se l'utente non
    risponde, il lavoro resta parcheggiato.
 ### Criteri di numerazione delle versioni stabili
 
@@ -148,7 +164,7 @@ delle due è vuota o se la versione esiste già in uno dei due file.
 Il solo obbligo di allineare la versione sui computer collegati non giustifica una major.
 Le Nightly usano l'ultima stabile con un progressivo, es. 2.0.0.5 (AGG-011).
 
-## 3. Pubblicazione
+## 3. Pubblicazione (solo su `main`)
 
 **Prima di pubblicare leggi per intero [docs/PUBBLICAZIONE.md](docs/PUBBLICAZIONE.md)**:
 contiene comandi, preflight e verifica degli installer per Nightly e stabile. Non serve
