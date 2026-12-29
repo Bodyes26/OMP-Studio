@@ -113,23 +113,6 @@ test('Capabilities e permessi per la finestra Companion', () => {
 	}
 });
 
-test('Struttura dati e contratto QuickTaskAiParsed', () => {
-	const sampleParsed = {
-		projectPath: 'c:/source/repos/contrattiimmobili',
-		projectName: 'ContrattiImmobili',
-		taskPrompt: 'cambiare colore pulsante nuovo contratto per metterlo soft',
-		role: 'smol',
-		modelSelector: null,
-		directiveIds: ['ponytail'],
-		ambiguities: []
-	};
-
-	assert.equal(sampleParsed.projectName, 'ContrattiImmobili');
-	assert.equal(sampleParsed.role, 'smol');
-	assert.deepEqual(sampleParsed.directiveIds, ['ponytail']);
-	assert.equal(sampleParsed.ambiguities.length, 0);
-});
-
 /**
  * Parser locale del Quick Task: gira interamente nel frontend mentre l'utente
  * digita, senza avviare alcun processo `omp`. Questi test difendono il contratto

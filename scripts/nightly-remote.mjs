@@ -179,10 +179,10 @@ export async function startWorker({ bridge, machine, buildId, commit, signal, wr
 }
 
 /**
- * Nightly pubblicata con l'altra macchina: Studio propone «Aggiorna
- * entrambe» (R-MI-38). Una proposta non riuscita non tocca la pubblicazione.
+ * Nightly pubblicata: Studio cerca subito l'aggiornamento e lo mostra in barra
+ * (R-MI-38, NLC-012). Un avviso non riuscito non tocca la pubblicazione.
  */
-export async function proposeUpdateBoth({ bridge, version, machineIds, fetchImpl = bridgeFetch }) {
+export async function notifyStudio({ bridge, version, machineIds, fetchImpl = bridgeFetch }) {
 	if (!bridge) return;
 	await call(bridge, 'aggiorna', { versione: version, macchine: machineIds }, undefined, fetchImpl).catch(() => {});
 }

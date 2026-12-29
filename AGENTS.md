@@ -159,8 +159,10 @@ leggerlo per gli altri lavori. Valgono sempre queste regole:
   comprese. Controlla `git status --short` senza filtri ed escludi solo file estranei al
   progetto (segreti, dump, temporanei); nel dubbio chiedi con `ask`.
 - La Nightly non cambia i file di versione e non chiude `[Unreleased]`.
-- Preflight: `npm run verify:nightly` per la Nightly, `npm run verify:nightly -- --full`
-  per la stabile. Se fallisce correggi la causa, senza cancellare test o forzare prove verdi.
+- Prima del commit esegui solo `npm run verify:nightly -- --quick`: i gate completi li esegue
+  la pubblicazione, in parallelo alla build. Se fallisce correggi la causa, senza cancellare
+  test o forzare prove verdi.
+- Linux non blocca la Nightly: se la sua build fallisce o non parte, si recupera alla prossima.
 - La pubblicazione è finita solo quando gli installer sono verificati nella release.
 - Le voci di changelog sono rivolte a chi usa l'app: cosa cambia, non quali file. Una riga
   per cambiamento, in italiano in `CHANGELOG.md` e in inglese in `CHANGELOG.en.md`.

@@ -2355,6 +2355,8 @@ Studio usa una copia di tao 0.35.3 in src-tauri/vendor/tao, con EventLoopRunnerS
 
 ## DMG universale della stabile compilato sul Mac locale (S11-R2)
 
+**Aggiornamento del 2026-12-28 (NLC-012):** `main` e build cloud partono prima del DMG, il tag resta ultimo; test Rust e verifica della firma su macOS si eseguono sul Mac.
+
 **Data:** 2026-12-28
 **Esito:** richiesto dall'utente («far sì che il dmg universale venga compilato su mac locale, mantenendo Windows e Linux su GitHub Actions e conservando i controlli di qualità e la pubblicazione automatica»).
 
@@ -2464,3 +2466,16 @@ Per lavorare fra computer occorre la stessa versione di Studio su tutte le macch
 Modalità lenta / S39 — Approvata in via sperimentale la responsabilità condivisa: Studio rileva il ritmo di consumo, l’agente valuta cosa delegare, lasciare al fallback o riservare al modello principale. Maurizio: «è un equilibrio che avrà bisogno di tempo e statistiche». Non sono ancora decisi modelli coperti, soglie o dati da conservare. Non implementato né verificato. [sessione 01a2976b]
 
 S39 — Protezione adattiva di tutte le quote misurabili, correggibile nelle impostazioni. Senza storico vale il ritmo corrente; se il dato sparisce, segnalare quota ignota, conservare la strategia e non presumere il rinnovo. Senza prima lettura, lavoro normale. Nessuna riserva personale: priorità al lavoro in corso, avviso prima di un altro avvio manuale sulla quota a rischio. Il fallback può proseguire passi autorizzati ma non chiudere controlli riservati ad Astra. Ripresa automatica al rinnovo verificato solo nella stessa sessione aperta, invariata e senza domande; altrimenti serve conferma. Da provare la fattibilità nel solo Studio, senza promettere limiti rigidi per subagente. [sessione 01a2976b]
+
+## Nightly e stabile con Mac e cloud in parallelo (NLC-012, NLC-013)
+
+**Data:** 2026-12-28
+**Esito:** direzione approvata dall'utente («sicuramente fai i punti da 1 a 4 come consigliato»; obiettivo «5 minuti, 7 al massimo»). Implementato sul ramo `github-actions-alternatives`, non ancora integrato; il tempo complessivo è da misurare con una Nightly vera.
+
+1. **I minuti di Actions non sono il problema.** Il repository è pubblico e i runner standard sono gratuiti. Il tempo si perdeva in fasi in serie e verifiche ripetute, quindi si resta su GitHub.
+2. **Chi pubblica per primo è sempre il Mac.** I run cloud partono subito ma aspettano il tag `nightly`, che lo script sposta per ultimo. Così la release ha un solo ordine di scrittura e un errore sul Mac non lascia installer orfani.
+3. **Un run per piattaforma.** Linux è separato e non atteso (NLC-013); la pubblicazione dei due run è serializzata, o il secondo perderebbe i checksum del primo.
+4. **Ogni controllo una volta, dove costa meno.** Tipi, test JS e relay nel gate cloud; Rust su macOS sul Mac; Rust su Windows su due runner. Costo accettato: la suite JS su macOS non gira più a ogni Nightly, solo a ogni stabile.
+5. **La stabile non usa runner macOS.** Restavano in coda fino all'annullamento. Aggiorna S11-R2, punti 1–3: `main` parte prima del DMG, il tag resta ultimo, e il cloud controlla l'esito della verifica locale (`macos.json`, legato allo SHA-256 del DMG) invece di ripeterla. Costo accettato: la firma è controllata solo dal Mac.
+6. **Cache della stabile su `main`, quella del relay nel registro delle immagini.** Le cache dei tag non erano riusabili e, con quelle del relay, espellevano quella della Nightly Windows.
+7. **Scartati:** runner self-hosted su un repository pubblico (una pull request può eseguire codice sulla macchina) e rotazione fra provider (configurazioni, segreti e cache separati per minuti già gratuiti).

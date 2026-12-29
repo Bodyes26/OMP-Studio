@@ -306,19 +306,3 @@ test('createInitialPresentationState defaults to null project selection', () => 
 	assert.equal(state.selectedRequestId, null);
 	assert.equal(state.viewMode, 'answer');
 });
-
-test('closing card clears selectedProjectId and selectedRequestId', () => {
-	const state = createInitialPresentationState('proj-1');
-	state.selectedRequestId = 'req-1';
-	state.viewMode = 'question';
-	assert.equal(state.selectedProjectId, 'proj-1');
-
-	// Simulazione chiusura manuale o automatica alla risposta
-	state.selectedProjectId = null;
-	state.selectedRequestId = null;
-	state.viewMode = 'answer';
-
-	assert.equal(state.selectedProjectId, null);
-	assert.equal(state.selectedRequestId, null);
-	assert.equal(state.viewMode, 'answer');
-});

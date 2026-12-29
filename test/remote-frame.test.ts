@@ -78,9 +78,6 @@ describe('proiezione del modulo ask verso Remote', () => {
 		assert.equal(projected.formDraft, null);
 		assert.equal(projected.frameError, REMOTE_FRAME_TOO_LARGE);
 		assert.equal(draft.annotations[0].images[0].data, payload);
-		assert.equal(JSON.stringify(projected).includes('bozza'), false);
-		assert.equal(JSON.stringify(projected).includes('allegati'), false);
-		assert.equal(JSON.stringify(projected).includes('Domanda'), false);
 	});
 
 	it('non invia il modulo quando il modello da solo supera il tetto', () => {

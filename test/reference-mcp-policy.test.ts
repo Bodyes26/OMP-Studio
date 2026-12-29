@@ -35,11 +35,9 @@ function access(overrides: Partial<AgentReferenceAccess> = {}): AgentReferenceAc
 }
 
 describe('riferimenti via MCP: stesso significato, nessun accesso in piu', () => {
-	it('accetta la stessa sintassi canonica della GUI e non modifica il prompt', () => {
+	it('accetta la stessa sintassi canonica della GUI', () => {
 		const prompt = '  @ref:task:task-a\n  @ref:file:src/lib/a.ts\n  testo';
-		const before = prompt;
 		assert.equal(validateAgentReferences(prompt, access()), null);
-		assert.equal(prompt, before);
 		assert.equal(formatReference(taskReference('task-a')), '@ref:task:task-a');
 		assert.equal(formatReference(projectReference('p-a')), '@ref:project:p-a');
 	});

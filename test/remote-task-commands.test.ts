@@ -393,6 +393,8 @@ describe('remote task commands (R5)', () => {
 			task.schedule = { kind: 'reset', provider: 'test', origin: 'user', setAt: 1000 };
 
 			await commands.updateRemoteTask('p1', 'task-1', { schedule: null });
+
+			assert.equal(tasks.get('task-1')?.schedule, undefined);
 		});
 
 		it('updates schedule to at time', async () => {

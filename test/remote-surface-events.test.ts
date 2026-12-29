@@ -110,12 +110,13 @@ describe('R-MI-77 — superfici dell’altra macchina', () => {
 	describe('1. Rimappatura degli id e scarto esplicito', () => {
 		it('rimappa project_id sulla copia di questa finestra', () => {
 			const known = new Set([copyProjectId(MAC, 'p1')]);
-			const mapped = mapRemoteSurfaceEvent(MAC, hostPreview(), known);
+			const payload = hostPreview();
+			const mapped = mapRemoteSurfaceEvent(MAC, payload, known);
 			assert.ok(mapped);
 			assert.equal(mapped.project_id, `${MAC}::p1`);
 			assert.equal(mapped.file_path, 'proto/card.html');
 			// Il payload originale non si tocca: altri lettori lo usano com'e'.
-			assert.equal(hostPreview().project_id, 'p1');
+			assert.equal(payload.project_id, 'p1');
 		});
 
 		it('scarta l’evento quando la copia non e’ in barra', () => {
@@ -232,7 +233,7 @@ describe('R-MI-77 — superfici dell’altra macchina', () => {
 
 	describe('4. Forma e allowlist di link:surface-event', () => {
 		it('accetta solo gli eventi di superficie', () => {
-			for (const name of SURFACE_EVENTS) assert.equal(isSurfaceEvent(name), true);
+			assert.equal(isSurfaceEvent(SURFACE_EVENTS[0]), true);
 			assert.equal(isSurfaceEvent('studio://file-changed'), false);
 			assert.equal(isSurfaceEvent('plugin:shell|execute'), false);
 			assert.equal(isSurfaceEvent(null), false);

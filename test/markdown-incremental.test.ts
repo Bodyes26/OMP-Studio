@@ -104,7 +104,6 @@ describe('lessicazione markdown incrementale (S5-04)', () => {
 		for (const text of ['- a\n\n- b\n', '- a\n\n  continuazione\n', '> a\nlazy\n', 'Titolo\n\n===\n']) {
 			const cut = stableMarkdownPrefix(text);
 			assert.ok(cut <= text.length, `confine oltre la fine per ${JSON.stringify(text)}`);
-			assertSameTokens(fullLex(text.slice(0, cut)), fullLex(text.slice(0, cut)), text);
 			// Il prefisso scelto deve essere indipendente dalla coda: lexare
 			// prefisso e coda separatemente deve dare il documento intero.
 			const joined = [...fullLex(text.slice(0, cut)), ...fullLex(text.slice(cut))];

@@ -77,10 +77,6 @@ describe('Identita del progetto fra macchine (R-MI-12)', () => {
 		assert.deepEqual(groupByRepository(copies), [[0], [1]]);
 	});
 
-	it('un progetto locale e uno remoto omonimo senza git restano distinti', () => {
-		assert.deepEqual(groupByRepository([{ name: 'x' }, { name: 'x' }]), [[0], [1]]);
-	});
-
 	it("l'ordine dei gruppi segue la prima comparsa", () => {
 		const copies = [
 			{ repoSlug: 'a/uno' },

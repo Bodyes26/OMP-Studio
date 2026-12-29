@@ -1,137 +1,22 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { PROTOCOL, type HostSummary, type RemoteCommand } from '../src/protocol.ts';
-import { startRelay, type RelayServer } from '../src/server.ts';
+import { afterAll, describe, expect, test } from 'bun:test';
+import type { HostSummary, RemoteCommand } from '../src/protocol.ts';
+import { startTestRelay, type WsHarness } from './relay-harness.ts';
 
-const ADMIN_TOKEN = 'd'.repeat(40);
 const HOST_ID = '55555555-6666-4777-8888-999999999999';
 const FEATURES_WITH_DELIVERY = ['task_edit', 'run_task', 'task_delivery'];
 
-let tempDir: string;
-let webDir: string;
-let server: RelayServer;
-let baseUrl: string;
-let wsUrl: string;
+const relay = startTestRelay('task-delivery', {
+	// Attese corte ma non nulle: i test di T11-Q2/Q3 devono vedere la
+	// riconsegna dopo un errore transitorio e dopo una scadenza in volo.
+	commandTimeoutMs: 2_000,
+	deferredRetryBaseMs: 100
+});
+const { baseUrl, pairDevice, pairHost, connectClient, closeHostAndWaitOffline, deferredFor } = relay;
 
-interface WsHarness {
-	ws: WebSocket;
-	opened: Promise<void>;
-	closed: Promise<{ code: number; reason: string }>;
-	next: (predicate?: (msg: Record<string, unknown>) => boolean) => Promise<Record<string, unknown>>;
-	send: (msg: Record<string, unknown>) => void;
-	close: () => void;
-}
+afterAll(relay.stop);
 
-function connectWs(path: string, headers: Record<string, string> = {}): WsHarness {
-	const ws = new WebSocket(`${wsUrl}${path}`, { headers });
-	const inbox: Record<string, unknown>[] = [];
-	let listeners: Array<() => void> = [];
-
-	ws.onmessage = (event) => {
-		try {
-			inbox.push(JSON.parse(String(event.data)) as Record<string, unknown>);
-		} catch {
-			// Frame non JSON: ignorato come fa la PWA.
-		}
-		const pending = listeners;
-		listeners = [];
-		for (const cb of pending) cb();
-	};
-
-	const { promise: opened, resolve: resolveOpened } = Promise.withResolvers<void>();
-	ws.onopen = () => resolveOpened();
-
-	const { promise: closed, resolve: resolveClosed } = Promise.withResolvers<{ code: number; reason: string }>();
-	ws.onclose = (event) => resolveClosed({ code: event.code, reason: event.reason });
-
-	const next = (predicate?: (msg: Record<string, unknown>) => boolean) => {
-		const { promise, resolve } = Promise.withResolvers<Record<string, unknown>>();
-		const check = () => {
-			const idx = inbox.findIndex((m) => (predicate ? predicate(m) : true));
-			if (idx !== -1) {
-				resolve(inbox.splice(idx, 1)[0]!);
-				return;
-			}
-			listeners.push(check);
-		};
-		check();
-		return promise;
-	};
-
-	return {
-		ws,
-		opened,
-		closed,
-		next,
-		send: (msg) => ws.send(JSON.stringify(msg)),
-		close: () => ws.close()
-	};
-}
-
-async function pairDevice(name: string): Promise<string> {
-	const res = await fetch(`${baseUrl}/v1/pair/device`, {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ name, adminToken: ADMIN_TOKEN })
-	});
-	expect(res.status).toBe(200);
-	return res.headers.get('set-cookie')!.split(';')[0]!;
-}
-
-async function pairHost(cookie: string, hostId: string, name: string): Promise<string> {
-	const codeRes = await fetch(`${baseUrl}/v1/codes`, {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookie },
-		body: JSON.stringify({ kind: 'host' })
-	});
-	expect(codeRes.status).toBe(200);
-	const { code } = (await codeRes.json()) as { code: string };
-	const res = await fetch(`${baseUrl}/v1/pair/host`, {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ code, hostId, name, platform: 'macos', appVersion: '1.0.0' })
-	});
-	expect(res.status).toBe(200);
-	return ((await res.json()) as { credential: string }).credential;
-}
-
-async function connectClient(cookie: string): Promise<WsHarness> {
-	const client = connectWs('/v1/client', { Cookie: cookie, Origin: baseUrl });
-	await client.opened;
-	client.send({ type: 'hello', protocol: PROTOCOL });
-	await client.next((m) => m.type === 'welcome');
-	return client;
-}
-
-async function connectHost(credential: string, features: string[] = FEATURES_WITH_DELIVERY): Promise<WsHarness> {
-	const host = connectWs('/v1/host', { Authorization: `Bearer ${credential}` });
-	await host.opened;
-	host.send({
-		type: 'hello',
-		protocol: PROTOCOL,
-		features,
-		host: { name: 'Mac', platform: 'macos', appVersion: '1.0.0' }
-	});
-	await host.next((m) => m.type === 'welcome');
-	return host;
-}
-
-async function closeHostAndWaitOffline(host: WsHarness, client: WsHarness, hostId: string): Promise<void> {
-	host.close();
-	await client.next(
-		(m) =>
-			m.type === 'host_status' &&
-			(m.host as HostSummary).id === hostId &&
-			(m.host as HostSummary).online === false
-	);
-}
-
-async function deferredFor(cookie: string, hostId: string) {
-	const res = await fetch(`${baseUrl}/v1/hosts`, { headers: { Cookie: cookie } });
-	const { hosts } = (await res.json()) as { hosts: HostSummary[] };
-	return hosts.find((h) => h.id === hostId)?.deferred ?? [];
+function connectHost(credential: string, features = FEATURES_WITH_DELIVERY): Promise<WsHarness> {
+	return relay.connectHost(credential, features);
 }
 
 function createTaskCommand(
@@ -154,39 +39,6 @@ function createTaskCommand(
 		deferIfOffline: true
 	};
 }
-
-beforeAll(() => {
-	tempDir = mkdtempSync(join(tmpdir(), 'relay-task-delivery-test-'));
-	webDir = join(tempDir, 'web');
-	mkdirSync(webDir, { recursive: true });
-	writeFileSync(join(webDir, 'index.html'), '<!doctype html><html><body>PWA</body></html>');
-
-	server = startRelay({
-		port: 0,
-		hostname: '127.0.0.1',
-		adminToken: ADMIN_TOKEN,
-		dataDir: tempDir,
-		webDir,
-		authTimeoutMs: 5_000,
-		heartbeatMs: 25_000,
-		// Attese corte ma non nulle: i test di T11-Q2/Q3 devono vedere la
-		// riconsegna dopo un errore transitorio e dopo una scadenza in volo.
-		commandTimeoutMs: 2_000,
-		deferredRetryBaseMs: 100
-	});
-
-	baseUrl = `http://127.0.0.1:${server.port}`;
-	wsUrl = `ws://127.0.0.1:${server.port}`;
-});
-
-afterAll(() => {
-	server.stop(true);
-	rmSync(tempDir, { recursive: true, force: true });
-});
-
-afterEach(() => {
-	vi.useRealTimers();
-});
 
 describe('S11-Q1: consegna attestata dei lavori scaduti', () => {
 	test('la macchina che dichiara task_delivery riceve la stessa identita e conferma dopo il salvataggio', async () => {
@@ -581,18 +433,27 @@ describe('T11-Q2/Q3: esiti transitori, scadenze e pulizia per socket', () => {
 		const host = await connectHost(credential);
 		expect((await host.next((m) => m.type === 'command' && m.commandId === 'closed-1')).commandId).toBe('closed-1');
 
-		// La PWA si chiude, poi la macchina cade senza rispondere.
+		// La PWA si chiude, poi la macchina cade senza rispondere. Un altro
+		// telefono dice quando il relay ha visto la caduta e l'esito.
+		const observer = await connectClient(await pairDevice('PhoneQ3closed-observer'));
 		client.close();
-		host.close();
-		await new Promise((resolve) => setTimeout(resolve, 50));
+		await client.closed;
+		await closeHostAndWaitOffline(host, observer, HOST_Q2);
 		expect(await deferredFor(cookie, HOST_Q2)).toHaveLength(1);
 
 		const back = await connectHost(credential);
 		const again = await back.next((m) => m.type === 'command' && m.commandId === 'closed-1');
 		expect(again.delivery).toMatchObject({ commandId: 'closed-1' });
 		back.send({ type: 'command_result', commandId: 'closed-1', ok: true, data: { taskId: 'q3-c' } });
-		await new Promise((resolve) => setTimeout(resolve, 50));
+		await observer.next(
+			(m) =>
+				m.type === 'host_status' &&
+				(m.host as HostSummary).id === HOST_Q2 &&
+				(m.host as HostSummary).online &&
+				((m.host as HostSummary).deferred?.length ?? 0) === 0
+		);
 		expect(await deferredFor(cookie, HOST_Q2)).toHaveLength(0);
+		observer.close();
 		back.close();
 	});
 });

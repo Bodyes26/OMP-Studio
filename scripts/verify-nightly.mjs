@@ -12,6 +12,8 @@
  *    Nessuna contesa Cargo concorrente.
  * 5. Catalogo comandi live (`check-commands.mjs`) eseguito ad ogni run senza cache;
  *    può essere omesso solo con `--skip-command-check` (emergenza).
+ * 5a. Spazi superflui (`git diff --check`): stesso controllo di gate.yml, che altrimenti ferma
+ *    il cloud dopo minuti di build.
  * 5b. Impronta del setup grafico di omp (`check-setup-flow.mjs`, SET-043) eseguita ad ogni run
  *    senza cache; può essere omessa solo con `--skip-setup-flow-check` (emergenza).
  * 6. Gate icone strict (`check-icons.mjs --strict`).
@@ -22,9 +24,12 @@
  *    sui processi compagni, e `Promise.allSettled` attende la chiusura completa prima di rilanciare l'errore.
  *    Incertezza (fingerprint null) => gate eseguito completamente senza cache, non fallimento.
  *    Mutazione accertata tra due fingerprint non-null => fallimento immediato del preflight.
+ * 9. Rami selezionabili (NLC-012): `--quick` esegue solo i controlli da pochi secondi, prima del
+ *    commit; il publisher dal Mac esegue qui il solo ramo Rust e lascia tipi, test JS e relay al
+ *    gate cloud dello stesso commit. `whileTesting` occupa Cargo mentre girano gli harness.
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -47,6 +52,7 @@ import {
 	compileRustTests,
 	killProcessTree,
 	runRustClippy,
+	runRustDoctests,
 	runRustTests
 } from './nightly-rust.mjs';
 
@@ -140,6 +146,29 @@ export function checkVersionAlignment(root) {
 }
 
 /**
+ * Spazi superflui nelle modifiche in corso, nei file nuovi e nell'ultimo commit.
+ * @param {string} root
+ * @returns {string} Righe da correggere, vuoto se e' tutto pulito
+ */
+export function findWhitespaceErrors(root) {
+	const git = (args) => {
+		const res = spawnSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+		if (res.error || res.status === null || res.status > 3) {
+			throw new Error(`git ${args[0]} non riuscito: ${res.error?.message ?? res.stderr}`);
+		}
+		return res.stdout;
+	};
+	const untracked = git(['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean);
+	// Con --no-index il codice d'uscita dice solo che i file differiscono: conta
+	// l'output, che --check riserva ai problemi.
+	return [
+		git(['diff', '--check', 'HEAD']),
+		git(['diff', '--check', 'HEAD^', 'HEAD']),
+		...untracked.map((file) => git(['diff', '--check', '--no-index', '--', '/dev/null', file]))
+	].join('').trim();
+}
+
+/**
  * Esegue le verifiche preflight per la Nightly.
  *
  * @param {object} [options]
@@ -149,6 +178,11 @@ export function checkVersionAlignment(root) {
  * @param {boolean} [options.lockHeld=false] Se true, indica che il chiamante detiene già il lock
  * @param {boolean} [options.skipCommandCheck=false] Salta la verifica del catalogo comandi omp (emergenza)
  * @param {boolean} [options.skipSetupFlowCheck=false] Salta la verifica dell'impronta del setup di omp (emergenza)
+ * @param {boolean} [options.quick=true] Controlli da pochi secondi: icone, comandi, setup di omp, spazi
+ * @param {boolean} [options.frontend=true] Tipi, test JS e relay
+ * @param {boolean} [options.rust=true] Test, doctest e clippy Rust
+ * @param {(signal: AbortSignal) => Promise<unknown>} [options.whileTesting] Lavoro che usa Cargo, eseguito
+ *   insieme agli harness Rust; deve lasciare i sorgenti come li ha trovati
  * @param {'inherit' | 'pipe' | 'ignore'} [options.stdio='inherit']
  * @returns {Promise<{
  *   ok: boolean,
@@ -163,6 +197,8 @@ export async function verifyNightly(options = {}) {
 	const lockHeld = Boolean(options.lockHeld);
 	const skipCommandCheck = Boolean(options.skipCommandCheck);
 	const skipSetupFlowCheck = Boolean(options.skipSetupFlowCheck);
+	const { quick = true, frontend = true, rust = true, whileTesting } = options;
+	if (whileTesting && !rust) throw new Error('whileTesting richiede il ramo Rust');
 	const stdio = options.stdio || 'inherit';
 	const externalSignal = options.signal;
 
@@ -221,7 +257,7 @@ export async function verifyNightly(options = {}) {
 	};
 
 	// Calcolo preliminare del fingerprint Frontend
-	const frontendFingerprintBefore = computeFrontendFingerprint(root);
+	const frontendFingerprintBefore = frontend ? computeFrontendFingerprint(root) : null;
 	const canReuseFrontend = !full && frontendFingerprintBefore !== null && canReuseGate('frontend', frontendFingerprintBefore, cache);
 
 	/** @type {Record<string, { fingerprint: string, details?: object }>} */
@@ -236,11 +272,17 @@ export async function verifyNightly(options = {}) {
 	// Esecuzione rami paralleli: Ramo Frontend + Ramo Rust
 	// =========================================================================
 
-	const runFrontendBranch = async () => {
-		// 1-3. Gate indipendenti in parallelo: icone, catalogo comandi live e setup
-		// grafico di omp. Non condividono file generati; catalogo e setup restano
-		// eseguiti ad ogni run senza cache.
+	const runQuickGates = async () => {
+		// 1-3. Gate indipendenti in parallelo: spazi, icone, catalogo comandi live e
+		// setup grafico di omp. Non condividono file generati; catalogo e setup
+		// restano eseguiti ad ogni run senza cache.
 		const independentGates = [
+			async () => {
+				const start = performance.now();
+				const errors = findWhitespaceErrors(root);
+				if (errors) throw new Error(`Spazi superflui da togliere:\n${errors}`);
+				return { status: 'passed', durationMs: performance.now() - start };
+			},
 			async () => {
 				const start = performance.now();
 				const script = join(root, 'scripts', 'check-icons.mjs');
@@ -276,11 +318,16 @@ export async function verifyNightly(options = {}) {
 				})
 			)
 		);
-		const gateNames = ['icons', 'commands', 'setupFlow'];
+		const gateNames = ['whitespace', 'icons', 'commands', 'setupFlow'];
 		independentResults.forEach((result, index) => {
 			if (result.status === 'fulfilled') gates[gateNames[index]] = result.value;
 		});
 		if (independentError) throw independentError;
+	};
+
+	const runFrontendBranch = async () => {
+		if (quick) await runQuickGates();
+		if (!frontend) return;
 
 		// 4. Gate JS (Typecheck + Smoke test JS)
 		const jsStart = performance.now();
@@ -362,6 +409,10 @@ export async function verifyNightly(options = {}) {
 		const clippy = await runRustClippy(root, { signal: localSignal, stdio });
 		gates.clippy = { status: 'passed', durationMs: clippy.durationMs };
 
+		const doctestStart = performance.now();
+		await runRustDoctests(root, { signal: localSignal, stdio });
+		gates.doctest = { status: 'passed', durationMs: performance.now() - doctestStart };
+
 		// Fingerprint calcolato includendo gli artifact compilati effettivi e la toolchain
 		rustFingerprintBefore = computeRustFingerprint(root, {
 			artifacts: compiled.executables,
@@ -370,6 +421,14 @@ export async function verifyNightly(options = {}) {
 
 		const canReuseRust = !full && rustFingerprintBefore !== null && canReuseGate('rust', rustFingerprintBefore, cache);
 
+		// Da qui Cargo e' libero: gli harness sono eseguibili gia' compilati.
+		const companion = whileTesting ? trackFailure(whileTesting(localSignal)) : null;
+		const settled = await Promise.allSettled([trackFailure(runHarness(compiled, canReuseRust)), companion]);
+		const failed = settled.find((result) => result.status === 'rejected');
+		if (failed) throw failed.reason;
+	};
+
+	const runHarness = async (compiled, canReuseRust) => {
 		if (canReuseRust) {
 			const cachedRuntimeMs = cache.gates.rust.runtimeDurationMs ?? 0;
 			gates.rust = {
@@ -420,17 +479,15 @@ export async function verifyNightly(options = {}) {
 			abortController.abort();
 			throw err;
 		});
-	const branchesWithAbort = [
-		trackFailure(runFrontendBranch()),
-		trackFailure(runRustBranch())
-	];
+	const branchesWithAbort = [trackFailure(runFrontendBranch())];
+	if (rust) branchesWithAbort.push(trackFailure(runRustBranch()));
 
 	const results = await Promise.allSettled(branchesWithAbort);
 
 	const failedResult = results.find((r) => r.status === 'rejected');
 	if (failedResult) {
 		abortController.abort();
-		invalidateGates(root, ['rust', 'frontend']);
+		invalidateGates(root, [rust && 'rust', frontend && 'frontend'].filter(Boolean));
 		const failure = firstBranchError ?? failedResult.reason;
 		failure.verification = { ok: false, totalDurationMs: performance.now() - overallStart, gates };
 		throw failure;
@@ -439,11 +496,10 @@ export async function verifyNightly(options = {}) {
 	// =========================================================================
 	// Verifica finale di coerenza di tutti i fingerprint (inclusi gate riusati)
 	// =========================================================================
-	const finalRustFingerprint = computeRustFingerprint(root, {
-		artifacts: compiledRustArtifacts || [],
-		toolchain: compiledRustToolchain
-	});
-	const finalFrontendFingerprint = computeFrontendFingerprint(root);
+	const finalRustFingerprint = rust
+		? computeRustFingerprint(root, { artifacts: compiledRustArtifacts || [], toolchain: compiledRustToolchain })
+		: null;
+	const finalFrontendFingerprint = frontend ? computeFrontendFingerprint(root) : null;
 
 	if (
 		rustFingerprintBefore !== null &&
@@ -523,6 +579,7 @@ function printCliHelp() {
 Uso: node scripts/verify-nightly.mjs [opzioni]
 
 Opzioni:
+  --quick               Solo i controlli da pochi secondi, da eseguire prima del commit
   --full                Forza riesecuzione completa ignorando le prove in cache
   --skip-command-check  Salta la verifica live del catalogo comandi omp (emergenza)
   --skip-setup-flow-check
@@ -534,6 +591,7 @@ Opzioni:
 async function cliMain() {
 	const args = process.argv.slice(2);
 	const opts = {
+		quick: false,
 		full: false,
 		skipCommandCheck: false,
 		skipSetupFlowCheck: false,
@@ -542,7 +600,9 @@ async function cliMain() {
 
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
-		if (arg === '--full') {
+		if (arg === '--quick') {
+			opts.quick = true;
+		} else if (arg === '--full') {
 			opts.full = true;
 		} else if (arg === '--skip-command-check') {
 			opts.skipCommandCheck = true;
@@ -560,11 +620,15 @@ async function cliMain() {
 		printCliHelp();
 		return;
 	}
+	if (opts.quick && opts.full) {
+		console.error('--quick e --full si escludono.');
+		process.exit(1);
+	}
 
 	console.log('\n========================================');
 	console.log('  Verifica Preflight Nightly Locale');
 	console.log('========================================');
-	console.log(`  Modalità:    ${opts.full ? 'FULL (cache disattivata)' : 'INCREMENTALE (riuso runtime sicuro con cache)'}`);
+	console.log(`  Modalità:    ${opts.quick ? 'RAPIDA (solo controlli prima del commit)' : opts.full ? 'FULL (cache disattivata)' : 'INCREMENTALE (riuso runtime sicuro con cache)'}`);
 	console.log(`  Comandi omp: ${opts.skipCommandCheck ? 'OMESSO (--skip-command-check)' : 'Verifica live catalogo'}`);
 	console.log(`  Setup omp:   ${opts.skipSetupFlowCheck ? 'OMESSO (--skip-setup-flow-check)' : 'Confronto impronta sorgenti'}`);
 	console.log('========================================\n');
@@ -580,6 +644,8 @@ async function cliMain() {
 	try {
 		const result = await verifyNightly({
 			full: opts.full,
+			frontend: !opts.quick,
+			rust: !opts.quick,
 			skipCommandCheck: opts.skipCommandCheck,
 			skipSetupFlowCheck: opts.skipSetupFlowCheck,
 			signal: abortController.signal,

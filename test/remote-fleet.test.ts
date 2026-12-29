@@ -159,7 +159,6 @@ describe('Fleet historical transcript parsing and mapping', () => {
 
 	it('sliceWithoutHalfSurrogate avoids orphaned high surrogates', () => {
 		const emoji = '😀'; // 2 UTF-16 code units: 0xD83D, 0xDE00
-		assert.equal(emoji.length, 2);
 		// Tagliare a 1 lascerebbe il solo high surrogate 0xD83D
 		const safe = sliceWithoutHalfSurrogate(emoji, 1);
 		assert.equal(safe, '');

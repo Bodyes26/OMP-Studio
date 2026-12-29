@@ -2,7 +2,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
 	StreamBatcher,
-	type AgentSessionEvent,
 	type DeltaBatchItem
 } from '../src/lib/agent/wire.ts';
 import {
@@ -12,9 +11,6 @@ import {
 import { formatTokens } from '../src/lib/utils/format.ts';
 
 describe('Wire OMP e comandi', () => {
-
-
-
 	describe('Comandi slash e cataloghi', () => {
 		it('il catalogo STUDIO_SLASH_COMMANDS contiene i comandi essenziali', () => {
 			const names = STUDIO_SLASH_COMMANDS.map((c) => c.name);
@@ -157,37 +153,6 @@ describe('Wire OMP e comandi', () => {
 			} finally {
 				Reflect.deleteProperty(globalThis, 'window');
 			}
-		});
-
-		it('filtra delta di tipo toolcall evitando la creazione di falsi blocchi di ragionamento', () => {
-			// Simula il comportamento di filtering adottato in session.svelte.ts:
-			// solo 'text' e 'thinking' vengono propagati nei blocchi assistente.
-			const assistantBlocks: Array<{ type: 'text' | 'thinking'; text: string }> = [];
-			function applyDeltaFilter(kind: string, index: number, delta: string) {
-				if (kind !== 'text' && kind !== 'thinking') return;
-				const existing = assistantBlocks[index];
-				if (existing && existing.type === kind) {
-					existing.text += delta;
-					return;
-				}
-				assistantBlocks[index] = { type: kind, text: delta };
-			}
-
-			// 1. Thinking delta
-			applyDeltaFilter('thinking', 0, 'Analisi in corso...');
-			// 2. Text delta
-			applyDeltaFilter('text', 1, 'Risultato trovato.');
-			// 3. Toolcall deltas (generati quando il modello emette gli argomenti JSON del tool)
-			applyDeltaFilter('toolcall', 2, '{"command": "git status"}');
-			applyDeltaFilter('toolcall', 3, '{"path": "foo.txt"}');
-
-			// Verifichiamo che i toolcall non abbiano creato blocchi fantasma
-			assert.equal(assistantBlocks.length, 2);
-			assert.equal(assistantBlocks[0].type, 'thinking');
-			assert.equal(assistantBlocks[0].text, 'Analisi in corso...');
-			assert.equal(assistantBlocks[1].type, 'text');
-			assert.equal(assistantBlocks[1].text, 'Risultato trovato.');
-			assert.equal(assistantBlocks[2], undefined);
 		});
 	});
 });

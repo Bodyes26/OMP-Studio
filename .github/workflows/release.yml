@@ -1,25 +1,43 @@
 name: Release multipiattaforma
 
+# Lo avvia `npm run release:macos`, sempre su main: solo le cache di main sono
+# leggibili dalle release successive, quelle salvate sotto un tag no.
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       tag:
         description: "Tag da pubblicare (obbligatorio salvo in modalità Solo build)"
         required: false
         type: string
+      commit:
+        description: "Commit di un tag non ancora inviato: compila subito e pubblica quando il Mac invia DMG e tag"
+        required: false
+        default: ""
+        type: string
       build_only:
         description: "Solo build: verifica e conserva gli installer Windows e Linux del commit selezionato, senza pubblicare"
         type: boolean
         default: false
+  # cache-release.yml, per tenere calde su main le cache della stabile.
+  workflow_call:
+    inputs:
+      tag:
+        required: false
+        default: ""
+        type: string
+      commit:
+        required: false
+        default: ""
+        type: string
+      build_only:
+        required: true
+        type: boolean
 
 permissions:
   contents: read
 
 env:
-  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  RELEASE_TAG: ${{ inputs.tag }}
 
 jobs:
   resolve:
@@ -34,7 +52,7 @@ jobs:
       - name: Checkout del candidato
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.build_only && github.sha || format('refs/tags/{0}', env.RELEASE_TAG) }}
+          ref: ${{ inputs.build_only && github.sha || inputs.commit || format('refs/tags/{0}', inputs.tag) }}
           fetch-depth: 0
 
       - name: Installa Node.js
@@ -49,7 +67,8 @@ jobs:
         id: check
         shell: bash
         env:
-          BUILD_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.build_only }}
+          BUILD_ONLY: ${{ inputs.build_only }}
+          INPUT_COMMIT: ${{ inputs.commit }}
         run: |
           set -euo pipefail
           TARGET_SHA=$(git rev-parse HEAD)
@@ -61,7 +80,9 @@ jobs:
             echo "is_candidate=false" >> "$GITHUB_OUTPUT"
             echo "Solo build: Studio $VERSION da $TARGET_SHA." >> "$GITHUB_STEP_SUMMARY"
           else
-            if [[ "$RELEASE_TAG" != "v$VERSION" ]] || [[ "$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")" != "$TARGET_SHA" ]]; then
+            # Con `commit` il tag arriva piu' tardi: lo ricontrolla il job publish.
+            TAG_SHA="${INPUT_COMMIT:-$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")}"
+            if [[ "$RELEASE_TAG" != "v$VERSION" ]] || [[ "$TAG_SHA" != "$TARGET_SHA" ]]; then
               echo "::error::Il tag non identifica il commit e la versione $VERSION compilati."
               exit 1
             fi
@@ -81,7 +102,8 @@ jobs:
       ref: ${{ needs.resolve.outputs.target_sha }}
 
   # Test e lint Rust su runner separati dai bundle, in parallelo per sistema
-  # operativo. Il job non dipende dal gate frontend: la pubblicazione resta
+  # operativo. Quelli macOS li esegue `npm run release:macos` prima di inviare il
+  # tag: i runner macOS di GitHub restavano in coda fino all'annullamento. Il job non dipende dal gate frontend: la pubblicazione resta
   # vincolata a tutti i risultati.
   test:
     name: Test e lint Rust ${{ matrix.name }}
@@ -89,15 +111,13 @@ jobs:
     env:
       # Runner effimeri: riduce link, peso del target debug e tempo di
       # caricamento della cache, senza toccare il debug locale ne' il bundle.
-      CARGO_PROFILE_DEV_DEBUG: "1"
+      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: Windows x64
             os: windows-latest
-          - name: macOS
-            os: macos-15
           - name: Linux x64
             os: ubuntu-22.04
     runs-on: ${{ matrix.os }}
@@ -149,48 +169,50 @@ jobs:
       - name: Lint del backend Rust
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
-  # Il DMG universale nasce su un Mac locale (`npm run release:macos`), che lo carica
-  # nella bozza della release prima di inviare il tag. Qui non si compila: si
-  # dimostra che il DMG appartiene al commit del tag e che la firma e' valida.
+  # Il DMG universale nasce sul Mac locale (`npm run release:macos`), che lo prova
+  # con scripts/verify-macos-dmg.mjs e lo carica in bozza con macos.json, poi invia
+  # il tag. Qui si aspetta quel momento e si dimostra che DMG, prova e tag
+  # riguardano lo stesso commit, senza occupare un runner macOS.
   macos:
-    name: Verifica DMG macOS universal
+    name: DMG macOS universal
     needs: resolve
-    if: github.event_name != 'workflow_dispatch' || !inputs.build_only
+    if: ${{ !inputs.build_only }}
     permissions:
       # Le bozze sono visibili solo a chi puo' scrivere le release.
       contents: write
-    runs-on: macos-15
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
-      - name: Checkout del commit verificato
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.resolve.outputs.target_sha }}
-          persist-credentials: false
-
-      - name: Installa Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-
-      - name: Scarica il DMG dalla bozza della release
+      - name: Attende tag e DMG dal Mac
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
           RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
+          TARGET_SHA: ${{ needs.resolve.outputs.target_sha }}
           VERSION: ${{ needs.resolve.outputs.version }}
         run: |
           set -euo pipefail
-          dmg="OMP.Studio_${VERSION}_universal.dmg"
-          # Una bozza non compare in releases/tags/<tag>: si cerca nell'elenco.
-          asset_id=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
-            --jq ".[] | select(.tag_name == \"$RELEASE_TAG\") | .assets[] | select(.name == \"$dmg\") | .id")
-          if ! [[ "$asset_id" =~ ^[0-9]+$ ]]; then
-            echo "::error::Atteso un solo $dmg nella release $RELEASE_TAG. Compilalo sul Mac con: npm run release:macos"
+          # I tag annotati hanno il commit nella riga `^{}`, l'ultima.
+          tag_commit() { git ls-remote "$REPO_URL" "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}" | tail -n1 | cut -f1; }
+          until TAG_SHA=$(tag_commit) && [ -n "$TAG_SHA" ]; do sleep 10; done
+          if [ "$TAG_SHA" != "$TARGET_SHA" ]; then
+            echo "::error::Il tag $RELEASE_TAG punta a $TAG_SHA, compilato $TARGET_SHA"
             exit 1
           fi
           mkdir -p staging
-          gh api -H "Accept: application/octet-stream" "repos/$GH_REPO/releases/assets/$asset_id" > "staging/$dmg"
+          for name in "OMP.Studio_${VERSION}_universal.dmg" macos.json; do
+            # Una bozza non compare in releases/tags/<tag>: si cerca nell'elenco.
+            asset_id=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+              --jq ".[] | select(.tag_name == \"$RELEASE_TAG\") | .assets[] | select(.name == \"$name\") | .id")
+            if ! [[ "$asset_id" =~ ^[0-9]+$ ]]; then
+              echo "::error::Atteso un solo $name nella release $RELEASE_TAG. Compilalo sul Mac con: npm run release:macos"
+              exit 1
+            fi
+            gh api -H "Accept: application/octet-stream" "repos/$GH_REPO/releases/assets/$asset_id" > "$name"
+          done
+          mv "OMP.Studio_${VERSION}_universal.dmg" staging/
 
       - name: Verifica provenienza, architetture e firma
         shell: bash
@@ -198,13 +220,18 @@ jobs:
           VERSION: ${{ needs.resolve.outputs.version }}
           TARGET_SHA: ${{ needs.resolve.outputs.target_sha }}
           REQUIRE_TEAM_ID: ${{ github.repository == 'Bodyes26/OMP-Studio' && needs.resolve.outputs.is_candidate != 'true' }}
-          NOTARIZATION_CONFIGURED: ${{ secrets.APPLE_ID != '' && 'true' || 'false' }}
         run: |
           set -euo pipefail
-          args=(--dmg "staging/OMP.Studio_${VERSION}_universal.dmg" --version "$VERSION" --commit "$TARGET_SHA")
-          if [ "$REQUIRE_TEAM_ID" = "true" ]; then args+=(--require-team-id); fi
-          if [ "$NOTARIZATION_CONFIGURED" = "true" ]; then args+=(--require-notarization); fi
-          node scripts/verify-macos-dmg.mjs "${args[@]}"
+          SHA256=$(sha256sum "staging/OMP.Studio_${VERSION}_universal.dmg" | cut -d' ' -f1)
+          jq -e --arg version "$VERSION" --arg commit "$TARGET_SHA" --arg sha "$SHA256" --arg team "$REQUIRE_TEAM_ID" '
+            .version == $version and .commit == $commit and .sha256 == $sha
+            and (.archs | sort) == ["arm64", "x86_64"]
+            and ($team != "true" or (.team != null and .adHoc == false))
+          ' macos.json > /dev/null || {
+            echo "::error::macos.json non descrive questo DMG: $(cat macos.json), sha256 $SHA256"
+            exit 1
+          }
+          echo "macOS · commit \`$TARGET_SHA\` · Team ID: \`$(jq -r .team macos.json)\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Conserva il DMG verificato
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -372,7 +399,7 @@ jobs:
       - name: Prepara staging piatto con nomi normalizzati a punti
         shell: bash
         env:
-          BUILD_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.build_only }}
+          BUILD_ONLY: ${{ inputs.build_only }}
         run: |
           set -euo pipefail
           mkdir -p staging
@@ -423,7 +450,7 @@ jobs:
     # Pubblicazione vincolata a tutti i gate e a tutti i bundle, non solo a
     # una parte: un gate fallito o un test rosso non promuove nulla.
     needs: [resolve, gate, test, build, macos]
-    if: github.event_name != 'workflow_dispatch' || !inputs.build_only
+    if: ${{ !inputs.build_only }}
     permissions:
       contents: write
     runs-on: ubuntu-latest

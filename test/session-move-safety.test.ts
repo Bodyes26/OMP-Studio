@@ -477,7 +477,8 @@ describe('Chat fra copie pulite (S11-S1)', () => {
 });
 
 describe('Andata, ritorno e nuovo tentativo (S11-S2)', () => {
-	it('un errore di trasporto ritenta con lo stesso transcript', async () => {
+	it('un errore di trasporto ritenta con lo stesso transcript', async (t) => {
+		t.mock.timers.enable({ apis: ['setTimeout'] });
 		let attempts = 0;
 		const transcripts: string[] = [];
 		backend = standardBackend({
@@ -493,6 +494,10 @@ describe('Andata, ritorno e nuovo tentativo (S11-S2)', () => {
 		const dest = projectStore.projects[1];
 
 		const { running } = await startMove(source, dest, session(), async () => {});
+		for (let step = 0; step < 8; step++) {
+			await flush();
+			t.mock.timers.tick(5_000);
+		}
 		const result = await running;
 
 		assert.equal(result, 'moved');

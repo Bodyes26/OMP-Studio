@@ -52,24 +52,15 @@ export async function resolve(specifier, context, nextResolve) {
 
 // Il nucleo di OpenPaper (vendor/openpaper-core, copia non modificata) usa le
 // parameter properties di TypeScript, che lo strip-only di Node rifiuta. Solo
-// per quella cartella si trascrive con il compilatore TypeScript; il resto dei
-// test resta sullo strip nativo.
+// per quella cartella si trascrive con Oxc; il resto dei test resta sullo strip
+// nativo.
 const VENDOR_TS = pathToFileURL(join(ROOT, 'vendor', 'openpaper-core')).href + '/';
-let ts = null;
 
 export async function load(url, context, nextLoad) {
 	if (!url.startsWith(VENDOR_TS) || !url.endsWith('.ts')) return nextLoad(url, context);
-	ts ??= (await import('typescript')).default;
-	const source = readFileSync(fileURLToPath(url), 'utf8');
-	const { outputText } = ts.transpileModule(source, {
-		fileName: fileURLToPath(url),
-		compilerOptions: {
-			module: ts.ModuleKind.ESNext,
-			target: ts.ScriptTarget.ES2022,
-			verbatimModuleSyntax: true,
-			rewriteRelativeImportExtensions: false,
-			sourceMap: false
-		}
-	});
-	return { format: 'module', source: outputText, shortCircuit: true };
+	// Import differito: quasi nessun test carica il nucleo.
+	const { transpileTs } = await import('./transpile-ts.mjs');
+	const filename = fileURLToPath(url);
+	const source = transpileTs(filename, readFileSync(filename, 'utf8'));
+	return { format: 'module', source, shortCircuit: true };
 }

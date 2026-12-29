@@ -8,7 +8,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-	GIT_SAFETY_INTERVAL_MS,
 	createGitSafetyPoller,
 	gitStateKey,
 	planGitSafetyCheck,
@@ -71,7 +70,6 @@ describe('Ritmo del controllo di sicurezza Git (PF-G2)', () => {
 			run: (reason) => runs.push(reason)
 		});
 
-		assert.equal(GIT_SAFETY_INTERVAL_MS, 5 * 60_000);
 		assert.equal(poller.nextDelayMs(), 5 * 60_000);
 
 		clock.advance(15_000);

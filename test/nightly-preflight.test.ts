@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 import {
 	checkVersionAlignment,
+	findWhitespaceErrors,
 	verifyNightly
 } from '../scripts/verify-nightly.mjs';
 
@@ -107,6 +109,28 @@ describe('Orchestrazione Preflight Nightly (verify-nightly.mjs)', () => {
 		);
 		assert.deepEqual(readNightlyCache(testDir).gates, {});
 		assert.equal(existsSync(getLockFilePath(testDir)), false);
+	});
+
+	it('trova gli spazi superflui nell’ultimo commit, nelle modifiche e nei file nuovi', () => {
+		const git = (...args: string[]) => execFileSync(
+			'git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args],
+			{ cwd: testDir, stdio: 'pipe' }
+		);
+		const file = join(testDir, 'a.ts');
+		git('init', '-q');
+		writeFileSync(file, 'uno\n');
+		git('add', '.');
+		git('commit', '-qm', 'base');
+		writeFileSync(file, 'uno\ndue \n');
+		git('commit', '-qam', 'spazio');
+		assert.match(findWhitespaceErrors(testDir), /a\.ts:2: trailing whitespace/);
+
+		writeFileSync(file, 'uno\ndue\n');
+		git('commit', '-qam', 'pulito');
+		writeFileSync(join(testDir, 'nuovo.ts'), 'tre\n');
+		assert.equal(findWhitespaceErrors(testDir), '', 'un file nuovo pulito non e\' un errore');
+		writeFileSync(join(testDir, 'nuovo.ts'), 'tre\t\n');
+		assert.match(findWhitespaceErrors(testDir), /nuovo\.ts:1: trailing whitespace/);
 	});
 
 	it('un abort precedente all’avvio non crea lock o prove', async () => {
