@@ -2734,7 +2734,7 @@
 	/* Testata fusa da 32 px sul pozzo con una linea sotto: stessa misura e
 	   stessa superficie della testata del Task Editor e di TERMINAL/GUI. */
 	.editor-header {
-		height: 32px;
+		height: var(--editor-header-height, 32px);
 		display: flex;
 		align-items: stretch;
 		gap: var(--space-1);

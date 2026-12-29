@@ -21,6 +21,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Changed
 
+- **Design: Return to recent canvases** — When you switch projects, the last three canvases keep the open board, zoom and prototype state. On return, Studio checks for updates without reloading unchanged boards (SD-042).
 - **Queue: Cleaner task merging** — When you merge several tasks, the new one holds the numbered texts and the photos, with no codes. Saving removes the originals from the queue, on Remote and your other computers too, and “Undo” puts them back. If preparation is set to run on save, the rewrite starts by itself, takes the merge into account and also suggests the title. “Merge with…” and the switch for deleting the originals are gone (CMP-088).
 - **Design: Matching switches everywhere** — All switches now have the same pill shape as the project’s Assistant menu (GRA-021).
 - **Models: New picker** — Providers sit in a column of logos and open with a click or with ← and →, so you no longer scroll the whole list. The model in use has a tinted row, the legend at the bottom is gone, and results move in and out smoothly as you type. It applies wherever you choose a model, Remote included (GRA-023).

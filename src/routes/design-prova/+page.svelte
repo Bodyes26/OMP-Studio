@@ -12,6 +12,7 @@
 -->
 <script lang="ts">
 	import DesignSurface from '#lib/design/DesignSurface.svelte';
+	import DesignDeck from '#lib/design/DesignDeck.svelte';
 	import { boardContent, importPrototype, newDesign, pageFrames, putBoard } from '#lib/design/document.ts';
 	import { BOARDS_FILE, boardsText, type BoardsMeta } from '#lib/design/boards.ts';
 	import type { DesignEvent, DesignSave } from '#lib/design/rounds.ts';
@@ -50,6 +51,17 @@
 	/** Design chiesto dalla scheda; null: il piu' recente. */
 	let asked = $state<string | null>(null);
 	let shownTab = $state(true);
+	let project = $state('prova');
+	let closed = $state<string[]>([]);
+	if (import.meta.env.DEV && typeof window !== 'undefined') {
+		Object.assign(window, {
+			designProject: (id: string) => {
+				closed = closed.filter((key) => key !== id);
+				project = id;
+			},
+			designClose: (id: string) => (closed = [...closed, id])
+		});
+	}
 
 	function save(entry: Entry, turn: string, title: string | null, doc: PaperDocument, minutesAgo: number, meta?: BoardsMeta, event: DesignEvent | null = null, spec?: string) {
 		const hash = (++count).toString(16).padStart(40, 'a');
@@ -300,7 +312,11 @@
 
 <main class="design-prova">
 	{#if ready}
-		<DesignSurface projectPath="/prova" projectId="prova" sessionId="prova" designId={asked} onAbandoned={() => (sent = 'scheda chiusa')} {revision} active={shownTab} detached onToChat={(text) => void (sent = text)} onOpenChat={(id, prompt) => void (sent = `${id}: ${prompt}`)} />
+		<DesignDeck current={shownTab ? { key: project } : null} resolve={(entry) => closed.includes(entry.key) ? null : entry.key}>
+			{#snippet children(id, shown)}
+				<DesignSurface projectPath={'/' + id} projectId={id} sessionId="prova" designId={asked} onAbandoned={() => (sent = 'scheda chiusa')} {revision} active={shown} detached onToChat={(text) => void (sent = text)} onOpenChat={(id, prompt) => void (sent = `${id}: ${prompt}`)} />
+			{/snippet}
+		</DesignDeck>
 		{#if sent}<pre class="sent" data-testid="composer">{sent}</pre>{/if}
 	{:else}
 		<p class="empty">{error ?? 'Importazione dei prototipi…'}</p>
@@ -309,6 +325,7 @@
 
 <style>
 	.design-prova {
+		position: relative;
 		height: 100vh;
 		background: var(--bg-sunken);
 		color: var(--ink);

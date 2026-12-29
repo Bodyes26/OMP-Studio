@@ -25,6 +25,7 @@
 	import FileTree from '#lib/components/FileTree.svelte';
 	import type EditorSurface from '#lib/editor/Editor.svelte';
 	import type DesignSurfaceComponent from '#lib/design/DesignSurface.svelte';
+	import DesignDeck from '#lib/design/DesignDeck.svelte';
 	import AgentPanel from '#lib/components/AgentPanel.svelte';
 	import SidebarHeader, { type SidebarSection } from '#lib/components/SidebarHeader.svelte';
 	import WorkHistory from '#lib/components/WorkHistory.svelte';
@@ -769,9 +770,8 @@
 		}
 	});
 
-	// Una superficie gia' mostrata resta montata e nascosta finche' si guarda la
-	// stessa corsia: l'anteprima non perde lo stato della demo, il design lo zoom.
-	// Le altre schede non si montano prima di essere scelte.
+	// Anteprime e diagrammi restano montati nella stessa corsia. Le lavagne
+	// vivono fuori dalla chiave dell'editor, anche al cambio di progetto.
 	const shownSurfaces = new SvelteSet<string>();
 	let shownSurfacesLane = '';
 	$effect.pre(() => {
@@ -786,10 +786,25 @@
 		});
 	});
 
-	/** Design gia' aperti in una scheda: il menu «…» propone solo gli altri. */
-	const openDesignIds = $derived(
-		currentLaneSurface.tabs.flatMap((tab) => (tab.kind === 'design' && tab.designId ? [tab.designId] : []))
-	);
+	const currentDesign = $derived.by(() => {
+		if (automationWorkspaceOpen || !settledProject || !settledLane || activeSurfaceEntry?.kind !== 'design') return null;
+		const projectId = settledProject.id;
+		const laneId = settledLane.laneId;
+		const tabKey = activeSurfaceEntry.key;
+		const machine = settledProject.machineId;
+		const path = settledLane.workspacePath;
+		return { key: JSON.stringify([projectId, machine, laneId, path, tabKey]), projectId, machine, laneId, path, tabKey };
+	});
+
+	function resolveDesign(entry: NonNullable<typeof currentDesign>) {
+		const project = projectStore.projects.find((p) => p.id === entry.projectId);
+		if (!project || project.machineId !== entry.machine) return null;
+		const lane = laneOf(project, entry.laneId);
+		if (!lane || lane.workspacePath !== entry.path) return null;
+		const { tabs } = laneSurfaceStore.getLaneSurface(project.id, entry.laneId);
+		const tab = tabs.find((t) => t.key === entry.tabKey);
+		return tab?.kind === 'design' ? { project, lane, tab, tabs } : null;
+	}
 
 	/** Titolo, icona e suggerimento delle schede di superficie, per la barra dell'editor. */
 	const surfaceHeads = $derived(
@@ -7646,7 +7661,7 @@
 					{#snippet laneSurfaces()}
 						{#each currentLaneSurface.tabs as tab (tab.key)}
 							{@const shown = tab.key === activeSurfaceEntry?.key}
-							{#if shown || shownSurfaces.has(tab.key)}
+							{#if tab.kind !== 'design' && (shown || shownSurfaces.has(tab.key))}
 								<div class="lane-surface" class:hidden={!shown} inert={!shown}>
 									{#if tab.kind === 'diagram'}
 										{#if diagramViewerSurface.component}
@@ -7685,29 +7700,6 @@
 										{:else}
 											<ColumnPlaceholder kind="editor" />
 										{/if}
-									{:else if DesignSurface}
-										<SurfaceBoundary name="design">
-											<DesignSurface
-												projectPath={lane.workspacePath ?? ''}
-												projectId={active.id}
-												laneId={lane.laneId}
-												sessionId={registeredSessionFor(active, lane.laneId)?.sessionId ?? null}
-												onToChat={(text: string) => designToChat(active.id, lane.laneId, text)}
-												onOpenChat={(id: string, prompt: string | null) => void openDesignChat(active.id, lane.laneId, id, prompt)}
-												designId={tab.designId}
-												revision={tab.revision}
-												active={shown}
-												onDetached={() => laneSurfaceStore.closeSurface(active.id, lane.laneId, tab.key)}
-												onAbandoned={() => laneSurfaceStore.closeSurface(active.id, lane.laneId, tab.key)}
-												onDesignChange={(id: string, name: string) =>
-													laneSurfaceStore.rememberLaneDesign(active.id, lane.laneId, tab.key, id, name)}
-												openDesigns={openDesignIds}
-												onOpenDesign={(id: string, name: string) =>
-													laneSurfaceStore.setLaneDesign(active.id, lane.laneId, id, name)}
-											/>
-										</SurfaceBoundary>
-									{:else}
-										<ColumnPlaceholder kind="editor" />
 									{/if}
 								</div>
 							{/if}
@@ -7745,6 +7737,37 @@
 					{/if}
 					</ProjectScope>
 					{/key}
+				{/if}
+				{#if DesignSurface && EditorComponent}
+					{@const Design = DesignSurface}
+					<DesignDeck current={currentDesign} resolve={resolveDesign}>
+						{#snippet children({ project, lane, tab, tabs }, shown)}
+							<ProjectScope machine={project.machineId}>
+								<SurfaceBoundary name="design">
+									<Design
+										projectPath={lane.workspacePath ?? ''}
+										projectId={project.id}
+										laneId={lane.laneId}
+										sessionId={registeredSessionFor(project, lane.laneId)?.sessionId ?? null}
+										onToChat={(text: string) => designToChat(project.id, lane.laneId, text)}
+										onOpenChat={(id: string, prompt: string | null) => void openDesignChat(project.id, lane.laneId, id, prompt)}
+										designId={tab.designId}
+										revision={tab.revision}
+										active={shown}
+										onDetached={() => laneSurfaceStore.closeSurface(project.id, lane.laneId, tab.key)}
+										onAbandoned={() => laneSurfaceStore.closeSurface(project.id, lane.laneId, tab.key)}
+										onDesignChange={(id: string, name: string) =>
+											laneSurfaceStore.rememberLaneDesign(project.id, lane.laneId, tab.key, id, name)}
+										openDesigns={tabs.flatMap((t) => (t.kind === 'design' && t.designId ? [t.designId] : []))}
+										onOpenDesign={(id: string, name: string) =>
+											laneSurfaceStore.setLaneDesign(project.id, lane.laneId, id, name)}
+									/>
+								</SurfaceBoundary>
+							</ProjectScope>
+						{/snippet}
+					</DesignDeck>
+				{:else if currentDesign && EditorComponent}
+					<div class="design-loading"><ColumnPlaceholder kind="editor" /></div>
 				{/if}
 				</div>
 
@@ -8305,7 +8328,13 @@
 	}
 
 	.center-surface {
+		--editor-header-height: 32px;
+		position: relative;
 		height: 100%;
+	}
+	.design-loading {
+		position: absolute;
+		inset: var(--editor-header-height) 0 0;
 	}
 	/* Sopra il file, nello spazio sotto la barra delle schede. Nascosta, tiene
 	   misura e stato senza essere ridisegnata. */

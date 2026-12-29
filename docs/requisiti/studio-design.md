@@ -94,6 +94,7 @@ Citazioni di Maurizio, 2026-12-21 (sessione di questa chat, moduli `ask`):
 | SD-039 | attivo, approvato (F28); completa SD-013 | **Prove dentro Design.** L'agente prova una tavola interattiva con clic, testo, tasti, puntatore, trascinamento e scorrimento, ne misura gli elementi e ne vede le immagini, anche a metà di un'animazione, senza browser e senza togliere il fuoco all'utente. | Sul selettore: clic sulla ricerca, «gpt 6», immagine a 90 ms, freccia giù, Invio: esito e immagini in una chiamata. |
 | SD-040 | attivo, approvato (F28); precisa SD-031 e SD-036 | **Design aperto dall'inizio.** La scheda si apre quando l'agente comincia a scrivere, anche per un design nuovo. Le tavole nuove si scrivono direttamente nello strumento, non in un file; i file servono per i ritocchi. | Primo design di un progetto: la scheda compare con la pietra mentre l'agente scrive; se si interrompe, la scheda vuota si chiude. |
 | SD-041 | attivo, approvato (F28) | **Niente doppio lavoro nel browser.** L'apertura nel browser dell'agente di una tavola, o della sua bozza su file, viene fermata con l'indicazione dello strumento da usare. Il browser resta libero per l'app vera e per i siti. | `browser.open` su `/tmp/picker/A.html` dopo averla pubblicata: fermato; su `http://localhost:5173`: passa. |
+| SD-042 | attivo, approvato il 2026-12-29 («ok facciamolo», proposta di conservare le lavagne recenti) | Al cambio di progetto le ultime tre lavagne restano pronte. Quelle nascoste sospendono i controlli; al ritorno si aggiorna solo ciò che è cambiato. Chiudere una scheda libera la sua lavagna. | A → B → A: stessa tavola, zoom e stato interattivo senza ricaricamento. Se A è cambiata, compare la nuova versione. Alla quarta lavagna si libera la meno recente senza chiuderne la scheda. |
 
 ## Cutover
 
@@ -207,3 +208,7 @@ Nessun requisito chiuso: manca la prova in Studio installato con un agente vero.
 | SD-041 | Bozza in cartella temporanea e render fermati, anche con percorso composto; `localhost`, siti e HTML del progetto passano. Superato. | `test/design-trial.test.ts` |
 | SD-037, SD-038 | Regole nella guida, nella descrizione di `publish_boards` e nel suo esito quando pubblica varianti. Dipendono da come l'agente le segue: da osservare nell'uso. | `test/design-trial.test.ts` (solo l'esito) |
 | SD-031 (F29) | Versione pubblicata e modulo `ask` aperto nello stesso giro: il segno sparisce all'apertura, non torna con la risposta, torna col salvataggio successivo. Superato con le estensioni vere e un modulo simulato (2026-12-29). In Studio installato non provato. | `test/design-working.test.ts` |
+
+### SD-042 — 2026-12-29
+
+Chromium, banco `/design-prova` con archivio in memoria: A → B → A conserva lo stesso iframe Composer, zoom 100% e testo digitato. Dopo C e D restano tre lavagne, esce B; chiudendo A si libera il suo iframe. Con `?scavo=passi`, A nascosta resta a V1 e mostra V2 con «Dettaglio» al ritorno. Superato sul banco (`designProject`, `designClose`, `scavo.salvata`); cambio dalla barra progetti dell'app installata non verificato.

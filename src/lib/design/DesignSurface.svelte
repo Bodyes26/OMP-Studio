@@ -417,7 +417,7 @@
 				do {
 					refreshAgain = false;
 					await poll();
-				} while (refreshAgain);
+				} while (active && refreshAgain);
 			} finally {
 				refreshing = null;
 			}
@@ -444,7 +444,7 @@
 		const path = projectPath;
 		try {
 			const next = await designOverview(backend.invoke, path);
-			if (path !== projectPath) return;
+			if (!active || path !== projectPath) return;
 			overview = next;
 			error = null;
 			if (!selected) {
@@ -901,6 +901,7 @@
 
 	// Precedente e successiva si leggono e si preparano dopo quella davanti.
 	$effect(() => {
+		if (!active) return;
 		const hashes = neighbours ? neighbours.split(' ') : [];
 		const id = selected;
 		const source = reader;
