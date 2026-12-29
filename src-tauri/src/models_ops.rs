@@ -341,6 +341,7 @@ pub struct CustomModelDef {
     pub name: String,
     // I campi assenti non vengono riscritti: `null` in `models.yml` non e' un
     // valore valido per omp e "campo assente" significa "lascia com'e'".
+    // `input` vuoto toglie la chiave: omp usa le capacita' del suo catalogo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2437,6 +2438,14 @@ fn merge_provider_models(
                 "input",
             ],
         );
+        let input_key = yaml_key("input");
+        if model_mapping
+            .get(&input_key)
+            .and_then(serde_yaml::Value::as_sequence)
+            .is_some_and(|input| input.is_empty())
+        {
+            model_mapping.remove(&input_key);
+        }
         merged.push(serde_yaml::Value::Mapping(model_mapping));
     }
 
@@ -5671,6 +5680,18 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn input_vuoto_toglie_la_chiave_e_assente_la_conserva() {
+        let existing: serde_yaml::Value =
+            serde_yaml::from_str("[{id: a, input: [text]}, {id: b, input: [text]}]").expect("YAML");
+        let desired: serde_yaml::Value =
+            serde_yaml::from_str("[{id: a, input: []}, {id: b}, {id: c, input: []}]").expect("YAML");
+        let merged = merge_provider_models(Some(&existing), &desired, "p").expect("unione");
+        let expected: serde_yaml::Value =
+            serde_yaml::from_str("[{id: a}, {id: b, input: [text]}, {id: c}]").expect("YAML");
+        assert_eq!(merged, expected);
+    }
 
     #[test]
     fn auth_discovery_e_chiavi_ignote_sopravvivono_al_salvataggio() {

@@ -54,7 +54,8 @@ export type KnownProviderId =
 	| 'cohere'
 	| 'fireworks'
 	| 'gitlab-duo'
-	| 'huggingface';
+	| 'huggingface'
+	| 'stepfun';
 
 export type ResolvedProviderId = KnownProviderId | 'custom';
 
@@ -175,7 +176,13 @@ const KNOWN_PROVIDERS = new Map<string, KnownProviderId>([
 
 	// Hugging Face
 	['huggingface', 'huggingface'],
-	['hf', 'huggingface']
+	['hf', 'huggingface'],
+
+	// StepFun: API e Step Plan, internazionali e cinesi (id di omp).
+	['stepfun', 'stepfun'],
+	['stepfun-cn', 'stepfun'],
+	['stepfun-plan', 'stepfun'],
+	['stepfun-plan-cn', 'stepfun']
 ]);
 
 /**

@@ -43,6 +43,9 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- **Agenti: Piano e /loop dopo /reload** — Con omp 19.8.15 e successivi `/reload` non toglie più all'agente lo strumento per inviare il piano, e un ciclo `/loop` resta in pausa senza inviare un altro giro (OMP-03).
+- **Modelli: Immagini nei modelli personalizzati** — I modelli che aggiungi a un provider e quelli gratuiti trovati da Studio non sono più segnati «solo testo»: decide omp, oppure scegli tu accanto a ogni modello. Quelli che avevi aggiunto a mano vanno portati su «Immagini: auto».
+- **Modelli: Logo StepFun** — I provider StepFun e Step Plan hanno il loro logo.
 - **Macchine: Meno richieste a riposo** — Quando le copie di un progetto e le schede aperte non cambiano, Studio evita di ripetere i controlli Git della chat e di reinviare all'altro computer lo stesso elenco di file (PERF-003, PERF-004).
 - **Macchine: Rami chiusi che restavano in barra** — Un ramo chiuso su un computer non compare più nella barra dei rami dell'altro (RAM-005, RAM-017).
 - **Macchine: Falso avviso «un altro processo omp»** — Quando un lavoro parte dall'altro computer in una chat nuova, la chat non dice più che la sessione è occupata e non eredita il titolo di quella precedente. Se apri una conversazione a metà turno, i messaggi precedenti compaiono da soli alla fine (R-MI-07).

@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import {
+import studioLoopExtension, {
 	LoopEngine,
 	conditionVerdict,
 	findSavedLoop,
@@ -412,6 +412,32 @@ describe('studio-loop: motore', () => {
 });
 
 describe('studio-loop: solo nella chat GUI', () => {
+	it('/reload tra due giri: il vecchio motore non invia piu\' nulla', async (t) => {
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		const argv = process.argv;
+		process.argv = [...argv, '--mode', 'rpc-ui'];
+		t.after(() => {
+			process.argv = argv;
+		});
+		const handlers = new Map<string, (event: Record<string, unknown>, ctx: unknown) => unknown>();
+		const sent: string[] = [];
+		studioLoopExtension({
+			on: (event: string, handler: (event: Record<string, unknown>, ctx: unknown) => unknown) => handlers.set(event, handler),
+			sendUserMessage: (text: string) => sent.push(text),
+			appendEntry: () => {},
+			exec: async () => ({ stdout: '', stderr: '', code: 0, killed: false })
+		} as never);
+		const ctx = { mode: 'rpc', hasUI: true, isIdle: () => true, ui: { setStatus: () => {}, notify: () => {} } };
+		await handlers.get('input')!({ source: 'rpc', text: '/loop 3 vai' }, ctx);
+		t.mock.timers.tick(0);
+		assert.deepEqual(sent, ['vai']);
+		handlers.get('agent_end')!({ messages: [] }, ctx);
+		handlers.get('session_shutdown')!({ reason: 'reload' }, ctx);
+		t.mock.timers.tick(5_000);
+		await Promise.resolve();
+		t.mock.timers.tick(5_000);
+		assert.deepEqual(sent, ['vai']);
+	});
 	it('riconosce omp --mode rpc-ui, non la TUI', async () => {
 		const { isGuiProcess } = await import('../extensions/studio-loop.ts');
 		assert.equal(isGuiProcess(['bun', 'omp', '--mode', 'rpc-ui', '--cwd', 'x']), true);
