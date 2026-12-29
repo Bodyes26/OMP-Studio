@@ -21,6 +21,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Changed
 
+- **Chat: Immagini nella frase** — Dopo l’invio, la miniatura resta accanto al nome come nel composer, senza allargare le righe. Puoi aprirla con un clic o da tastiera. Le foto senza richiamo restano dentro la bolla (CMP-089).
 - **Design: Ritorno alle lavagne recenti** — Quando cambi progetto, le ultime tre lavagne restano pronte con la tavola aperta, lo zoom e lo stato del prototipo. Al ritorno Studio controlla se ci sono novità senza ricaricare le tavole invariate (SD-042).
 - **Coda: Unione dei task più pulita** — Quando unisci più task, il nuovo contiene i testi numerati e le foto, senza codici. Al salvataggio gli originali escono dalla coda, anche su Remote e sugli altri computer, e «Annulla» li rimette. Se la preparazione è «Al salvataggio», la riscrittura parte da sola, tiene conto dell'unione e propone anche il titolo. Non ci sono più «Unisci con…» e l'interruttore per eliminare gli originali (CMP-088).
 - **Design: Interruttori uguali ovunque** — Tutti gli interruttori hanno la stessa forma a pillola del menu Assistente del progetto (GRA-021).

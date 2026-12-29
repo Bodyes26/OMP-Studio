@@ -3,7 +3,7 @@
 	// Messaggio dell'utente nel transcript (Gate R32 - C08).
 	// Allineato a destra, bolla --bg-raised con raggio 16px (in basso a destra 6px),
 	// max-width 80%, tipografia 15px / 24px.
-	// Miniature allegati sopra la bolla, badge cliccabili per @file e /comando,
+	// Badge cliccabili per immagini, @file e /comando,
 	// citazioni compatte espandibili, riferimenti di selezione dell'editor e
 	// cassetto snippet per i contesti storici.
 	import { agentUiHooks } from '../ui-context';
@@ -13,6 +13,7 @@
 	import ReferencePill from './ReferencePill.svelte';
 	import { splitMessageAndEditorContext, type ParsedEditorSelection } from '#lib/editor/editorContext.ts';
 	import { parseUserMessageParts } from '../userMessageFormat';
+	import { imageRefs } from '../userImages.ts';
 	import { baseName } from '../tools/types';
 	import { IconChevronDown, IconClose, IconCopy, IconEditRetry, IconFile, IconFork, IconMore, IconPhone } from '#lib/icons.ts';
 	import { contextMenu, type ContextMenuEntry } from '#lib/contextMenu.svelte.ts';
@@ -42,16 +43,49 @@
 		parsed.userMessage || (!parsed.context ? entry.content : '')
 	);
 
-	const contentBlocks = $derived.by(() => {
-		if (!displayMessage) return [] as Array<
-			| { index: number; type: 'text'; text: string; tokens: Token[] }
-			| { index: number; type: 'quote'; text: string }
-		>;
-		return parseUserMessageParts(displayMessage).map((part, index) =>
-			part.type === 'text'
-				? { index, type: 'text' as const, text: part.text, tokens: lexMarkdownInlineWithMentions(part.text) }
-				: { index, type: 'quote' as const, text: part.text }
-		);
+	const content = $derived.by(() => {
+		const photos = entry.images;
+		const refs = imageRefs(displayMessage, photos);
+		const used = refs.length ? new Set<number>() : null;
+		const blocks: Array<
+			| { type: 'text'; tokens: Token[] }
+			| { type: 'image'; image: number; label: string }
+			| { type: 'quote'; text: string }
+		> = [];
+		function text(value: string) {
+			if (value) blocks.push({ type: 'text', tokens: lexMarkdownInlineWithMentions(value) });
+		}
+		let cursor = 0;
+		for (const part of parseUserMessageParts(displayMessage)) {
+			if (part.type === 'quote') {
+				blocks.push(part);
+				continue;
+			}
+			if (!refs.length) {
+				text(part.text);
+				continue;
+			}
+			// Una frase ripetuta nel blocco citato non e' il richiamo del composer.
+			let start = displayMessage.indexOf(part.text, cursor);
+			while (start >= 0 && start !== 0 && displayMessage[start - 1] !== '\n') {
+				start = displayMessage.indexOf(part.text, start + 1);
+			}
+			if (start < 0) {
+				text(part.text);
+				continue;
+			}
+			cursor = start + part.text.length;
+			let from = start;
+			for (const ref of refs) {
+				if (ref.start < from || ref.end > cursor || !photos[ref.image]) continue;
+				text(displayMessage.slice(from, ref.start));
+				blocks.push({ type: 'image', image: ref.image, label: displayMessage.slice(ref.start, ref.end) });
+				used?.add(ref.image);
+				from = ref.end;
+			}
+			text(displayMessage.slice(from, cursor));
+		}
+		return { blocks, used };
 	});
 
 	let expandedQuotes = $state<Record<number, boolean>>({});
@@ -240,28 +274,26 @@
 		</div>
 	{/if}
 
-	{#if entry.images && entry.images.length > 0}
-		<div class="images-strip">
-			{#each entry.images as img, i (i)}
-				<button
-					type="button"
-					class="image-chip"
-					onclick={() => hooks.openImage(img.data, img.mimeType)}
-					title={m.user_message_open_image()}
-				>
-					<img src={`data:${img.mimeType};base64,${img.data}`} alt={m.user_message_attachment_alt()} />
-				</button>
-			{/each}
-		</div>
-	{/if}
+	{#snippet photo(index: number, label: string)}
+		{@const img = entry.images[index]}
+		<button
+			type="button"
+			class="chat-badge image-badge"
+			aria-label={`${m.user_message_open_image()}: ${label}`}
+			title={label}
+			onclick={() => hooks.openImage(img.data, img.mimeType)}
+		><span class="thumb"><img src={`data:${img.mimeType};base64,${img.data}`} alt="" /></span><span class="chat-badge-name">{label}</span></button>
+	{/snippet}
 
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div class="user-bubble rv-lift" oncontextmenu={handleBubbleContextMenu}>
-		{#if displayMessage}
+		{#if displayMessage || planBadge}
 			<div class="content">
 				{#if planBadge}<span class="plan-badge-inline font-mono">{planBadgeText ?? m.plan_badge()}</span>{/if}
-				{#each contentBlocks as block (block.index)}
-					{#if block.type === 'text'}
+				{#each content.blocks as block, index (index)}
+					{#if block.type === 'image'}
+						{@render photo(block.image, block.label)}
+					{:else if block.type === 'text'}
 						<MarkdownInline
 							tokens={block.tokens}
 							onOpenFile={(path, line) => hooks.openFile(path, line ?? null, 'user')}
@@ -271,22 +303,22 @@
 						<!-- svelte-ignore a11y_no_static_element_interactions -->
 						<div
 							class="quote-block"
-							class:open={Boolean(expandedQuotes[block.index])}
+							class:open={Boolean(expandedQuotes[index])}
 							role="button"
 							tabindex="0"
-							aria-expanded={Boolean(expandedQuotes[block.index])}
-							onclick={() => toggleQuote(block.index)}
-							onkeydown={(event) => handleQuoteKeydown(event, block.index)}
+							aria-expanded={Boolean(expandedQuotes[index])}
+							onclick={() => toggleQuote(index)}
+							onkeydown={(event) => handleQuoteKeydown(event, index)}
 						>
 							<div
 								class="quote-text"
-								data-quote-index={block.index}
-								use:quoteOverflow={Boolean(expandedQuotes[block.index])}
+								data-quote-index={index}
+								use:quoteOverflow={Boolean(expandedQuotes[index])}
 							>{block.text}</div>
-							{#if overflowingQuotes[block.index]}
+							{#if overflowingQuotes[index]}
 								<span class="quote-toggle-slot" aria-hidden="true">
 									<Tooltip
-										text={expandedQuotes[block.index]
+										text={expandedQuotes[index]
 											? m.replies_quote_collapse()
 											: m.replies_quote_expand()}
 									>
@@ -297,6 +329,16 @@
 								</span>
 							{/if}
 						</div>
+					{/if}
+				{/each}
+			</div>
+		{/if}
+
+		{#if (content.used?.size ?? 0) < entry.images.length}
+			<div class="remaining-images">
+				{#each entry.images as _, i (i)}
+					{#if !content.used?.has(i)}
+						{@render photo(i, m.task_editor_image_name({ index: i + 1 }))}
 					{/if}
 				{/each}
 			</div>
@@ -520,34 +562,71 @@
 		font-family: var(--font-mono);
 	}
 
-	.images-strip {
+	.remaining-images {
 		display: flex;
 		flex-wrap: wrap;
-		gap: var(--space-2);
-		justify-content: flex-end;
+		gap: var(--space-1);
+		font-size: var(--text-chat);
 	}
 
-	.image-chip {
-		display: inline-block;
-		padding: 0;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		background: var(--bg-sunken);
+	.image-badge {
 		cursor: pointer;
-		overflow: hidden;
-		line-height: 0;
-		transition: border-color var(--dur-fast) var(--ease-out);
+		user-select: text;
 	}
 
-	.image-chip:hover {
+	/* Anche con vertical-align: middle il badge deve stare nei 24 px (CMP-089). */
+	.content .image-badge {
+		margin-block: -1.5px;
+	}
+
+	.thumb {
+		flex: none;
+		width: 1.5em;
+		height: 1.5em;
+		border-radius: var(--radius-sm);
+		overflow: hidden;
+		background: var(--bg-active);
+	}
+
+	.thumb img {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+	}
+
+	.image-badge:is(:hover, :focus-visible) {
+		background: var(--bg-active);
 		border-color: var(--line-strong);
 	}
 
-	.image-chip img {
-		display: block;
-		width: 56px;
-		height: 56px;
-		object-fit: cover;
+	.image-badge:focus-visible {
+		outline: 2px solid var(--brand-ink);
+		outline-offset: 1px;
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		:global(:root:not([data-animations='false'])) .image-badge {
+			transition: background-color var(--dur-fast) var(--ease-out),
+				border-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+		}
+
+		:global(:root:not([data-animations='false'])) .thumb img {
+			transition: transform var(--dur-fast) var(--ease-out);
+			animation: photo-in var(--dur-reveal) var(--ease-reveal) backwards;
+		}
+
+		:global(:root:not([data-animations='false'])) .image-badge:is(:hover, :focus-visible) img {
+			transform: scale(1.14);
+		}
+
+		:global(:root:not([data-animations='false'])) .image-badge:active {
+			transform: scale(.97);
+		}
+	}
+
+	@keyframes photo-in {
+		from { opacity: 0; transform: scale(.85); }
 	}
 
 	.plan-badge-inline {

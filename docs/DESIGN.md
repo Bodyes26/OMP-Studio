@@ -1084,7 +1084,7 @@ Una regia dei lavori, non un secondo editor: una sola conversazione alla volta, 
 ### Bolla dell'utente
 
 - **Bolla:** a destra, larga al massimo l'80%, `--bg-raised`, bordo `--line`, `16px 16px 6px 16px`, padding `10px 14px`, voce chat. Entra con `rv-lift`.
-- **Allegati:** miniature da 56 px sopra la bolla.
+- **Immagini (CMP-089):** nella frase, con la targhetta neutra del composer (`.chat-badge`, 0,86 em, miniatura quadrata da 1,5 em, nome con ellissi). Il passo resta 24 px. Le immagini senza richiamo stanno dentro la bolla, dopo il testo. Clic o Invio/Spazio aprono la foto. Ingresso, passaggio del puntatore, fuoco e pressione non spostano il testo e rispettano il movimento ridotto.
 - **Contesto dell'editor:** tag `--bg-base` in didascalia sotto la bolla; il file attivo ha bordo accento al 40%.
 - **Azioni del messaggio:** pulsante «…» da 24×20 px sotto la bolla, allineato a destra, `--ink-faint` (hover `--bg-hover`/`--ink-muted`), visibile solo al passaggio o con il fuoco nel messaggio, come il piè del turno. Apre il `ContextMenu` con «Dirama da qui», «Modifica e riprova» e «Copia testo»; lo stesso menu si apre col tasto destro sulla bolla, tranne quando c'è una selezione (vince «Copia»). Le voci di ramo non spariscono a metà turno: restano disabilitate con il motivo nel suggerimento.
 - **Piè del turno:** accanto a «Copia» compare «Dirama da qui» con `IconFork`, stessa didascalia; disabilitato al 50% con il motivo nel `Tooltip`.

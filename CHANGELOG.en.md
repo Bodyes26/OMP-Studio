@@ -21,6 +21,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Changed
 
+- **Chat: Images in the sentence** — After you send a message, the thumbnail stays next to its name as in the composer, without changing line spacing. Open it with a click or the keyboard. Unreferenced photos stay inside the bubble (CMP-089).
 - **Design: Return to recent canvases** — When you switch projects, the last three canvases keep the open board, zoom and prototype state. On return, Studio checks for updates without reloading unchanged boards (SD-042).
 - **Queue: Cleaner task merging** — When you merge several tasks, the new one holds the numbered texts and the photos, with no codes. Saving removes the originals from the queue, on Remote and your other computers too, and “Undo” puts them back. If preparation is set to run on save, the rewrite starts by itself, takes the merge into account and also suggests the title. “Merge with…” and the switch for deleting the originals are gone (CMP-088).
 - **Design: Matching switches everywhere** — All switches now have the same pill shape as the project’s Assistant menu (GRA-021).

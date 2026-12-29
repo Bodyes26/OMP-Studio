@@ -237,7 +237,8 @@ export function serializeEditorDom(ed: HTMLElement): ComposerSegment[] {
  */
 export function segmentsToWireText(
 	segs: ComposerSegment[],
-	isSkill?: (name: string) => boolean
+	isSkill?: (name: string) => boolean,
+	onAttachment?: (id: string | number, start: number, end: number) => void
 ): string {
 	let result = '';
 
@@ -267,10 +268,10 @@ export function segmentsToWireText(
 				result += ' ';
 			}
 			result += cmdWire;
-		} else if (seg.t === 'attachment') {
+		} else if (seg.t === 'attachment' || seg.t === 'attachmentRef') {
+			const start = result.length;
 			result += seg.label ?? String(seg.id);
-		} else if (seg.t === 'attachmentRef') {
-			result += seg.label;
+			if (seg.id !== undefined) onAttachment?.(seg.id, start, result.length);
 		} else if (seg.t === 'reference') {
 			result += seg.text;
 		} else if (seg.t === 'quote') {

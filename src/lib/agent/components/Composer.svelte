@@ -28,6 +28,7 @@
 		type ComposerTrigger
 	} from '#lib/agent/composerDoc.ts';
 	import { prepareImage, isImageFile } from '#lib/agent/images.ts';
+	import { rememberImageRefs, type ImageRef } from '../userImages.ts';
 	import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
 	import { projectOrder } from '#lib/stores/projectOrder.svelte.ts';
 	import { settingsStore, type StreamingBehavior } from '#lib/stores/settings.svelte.ts';
@@ -1513,7 +1514,12 @@ $effect(() => {
 		// Un nuovo invio chiude l'esito precedente, errori compresi.
 		session.dismissComposerNotice();
 		try {
-			const sentDraftWire = editorRef.getWireText(isSkillCommand);
+			const imageRefs: ImageRef[] = [];
+			const photos = attachments.filter(a => a.kind === 'image' && a.base64);
+			const sentDraftWire = segmentsToWireText(editorRef.getSegments(), isSkillCommand, (id, start, end) => {
+				const image = photos.findIndex(photo => String(photo.id) === String(id));
+				if (image >= 0) imageRefs.push({ image, start, end });
+			});
 			let wireText = prepared ?? sentDraftWire;
 			// I comandi di Studio passano dal guscio prima di omp; cio' che il
 			// guscio non riconosce (skill, comandi delle estensioni) va a omp.
@@ -1577,10 +1583,12 @@ $effect(() => {
 			}
 			wireText = addDocuments(wireText,sent);
 			wireText = appendPhotoNotes(wireText, sent);
-			const imagesToSend: ImageContent[] = sent
-				.filter((a) => a.kind === 'image' && a.base64)
+			const imagesToSend: ImageContent[] = photos
 				.map((a) => ({ type: 'image', data: a.base64!, mimeType: a.mimeType || 'image/jpeg' }));
 			if (notesImage) imagesToSend.push(notesImage);
+			if (imagesToSend.length) {
+				rememberImageRefs(wireText, imagesToSend, sentDraftWire, imageRefs);
+			}
 			let behavior: StreamingBehavior = sendBehaviorChoice;
 			if (isAlt) behavior = behavior === 'steer' ? 'followUp' : 'steer';
 			// In Piano la bolla prende il badge «Piano».
