@@ -43,6 +43,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- **Design: New version after an answer** — When you answer the agent’s question, even after reopening Studio, the first change to the boards creates a new version instead of updating the previous one (SD-017).
 - **Agents: Plan and /loop after /reload** — With omp 19.8.15 and later, `/reload` no longer takes away the agent's tool for submitting the plan, and a `/loop` run stays paused without sending another round (OMP-03).
 - **Models: Images in custom models** — Models you add to a provider and free models found by Studio are no longer marked “text only”: omp decides, or you choose next to each model. Switch the ones you had added by hand to “Images: auto”.
 - **Models: StepFun logo** — StepFun and Step Plan providers have their logo.

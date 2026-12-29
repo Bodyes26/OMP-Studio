@@ -43,6 +43,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- **Design: Nuova versione dopo una risposta** — Quando rispondi a una domanda dell’agente, anche dopo aver riaperto Studio, la prima modifica alle tavole crea una nuova versione invece di aggiornare la precedente (SD-017).
 - **Agenti: Piano e /loop dopo /reload** — Con omp 19.8.15 e successivi `/reload` non toglie più all'agente lo strumento per inviare il piano, e un ciclo `/loop` resta in pausa senza inviare un altro giro (OMP-03).
 - **Modelli: Immagini nei modelli personalizzati** — I modelli che aggiungi a un provider e quelli gratuiti trovati da Studio non sono più segnati «solo testo»: decide omp, oppure scegli tu accanto a ogni modello. Quelli che avevi aggiunto a mano vanno portati su «Immagini: auto».
 - **Modelli: Logo StepFun** — I provider StepFun e Step Plan hanno il loro logo.

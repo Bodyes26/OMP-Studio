@@ -51,6 +51,8 @@ function chat(sessionId: string) {
 	return {
 		ask: (text: string) => void branch.push({ type: 'message', id: `m${branch.length}`, message: { role: 'user', attribution: 'user', content: text } }),
 		wake: () => void branch.push({ type: 'message', id: `m${branch.length}`, message: { role: 'user', attribution: 'agent', content: 'job finito' } }),
+		result: (fields: Record<string, unknown>) => void branch.push({ type: 'message', id: `m${branch.length}`, message: { role: 'toolResult', toolName: 'ask', ...fields } }),
+		resume: () => void branch.push({ type: 'custom_message', id: `m${branch.length}`, customType: 'studio-ask-answer' }),
 		call: (name: string, params: Record<string, unknown>) => tools.get(name)!.execute('call', params, undefined, undefined, ctx)
 	};
 }
@@ -73,6 +75,29 @@ describe('una versione per richiesta', () => {
 		assert.deepEqual(list.map((r) => [r.number, r.title, r.titled]), [[2, 'Aggiungi le opzioni di Tern', false], [1, 'Prima proposta', true]]);
 		assert.equal(list[1]!.saves.length, 2);
 		assert.equal(list[0]!.base, list[1]!.hash);
+	});
+
+	it('la risposta apre una versione solo al primo aggiornamento, anche alla ripresa', async () => {
+		const c = chat('s1');
+		c.ask('Fammi la chat');
+		await publish(c, { name: 'Chat', title: 'Bozza', boards: [board('A', 'uno')] });
+		c.result({ details: { answers: [{ name: 'stile', value: 'compatto' }] }, content: 'User answers: compatto' });
+		assert.deepEqual(versions().map(r => r.title), ['Bozza']);
+		await publish(c, { title: 'Compatta', boards: [board('A', 'due')] });
+		c.wake();
+		c.result({ toolName: 'read' });
+		c.result({ isError: true });
+		c.result({ details: { answers: [] } });
+		c.result({ details: { timedOut: true } });
+		await publish(c, { title: 'Compatta', boards: [board('A', 'tre')] });
+		c.resume();
+		await publish(c, { title: 'Con foto', boards: [board('A', 'quattro')] });
+		const list = versions();
+		assert.deepEqual(list.map(r => [r.number, r.title, r.saves.length]), [
+			[3, 'Con foto', 1], [2, 'Compatta', 2], [1, 'Bozza', 1]
+		]);
+		assert.equal(list[0]!.base, list[1]!.hash);
+		assert.equal(list[1]!.base, list[2]!.hash);
 	});
 
 	it('titolo, approvazione e scelte valgono per la versione del salvataggio; un evento non e\' una versione', () => {
