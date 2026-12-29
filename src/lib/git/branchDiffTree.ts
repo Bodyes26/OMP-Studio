@@ -188,6 +188,15 @@ export function baseName(path: string): string {
 	return slash < 0 ? normalized : normalized.slice(slash + 1);
 }
 
+/** Git separa le cartelle con slash; un backslash puo' far parte del nome. */
+export function gitBaseName(path: string): string {
+	return path.slice(path.lastIndexOf('/') + 1) || path;
+}
+
+export function gitDirName(path: string): string {
+	return path.slice(0, path.lastIndexOf('/') + 1);
+}
+
 /**
  * Raggruppa i file del diff (gia' relativi al progetto) in un albero di
  * cartelle. I file fuori dal sottopercorso del progetto si scartano: il diff

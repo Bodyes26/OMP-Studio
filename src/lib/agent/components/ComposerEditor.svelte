@@ -325,10 +325,8 @@
 	export function insertTrigger(char: ComposerTriggerKind): void {
 		if (!editorEl) return;
 		editorEl.focus();
+		ensureCaretInEditor();
 		const sel = window.getSelection();
-		if (!sel || !sel.rangeCount || !editorEl.contains(sel.anchorNode)) {
-			caretAfter(editorEl, editorEl.childNodes.length);
-		}
 		const node = sel?.anchorNode;
 		const prev = node?.nodeType === Node.TEXT_NODE ? (node.textContent ?? '')[(sel?.anchorOffset ?? 1) - 1] : undefined;
 		const textToInsert = prev && !/[\s\u00A0]/.test(prev) ? ` ${char}` : char;
@@ -367,10 +365,7 @@
 		const segs = parsePlainTextToSegments(text, isSkill);
 		if (segs.length === 0) return;
 		editorEl.focus();
-		const sel = window.getSelection();
-		if (!sel || !sel.rangeCount || !editorEl.contains(sel.anchorNode)) {
-			caretAfter(editorEl, editorEl.childNodes.length);
-		}
+		ensureCaretInEditor();
 		const range = window.getSelection()?.getRangeAt(0);
 		if (!range) return;
 		range.deleteContents();
@@ -379,15 +374,7 @@
 		// I soli nodi appena inseriti possono contenere nuovi riferimenti: il
 		// resto della bozza lunga non viene riletto a ogni inserimento.
 		const insertedTexts = collectEditableTextNodes(scratch);
-		const last = scratch.lastChild;
-		const frag = document.createDocumentFragment();
-		frag.append(...Array.from(scratch.childNodes));
-		range.insertNode(frag);
-		if (last) {
-			if (last.nodeType === Node.TEXT_NODE) caretAfter(last, (last.textContent ?? '').length);
-			else caretAfterNode(last);
-		}
-		hasQuoteBlocks = editorEl.querySelector('.composer-quote-block') !== null;
+		insertFragmentAtRange(scratch, range);
 		if (inlineFeatures) recognizeInsertedNodes(insertedTexts);
 		scheduleQuoteMeasurements();
 		sync();
@@ -415,10 +402,7 @@
 	export function insertBadges(badges: HTMLElement[]): void {
 		if (!editorEl || badges.length === 0) return;
 		editorEl.focus();
-		const sel = window.getSelection();
-		if (!sel || !sel.rangeCount || !editorEl.contains(sel.anchorNode)) {
-			caretAfter(editorEl, editorEl.childNodes.length);
-		}
+		ensureCaretInEditor();
 		const range = window.getSelection()?.getRangeAt(0);
 		if (!range) return;
 		range.deleteContents();
@@ -1183,6 +1167,18 @@
 		}
 	}
 
+	function insertFragmentAtRange(scratch: HTMLElement, range: Range): void {
+		const last = scratch.lastChild;
+		const frag = document.createDocumentFragment();
+		frag.append(...Array.from(scratch.childNodes));
+		range.insertNode(frag);
+		if (last) {
+			if (last.nodeType === Node.TEXT_NODE) caretAfter(last, (last.textContent ?? '').length);
+			else caretAfterNode(last);
+		}
+		if (editorEl) hasQuoteBlocks = editorEl.querySelector('.composer-quote-block') !== null;
+	}
+
 	/**
 	 * Inserisce segmenti gia' risolti al posto della selezione. `insertHTML`
 	 * resta un solo passo di undo; se il browser lo rifiuta si inserisce il
@@ -1211,15 +1207,7 @@
 		const range = window.getSelection()?.getRangeAt(0);
 		if (!range) return;
 		range.deleteContents();
-		const last = scratch.lastChild;
-		const frag = document.createDocumentFragment();
-		frag.append(...Array.from(scratch.childNodes));
-		range.insertNode(frag);
-		if (last) {
-			if (last.nodeType === Node.TEXT_NODE) caretAfter(last, (last.textContent ?? '').length);
-			else caretAfterNode(last);
-		}
-		hasQuoteBlocks = editorEl.querySelector('.composer-quote-block') !== null;
+		insertFragmentAtRange(scratch, range);
 		refreshAllAttachmentBadges(attachmentList);
 		scheduleQuoteMeasurements();
 	}

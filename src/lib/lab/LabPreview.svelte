@@ -28,7 +28,8 @@
 	import { labFrameSrc } from './labFiles';
 	import type { LabRevision } from './types';
 	import { labVisualNotesFor } from './visualNotesStore.svelte';
-	import { shortTargetLabel, viewportLabel, type LabNote, type LabRect, type LabTarget } from './visualNotes';
+	import { labNoteLabel } from './visualNotesLabels';
+	import { viewportLabel, type LabNote, type LabRect, type LabTarget } from './visualNotes';
 	import {
 		IconChevronDown,
 		IconChevronRight,
@@ -654,12 +655,6 @@
 		}
 	}
 
-	function popoverLabel(note: LabNote): string {
-		if (note.kind === 'area') return m.lab_note_area_label({ count: String(note.total ?? note.targets.length) });
-		if (note.targets.length > 1) return m.lab_note_elements_label({ count: String(note.targets.length) });
-		return note.targets[0] ? shortTargetLabel(note.targets[0]) : '';
-	}
-
 	function handleReload(): void {
 		void runtime.recompileAndPublish();
 	}
@@ -1109,7 +1104,7 @@
 				>
 					<div class="np-head">
 						<span class="np-num" class:is-stale={note.stale}>{note.n}</span>
-						<span class="np-label">{popoverLabel(note)}</span>
+						<span class="np-label">{labNoteLabel(note)}</span>
 					</div>
 					{#if note.kind === 'point' && note.targets[0]?.loc}
 						<div class="np-meta">{note.targets[0].loc}</div>

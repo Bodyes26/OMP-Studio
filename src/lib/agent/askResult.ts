@@ -163,6 +163,28 @@ export function parseAskToolCall(
 		const results: AskResultQuestion[] = [];
 		const rawAnswers = rec?.answers;
 
+		const pushResult = (fieldName: string, questionText: string, rawVal: unknown): void => {
+			const selectedList = Array.isArray(rawVal)
+				? rawVal.map((v) => str(v) ?? '').filter(Boolean)
+				: rawVal !== undefined && rawVal !== null && rawVal !== ''
+					? [String(rawVal)]
+					: [];
+
+			const ann = annotationsByField.get(fieldName);
+			const clarification = clarificationsByField.get(fieldName);
+			results.push({
+				id: fieldName,
+				question: questionText,
+				multi: Array.isArray(rawVal),
+				options: selectedList.map((lbl) => ({ label: lbl, cleanLabel: lbl, selected: true })),
+				selectedLabels: selectedList,
+				note: ann?.note,
+				images: ann?.images,
+				delegated,
+				...(clarification ? { clarification: clarification.text } : {})
+			});
+		};
+
 		if (Array.isArray(rawAnswers)) {
 			for (let idx = 0; idx < rawAnswers.length; idx++) {
 				const ans = rawAnswers[idx];
@@ -170,25 +192,7 @@ export function parseAskToolCall(
 				const fieldName = str(ansRec?.name) ?? str(ansRec?.field) ?? `field_${idx + 1}`;
 				const questionText = str(ansRec?.question) ?? questionsMap[fieldName] ?? fieldName;
 				const rawVal = ansRec ? (ansRec.answer ?? ansRec.value) : ans;
-				const selectedList = Array.isArray(rawVal)
-					? rawVal.map((v) => str(v) ?? '').filter(Boolean)
-					: rawVal !== undefined && rawVal !== null && rawVal !== ''
-						? [String(rawVal)]
-						: [];
-
-				const ann = annotationsByField.get(fieldName);
-				const clarification = clarificationsByField.get(fieldName);
-				results.push({
-					id: fieldName,
-					question: questionText,
-					multi: Array.isArray(rawVal),
-					options: selectedList.map((lbl) => ({ label: lbl, cleanLabel: lbl, selected: true })),
-					selectedLabels: selectedList,
-					note: ann?.note,
-					images: ann?.images,
-					delegated,
-					...(clarification ? { clarification: clarification.text } : {})
-				});
+				pushResult(fieldName, questionText, rawVal);
 			}
 		} else if (rawAnswers && typeof rawAnswers === 'object') {
 			for (const [fieldName, rawValOrRec] of Object.entries(rawAnswers as Record<string, unknown>)) {
@@ -197,25 +201,7 @@ export function parseAskToolCall(
 				const rawVal = valRec && (valRec.answer !== undefined || valRec.value !== undefined)
 					? (valRec.answer ?? valRec.value)
 					: rawValOrRec;
-				const selectedList = Array.isArray(rawVal)
-					? rawVal.map((v) => str(v) ?? '').filter(Boolean)
-					: rawVal !== undefined && rawVal !== null && rawVal !== ''
-						? [String(rawVal)]
-						: [];
-
-				const ann = annotationsByField.get(fieldName);
-				const clarification = clarificationsByField.get(fieldName);
-				results.push({
-					id: fieldName,
-					question: questionText,
-					multi: Array.isArray(rawVal),
-					options: selectedList.map((lbl) => ({ label: lbl, cleanLabel: lbl, selected: true })),
-					selectedLabels: selectedList,
-					note: ann?.note,
-					images: ann?.images,
-					delegated,
-					...(clarification ? { clarification: clarification.text } : {})
-				});
+				pushResult(fieldName, questionText, rawVal);
 			}
 		} else if (delegated || annotationsByField.size > 0 || clarificationsByField.size > 0) {
 			// Nessuna risposta esplicita per campo, ma presente delega o annotazione

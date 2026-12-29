@@ -1,3 +1,5 @@
+import { clipLine } from '../utils/format.ts';
+import { formatFileSize } from '../formatBytes.ts';
 // Palette unificata dei riferimenti `@` (CMP-038).
 //
 // Una sola ricerca propone file, cartelle, simboli, task, messaggi, risultati
@@ -290,18 +292,6 @@ function isSafeRelativePath(path: string): boolean {
 	if (!path || path.startsWith('/') || /^[A-Za-z]:\//.test(path) || path.includes('://')) return false;
 	if (path.endsWith('/')) return false;
 	return !path.split('/').some((segment) => segment === '..' || segment === '' || segment === '.');
-}
-
-function clipLine(text: string, max: number): string {
-	const clean = text.replace(/\s+/g, ' ').trim();
-	return clean.length > max ? `${clean.slice(0, max - 1)}\u2026` : clean;
-}
-
-function formatFileSize(bytes: number): string {
-	if (!Number.isFinite(bytes) || bytes <= 0) return '';
-	if (bytes < 1024) return `${bytes} B`;
-	if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function makeCandidate(
@@ -1019,7 +1009,7 @@ function collectAttachmentCandidates(attachments: readonly ComposerAttachment[])
 		const id = String(attachment.id ?? '');
 		if (!id) continue;
 		const kind = attachmentKindLabel(attachment.kind);
-		const size = formatFileSize(attachment.size);
+		const size = Number.isFinite(attachment.size) && attachment.size > 0 ? formatFileSize(attachment.size) : '';
 		const hint = size ? `${kind} · ${size}` : kind;
 		out.push(
 			makeCandidate(

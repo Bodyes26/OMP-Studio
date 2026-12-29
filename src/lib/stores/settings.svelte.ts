@@ -372,7 +372,7 @@ export const TERMINAL_FONT_SIZE_RANGE = { min: 9, max: 28 } as const;
 export const SCROLLBACK_RANGE = { min: 1000, max: 200000 } as const;
 export const TAB_SIZE_RANGE = { min: 2, max: 8 } as const;
 
-function clamp(value: unknown, min: number, max: number, fallback: number): number {
+export function clamp(value: unknown, min: number, max: number, fallback: number): number {
 	const num = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN;
 	if (!Number.isFinite(num)) return fallback;
 	return Math.min(max, Math.max(min, Math.round(num)));

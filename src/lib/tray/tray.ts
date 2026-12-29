@@ -1,3 +1,4 @@
+import { formatBytes } from '../formatBytes.ts';
 /**
  * Vassoio temporaneo fra macchine (R-MI-98, S72).
  *
@@ -106,11 +107,8 @@ export function formatTrayCountdown(remainingMs: number): string {
 
 export function formatTrayBytes(bytes: number): string {
 	if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
-	if (bytes < 1024) return `${Math.round(bytes)} B`;
-	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+	return bytes < 1024 ? `${Math.round(bytes)} B` : formatBytes(bytes);
 }
-
 /** Header dell'IPC grezzo di `tray_send` (Rust li decodifica da percent-encoding). */
 export function traySendHeaders(destination: string, name: string, kind: TrayKind, mimeType: string): Record<string, string> {
 	return {

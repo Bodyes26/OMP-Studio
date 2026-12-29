@@ -32,8 +32,11 @@ import type {
 import { PEER_ONLY_COMMANDS } from '$remote-protocol';
 import { remoteBridge, type RemoteCommandEvent } from './bridge';
 import { remoteStore } from './remoteStore.svelte';
-import { projectStore } from '#lib/stores/projects.svelte.ts';
+import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
 import { taskStore } from '#lib/stores/tasks.svelte.ts';
+import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
+import type { LaneRecord } from '#lib/stores/lanes.svelte.ts';
+import type { AgentLane } from '#lib/types/lanes.ts';
 import { promptBus } from '#lib/agent/promptBus.ts';
 import { agentControl } from '#lib/agentAccess/control.svelte.ts';
 import type { PromptAnswer } from '#lib/agent/askAnswers.ts';
@@ -80,6 +83,49 @@ export class RemoteCommandFailure extends Error {
 		this.name = 'RemoteCommandFailure';
 		this.code = code;
 	}
+}
+
+export interface RemoteLaneTarget {
+	project: Project;
+	lane: AgentLane | LaneRecord | undefined;
+	isMain: boolean;
+	effectiveLaneId: string;
+	surface: 'gui' | 'terminal';
+}
+
+/**
+ * Progetto, corsia e superficie di un comando remoto: stessa risoluzione per
+ * sessione, chat e configurazione della corsia. `includeExternal` resta
+ * configurabile per la chat, che tiene fuori i progetti esterni.
+ */
+export function resolveRemoteLaneTarget(
+	projectId: string,
+	laneId: string | null,
+	options: { includeExternal?: boolean } = {}
+): RemoteLaneTarget {
+	const project = projectStore.projects.find(
+		(p) => p.id === projectId && (options.includeExternal !== false || !p.external)
+	);
+	if (!project) {
+		throw new RemoteCommandFailure('not_found', m.l10n_lab_remote_project_not_found({ project: projectId }));
+	}
+
+	const isMain = !laneId || laneId === 'main';
+	const effectiveLaneId = isMain ? 'main' : laneId;
+
+	const lane = laneOrchestrator.laneRecord(project, effectiveLaneId);
+	if (!lane && !isMain) {
+		throw new RemoteCommandFailure(
+			'not_found',
+			m.l10n_lab_remote_lane_not_found({ lane: laneId ?? 'main', project: projectId })
+		);
+	}
+
+	const surface = (project.lane.laneId === effectiveLaneId)
+		? project.lane.surface
+		: (lane?.surface ?? 'gui');
+
+	return { project, lane, isMain, effectiveLaneId, surface };
 }
 
 export interface RemoteTaskPatch {

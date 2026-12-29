@@ -2,7 +2,7 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import { remoteStore } from '#lib/remote/remoteStore.svelte.ts';
-	import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
+	import { workingMachines } from '#lib/stores/workingMachines.ts';
 	import { IconMonitor, IconNetwork, IconPhone } from '#lib/icons.ts';
 	import type { DeviceTarget } from '#lib/stores/settings.svelte.ts';
 	import { machineFeedback } from '#lib/stores/machineFeedback.svelte.ts';
@@ -10,14 +10,7 @@
 	let { onOpen }: { onOpen: (target: DeviceTarget) => void } = $props();
 
 	const working = $derived.by(() => {
-		const ids = new Set<string>();
-		for (const session of sessionRegistry.getAllSessions()) {
-			if (session.machineId && (session.isStreaming || session.agentState === 'working')) ids.add(session.machineId);
-		}
-		for (const lane of linkStore.activity.lanes) {
-			if (!lane.working || !lane.peerIds) continue;
-			for (const id of lane.peerIds) ids.add(id);
-		}
+		const ids = workingMachines();
 		for (const peer of linkStore.status.peers) {
 			if (machineFeedback.activeFor(peer.id).length > 0) ids.add(peer.id);
 		}

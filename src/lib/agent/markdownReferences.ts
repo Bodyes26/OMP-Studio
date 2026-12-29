@@ -175,12 +175,6 @@ const SETTINGS_LABEL_RE = new RegExp(
 	'gi'
 );
 
-export function basenameOfPath(path: string): string {
-	const clean = path.replace(/\\/g, '/').replace(/\/+$/, '');
-	const slash = clean.lastIndexOf('/');
-	return slash >= 0 ? clean.slice(slash + 1) : clean;
-}
-
 function isUniquePath(path: string): boolean {
 	return /[\\/]/.test(path) || /^[A-Za-z]:/.test(path);
 }

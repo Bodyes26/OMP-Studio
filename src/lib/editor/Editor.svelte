@@ -37,6 +37,7 @@
 	} from './workspaceCache.svelte.ts';
 	import type { PreviewFileStamp } from '#lib/prototype/focusReload.ts';
 	import { languageForFile } from './languages';
+	import { formatBytes } from '#lib/formatBytes.ts';
 	import type { EditorDiffRequest } from './editorDiffRequest';
 	import { LOCAL_MACHINE, type UnlistenFn } from '#lib/backend/ipc.ts';
 	import { useProjectBackend } from '#lib/backend/projectScope.ts';
@@ -238,12 +239,6 @@
 	let imageViewer = $state<ReturnType<typeof ImageViewer>>();
 	let imageScale = $state(1);
 	let imageInfo = $state<{ width: number; height: number; bytes: number } | null>(null);
-
-	function formatBytes(size: number): string {
-		if (size < 1024) return `${size} B`;
-		if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
-		return `${(size / (1024 * 1024)).toFixed(1)} MB`;
-	}
 
 	let isDirty = $derived(filePath ? workspace.dirtyFiles[fileKey(projectPath, filePath)] === true : false);
 	let isImage = $derived(filePath ? isImageFile(filePath) : false);
@@ -2309,6 +2304,28 @@
 
 </script>
 
+{#snippet previewBody()}
+	{#if isSvg}
+		<div class="svg-preview-viewport checkerboard">
+			<SvgPreview content={currentText} title={m.editor_svg_preview_title({ name: fileName(filePath) })} />
+		</div>
+	{:else if isMermaid}
+		<div class="mermaid-preview-viewport">
+			{#if mermaidError}
+				<div class="mermaid-error" role="alert">{mermaidError}</div>
+			{:else if mermaidSvg}
+				<div class="mermaid-host">{@html mermaidSvg}</div>
+			{/if}
+		</div>
+	{:else}
+		<div class="markdown-preview-viewport">
+			<div class="markdown-column">
+				<Markdown tokens={markdownTokens} />
+			</div>
+		</div>
+	{/if}
+{/snippet}
+
 <svelte:window onkeydowncapture={handleWindowKeydown} />
 
 <ConfirmDialog
@@ -2657,25 +2674,7 @@
 						></div>
 					{:else if previewCapable && viewMode === 'preview'}
 						<div class="preview-only">
-							{#if isSvg}
-								<div class="svg-preview-viewport">
-									<SvgPreview content={currentText} title={m.editor_svg_preview_title({ name: fileName(filePath) })} />
-								</div>
-							{:else if isMermaid}
-								<div class="mermaid-preview-viewport">
-									{#if mermaidError}
-										<div class="mermaid-error" role="alert">{mermaidError}</div>
-									{:else if mermaidSvg}
-										<div class="mermaid-host">{@html mermaidSvg}</div>
-									{/if}
-								</div>
-							{:else}
-								<div class="markdown-preview-viewport">
-									<div class="markdown-column">
-										<Markdown tokens={markdownTokens} />
-									</div>
-								</div>
-							{/if}
+							{@render previewBody()}
 						</div>
 					{:else if previewCapable && viewMode === 'split'}
 						<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -2699,25 +2698,7 @@
 							onkeydown={handleSplitterKeydown}
 						></div>
 						<div class="split-bottom" style="height: {100 - splitPercent}%;">
-							{#if isSvg}
-								<div class="svg-preview-viewport">
-									<SvgPreview content={currentText} title={m.editor_svg_preview_title({ name: fileName(filePath) })} />
-								</div>
-							{:else if isMermaid}
-								<div class="mermaid-preview-viewport">
-									{#if mermaidError}
-										<div class="mermaid-error" role="alert">{mermaidError}</div>
-									{:else if mermaidSvg}
-										<div class="mermaid-host">{@html mermaidSvg}</div>
-									{/if}
-								</div>
-							{:else}
-								<div class="markdown-preview-viewport">
-									<div class="markdown-column">
-										<Markdown tokens={markdownTokens} />
-									</div>
-								</div>
-							{/if}
+							{@render previewBody()}
 						</div>
 					{/if}
 				{/if}
@@ -3162,15 +3143,6 @@
 		padding: var(--space-2);
 		overflow: hidden;
 		position: relative;
-		/* Scacchiera di trasparenza: quadri traslucidi sopra il pozzo, cosi'
-		   seguono la superficie invece di essere due grigi fissi. */
-		--checker: color-mix(in srgb, var(--ink) 5%, transparent);
-		background-color: var(--bg-sunken);
-		background-image:
-			linear-gradient(45deg, var(--checker) 25%, transparent 25%),
-			linear-gradient(-45deg, var(--checker) 25%, transparent 25%),
-			linear-gradient(45deg, transparent 75%, var(--checker) 75%),
-			linear-gradient(-45deg, transparent 75%, var(--checker) 75%);
 		background-size: 16px 16px;
 	}
 

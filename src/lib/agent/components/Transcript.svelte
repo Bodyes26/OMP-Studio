@@ -757,6 +757,21 @@
 			return data;
 		}
 
+		function currentFooterData(): TurnFooterData {
+			return {
+				assistantText: currentTurnAssistantTexts.join('\n\n'),
+				toolCallsCount: currentTurnToolCalls,
+				durationMs: currentTurnEndMs > currentTurnStartMs ? currentTurnEndMs - currentTurnStartMs : 0,
+				model: currentTurnModel,
+				provider: currentTurnProvider || session.model?.provider || undefined,
+				cost: currentTurnCost > 0 ? currentTurnCost : undefined,
+				tokensPerSecond: currentTurnSpeed.tokensPerSecond,
+				userTranscriptId: currentTurnUserId,
+				assistantTs: currentTurnAssistantTs,
+				diff: turnDiffOrUndefined()
+			};
+		}
+
 		turnCacheGeneration += 1;
 
 		for (let i = 0; i < displayItems.length; i++) {
@@ -767,18 +782,7 @@
 				// A pagine il primo turno puo' essere tagliato: senza la sua domanda i totali sarebbero parziali.
 				const whole = historyStart === null || currentUserEntryId !== -1;
 				if (whole && currentTurnStartIndex >= 0 && (currentTurnAssistantTexts.length > 0 || currentTurnToolCalls > 0)) {
-					const data = cachedFooter(currentUserEntryId) ?? storeFooter(currentUserEntryId, {
-						assistantText: currentTurnAssistantTexts.join('\n\n'),
-						toolCallsCount: currentTurnToolCalls,
-						durationMs: currentTurnEndMs > currentTurnStartMs ? currentTurnEndMs - currentTurnStartMs : 0,
-						model: currentTurnModel,
-						provider: currentTurnProvider || session.model?.provider || undefined,
-						cost: currentTurnCost > 0 ? currentTurnCost : undefined,
-						tokensPerSecond: currentTurnSpeed.tokensPerSecond,
-						userTranscriptId: currentTurnUserId,
-						assistantTs: currentTurnAssistantTs,
-						diff: turnDiffOrUndefined()
-					});
+					const data = cachedFooter(currentUserEntryId) ?? storeFooter(currentUserEntryId, currentFooterData());
 					map.set(i - 1, { ...data, headsUp: headsUpForTurn(currentUserEntryId, false) });
 				}
 				currentUserEntryId = item.entry.id;
@@ -822,18 +826,7 @@
 			&& !hasRunningTool
 			&& (currentTurnAssistantTexts.length > 0 || currentTurnToolCalls > 0)
 		) {
-			const data = cachedFooter(currentUserEntryId) ?? storeFooter(currentUserEntryId, {
-				assistantText: currentTurnAssistantTexts.join('\n\n'),
-				toolCallsCount: currentTurnToolCalls,
-				durationMs: currentTurnEndMs > currentTurnStartMs ? currentTurnEndMs - currentTurnStartMs : 0,
-				model: currentTurnModel,
-				provider: currentTurnProvider || session.model?.provider || undefined,
-				cost: currentTurnCost > 0 ? currentTurnCost : undefined,
-				tokensPerSecond: currentTurnSpeed.tokensPerSecond,
-				userTranscriptId: currentTurnUserId,
-				assistantTs: currentTurnAssistantTs,
-				diff: turnDiffOrUndefined()
-			});
+			const data = cachedFooter(currentUserEntryId) ?? storeFooter(currentUserEntryId, currentFooterData());
 			map.set(displayItems.length - 1, { ...data, headsUp: headsUpForTurn(currentUserEntryId, true) });
 		}
 

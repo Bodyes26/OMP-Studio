@@ -170,7 +170,7 @@
 	}
 </script>
 
-<div class="settings-section">
+<div class="settings-section settings-shared settings-suggestions">
 	<div class="section-block">
 		<span class="block-title">{m.settings_suggestions_dynamic_title()}</span>
 		<div class="section-group">
@@ -557,73 +557,10 @@
 </div>
 
 <style>
-	.settings-section {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-4);
-		padding: var(--space-3) var(--space-4);
-	}
-
-	.section-block {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-2);
-	}
-
-	.block-title {
-		font-size: var(--text-label);
-		font-weight: 600;
-		color: var(--ink);
-		text-transform: none;
-		letter-spacing: normal;
-	}
-
-	.section-subtitle {
-		margin: 2px 0 0 0;
-		font-size: var(--text-caption);
-		color: var(--ink-muted);
-		line-height: 1.4;
-	}
-
-	.section-group {
-		display: flex;
-		flex-direction: column;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		background: var(--bg-raised);
-		overflow: hidden;
-	}
-
-	.form-row {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: var(--space-4);
-		padding: var(--space-3);
-		border-bottom: 1px solid var(--line);
-	}
-
-	.form-row:last-child {
-		border-bottom: none;
-	}
-
-	.form-row-copy {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		min-width: 0;
-	}
-
 	.form-row-label {
 		font-size: var(--text-body);
 		font-weight: 500;
 		color: var(--ink);
-	}
-
-	.form-row-desc {
-		font-size: var(--text-caption);
-		color: var(--ink-muted);
-		line-height: 1.4;
 	}
 
 	.form-row-warning {
@@ -648,13 +585,6 @@
 		padding: 1px 4px;
 		border-radius: var(--radius-sm);
 		border: 1px solid var(--line);
-	}
-
-	.form-row-control {
-		flex-shrink: 0;
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
 	}
 
 	.form-row-control :global(.ui-select) {

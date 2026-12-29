@@ -103,6 +103,10 @@
 			login.accountFor(activeIdOf(def)) ??
 			def.ids.map((id) => login.accountFor(id)).find((a) => a !== null) ??
 			null;
+		return accountLabel(account);
+	}
+
+	function accountLabel(account: ReturnType<typeof login.accountFor>): string | null {
 		if (!account) return null;
 		// Email e piano insieme dicono più di uno solo: «maurizio@… · Pro».
 		const who = account.email ?? account.accountId ?? account.identityKey ?? null;
@@ -152,15 +156,6 @@
 		void login.start(providerId, null);
 	}
 	/** Account di un provider fuori dalle tessere in evidenza. */
-	function accountOfId(providerId: string): string | null {
-		const account = login.accountFor(providerId);
-		if (!account) return null;
-		const who = account.email ?? account.accountId ?? account.identityKey ?? null;
-		const plan = account.plan ?? null;
-		if (who && plan) return `${who} · ${plan}`;
-		return who ?? plan;
-	}
-
 	/** C'è un account cancellabile per la tessera? Un provider autenticato solo
 	 *  da una variabile d'ambiente non ha credenziali nostre da rimuovere. */
 	function hasRemovableAccount(def: SetupProviderDef): boolean {
@@ -278,7 +273,7 @@
 								<span class="prov-other-name" use:matchBands={phraseHits(query, provider.name)}>{provider.name}</span>
 								<span class="prov-other-meta">
 									{isConnected
-										? (accountOfId(provider.id) ?? m.setup2_prov_connected())
+										? (accountLabel(login.accountFor(provider.id)) ?? m.setup2_prov_connected())
 										: authLabel(guessAuth(provider.id))}
 								</span>
 								{#if isConnected}

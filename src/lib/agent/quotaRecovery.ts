@@ -191,8 +191,7 @@ export function recommendRecoveryModel(params: RecommendRecoveryParams): {
 
 		const roleMeta = STANDARD_ROLE_METAS.find((r) => r.id === roleId);
 		const modelDto = resolveCatalogModel(catalog, rawSelector);
-		const fallbackName = slashIdx >= 0 ? rawSelector.slice(slashIdx + 1) : rawSelector;
-		const modelName = modelDto?.name || fallbackName;
+		const modelName = modelDto?.name || modelId;
 
 		const isDifferentProvider = Boolean(
 			provider && failedProvider && provider.toLowerCase() !== failedProvider.toLowerCase()

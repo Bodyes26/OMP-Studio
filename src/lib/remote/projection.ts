@@ -210,6 +210,16 @@ function resolveLanes(input: BuildHostStateInput, projectId: string): LaneInput[
 	return [];
 }
 
+function activityFromSession(session: SessionInput | undefined) {
+	const activity = session?.activityLine ?? session?.activity;
+	return activity ? { text: activity.text, at: activity.at, kind: activity.kind } : null;
+}
+
+function headsUpFromSession(session: SessionInput | undefined): string | null {
+	if (!session?.headsUp) return null;
+	return typeof session.headsUp === 'string' ? session.headsUp : session.headsUp.text;
+}
+
 function mapLanes(
 	project: ProjectInput,
 	lanes: LaneInput[],
@@ -270,44 +280,16 @@ function mapLanes(
 					at: runtime.activity.at,
 					kind: runtime.activity.kind
 				};
-			} else if (session?.activityLine) {
-				activity = {
-					text: session.activityLine.text,
-					at: session.activityLine.at,
-					kind: session.activityLine.kind
-				};
-			} else if (session?.activity) {
-				activity = {
-					text: session.activity.text,
-					at: session.activity.at,
-					kind: session.activity.kind
-				};
+			} else {
+				activity = activityFromSession(session);
 			}
-			if (runtime?.headsUp) {
-				headsUp = runtime.headsUp;
-			} else if (session?.headsUp) {
-				headsUp = typeof session.headsUp === 'string' ? session.headsUp : session.headsUp.text;
-			}
+			headsUp = runtime?.headsUp || headsUpFromSession(session);
 		} else {
 			provider = session?.model?.provider ?? null;
 			modelId = session?.model?.id ?? null;
 			modelLabel = session?.model?.name ?? session?.model?.id ?? null;
-			if (session?.activityLine) {
-				activity = {
-					text: session.activityLine.text,
-					at: session.activityLine.at,
-					kind: session.activityLine.kind
-				};
-			} else if (session?.activity) {
-				activity = {
-					text: session.activity.text,
-					at: session.activity.at,
-					kind: session.activity.kind
-				};
-			}
-			if (session?.headsUp) {
-				headsUp = typeof session.headsUp === 'string' ? session.headsUp : session.headsUp.text;
-			}
+			activity = activityFromSession(session);
+			headsUp = headsUpFromSession(session);
 		}
 
 		const surface = lane.surface ?? (session?.surface ?? null);
@@ -590,17 +572,21 @@ function mapTasks(
 	});
 }
 
-function mapQuotaLimit(limit: QuotaLimit): RemoteQuotaWindow {
-	let usedFraction: number | null = null;
+function usedFractionOf(limit: QuotaLimit): number | null {
 	if (typeof limit.amount?.usedFraction === 'number' && Number.isFinite(limit.amount.usedFraction)) {
-		usedFraction = Math.max(0, Math.min(1, limit.amount.usedFraction));
-	} else if (
+		return Math.max(0, Math.min(1, limit.amount.usedFraction));
+	}
+	if (
 		typeof limit.amount?.remainingFraction === 'number' &&
 		Number.isFinite(limit.amount.remainingFraction)
 	) {
-		usedFraction = Math.max(0, Math.min(1, 1 - limit.amount.remainingFraction));
+		return Math.max(0, Math.min(1, 1 - limit.amount.remainingFraction));
 	}
+	return null;
+}
 
+function mapQuotaLimit(limit: QuotaLimit): RemoteQuotaWindow {
+	const usedFraction = usedFractionOf(limit);
 	const resetsAt = limit.window?.resetsAt ?? limit.resetsAt ?? null;
 
 	return {
@@ -621,12 +607,7 @@ function mapQuota(reports?: QuotaReport[], fetchedAt?: number | null): RemoteQuo
 		if (windows.length > 0) {
 			const hasExhausted = (report.limits || []).some((l) => {
 				if (l.status === 'exhausted') return true;
-				const used =
-					typeof l.amount?.usedFraction === 'number'
-						? l.amount.usedFraction
-						: typeof l.amount?.remainingFraction === 'number'
-							? 1 - l.amount.remainingFraction
-							: null;
+				const used = usedFractionOf(l);
 				return used !== null && used >= 0.999;
 			});
 
@@ -635,12 +616,7 @@ function mapQuota(reports?: QuotaReport[], fetchedAt?: number | null): RemoteQuo
 			} else {
 				const hasWarning = (report.limits || []).some((l) => {
 					if (l.status === 'warning') return true;
-					const used =
-						typeof l.amount?.usedFraction === 'number'
-							? l.amount.usedFraction
-							: typeof l.amount?.remainingFraction === 'number'
-								? 1 - l.amount.remainingFraction
-								: null;
+					const used = usedFractionOf(l);
 					return used !== null && used >= 0.7;
 				});
 				status = hasWarning ? 'warning' : 'ok';

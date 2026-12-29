@@ -1,3 +1,4 @@
+import { asRecord } from '../agent/tools/types.ts';
 import {
 	canonicalProjectPath,
 	laneId,
@@ -189,12 +190,6 @@ const RESTORE_MODES: Record<RestoreMode, true> = {
 	mixed: true
 };
 
-function object(value: unknown): Record<string, unknown> | null {
-	return value !== null && typeof value === 'object' && !Array.isArray(value)
-		? (value as Record<string, unknown>)
-		: null;
-}
-
 function nonEmptyString(value: unknown): string | null {
 	if (typeof value !== 'string') return null;
 	const normalized = value.trim();
@@ -223,7 +218,7 @@ function parseStringArray(value: unknown): string[] | null {
 }
 
 function parseStoredLane(value: unknown): LaneRecord | null {
-	const source = object(value);
+	const source = asRecord(value);
 	if (!source) return null;
 	const rawProjectId = nonEmptyString(source.projectId);
 	const rawLaneId = nonEmptyString(source.laneId);
@@ -348,7 +343,7 @@ function parseNativeCaches(value: unknown): NativeCacheRecord[] | null {
 	if (!Array.isArray(value)) return null;
 	const caches: NativeCacheRecord[] = [];
 	for (const entry of value) {
-		const source = object(entry);
+		const source = asRecord(entry);
 		if (!source || source.kind !== 'nuget' || typeof source.available !== 'boolean') return null;
 		const path = nullableString(source.path);
 		if (path === undefined) return null;
@@ -358,7 +353,7 @@ function parseNativeCaches(value: unknown): NativeCacheRecord[] | null {
 }
 
 function parseStoredProfile(value: unknown): ProjectWorktreeProfile | null {
-	const source = object(value);
+	const source = asRecord(value);
 	if (!source) return null;
 	const rawProjectId = nonEmptyString(source.projectId);
 	const rawCanonicalPath = nonEmptyString(source.canonicalProjectPath);
@@ -421,7 +416,7 @@ function parseStoredProfile(value: unknown): ProjectWorktreeProfile | null {
  * carica decide di salvarne una copia prima di riscrivere il file.
  */
 export function parseLaneStoreDocument(value: unknown): ParsedLaneStore | null {
-	const source = object(value);
+	const source = asRecord(value);
 	if (!source || source.schemaVersion !== LANE_STORE_SCHEMA_VERSION) return null;
 	if (!Number.isInteger(source.revision) || (source.revision as number) < 0) return null;
 	if (!Array.isArray(source.lanes) || !Array.isArray(source.profiles)) return null;
@@ -459,16 +454,16 @@ export function parseLaneStoreDocument(value: unknown): ParsedLaneStore | null {
  * documento ne' le corsie. La forma attesa e' progetto -> ramo -> preferenza.
  */
 function parseBranchPrefs(value: unknown): BranchPrefsByProject {
-	const root = object(value);
+	const root = asRecord(value);
 	if (!root) return {};
 	const result: BranchPrefsByProject = {};
 	for (const [projectKey, rawProject] of Object.entries(root)) {
-		const project = object(rawProject);
+		const project = asRecord(rawProject);
 		if (!project || !projectKey.trim()) continue;
 		const branches: Record<string, BranchPref> = {};
 		for (const [branch, rawPref] of Object.entries(project)) {
 			if (!branch.trim()) continue;
-			const pref = object(rawPref);
+			const pref = asRecord(rawPref);
 			if (!pref) continue;
 			const lastUsedAt = nullableTimestamp(pref.lastUsedAt);
 			branches[branch] = {

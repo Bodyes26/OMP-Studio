@@ -4,6 +4,7 @@
 	import { t, formatDateTime, formatDuration } from '#lib/automations/i18n.ts';
 	import type { AutomationOccurrence, AutomationExecution, ResolvedAutomationTarget } from '#lib/automations/types.ts';
 	import AutomationOutputViewer from './AutomationOutputViewer.svelte';
+	import './automationStatus.css';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
@@ -201,7 +202,7 @@
 	<div class="occurrence-header">
 		<div class="header-main">
 			<div class="status-row">
-				<span class="status-pill status-{occurrence.state}">
+				<span class="automation-state status-pill status-{occurrence.state}">
 					{t(`exec_${occurrence.state}` as any) || occurrence.state}
 				</span>
 				{#if occurrence.acknowledged}
@@ -603,32 +604,6 @@
 		border-radius: var(--radius-full);
 		background: var(--bg-sunken);
 		color: var(--ink);
-	}
-
-	.status-pill.status-completed {
-		background: color-mix(in srgb, var(--success) 15%, transparent);
-		color: var(--success);
-	}
-
-	.status-pill.status-running {
-		background: color-mix(in srgb, var(--brand) 18%, transparent);
-		color: var(--brand-ink);
-	}
-
-	.status-pill.status-error,
-	.status-pill.status-timeout {
-		background: color-mix(in srgb, var(--danger) 15%, transparent);
-		color: var(--danger);
-	}
-
-	.status-pill.status-needsInput {
-		background: color-mix(in srgb, var(--warn) 20%, transparent);
-		color: var(--warn);
-	}
-
-	.status-pill.status-waiting {
-		background: color-mix(in srgb, var(--ink-muted) 15%, transparent);
-		color: var(--ink-muted);
 	}
 
 	.status-pill.acknowledged {

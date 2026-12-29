@@ -456,6 +456,68 @@
 	</span>
 {/snippet}
 
+{#snippet dictationMeter()}
+	{#if session.dictationPhase === 'recording'}
+		<span class="dictation-meter" aria-hidden="true">
+			<span class="dictation-level" style={`width: ${dictationPct}%`}></span>
+		</span>
+		<span class="dictation-percent font-mono tabular-nums">{dictationPct}%</span>
+	{/if}
+{/snippet}
+
+{#snippet contextMenu(overflow: boolean)}
+	{@const open = overflow ? overflowContextOpen : contextMenuOpen}
+	<MenuButton
+		{open}
+		title={m.chat_v2_composer_context_title()}
+		tooltip={session.cacheWarmingInFlight
+			? `${m.chat_v2_composer_context_title()} · ${m.chat_v2_composer_modes_cache_in_flight({ phase: session.cacheWarmingInFlight.phase })}`
+			: undefined}
+		hasPopup="dialog"
+		contentRole="dialog"
+		align="right"
+		width="320px"
+		className={overflow ? 'overflow-context-menu' : undefined}
+		onToggle={() => {
+			if (overflow) overflowContextOpen = !overflowContextOpen;
+			else contextMenuOpen = !contextMenuOpen;
+		}}
+		onClose={() => {
+			if (overflow) overflowContextOpen = false;
+			else contextMenuOpen = false;
+		}}
+	>
+		{#snippet trigger()}
+			{#if overflow}
+				<span class="overflow-context-trigger">
+					{@render contextMeasure()}
+					<span class="overflow-context-label">{m.chat_v2_composer_context_title()}</span>
+					<span class="context-numbers font-mono tabular-nums">
+						{formatTokens(contextUsed)}<span class="context-max">/{formatTokens(contextMax)}</span>
+					</span>
+				</span>
+			{:else}
+				{@render contextMeasure()}
+				<span class="context-numbers font-mono tabular-nums">
+					{formatTokens(contextUsed)}<span class="context-max">/{formatTokens(contextMax)}</span>
+				</span>
+			{/if}
+		{/snippet}
+		{#snippet children()}
+			<ContextPanel
+				{session}
+				cacheWarmingMode={settingsStore.general.cacheWarming}
+				{draftTokens}
+				onCompact={() => {
+					if (overflow) closeOverflow();
+					else contextMenuOpen = false;
+					void session.requestCompact();
+				}}
+			/>
+		{/snippet}
+	</MenuButton>
+{/snippet}
+
 {#if hasItems || showPlanFile}
 	<div
 		bind:this={lineEl}
@@ -579,12 +641,7 @@
 						>
 							<span class="status-icon"><IconMic /></span>
 							<span class="dictation-label">{dictationStateLabel}</span>
-							{#if session.dictationPhase === 'recording'}
-								<span class="dictation-meter" aria-hidden="true">
-									<span class="dictation-level" style={`width: ${dictationPct}%`}></span>
-								</span>
-								<span class="dictation-percent font-mono tabular-nums">{dictationPct}%</span>
-							{/if}
+							{@render dictationMeter()}
 						</span>
 					</Tooltip>
 					<Tooltip text={m.dictation_cancel_aria()} placement="top" offset={6}>
@@ -626,37 +683,7 @@
 					</Tooltip>
 				{:else if pin.id === 'ctl.context'}
 					<!-- Controllo finestra di contesto pinnato nella statusLine -->
-					<MenuButton
-						open={contextMenuOpen}
-						title={m.chat_v2_composer_context_title()}
-						tooltip={session.cacheWarmingInFlight
-							? `${m.chat_v2_composer_context_title()} · ${m.chat_v2_composer_modes_cache_in_flight({ phase: session.cacheWarmingInFlight.phase })}`
-							: undefined}
-						hasPopup="dialog"
-						contentRole="dialog"
-						align="right"
-						width="320px"
-						onToggle={() => (contextMenuOpen = !contextMenuOpen)}
-						onClose={() => (contextMenuOpen = false)}
-					>
-						{#snippet trigger()}
-							{@render contextMeasure()}
-							<span class="context-numbers font-mono tabular-nums">
-								{formatTokens(contextUsed)}<span class="context-max">/{formatTokens(contextMax)}</span>
-							</span>
-						{/snippet}
-						{#snippet children()}
-							<ContextPanel
-								{session}
-								cacheWarmingMode={settingsStore.general.cacheWarming}
-								{draftTokens}
-								onCompact={() => {
-									contextMenuOpen = false;
-									void session.requestCompact();
-								}}
-							/>
-						{/snippet}
-					</MenuButton>
+					{@render contextMenu(false)}
 				{:else if pin.id === 'ctl.mention'}
 					<!-- Tasto menzione @ pinnato nella statusLine -->
 					<Tooltip text={m.chat_v2_composer_mention_title()} placement="top" offset={6}>
@@ -752,12 +779,7 @@
 							<div class="overflow-menu-item dictation-overflow" role="status" aria-live="polite" title={dictationTooltip}>
 								<span class="status-icon"><IconMic /></span>
 								<span class="overflow-label">{dictationStateLabel}</span>
-								{#if session.dictationPhase === 'recording'}
-									<span class="dictation-meter" aria-hidden="true">
-										<span class="dictation-level" style={`width: ${dictationPct}%`}></span>
-									</span>
-									<span class="dictation-percent font-mono tabular-nums">{dictationPct}%</span>
-								{/if}
+								{@render dictationMeter()}
 							</div>
 							<button
 								type="button"
@@ -798,41 +820,7 @@
 						{:else if pin.id === 'ctl.context'}
 							<!-- Il contesto in overflow apre lo stesso pannello: non deve
 							     finire in un prompt /ctl.context. -->
-							<MenuButton
-								open={overflowContextOpen}
-								title={m.chat_v2_composer_context_title()}
-								tooltip={session.cacheWarmingInFlight
-									? `${m.chat_v2_composer_context_title()} · ${m.chat_v2_composer_modes_cache_in_flight({ phase: session.cacheWarmingInFlight.phase })}`
-									: undefined}
-								hasPopup="dialog"
-								contentRole="dialog"
-								align="right"
-								width="320px"
-								className="overflow-context-menu"
-								onToggle={() => (overflowContextOpen = !overflowContextOpen)}
-								onClose={() => (overflowContextOpen = false)}
-							>
-								{#snippet trigger()}
-									<span class="overflow-context-trigger">
-										{@render contextMeasure()}
-										<span class="overflow-context-label">{m.chat_v2_composer_context_title()}</span>
-										<span class="context-numbers font-mono tabular-nums">
-											{formatTokens(contextUsed)}<span class="context-max">/{formatTokens(contextMax)}</span>
-										</span>
-									</span>
-								{/snippet}
-								{#snippet children()}
-									<ContextPanel
-										{session}
-										cacheWarmingMode={settingsStore.general.cacheWarming}
-										{draftTokens}
-										onCompact={() => {
-											closeOverflow();
-											void session.requestCompact();
-										}}
-									/>
-								{/snippet}
-							</MenuButton>
+							{@render contextMenu(true)}
 						{:else if pin.id === 'ctl.mention'}
 							<button
 								type="button"

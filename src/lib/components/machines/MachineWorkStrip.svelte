@@ -8,10 +8,10 @@
   resta, con il motivo, finché non viene sostituito da un'altra operazione.
 -->
 <script lang="ts">
-	import { m } from '#lib/paraglide/messages.js';
 	import { machineFeedback } from '#lib/stores/machineFeedback.svelte.ts';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
+	import { feedbackText } from './machineFeedbackText.ts';
 
 	let { projectId, machineId }: { projectId: string; machineId: string } = $props();
 
@@ -19,21 +19,7 @@
 	const op = $derived(machineId === LOCAL_MACHINE ? null : machineFeedback.latestForWork(projectId, machineId));
 	const text = $derived.by(() => {
 		if (!op) return '';
-		if (op.phase === 'failed') return m.machines_feedback_failed({ error: op.detail ?? '' });
-		const name = { name: peerName };
-		const waiting = op.phase === 'waiting';
-		switch (op.kind) {
-			case 'prompt':
-				return waiting ? m.machines_feedback_prompt_waiting(name) : m.machines_feedback_prompt_confirmed(name);
-			case 'files':
-				return waiting ? m.machines_feedback_files_waiting(name) : m.machines_feedback_files_confirmed(name);
-			case 'session':
-				return waiting ? m.machines_feedback_session_waiting(name) : m.machines_feedback_session_confirmed(name);
-			case 'queue':
-				return waiting ? m.machines_feedback_queue_waiting(name) : m.machines_feedback_queue_confirmed(name);
-			case 'git':
-				return waiting ? m.machines_feedback_git_waiting(name) : m.machines_feedback_git_confirmed(name);
-		}
+		return feedbackText(op, peerName)?.text ?? '';
 	});
 </script>
 

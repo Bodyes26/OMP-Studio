@@ -14,6 +14,7 @@
 
 	import OriginSeal from '#lib/ui/OriginSeal.svelte';
 	import ContentCard from '../../components/ContentCard.svelte';
+	import { parseOmpDiffLine, type DiffRow } from '../categories';
 	import { IconDiff } from '#lib/icons.ts';
 
 	let { diff, maxLines = 400, origin = null } = $props<{
@@ -23,28 +24,19 @@
 		origin?: string | null;
 	}>();
 
-	interface DiffRow {
-		sign: '+' | '-' | ' ';
-		line: number | null;
-		text: string;
-	}
-
-	const LINE = /^([-+ ])(\d*)\|(.*)$/;
-
 	let expanded = $state(false);
 
 	const rows = $derived.by<DiffRow[]>(() => {
 		const out: DiffRow[] = [];
 		for (const raw of diff.split('\n')) {
-			const match = LINE.exec(raw);
-			if (!match) {
+			const parsed = parseOmpDiffLine(raw);
+			if (!parsed) {
 				// Riga fuori formato: si mostra come contesto invece di
 				// scartarla, cosi' un cambio di formato a monte resta visibile.
 				out.push({ sign: ' ', line: null, text: raw });
 				continue;
 			}
-			const sign = match[1] === '+' || match[1] === '-' ? match[1] : ' ';
-			out.push({ sign, line: match[2] ? Number(match[2]) : null, text: match[3] });
+			out.push(parsed);
 		}
 		return out;
 	});
@@ -80,6 +72,15 @@
 	</div>
 {/snippet}
 
+{#snippet diffRows(list: DiffRow[])}
+	{#each list as row, index (index)}
+		{#if gapBefore(list, index)}
+			<div class="gap"></div>
+		{/if}
+		{@render line(row)}
+	{/each}
+{/snippet}
+
 <ContentCard icon={IconDiff} title={m.content_card_changes()}>
 	{#snippet actions()}
 		<span class="tally">
@@ -89,22 +90,12 @@
 		</span>
 	{/snippet}
 	<div class="body">
-		{#each head as row, index (index)}
-			{#if gapBefore(head, index)}
-				<div class="gap"></div>
-			{/if}
-			{@render line(row)}
-		{/each}
+		{@render diffRows(head)}
 		{#if clipped}
 			<button type="button" class="omitted" onclick={() => (expanded = true)}>
 				{i18n.formatNumber(omitted)} {m.ui_diff_righe_omesse_mostra_tutto_c087()}
 			</button>
-			{#each tail as row, index (index)}
-				{#if gapBefore(tail, index)}
-					<div class="gap"></div>
-				{/if}
-				{@render line(row)}
-			{/each}
+			{@render diffRows(tail)}
 		{/if}
 	</div>
 </ContentCard>

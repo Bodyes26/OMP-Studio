@@ -8,7 +8,7 @@
 	import { remoteJobs } from '#lib/backend/remoteJobs.svelte.ts';
 	import { copySyncStore } from '#lib/stores/copySync.svelte.ts';
 	import { projectGroup } from '#lib/stores/projectMachines.svelte.ts';
-	import { machinesChipSummary, type MachineDotState } from '#lib/stores/machineStatus.ts';
+	import { machinesChipSummary } from '#lib/stores/machineStatus.ts';
 	import { pendingCalls, pendingCommandLabel, pendingSeconds, PENDING_STILL_RUNNING_MS } from '#lib/backend/pendingCalls.svelte.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { contextMenu } from '#lib/contextMenu.svelte.ts';
@@ -16,6 +16,7 @@
 	import MachineGlyph from '#lib/ui/MachineGlyph.svelte';
 	import { badgeReveal } from '#lib/agent/motion.ts';
 	import MachinesPopover from './machines/MachinesPopover.svelte';
+	import { stateLabel } from './machines/machineStateLabel.ts';
 	import FileToolsHost from './FileToolsHost.svelte';
 	import { IconPin, IconRemote, IconMonitor, IconTerminal, IconRefresh } from '#lib/icons.ts';
 
@@ -87,16 +88,6 @@
 	const machinesAria = $derived(m.machines_chip_aria({
 		devices: summary.dots.map((dot) => `${dot.name} (${stateLabel(dot.state)})`).join(', ')
 	}) + (syncing ? ` · ${m.machines_chip_syncing()}` : '') + (waitTitle ? ` · ${waitTitle}` : ''));
-
-	function stateLabel(state: MachineDotState): string {
-		switch (state) {
-			case 'online': return m.machines_state_online();
-			case 'waiting': return m.machines_response_waiting();
-			case 'relay': return m.machines_state_relay();
-			case 'incompatible': return m.machines_state_incompatible();
-			default: return m.machines_state_offline();
-		}
-	}
 
 	function toggleMachines(event: MouseEvent): void {
 		event.stopPropagation();

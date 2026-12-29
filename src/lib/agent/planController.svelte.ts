@@ -813,24 +813,18 @@ export class PlanController {
 	}
 
 	/** `/studio-plan <op>` senza bolla nel transcript (comando dell'estensione). */
-	private async sendCommand(op: 'on' | 'off' | 'review' | 'status'): Promise<boolean> {
-		try {
-			await this.session.client.send({ type: 'prompt', message: `${PLAN_EXTENSION_COMMAND} ${op}` });
-			return true;
-		} catch (error) {
-			this.session.pushNotice(
-				'error',
-				messages.plan_command_failed({ error: error instanceof Error ? error.message : String(error) }),
-				'studio'
-			);
-			return false;
-		}
+	private sendCommand(op: 'on' | 'off' | 'review' | 'status'): Promise<boolean> {
+		return this.sendPromptCommand(`${PLAN_EXTENSION_COMMAND} ${op}`);
 	}
 
 	/** Comandi del `/plan` nativo di omp (solo quando `planModeEnabled` l'ha confermato). */
-	private async sendNativeCommand(op: 'off'): Promise<boolean> {
+	private sendNativeCommand(op: 'off'): Promise<boolean> {
+		return this.sendPromptCommand(`/plan ${op}`);
+	}
+
+	private async sendPromptCommand(message: string): Promise<boolean> {
 		try {
-			await this.session.client.send({ type: 'prompt', message: `/plan ${op}` });
+			await this.session.client.send({ type: 'prompt', message });
 			return true;
 		} catch (error) {
 			this.session.pushNotice(

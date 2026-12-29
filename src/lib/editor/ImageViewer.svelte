@@ -131,7 +131,7 @@
 </script>
 
 {#if loadError}
-	<div class="viewport error">
+	<div class="viewport error checkerboard">
 		<div class="error-box" role="alert">
 			<div class="error-title">{m.image_viewer_load_error()}</div>
 			<div class="error-detail">{loadError}</div>
@@ -140,7 +140,7 @@
 {:else}
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div
-		class="viewport"
+		class="viewport checkerboard"
 		class:dragging={isDragging}
 		onwheel={handleWheel}
 		onpointerdown={handlePointerDown}
@@ -171,15 +171,6 @@
 		cursor: grab;
 		touch-action: none;
 		user-select: none;
-		/* Scacchiera di trasparenza: quadri traslucidi sopra il pozzo, cosi'
-		   seguono la superficie invece di essere due grigi fissi. */
-		--checker: color-mix(in srgb, var(--ink) 5%, transparent);
-		background-color: var(--bg-sunken);
-		background-image:
-			linear-gradient(45deg, var(--checker) 25%, transparent 25%),
-			linear-gradient(-45deg, var(--checker) 25%, transparent 25%),
-			linear-gradient(45deg, transparent 75%, var(--checker) 75%),
-			linear-gradient(-45deg, transparent 75%, var(--checker) 75%);
 		background-size: 20px 20px;
 		background-position: 0 0, 0 10px, 10px -10px, -10px 0;
 	}

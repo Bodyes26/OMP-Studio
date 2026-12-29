@@ -12,6 +12,7 @@
 	import GitStatusMark from '#lib/ui/GitStatusMark.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import type { CommitFileRow } from './types.ts';
+	import { gitBaseName, gitDirName } from '#lib/git/branchDiffTree.ts';
 	import { chatReveal } from '#lib/agent/motion.ts';
 
 	let {
@@ -55,15 +56,6 @@
 	/** Oltre questa quantita' le righe cambiano senza animazione: ogni ingresso misura il layout. */
 	const ANIMATED_ROWS = 40;
 	const rowMotion = $derived({ blur: 2, duration: files.length > ANIMATED_ROWS ? 0 : undefined });
-
-	function baseName(path: string): string {
-		return path.split('/').pop() || path;
-	}
-
-	function dirName(path: string): string {
-		const idx = path.lastIndexOf('/');
-		return idx === -1 ? '' : path.slice(0, idx + 1);
-	}
 </script>
 
 <div class="commit-box">
@@ -94,8 +86,8 @@
 						title={m.l10n_cmp_git_file_diff_head_title({ path: file.path })}
 						onclick={() => onOpenDiff(file.path)}
 					>
-						<span class="file-name">{baseName(file.path)}</span>
-						{#if dirName(file.path)}<span class="file-dir">{dirName(file.path)}</span>{/if}
+						<span class="file-name">{gitBaseName(file.path)}</span>
+						{#if gitDirName(file.path)}<span class="file-dir">{gitDirName(file.path)}</span>{/if}
 					</button>
 					{#if file.insertions !== null || file.deletions !== null}
 						<span class="nums">
@@ -109,10 +101,10 @@
 
 		<div class="message-block">
 			<div class="message-head">
-				<label class="message-label" for="git-col-commit-message">{m.gitcol_commit_message()}</label>
+				<label class="ui-field-label" for="git-col-commit-message">{m.gitcol_commit_message()}</label>
 				<button
 					type="button"
-					class="suggest-btn"
+					class="ui-suggest-btn"
 					disabled={suggesting || committing || Boolean(suggestDisabledReason)}
 					title={suggestDisabledReason ?? m.gitcol_commit_suggest()}
 					aria-label={m.gitcol_commit_suggest()}
@@ -160,13 +152,13 @@
 	{/if}
 
 	{#if hookError}
-		<div class="hook-error" role="alert">
+		<div class="hook-error ui-error-panel" role="alert">
 			<button type="button" class="hook-head" aria-expanded={hookOpen} onclick={() => (hookOpen = !hookOpen)}>
 				<span class="hook-chevron" class:open={hookOpen} aria-hidden="true"><IconChevronDown /></span>
 				<span>{hookError.message}</span>
 			</button>
 			{#if hookOpen && hookError.detail}
-				<pre class="hook-detail">{hookError.detail}</pre>
+				<pre class="hook-detail ui-error-detail">{hookError.detail}</pre>
 			{/if}
 		</div>
 	{/if}
@@ -319,35 +311,6 @@
 		justify-content: space-between;
 	}
 
-	.message-label {
-		font-size: var(--text-caption);
-		color: var(--ink-muted);
-	}
-
-	.suggest-btn {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: 24px;
-		height: 22px;
-		background: none;
-		border: none;
-		border-radius: var(--radius-md);
-		color: var(--ink-faint);
-		cursor: pointer;
-		--icon-size: 14px;
-	}
-
-	.suggest-btn:hover:not(:disabled) {
-		background: var(--bg-hover);
-		color: var(--ink);
-	}
-
-	.suggest-btn:disabled {
-		cursor: default;
-		opacity: 0.6;
-	}
-
 	.commit-message {
 		width: 100%;
 		min-height: 52px;
@@ -381,14 +344,6 @@
 		color: var(--ink-faint);
 	}
 
-	.hook-error {
-		margin: var(--space-1) var(--space-2) 0;
-		padding: var(--space-1) var(--space-2);
-		background: color-mix(in oklab, var(--danger) 8%, transparent);
-		border: 1px solid color-mix(in oklab, var(--danger) 30%, var(--line));
-		border-radius: var(--radius-md);
-	}
-
 	.hook-head {
 		display: flex;
 		align-items: center;
@@ -414,18 +369,8 @@
 		transform: rotate(180deg);
 	}
 
-	.hook-detail {
-		margin: var(--space-1) 0 0;
-		padding: var(--space-1);
-		background: var(--bg-sunken);
-		border-radius: var(--radius-sm);
-		color: var(--ink-muted);
-		font-family: var(--font-mono);
-		font-size: var(--text-caption);
-		line-height: 1.4;
-		white-space: pre-wrap;
-		word-break: break-word;
-		max-height: 180px;
-		overflow: auto;
+	.ui-suggest-btn:disabled {
+		cursor: default;
+		opacity: 0.6;
 	}
 </style>

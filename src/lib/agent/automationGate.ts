@@ -20,6 +20,7 @@
  * aveva chiuso con "vuoi che faccia anche questo?".
  */
 
+import { clipLine } from '../utils/format.ts';
 import { m } from '#lib/paraglide/messages.js';
 import type { AgentState } from '#lib/stores/projects.svelte.ts';
 
@@ -154,13 +155,6 @@ function gate(
 	};
 }
 
-/** Tronca la domanda: nel riquadro serve il senso, non il turno intero. */
-function excerpt(text: string, max = 180): string {
-	const compact = text.replace(/\s+/g, ' ').trim();
-	if (compact.length <= max) return compact;
-	return `${compact.slice(0, max - 1).trimEnd()}\u2026`;
-}
-
 /**
  * Il blocco dipende dall'agente della corsia, non dal task: `Principale` e'
  * viva ma occupata. In questo caso la coda non si ferma, si sposta (W09): il
@@ -241,7 +235,7 @@ export function resolveAutomationGate(input: AutomationGateInput): AutomationGat
 	// sessione risulta ancora in streaming, ma l'informazione utile e' la
 	// domanda, non il turno in corso.
 	if (session.blockingQuestion) {
-		const question = excerpt(session.blockingQuestion);
+		const question = clipLine(session.blockingQuestion, 180, true);
 		return gate(
 			'question',
 			m.ui__page_omp_aspetta_una_risposta_1202(),
@@ -255,7 +249,7 @@ export function resolveAutomationGate(input: AutomationGateInput): AutomationGat
 		return gate(
 			'quota',
 			m.gate_label_quota(),
-			m.gate_detail_quota({ reason: excerpt(session.quotaBlock) }),
+			m.gate_detail_quota({ reason: clipLine(session.quotaBlock, 180, true) }),
 			m.gate_hint_quota(),
 			{ needsAnswer: true }
 		);
@@ -304,7 +298,7 @@ export function resolveAutomationGate(input: AutomationGateInput): AutomationGat
 
 	const inferred = session.inferredQuestion?.trim();
 	return gate('ready', m.page_agent_state_ready(), m.gate_detail_ready(), '', {
-		note: inferred ? m.gate_note_inferred_question({ question: excerpt(inferred) }) : null,
+		note: inferred ? m.gate_note_inferred_question({ question: clipLine(inferred, 180, true) }) : null,
 		pauseAutoDispatch: session.inferencePending || Boolean(inferred)
 	});
 }

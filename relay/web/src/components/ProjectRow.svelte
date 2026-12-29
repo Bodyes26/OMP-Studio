@@ -29,7 +29,7 @@
 		type ProjectGroup
 	} from '../multiMachine.ts';
 	import QueueList from './work/QueueList.svelte';
-	import MachineGlyph from './MachineGlyph.svelte';
+	import MachineGlyph from '#lib/ui/MachineGlyph.svelte';
 	import { accordionFold } from '../motion.ts';
 
 	let {
@@ -153,7 +153,7 @@
 			<span class="row-title-line">
 				<span class="row-title">{group.primary.project.name}</span>
 				<span class="row-glyph" title={group.isShared ? t('machineSharedAria') : undefined}>
-					<MachineGlyph {glyph} size={13} />
+					<MachineGlyph {...glyph} size={13} />
 				</span>
 			</span>
 			<span class="row-meta">
@@ -215,7 +215,7 @@
 								<span class="branch-name">{laneLabel(entry.lane)}</span>
 								{#if group.isShared}
 									<span class="branch-machine">
-										<MachineGlyph glyph={{ kind: entry.copy.online ? 'remote' : 'offline' }} size={11} />
+										<MachineGlyph kind={entry.copy.online ? 'remote' : 'offline'} size={11} />
 										<span class="branch-machine-name">{entry.copy.hostName}</span>
 									</span>
 								{/if}

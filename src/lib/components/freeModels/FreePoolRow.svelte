@@ -10,7 +10,8 @@
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import { IconPin, IconPinned, IconRefresh, IconEyeOff, IconRoleVision } from '#lib/icons.ts';
 	import FreeStatusBadge from './FreeStatusBadge.svelte';
-	import { formatContext, formatDay, statusPosition } from './status.ts';
+	import { formatContextTokens } from '../models/modelPicker.ts';
+	import { formatDay, statusPosition } from './status.ts';
 
 	let {
 		row,
@@ -62,7 +63,7 @@
 			<span class="provider-text">{providerLabel}</span>
 			{#if row.contextWindow}
 				<span class="ui-cap ctx" title={m.free_pool_context()}>
-					{formatContext(row.contextWindow)} ctx
+					{formatContextTokens(row.contextWindow)} ctx
 				</span>
 			{/if}
 			{#if row.probe?.latencyMs}

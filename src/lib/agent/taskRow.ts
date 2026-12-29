@@ -6,6 +6,7 @@
  * Nessuna dipendenza dal DOM o da RPC di backend.
  */
 
+import type { StatusMarkType } from '#lib/ui/StatusMark.svelte';
 import type { TodoPhase, TodoItem, AgentProgress, TodoStatus } from './wire';
 
 export type TaskRowStatus =
@@ -275,5 +276,29 @@ export function asyncJobToTaskRow(job: AsyncJobData, index?: number): TaskRowMod
 			: undefined,
 		expandable: hasDetails
 	};
+}
+
+/** Stato di `StatusMark` per gli stati grezzi di job, task e subagenti. */
+export function toStatusMarkStatus(status?: string): StatusMarkType {
+	switch (status?.toLowerCase()) {
+		case 'completed':
+		case 'success':
+		case 'done':
+			return 'completed';
+		case 'failed':
+		case 'error':
+			return 'failed';
+		case 'running':
+		case 'in_progress':
+			return 'running';
+		case 'blocked':
+			return 'blocked';
+		case 'aborted':
+		case 'cancelled':
+		case 'abandoned':
+			return 'aborted';
+		default:
+			return 'pending';
+	}
 }
 

@@ -883,9 +883,72 @@
 		}
 	}
 
+	function fileFolderItems(): ContextMenuEntry[] {
+		return [
+			{
+				kind: 'item',
+				label: m.file_tree_menu_new_file(),
+				icon: IconNewFile,
+				run: () => void startCreation('file')
+			},
+			{
+				kind: 'item',
+				label: m.file_tree_menu_new_folder(),
+				icon: IconNewFolder,
+				run: () => void startCreation('dir')
+			}
+		];
+	}
+
+	function pathCopyItems(path: string, fullPath: string, revealIcon: typeof IconExternalLink): ContextMenuEntry[] {
+		const revealLabel = REVEAL_LABEL;
+		return [
+			{
+				kind: 'item',
+				label: m.file_tree_menu_copy_rel_path(),
+				icon: IconCopy,
+				run: () => void copyText(path)
+			},
+			{
+				kind: 'item',
+				label: m.file_tree_menu_copy_full_path(),
+				icon: IconCopy,
+				run: () => void copyText(fullPath)
+			},
+			{
+				kind: 'item',
+				label: revealLabel,
+				icon: revealIcon,
+				run: () => revealPath(path)
+			}
+		];
+	}
+
+	function renameTrashItems(): ContextMenuEntry[] {
+		return [
+			{ kind: 'separator' },
+			{
+				kind: 'item',
+				label: m.file_tree_menu_rename(),
+				icon: IconRename,
+				disabled: isDirty,
+				hint: isDirty ? m.ui_filetree_salva_le_modifiche_prima_di_rinominare_60a1() : undefined,
+				run: () => void startRename()
+			},
+			{
+				kind: 'item',
+				label: m.file_tree_menu_trash(),
+				icon: IconTrash,
+				danger: true,
+				disabled: isDirty,
+				hint: isDirty ? m.ui_filetree_salva_le_modifiche_prima_di_eliminare_9cd7() : undefined,
+				run: () => void trashItem()
+			}
+		];
+	}
+
 	function openFileMenu(event: MouseEvent) {
 		const fullPath = joinProjectPath(projectPath, relPath);
-		const revealLabel = REVEAL_LABEL;
 
 		const items: ContextMenuEntry[] = [
 			{
@@ -922,42 +985,8 @@
 
 		items.push(
 			{ kind: 'separator' },
-			{
-				kind: 'item',
-				label: m.file_tree_menu_copy_rel_path(),
-				icon: IconCopy,
-				run: () => void copyText(relPath)
-			},
-			{
-				kind: 'item',
-				label: m.file_tree_menu_copy_full_path(),
-				icon: IconCopy,
-				run: () => void copyText(fullPath)
-			},
-			{
-				kind: 'item',
-				label: revealLabel,
-				icon: IconExternalLink,
-				run: () => revealPath(relPath)
-			},
-			{ kind: 'separator' },
-			{
-				kind: 'item',
-				label: m.file_tree_menu_rename(),
-				icon: IconRename,
-				disabled: isDirty,
-				hint: isDirty ? m.ui_filetree_salva_le_modifiche_prima_di_rinominare_60a1() : undefined,
-				run: () => void startRename()
-			},
-			{
-				kind: 'item',
-				label: m.file_tree_menu_trash(),
-				icon: IconTrash,
-				danger: true,
-				disabled: isDirty,
-				hint: isDirty ? m.ui_filetree_salva_le_modifiche_prima_di_eliminare_9cd7() : undefined,
-				run: () => void trashItem()
-			}
+			...pathCopyItems(relPath, fullPath, IconExternalLink),
+			...renameTrashItems()
 		);
 
 		contextMenu.open(event, {
@@ -969,21 +998,9 @@
 
 	function openFolderMenu(event: MouseEvent) {
 		const fullPath = joinProjectPath(projectPath, relPath);
-		const revealLabel = REVEAL_LABEL;
 
 		const items: ContextMenuEntry[] = [
-			{
-				kind: 'item',
-				label: m.file_tree_menu_new_file(),
-				icon: IconNewFile,
-				run: () => void startCreation('file')
-			},
-			{
-				kind: 'item',
-				label: m.file_tree_menu_new_folder(),
-				icon: IconNewFolder,
-				run: () => void startCreation('dir')
-			},
+			...fileFolderItems(),
 			{ kind: 'separator' },
 			{
 				kind: 'item',
@@ -998,42 +1015,8 @@
 				run: () => void openInTerminal(relPath)
 			},
 			{ kind: 'separator' },
-			{
-				kind: 'item',
-				label: m.file_tree_menu_copy_rel_path(),
-				icon: IconCopy,
-				run: () => void copyText(relPath)
-			},
-			{
-				kind: 'item',
-				label: m.file_tree_menu_copy_full_path(),
-				icon: IconCopy,
-				run: () => void copyText(fullPath)
-			},
-			{
-				kind: 'item',
-				label: revealLabel,
-				icon: IconFolderOpen,
-				run: () => revealPath(relPath)
-			},
-			{ kind: 'separator' },
-			{
-				kind: 'item',
-				label: m.file_tree_menu_rename(),
-				icon: IconRename,
-				disabled: isDirty,
-				hint: isDirty ? m.ui_filetree_salva_le_modifiche_prima_di_rinominare_60a1() : undefined,
-				run: () => void startRename()
-			},
-			{
-				kind: 'item',
-				label: m.file_tree_menu_trash(),
-				icon: IconTrash,
-				danger: true,
-				disabled: isDirty,
-				hint: isDirty ? m.ui_filetree_salva_le_modifiche_prima_di_eliminare_9cd7() : undefined,
-				run: () => void trashItem()
-			}
+			...pathCopyItems(relPath, fullPath, IconFolderOpen),
+			...renameTrashItems()
 		];
 
 		contextMenu.open(event, {
@@ -1047,18 +1030,7 @@
 		const revealLabel = REVEAL_LABEL;
 
 		const items: ContextMenuEntry[] = [
-			{
-				kind: 'item',
-				label: m.file_tree_menu_new_file(),
-				icon: IconNewFile,
-				run: () => void startCreation('file')
-			},
-			{
-				kind: 'item',
-				label: m.file_tree_menu_new_folder(),
-				icon: IconNewFolder,
-				run: () => void startCreation('dir')
-			},
+			...fileFolderItems(),
 			{ kind: 'separator' },
 			{
 				kind: 'item',
@@ -1357,7 +1329,6 @@
 		event.stopPropagation();
 
 		const fullPath = joinProjectPath(projectPath, res.path);
-		const revealLabel = REVEAL_LABEL;
 		const resStatus = statusForResult(res.path, res.is_dir);
 
 		const items: ContextMenuEntry[] = [];
@@ -1398,24 +1369,7 @@
 
 		items.push(
 			{ kind: 'separator' },
-			{
-				kind: 'item',
-				label: m.file_tree_menu_copy_rel_path(),
-				icon: IconCopy,
-				run: () => void copyText(res.path)
-			},
-			{
-				kind: 'item',
-				label: m.file_tree_menu_copy_full_path(),
-				icon: IconCopy,
-				run: () => void copyText(fullPath)
-			},
-			{
-				kind: 'item',
-				label: revealLabel,
-				icon: IconExternalLink,
-				run: () => revealPath(res.path)
-			}
+			...pathCopyItems(res.path, fullPath, IconExternalLink)
 		);
 
 		if (res.is_dir) {

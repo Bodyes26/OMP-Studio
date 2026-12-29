@@ -54,8 +54,28 @@ export interface LocalParseInput {
  * Rimuovendo i separatori e uniformando a minuscolo, il confronto risulta
  * tollerante e naturale senza richiedere digitazione mnemonica esatta.
  */
-function normalizeTokenKey(value: string): string {
+export function normalizeTokenKey(value: string): string {
 	return value.toLowerCase().replace(/[\s\-_]+/g, '');
+}
+
+export function cleanTag(tag: string | undefined): string {
+	if (!tag) return '';
+	return tag.startsWith('/') ? tag.slice(1) : tag;
+}
+
+/** Direttiva con match esatto sul tag (priorita') o sul nome normalizzato. */
+export function matchDirective<T extends { name: string; tag?: string }>(
+	token: string,
+	directives: readonly T[]
+): T | null {
+	const norm = normalizeTokenKey(token);
+	if (!norm) return null;
+	const byTag = directives.find((d) => {
+		const tag = cleanTag(d.tag);
+		return tag.length > 0 && normalizeTokenKey(tag) === norm;
+	});
+	if (byTag) return byTag;
+	return directives.find((d) => normalizeTokenKey(d.name) === norm) ?? null;
 }
 
 /**
@@ -199,19 +219,7 @@ export function parseQuickTaskLocal(text: string, input: LocalParseInput): Local
 		const tokenValue = dirMatch[2]; // es. "piano"
 		const tokenStart = dirMatch.index + dirMatch[0].indexOf(fullToken);
 		const tokenEnd = tokenStart + fullToken.length;
-		const normToken = normalizeTokenKey(tokenValue);
-
-		// Priorita' 1: match esatto sul tag dichiarato
-		let matchedDirective = activeDirectives.find((d) => {
-			if (!d.tag) return false;
-			const cleanTag = d.tag.startsWith('/') ? d.tag.slice(1) : d.tag;
-			return normalizeTokenKey(cleanTag) === normToken;
-		});
-
-		// Priorita' 2: match sul name normalizzato
-		if (!matchedDirective) {
-			matchedDirective = activeDirectives.find((d) => normalizeTokenKey(d.name) === normToken);
-		}
+		const matchedDirective = matchDirective(tokenValue, activeDirectives);
 
 		if (matchedDirective) {
 			if (!seenDirectiveIds.has(matchedDirective.id)) {

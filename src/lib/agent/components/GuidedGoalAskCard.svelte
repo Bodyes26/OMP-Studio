@@ -201,23 +201,6 @@
 </div>
 
 <style>
-	/* Stessa scheda della domanda di omp (AskCard), ripresa qui con le sue misure. */
-	.ask-card {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-3);
-		background: var(--bg-raised);
-		border: 1px solid var(--line-strong);
-		border-radius: var(--radius-2xl);
-		padding: var(--space-3) var(--space-4) 0;
-		min-width: 0;
-		max-height: 58vh;
-		overflow-y: auto;
-		box-shadow: var(--shadow-raise);
-	}
-	.ask-card > * {
-		flex-shrink: 0;
-	}
 	.ask-head {
 		display: flex;
 		align-items: flex-start;
@@ -291,18 +274,6 @@
 		font-size: var(--text-xs);
 		color: var(--warn);
 		--icon-size: 12px;
-	}
-	.ask-foot {
-		position: sticky;
-		bottom: 0;
-		display: flex;
-		align-items: center;
-		flex-wrap: wrap;
-		gap: var(--space-2);
-		margin: 0 calc(-1 * var(--space-4));
-		padding: var(--space-2) var(--space-3);
-		border-top: 1px solid var(--line);
-		background: color-mix(in oklab, var(--bg-sunken) 45%, var(--bg-raised));
 	}
 	.ask-foot .ui-button {
 		white-space: nowrap;

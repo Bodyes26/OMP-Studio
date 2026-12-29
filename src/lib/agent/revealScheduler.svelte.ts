@@ -37,10 +37,6 @@ export class RevealScheduler {
 
 	update(key: string, text: string, streaming: boolean, tokens?: Token[]): void {
 		this.#engine.update(key, text, streaming, this.effectiveMode, tokens);
-		this.revealedCount = this.#engine.revealedCount;
-		this.settled = this.#engine.settled;
-		this.ghostLines = this.#engine.ghostLines;
-		this.parsed = this.#engine.parsed;
 	}
 
 	/** Chat nascosta: vedi `RevealEngine.suspend`. */
@@ -55,10 +51,6 @@ export class RevealScheduler {
 
 	reset(): void {
 		this.#engine.reset();
-		this.revealedCount = 0;
-		this.settled = true;
-		this.ghostLines = [];
-		this.parsed = null;
 	}
 
 	dispose(): void {

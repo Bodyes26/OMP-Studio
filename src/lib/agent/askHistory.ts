@@ -4,6 +4,7 @@
  * ancora in attesa o chiuse senza risposta; il componente si limita a
  * disegnarlo.
  */
+import { asRecord } from './tools/types.ts';
 import { m as msg } from '#lib/paraglide/messages.js';
 import type { ContentBlock } from './wire.ts';
 import {
@@ -51,12 +52,6 @@ export interface AskHistoryResult {
 	isError?: boolean;
 }
 
-function recordOf(value: unknown): Record<string, unknown> | null {
-	return value !== null && typeof value === 'object' && !Array.isArray(value)
-		? (value as Record<string, unknown>)
-		: null;
-}
-
 /** Messaggio con cui `studio-ask.ts` consegna la risposta a una domanda ripresa. */
 const ASK_ANSWER_TYPE = 'studio-ask-answer';
 
@@ -66,7 +61,7 @@ export function reopenedAskAnswer(message: {
 	content?: unknown;
 	details?: unknown;
 }): { toolCallId: string; args: Record<string, unknown>; result: AskHistoryResult } | null {
-	const details = message.customType === ASK_ANSWER_TYPE ? recordOf(message.details) : null;
+	const details = message.customType === ASK_ANSWER_TYPE ? asRecord(message.details) : null;
 	if (!details || typeof details.toolCallId !== 'string') return null;
 	return {
 		toolCallId: details.toolCallId,
@@ -89,10 +84,10 @@ export function isAskReopenable(args: Record<string, unknown>, result: AskHistor
 
 /** Vero se omp ha chiuso la domanda allo scadere del tempo inviando i valori correnti. */
 export function isAskTimedOut(details: unknown): boolean {
-	const rec = recordOf(details);
+	const rec = asRecord(details);
 	if (!rec) return false;
 	if (rec.timedOut === true) return true;
-	return Array.isArray(rec.results) && rec.results.some((item) => recordOf(item)?.timedOut === true);
+	return Array.isArray(rec.results) && rec.results.some((item) => asRecord(item)?.timedOut === true);
 }
 
 function isMeaningfulQuestion(text: string | undefined): boolean {

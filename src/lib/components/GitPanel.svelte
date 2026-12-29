@@ -58,17 +58,18 @@
 	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import { pathKey } from '#lib/utils/paths.ts';
 	import { openExternalUrl } from '#lib/utils/openExternal.ts';
-	import { IconChevronDown, IconClose, IconMore, IconRefresh, IconWarning } from '#lib/icons.ts';
+	import { IconChevronDown, IconClose, IconMore, IconRefresh } from '#lib/icons.ts';
 	import { Lingering, ROW_EXIT_MS } from '#lib/agent/motionState.svelte.ts';
 	import GitStatusMark from '#lib/ui/GitStatusMark.svelte';
 	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
 	import MenuButton from '#lib/ui/MenuButton.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import PendingRestoreNotice from './PendingRestoreNotice.svelte';
+	import IgnoredFilesWarning from './IgnoredFilesWarning.svelte';
 	import BranchHeader from './git/BranchHeader.svelte';
 	import BranchChangesView from './git/BranchChangesView.svelte';
 	import ActionsMonitor from './git/ActionsMonitor.svelte';
-	import { hasBranchComparison, type BranchDiffOpenOptions } from '#lib/git/branchDiffTree.ts';
+	import { gitBaseName, gitDirName, hasBranchComparison, type BranchDiffOpenOptions } from '#lib/git/branchDiffTree.ts';
 	import { observeBranchHead, quickPullReason, quickPushReason } from '#lib/git/observedBranch.ts';
 	import OperationBanner from './git/OperationBanner.svelte';
 	import CommitBox from './git/CommitBox.svelte';
@@ -79,6 +80,7 @@
 	import MergeDialog from './git/MergeDialog.svelte';
 	import { primaryAction, prMergeBlock, type PrimaryKind } from './git/primaryAction.ts';
 	import { reasonText, uiError, type UiError } from './git/errorText.ts';
+	import { operationLabel } from '#lib/git/operationLabel.ts';
 	import GitActivity from './git/GitActivity.svelte';
 	import { gitWorkFor, type GitWorkKey } from '#lib/stores/gitWork.svelte.ts';
 	import { chatReveal, trayFold } from '#lib/agent/motion.ts';
@@ -108,7 +110,7 @@
 	import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 	import { confirmDeleteBranchAfterMerge } from '#lib/git/afterMerge.ts';
 	import { deleteBranchFlow } from '#lib/git/branchDelete.ts';
-	import { ignoredFilesFromError, ignoredFilesPreview } from '#lib/lanes/laneCleanup.ts';
+	import { ignoredFilesFromError } from '#lib/lanes/laneCleanup.ts';
 
 	let {
 		projectPath,
@@ -1235,14 +1237,6 @@
 		return sessionRegistry.getLaneSession(project.id, project.lane.laneId) ?? null;
 	}
 
-	function operationLabel(op: GitOperation): string {
-		if (op === 'rebase') return m.gitcol_operation_rebase();
-		if (op === 'cherry-pick') return m.gitcol_operation_cherry_pick();
-		if (op === 'revert') return m.gitcol_operation_revert();
-		if (op === 'bisect') return m.gitcol_operation_bisect();
-		return m.gitcol_operation_merge();
-	}
-
 	async function askAgentToResolve() {
 		const session = laneSession();
 		const op = operation;
@@ -1364,26 +1358,7 @@
 		return m.gitcol_pr_state_open();
 	}
 
-	function relTime(t: number): string {
-		const seconds = Math.max(0, Math.floor(Date.now() / 1000 - t));
-		if (seconds < 60) return i18n.formatRelativeTime(0, 'second');
-		const minutes = Math.floor(seconds / 60);
-		if (minutes < 60) return i18n.formatRelativeTime(-minutes, 'minute');
-		const hours = Math.floor(minutes / 60);
-		if (hours < 24) return i18n.formatRelativeTime(-hours, 'hour');
-		const days = Math.floor(hours / 24);
-		if (days < 7) return i18n.formatRelativeTime(-days, 'day');
-		return i18n.formatDate(t * 1000, { day: '2-digit', month: 'short' });
-	}
-
-	function baseName(path: string): string {
-		return path.split('/').pop() || path;
-	}
-
-	function dirName(path: string): string {
-		const idx = path.lastIndexOf('/');
-		return idx === -1 ? '' : path.slice(0, idx + 1);
-	}
+	const COMMIT_TIME_DATE: Intl.DateTimeFormatOptions = { day: '2-digit', month: 'short' };
 
 	const baseCandidates = $derived.by(() => {
 		if (!overview) return [];
@@ -1397,6 +1372,29 @@
 
 	const agentAvailable = $derived(laneSession() !== null);
 </script>
+
+{#snippet commitFileRows(files: CommitInfo['files'], hash: string, short: string)}
+	{#each files as f (f.path)}
+		<button
+			type="button"
+			class="file-row sub ui-press"
+			title={m.l10n_cmp_git_commit_file_diff_title({ path: f.path })}
+			onclick={() => onOpenCommitDiff?.(f.path, hash, short)}
+		>
+			<span class="file-status"><GitStatusMark status={f.status} /></span>
+			<div class="file-info">
+				<span class="file-name">{gitBaseName(f.path)}</span>
+				{#if gitDirName(f.path)}<span class="file-dir">{gitDirName(f.path)}</span>{/if}
+			</div>
+		</button>
+	{/each}
+{/snippet}
+
+{#snippet syncCommitFields(c: { shortHash: string; subject: string; date: string; author: string })}
+	<span class="commit-hash">{c.shortHash}</span>
+	<span class="commit-subject">{c.subject}</span>
+	<span class="commit-date">{c.date}</span>
+{/snippet}
 
 <div class="git-panel" bind:this={panelEl}>
 	{#if restoreState && !restoreState.collapsed}
@@ -1662,7 +1660,7 @@
 									{#if diff.commits.length > 0}
 										<div class="branch-commits">
 											{#each diff.commits as commit (commit.sha)}
-												<div class="branch-commit" title={`${commit.author} · ${relTime(commit.time)}`}>
+												<div class="branch-commit" title={`${commit.author} · ${i18n.formatRelativeSeconds(commit.time, COMMIT_TIME_DATE)}`}>
 													<span class="commit-hash">{commit.short}</span>
 													<span class="commit-subject">{commit.subject}</span>
 												</div>
@@ -1736,9 +1734,7 @@
 						<div class="section-label">{m.gitcol_incoming_title({ count: incoming.length })}</div>
 						{#each incoming as c (c.hash)}
 							<div class="incoming-row" title={`${c.author} · ${c.date}`}>
-								<span class="commit-hash">{c.shortHash}</span>
-								<span class="commit-subject">{c.subject}</span>
-								<span class="commit-date">{c.date}</span>
+								{@render syncCommitFields(c)}
 							</div>
 						{/each}
 					</div>
@@ -1753,9 +1749,7 @@
 						{#if outgoingOpen}
 							{#each outgoing as c (c.hash)}
 								<div class="incoming-row" transition:chatReveal={{ blur: 2 }} title={`${c.author} · ${c.date}`}>
-									<span class="commit-hash">{c.shortHash}</span>
-									<span class="commit-subject">{c.subject}</span>
-									<span class="commit-date">{c.date}</span>
+									{@render syncCommitFields(c)}
 								</div>
 							{/each}
 						{/if}
@@ -1796,27 +1790,14 @@
 								<div class="commit-meta">
 									<span class="commit-hash">{focusedCommit.short}</span>
 									<span class="commit-author">· {focusedCommit.author}</span>
-									<span class="commit-time">· {relTime(focusedCommit.time)}</span>
+									<span class="commit-time">· {i18n.formatRelativeSeconds(focusedCommit.time, COMMIT_TIME_DATE)}</span>
 								</div>
 							</div>
 						</button>
 						{#if focusedCommit.files.length > 0}
 							<div class="commit-files">
 								<div class="tray-fold-inner">
-									{#each focusedCommit.files as f (f.path)}
-										<button
-											type="button"
-											class="file-row sub ui-press"
-											title={m.l10n_cmp_git_commit_file_diff_title({ path: f.path })}
-											onclick={() => onOpenCommitDiff?.(f.path, focusedCommit.hash, focusedCommit.short)}
-										>
-											<span class="file-status"><GitStatusMark status={f.status} /></span>
-											<div class="file-info">
-												<span class="file-name">{baseName(f.path)}</span>
-												{#if dirName(f.path)}<span class="file-dir">{dirName(f.path)}</span>{/if}
-											</div>
-										</button>
-									{/each}
+									{@render commitFileRows(focusedCommit.files, focusedCommit.hash, focusedCommit.short)}
 								</div>
 							</div>
 						{/if}
@@ -1844,27 +1825,14 @@
 										<div class="commit-meta">
 											<span class="commit-hash">{lastCommit.short}</span>
 											<span class="commit-author">· {lastCommit.author}</span>
-											<span class="commit-time">· {relTime(lastCommit.time)}</span>
+											<span class="commit-time">· {i18n.formatRelativeSeconds(lastCommit.time, COMMIT_TIME_DATE)}</span>
 										</div>
 									</div>
 								</button>
 								{#if commitLinger.shown === lastCommit.hash}
 									<div class="commit-files" class:tray-in={!commitLinger.leaving} class:tray-out={commitLinger.leaving}>
 										<div class="tray-fold-inner">
-											{#each lastCommit.files as f (f.path)}
-												<button
-													type="button"
-													class="file-row sub ui-press"
-													title={m.l10n_cmp_git_commit_file_diff_title({ path: f.path })}
-													onclick={() => onOpenCommitDiff?.(f.path, lastCommit!.hash, lastCommit!.short)}
-												>
-													<span class="file-status"><GitStatusMark status={f.status} /></span>
-													<div class="file-info">
-														<span class="file-name">{baseName(f.path)}</span>
-														{#if dirName(f.path)}<span class="file-dir">{dirName(f.path)}</span>{/if}
-													</div>
-												</button>
-											{/each}
+											{@render commitFileRows(lastCommit.files, lastCommit.hash, lastCommit.short)}
 										</div>
 									</div>
 								{/if}
@@ -1890,27 +1858,14 @@
 											<span class="commit-subject">{c.subject}</span>
 											<div class="commit-meta">
 												<span class="commit-hash">{c.short}</span>
-												<span class="commit-time">· {relTime(c.time)}</span>
+												<span class="commit-time">· {i18n.formatRelativeSeconds(c.time, COMMIT_TIME_DATE)}</span>
 											</div>
 										</div>
 									</button>
 									{#if commitLinger.shown === c.hash}
 										<div class="commit-files" class:tray-in={!commitLinger.leaving} class:tray-out={commitLinger.leaving}>
 											<div class="tray-fold-inner">
-												{#each c.files as f (f.path)}
-													<button
-														type="button"
-														class="file-row sub ui-press"
-														title={m.l10n_cmp_git_commit_file_diff_title({ path: f.path })}
-														onclick={() => onOpenCommitDiff?.(f.path, c.hash, c.short)}
-													>
-														<span class="file-status"><GitStatusMark status={f.status} /></span>
-														<div class="file-info">
-															<span class="file-name">{baseName(f.path)}</span>
-															{#if dirName(f.path)}<span class="file-dir">{dirName(f.path)}</span>{/if}
-														</div>
-													</button>
-												{/each}
+												{@render commitFileRows(c.files, c.hash, c.short)}
 											</div>
 										</div>
 									{/if}
@@ -1983,21 +1938,7 @@
 	}}
 >
 	{#if deleteIgnoredFiles.length}
-		{@const ignored = ignoredFilesPreview(deleteIgnoredFiles)}
-		<div class="branch-dialog-warn" role="alert">
-			<IconWarning />
-			<span>{m.lanestrip_delete_ignored_warning()}</span>
-		</div>
-		<ul class="ignored-files-list">
-			{#each ignored.shown as file (file)}
-				<li title={file}>{file}</li>
-			{/each}
-		</ul>
-		{#if ignored.more > 0}
-			<p class="branch-dialog-hint">
-				{m.lanestrip_delete_ignored_more({ count: ignored.more })}
-			</p>
-		{/if}
+		<IgnoredFilesWarning files={deleteIgnoredFiles} />
 	{/if}
 	{#if defaultRemote}
 		<label class="delete-remote">
@@ -2626,26 +2567,6 @@
 		color: var(--ink-muted);
 	}
 
-	.branch-dialog-warn {
-		display: flex;
-		align-items: flex-start;
-		gap: var(--space-2);
-		margin: 0;
-		color: var(--danger);
-		font-size: var(--text-body);
-	}
-	.branch-dialog-warn :global(svg) {
-		width: 14px;
-		height: 14px;
-		flex-shrink: 0;
-		margin-top: 2px;
-	}
-	.ignored-files-list {
-		margin: 0;
-		padding-left: 18px;
-		font-size: var(--text-caption);
-		color: var(--ink-muted);
-	}
 
 	.delete-remote {
 		display: flex;

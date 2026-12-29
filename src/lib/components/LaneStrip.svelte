@@ -53,7 +53,7 @@
 		type LaneUnintegratedLoss
 	} from '#lib/lanes/laneLifecycle.ts';
 	import { openLabEntry } from '#lib/lanes/laneActions.ts';
-	import { ignoredFilesFromError, ignoredFilesPreview } from '#lib/lanes/laneCleanup.ts';
+	import { ignoredFilesFromError } from '#lib/lanes/laneCleanup.ts';
 	import {
 		dialogForProject,
 		dialogOwnerFor,
@@ -75,6 +75,7 @@
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import AnchoredConfirm from '#lib/ui/AnchoredConfirm.svelte';
 	import BranchPanel from './BranchPanel.svelte';
+	import IgnoredFilesWarning from './IgnoredFilesWarning.svelte';
 	import LaneDispatchDialog from './LaneDispatchDialog.svelte';
 	import LaneProfileDialog from './LaneProfileDialog.svelte';
 	import {
@@ -1888,21 +1889,7 @@
 					</label>
 				{/if}
 				{#if branchDeleteTarget.ignoredFiles?.length}
-					{@const ignored = ignoredFilesPreview(branchDeleteTarget.ignoredFiles ?? [])}
-					<div class="branch-dialog-warn" role="alert">
-						<IconWarning />
-						<span>{m.lanestrip_delete_ignored_warning()}</span>
-					</div>
-					<ul class="ignored-files-list">
-						{#each ignored.shown as file (file)}
-							<li title={file}>{file}</li>
-						{/each}
-					</ul>
-					{#if ignored.more > 0}
-						<p class="branch-dialog-hint">
-							{m.lanestrip_delete_ignored_more({ count: ignored.more })}
-						</p>
-					{/if}
+					<IgnoredFilesWarning compact files={branchDeleteTarget.ignoredFiles ?? []} />
 				{/if}
 				{#if branchDeleteTarget.error}
 					<p class="branch-form-error" role="alert">{branchDeleteTarget.error}</p>
@@ -2007,21 +1994,7 @@
 				</p>
 			{/if}
 			{#if !deleteConfirmTarget.prototypeId && deleteConfirmTarget.ignoredFiles?.length}
-				{@const ignored = ignoredFilesPreview(deleteConfirmTarget.ignoredFiles ?? [])}
-				<div class="branch-dialog-warn" role="alert">
-					<IconWarning />
-					<span>{m.lanestrip_delete_ignored_warning()}</span>
-				</div>
-				<ul class="ignored-files-list">
-					{#each ignored.shown as file (file)}
-						<li title={file}>{file}</li>
-					{/each}
-				</ul>
-				{#if ignored.more > 0}
-					<p class="branch-dialog-hint">
-						{m.lanestrip_delete_ignored_more({ count: ignored.more })}
-					</p>
-				{/if}
+				<IgnoredFilesWarning compact files={deleteConfirmTarget.ignoredFiles ?? []} />
 			{/if}
 			{#if deleteError}
 				<p class="branch-form-error" role="alert">
@@ -2558,7 +2531,8 @@
 		background: var(--bg-hover);
 	}
 
-	.branch-notice {
+	.branch-notice,
+	.branch-inline-error {
 		position: absolute;
 		top: 36px;
 		left: var(--space-2);
@@ -2617,20 +2591,7 @@
 	}
 
 	.branch-inline-error {
-		position: absolute;
-		top: 36px;
-		left: var(--space-2);
-		z-index: calc(var(--z-topbar) + 1);
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-		max-width: min(720px, 90vw);
-		padding: 5px var(--space-2) 5px var(--space-3);
-		border: 1px solid var(--danger);
-		border-radius: var(--radius-md);
-		background: var(--bg-overlay);
-		box-shadow: var(--shadow-overlay);
-		font-size: var(--text-caption);
+		border-color: var(--danger);
 		color: var(--danger);
 	}
 
@@ -2710,12 +2671,6 @@
 		color: var(--ink-muted);
 	}
 
-	.ignored-files-list {
-		margin: 0;
-		padding-left: 18px;
-		font-size: var(--text-caption);
-		color: var(--ink-muted);
-	}
 	.lane-tab-item.creation-error {
 		color: var(--danger);
 	}

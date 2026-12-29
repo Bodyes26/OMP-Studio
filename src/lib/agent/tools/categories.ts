@@ -58,7 +58,7 @@ export interface CategorizeToolInput {
 /**
  * Mappatura degli alias noti ai rispettivi tool canonici registrati.
  */
-const ALIASES: Record<string, string> = {
+export const TOOL_ALIASES: Record<string, string> = {
 	astedit: 'ast_edit',
 	'ast-edit': 'ast_edit',
 	astgrep: 'ast_grep',
@@ -83,7 +83,7 @@ const ALIASES: Record<string, string> = {
 
 export function canonicalToolName(toolName: string): string {
 	const lower = (toolName || '').toLowerCase().trim();
-	return ALIASES[lower] ?? lower;
+	return TOOL_ALIASES[lower] ?? lower;
 }
 
 /**
@@ -141,6 +141,28 @@ export function categoryForTool(toolName: string): ToolCategory {
 	}
 }
 
+const DIFF_LINE = /^([-+ ])(\d*)\|(.*)$/;
+
+export interface DiffRow {
+	sign: '+' | '-' | ' ';
+	line: number | null;
+	text: string;
+}
+
+/**
+ * Parsa una singola riga del formato diff di omp (`<segno><numero>|<testo>`).
+ * Restituisce null per una riga fuori formato (fallback unificato).
+ */
+export function parseOmpDiffLine(raw: string): DiffRow | null {
+	const match = DIFF_LINE.exec(raw);
+	if (!match) return null;
+	return {
+		sign: match[1] === '+' || match[1] === '-' ? match[1] : ' ',
+		line: match[2] ? Number(match[2]) : null,
+		text: match[3]
+	};
+}
+
 /**
  * Parsa il formato diff di omp (<segno><numero>|<testo>) o fallback unificato,
  * restituendo il conteggio [aggiunte, rimosse].
@@ -150,10 +172,9 @@ export function parseDiffStats(diffText?: string | null): [number, number] | und
 
 	let added = 0;
 	let removed = 0;
-	const LINE = /^([-+ ])(\d*)\|(.*)$/;
 
 	for (const raw of diffText.split('\n')) {
-		const match = LINE.exec(raw);
+		const match = DIFF_LINE.exec(raw);
 		if (match) {
 			if (match[1] === '+') added++;
 			else if (match[1] === '-') removed++;
@@ -167,11 +188,15 @@ export function parseDiffStats(diffText?: string | null): [number, number] | und
 	return [added, removed];
 }
 
-function formatFileSize(bytes: number | undefined): string | undefined {
-	if (bytes === undefined) return undefined;
+/** Dimensione leggibile in B/KB/MB con il separatore decimale della lingua. */
+export function formatBytes(bytes: number): string {
 	if (bytes < 1024) return `${bytes} B`;
 	if (bytes < 1024 * 1024) return `${formatDecimal(bytes / 1024, 1)} KB`;
 	return `${formatDecimal(bytes / (1024 * 1024), 1)} MB`;
+}
+
+export function formatFileSize(bytes: number | undefined): string | undefined {
+	return bytes === undefined ? undefined : formatBytes(bytes);
 }
 
 function previewArgs(args: Record<string, unknown>): string | undefined {

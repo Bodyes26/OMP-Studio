@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { formatContextTokens } from './modelPicker.ts';
 	import { onMount } from 'svelte';
 	import {
 		m,
@@ -98,13 +99,6 @@
 	function isFree(mDto: ModelDto): boolean {
 		if (mDto.cost?.input === undefined && mDto.cost?.output === undefined) return false;
 		return (mDto.cost?.input ?? 0) === 0 && (mDto.cost?.output ?? 0) === 0;
-	}
-
-	function formatCtx(tokens?: number) {
-		if (!tokens) return '-';
-		if (tokens >= 1_000_000) return `${Math.round(tokens / 1_000_000)}M`;
-		if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
-		return `${tokens}`;
 	}
 
 	function formatMoney(cost?: number) {
@@ -315,14 +309,14 @@
 								<Tooltip text={m.catalog_tab_context_window_tooltip()}>
 									<span class="ui-cap ctx">
 										<IconContextWindow />
-										<small>{formatCtx(mDto.contextWindow)}</small>
+										<small>{formatContextTokens(mDto.contextWindow) || '-'}</small>
 									</span>
 								</Tooltip>
 							{/if}
 							{#if mDto.maxTokens}
 								<Tooltip text={m.catalog_tab_max_tokens_tooltip()}>
 									<span class="ui-cap ctx">
-										<small>{formatCtx(mDto.maxTokens)} {m.catalog_tab_max_out()}</small>
+										<small>{formatContextTokens(mDto.maxTokens) || '-'} {m.catalog_tab_max_out()}</small>
 									</span>
 								</Tooltip>
 							{/if}

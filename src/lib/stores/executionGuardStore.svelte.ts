@@ -402,7 +402,7 @@ class ExecutionGuardStore {
 		try {
 			this.applyLocalSnapshot(await host.send(null, action));
 		} catch {
-			// Si prosegue comunque: le risposte dei peer restano utili.
+			// Resta coerente in memoria: le risposte dei peer restano comunque utili.
 		}
 		await Promise.all(this.peerMachines().map(async (machine) => {
 			const snapshot = await this.exchangePeer(machine, action);
@@ -521,7 +521,7 @@ class ExecutionGuardStore {
 			// avviare qualunque cosa.
 			this.reservations.delete(claim.id);
 			this.touch();
-			await this.pushState();
+			await this.runSync();
 			const winner = race.winner;
 			if (winner && request.target && winner.machineId === request.target.machineId &&
 				((request.target.sessionId && winner.sessionId === request.target.sessionId) ||
@@ -552,27 +552,7 @@ class ExecutionGuardStore {
 		const reserved = this.reservations.delete(claimId);
 		if (!this.explicit.delete(claimId) && !reserved) return;
 		this.touch();
-		await this.pushState();
-	}
-
-	/** Manda lo stato locale aggiornato al registro e alle copie in linea. */
-	private async pushState(): Promise<void> {
-		const host = this.host;
-		if (!host) return;
-		const action: GuardAction = {
-			op: 'sync',
-			claims: this.localClaims(),
-			choices: Object.values(this.knownChoices())
-		};
-		try {
-			this.applyLocalSnapshot(await host.send(null, action));
-		} catch {
-			// Resta coerente in memoria.
-		}
-		await Promise.all(this.peerMachines().map(async (machine) => {
-			const snapshot = await this.exchangePeer(machine, action);
-			if (snapshot) this.mergePeerResponse(machine, snapshot);
-		}));
+		await this.runSync();
 	}
 
 	/**

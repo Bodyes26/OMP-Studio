@@ -72,7 +72,7 @@
 				<Tooltip text={m.subagent_action_stop()} placement="top" offset={4}>
 					<button
 						type="button"
-						class="subagent-stop-btn"
+						class="subagent-stop-btn subagent-stop"
 						aria-label={m.subagent_action_stop()}
 						onclick={(e) => {
 							e.stopPropagation();
@@ -137,23 +137,12 @@
 		visibility: hidden;
 	}
 	.subagent-stop-btn {
-		--icon-size: 11px;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: 18px;
-		height: 18px;
-		padding: 0;
-		background: color-mix(in srgb, var(--danger) 10%, transparent);
-		color: var(--danger);
 		border: 1px solid color-mix(in srgb, var(--danger) 25%, transparent);
-		border-radius: var(--radius-sm);
-		cursor: pointer;
-		flex-shrink: 0;
-		transition: background-color var(--dur-fast), color var(--dur-fast), border-color var(--dur-fast);
+	}
+	.subagent-stop-btn:not(:hover) {
+		background: color-mix(in srgb, var(--danger) 10%, transparent);
 	}
 	.subagent-stop-btn:hover {
-		background: color-mix(in srgb, var(--danger) 20%, transparent);
 		border-color: color-mix(in srgb, var(--danger) 45%, transparent);
 	}
 </style>

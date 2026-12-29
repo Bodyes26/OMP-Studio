@@ -1652,21 +1652,4 @@
 		color: var(--danger);
 		background: color-mix(in oklab, var(--danger) 10%, transparent);
 	}
-
-	.login-dialog-hint {
-		margin: 0;
-		font-size: var(--text-body);
-		color: var(--ink-muted);
-		line-height: 1.45;
-	}
-
-	.login-terminal {
-		position: relative;
-		height: 420px;
-		min-height: 320px;
-		background: var(--bg-sunken);
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		overflow: hidden;
-	}
 </style>

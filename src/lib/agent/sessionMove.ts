@@ -28,6 +28,7 @@
  * dell'invio) l'esito è un rifiuto certo e la partenza torna scrivibile.
  */
 
+import { sleep } from '../utils/sleep.ts';
 import { invoke as localInvoke } from '@tauri-apps/api/core';
 import { invoke, LOCAL_MACHINE, BackendRouteError, routeErrorText } from '#lib/backend/ipc.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
@@ -611,7 +612,7 @@ async function syncCopy(machine: string, args: Record<string, unknown>): Promise
 	for (let attempt = 0; ; attempt++) {
 		const report = await invoke<CopySyncReport>('copy_sync', args, { machine });
 		if (report.skipped !== 'busy' || attempt >= GUARD_RETRIES) return report;
-		await delay(GUARD_WAIT_MS);
+		await sleep(GUARD_WAIT_MS);
 	}
 }
 
@@ -896,12 +897,6 @@ function refusalOf(error: unknown): RefusedTransfer | null {
 	return text.includes(MOVE_REFUSED) ? new RefusedTransfer(moveErrorText(text)) : null;
 }
 
-function delay(ms: number): Promise<void> {
-	const { promise, resolve } = Promise.withResolvers<void>();
-	setTimeout(resolve, ms);
-	return promise;
-}
-
 /** Pause fra i tentativi dell'import, quando il collegamento vacilla. */
 const IMPORT_RETRY_DELAYS_MS = [1_000, 3_000];
 
@@ -982,7 +977,7 @@ async function importTranscript(
 			if (!(error instanceof BackendRouteError)) sent = true;
 			const wait = IMPORT_RETRY_DELAYS_MS[attempt];
 			if (wait === undefined) break;
-			await delay(wait);
+			await sleep(wait);
 		}
 	}
 	if (!sent) throw new RefusedTransfer(routeErrorText(lastError));
@@ -1009,7 +1004,7 @@ async function waitUntilFree(entry: MoveDecisionEntry, free: () => boolean): Pro
 	for (;;) {
 		if (entry.cancelled) return false;
 		if (free()) return true;
-		await delay(IDLE_POLL_MS);
+		await sleep(IDLE_POLL_MS);
 	}
 }
 

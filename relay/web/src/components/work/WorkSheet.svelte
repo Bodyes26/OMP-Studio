@@ -9,11 +9,12 @@
   Montato una volta in App.svelte, sopra la chat.
 -->
 <script lang="ts">
+	import { formatFileSize } from '#lib/formatBytes.ts';
 	import { t } from '../../i18n.ts';
 	import { workSheet, type WhenChoice } from '../../work.svelte.ts';
 	import { connection } from '../../connection.svelte.ts';
 	import { explainDestination, providerResetEstimate } from '../../work.ts';
-	import MachineGlyph from '../MachineGlyph.svelte';
+	import MachineGlyph from '#lib/ui/MachineGlyph.svelte';
 	import { getProjectStatus, sortProjects } from '../../projectHelpers.ts';
 	import { formatScheduleLabel } from '../../schedule.ts';
 	import ConfigChips from './ConfigChips.svelte';
@@ -100,13 +101,6 @@
 		workSheet.view = 'schedule';
 	}
 
-	function formatBytes(bytes: number | null): string {
-		if (bytes === null) return '';
-		if (bytes < 1024) return `${bytes} B`;
-		if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-		return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-	}
-
 	const whenOptions = $derived<Array<{ id: WhenChoice; label: string; desc: string }>>([
 		{ id: 'manual', label: editing ? t('workScheduleNone') : t('workWhenManual'), desc: t('workWhenManualDesc') },
 		{
@@ -137,7 +131,7 @@
 			role="dialog"
 			aria-modal="true"
 			aria-busy={workSheet.busy}
-			aria-label={workSheet.view === 'quick' ? t('saveAsTaskTitle') : editing ? t('workEditTitle') : t('workNewTitle')}
+			aria-label={workSheet.view === 'quick' ? t('saveAsTaskTitle') : editing ? t('workEditTitle') : t('projectActionNewWork')}
 			data-testid="work-sheet"
 		>
 			<div class="remote-grip" aria-hidden="true"></div>
@@ -159,7 +153,7 @@
 						{#if workSheet.quick.modelLabel ?? display.modelLabel}<span>· {workSheet.quick.modelLabel ?? display.modelLabel}</span>{/if}
 						{#if display.thinking && display.thinking !== 'off'}<span>· {display.thinking}</span>{/if}
 						{#if quickImages > 0}
-							<span>· {quickImages === 1 ? t('chatImageCountSingular') : t('saveAsTaskImages', { count: quickImages })}</span>
+							<span>· {quickImages === 1 ? t('chatImageCountSingular') : t('chatImagesCount', { count: quickImages })}</span>
 						{/if}
 					</p>
 				</div>
@@ -195,7 +189,7 @@
 			{:else if workSheet.view === 'main'}
 				<header class="head">
 					<div class="head-text">
-						<h2 class="remote-sheet-title">{editing ? t('workEditTitle') : t('workNewTitle')}</h2>
+						<h2 class="remote-sheet-title">{editing ? t('workEditTitle') : t('projectActionNewWork')}</h2>
 						<span class="remote-sheet-sub">{t('workOnMachine', { machine: workSheet.displayMachineName })}</span>
 					</div>
 					{#if editing && workSheet.canQueue}
@@ -328,7 +322,7 @@
 							data-testid="work-machine"
 						>
 							<MachineGlyph
-								glyph={{ kind: workSheet.selectedMachine?.online ?? true ? 'remote' : 'offline' }}
+								kind={workSheet.selectedMachine?.online ?? true ? 'remote' : 'offline'}
 								size={12}
 							/>
 							<span class="trunc">
@@ -593,7 +587,7 @@
 					{t('workDeleteConfirmBody', { title: workSheet.task?.title ?? '', project: project?.name ?? '' })}
 				</p>
 				<div class="actions">
-					<button type="button" disabled={workSheet.busy} onclick={() => (workSheet.view = 'menu')}>{t('workCancelBtn')}</button>
+					<button type="button" disabled={workSheet.busy} onclick={() => (workSheet.view = 'menu')}>{t('cancel')}</button>
 					<button type="button" class="primary danger" disabled={workSheet.busy} onclick={() => void workSheet.remove()} data-testid="confirm-delete">
 						{t('workDeleteConfirmBtn')}
 					</button>
@@ -620,7 +614,7 @@
 					</div>
 					<div class="actions">
 						<button type="button" disabled={workSheet.busy} onclick={() => void workSheet.respond({ action: 'cancel' })}>
-							{t('workCancelBtn')}
+							{t('cancel')}
 						</button>
 						<button type="button" class="primary" disabled={workSheet.busy} onclick={() => void workSheet.respond({ action: 'confirm' })} data-testid="confirm-concurrency">
 							{t('workConcurrencyConfirm')}
@@ -641,7 +635,7 @@
 								<span class="box" class:on={selected} aria-hidden="true">{#if selected}<IconCheck />{/if}</span>
 								<span class="item-text">
 									<strong class="mono">{file.path}</strong>
-									<small>{file.category}{file.bytes !== null ? ` · ${formatBytes(file.bytes)}` : ''}</small>
+									<small>{file.category}{file.bytes !== null ? ` · ${formatFileSize(file.bytes)}` : ''}</small>
 								</span>
 							</button>
 						{/each}
@@ -661,7 +655,7 @@
 						</button>
 					</div>
 					<button type="button" class="link" disabled={workSheet.busy} onclick={() => void workSheet.respond({ action: 'cancel' })}>
-						{t('workCancelBtn')}
+						{t('cancel')}
 					</button>
 				{:else}
 					<div class="waiting" role="status">

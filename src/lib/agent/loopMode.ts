@@ -263,6 +263,28 @@ export function loopSegments(loop: LoopState): SegmentState[] {
 	return out;
 }
 
+/** Testo dell'esito di un loop concluso (`loop.end`). */
+export function loopEndText(loop: LoopState): string {
+	if (!loop.end) return '';
+	const cmd = loop.condition?.command ?? '';
+	switch (loop.end.reason) {
+		case 'limit':
+			return msg.loop_end_limit({ count: loop.limit?.kind === 'iterations' ? loop.limit.initial : loop.giro });
+		case 'duration':
+			return msg.loop_end_duration();
+		case 'condition':
+			return loop.condition?.until
+				? msg.loop_end_condition_until({ cmd })
+				: msg.loop_end_condition_while({ cmd, exit: String(loop.end.exit ?? 1) });
+		case 'condition-timeout':
+			return msg.loop_end_timeout({ cmd });
+		case 'condition-error':
+			return msg.loop_end_error({ cmd, exit: String(loop.end.exit ?? '?'), detail: loop.end.detail ?? '' });
+		default:
+			return msg.loop_end_stopped({ giro: loop.giro });
+	}
+}
+
 /** `mm:ss` (o `h:mm:ss`) da `startedAt` a `endedAt`/adesso. */
 export function formatElapsed(ms: number): string {
 	const s = Math.max(0, Math.floor(ms / 1000));

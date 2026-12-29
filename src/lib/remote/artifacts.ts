@@ -15,7 +15,7 @@ import {
 	type RemoteArtifactKind
 } from '$remote-protocol';
 import type { ToolEntry } from '#lib/agent/session.svelte.ts';
-import { asRecord, str } from '#lib/agent/tools/types.ts';
+import { asRecord, baseName, str } from '#lib/agent/tools/types.ts';
 import { isSvgContent, isSvgFileName } from '#lib/editor/svgSandbox.ts';
 import { RemoteCommandFailure } from './commands';
 import { m } from '#lib/paraglide/messages.js';
@@ -30,9 +30,6 @@ const encoder = new TextEncoder();
 function isMermaidPath(path: string): boolean {
 	const ext = path.split(/[\\/]/).pop()?.split('.').pop()?.toLowerCase();
 	return ext === 'mmd' || ext === 'mermaid';
-}
-function basename(path: string): string {
-	return path.split(/[\\/]/).pop() || path;
 }
 
 interface RawArtifact {
@@ -57,7 +54,7 @@ function rawArtifact(entry: ToolEntry): RawArtifact | null {
 		if (!code) return null;
 		const target = str(args.targetFile);
 		const kind: RemoteArtifactKind = isSvgFileName(target) || isSvgContent(code) ? 'svg' : 'html';
-		return { kind, title: str(args.title) ?? (target ? basename(target) : 'Anteprima'), content: code };
+		return { kind, title: str(args.title) ?? (target ? baseName(target) : 'Anteprima'), content: code };
 	}
 
 	if (entry.toolName === 'write') {
@@ -65,8 +62,8 @@ function rawArtifact(entry: ToolEntry): RawArtifact | null {
 		const path =
 			str(asRecord(entry.result?.details)?.resolvedPath) ?? str(args.path) ?? str(args.file);
 		if (!content || !path) return null;
-		if (isSvgFileName(path)) return { kind: 'svg', title: basename(path), content };
-		if (isMermaidPath(path)) return { kind: 'mermaid', title: basename(path), content };
+		if (isSvgFileName(path)) return { kind: 'svg', title: baseName(path), content };
+		if (isMermaidPath(path)) return { kind: 'mermaid', title: baseName(path), content };
 	}
 	return null;
 }

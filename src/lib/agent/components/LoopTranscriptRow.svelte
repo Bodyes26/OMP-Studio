@@ -8,7 +8,7 @@
 	 * - `end`: la riga tratteggiata con l'esito della ripetizione.
 	 */
 	import type { LoopState } from '#lib/agent/loopMode.ts';
-	import { formatDurationToken, giroDurationMs, isLoopActive } from '#lib/agent/loopMode.ts';
+	import { formatDurationToken, giroDurationMs, isLoopActive, loopEndText } from '#lib/agent/loopMode.ts';
 	import { formatElapsed } from '../tools/types';
 	import { IconChevronRight, IconRepeat, IconCheck, IconStop, IconWarning } from '#lib/icons.ts';
 	import { m } from '#lib/paraglide/messages.js';
@@ -59,26 +59,7 @@
 	const endTitle = $derived(
 		loop?.status === 'done' ? m.loop_done_title() : loop?.status === 'error' ? m.loop_error_title() : m.loop_stopped_title()
 	);
-	const endText = $derived.by(() => {
-		if (!loop?.end) return '';
-		const cmd = loop.condition?.command ?? '';
-		switch (loop.end.reason) {
-			case 'limit':
-				return m.loop_end_limit({ count: loop.limit?.kind === 'iterations' ? loop.limit.initial : loop.giro });
-			case 'duration':
-				return m.loop_end_duration();
-			case 'condition':
-				return loop.condition?.until
-					? m.loop_end_condition_until({ cmd })
-					: m.loop_end_condition_while({ cmd, exit: String(loop.end.exit ?? 1) });
-			case 'condition-timeout':
-				return m.loop_end_timeout({ cmd });
-			case 'condition-error':
-				return m.loop_end_error({ cmd, exit: String(loop.end.exit ?? '?'), detail: loop.end.detail ?? '' });
-			default:
-				return m.loop_end_stopped({ giro: loop.giro });
-		}
-	});
+	const endText = $derived(loop ? loopEndText(loop) : '');
 	const endSummary = $derived(
 		loop
 			? m.loop_end_summary({

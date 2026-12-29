@@ -52,10 +52,10 @@
 	{#snippet body()}
 		<div class="field">
 			<div class="field-head">
-				<label class="field-label" for="pr-create-title">{m.gitcol_pr_field_title()}</label>
+				<label class="ui-field-label" for="pr-create-title">{m.gitcol_pr_field_title()}</label>
 				<button
 					type="button"
-					class="suggest-btn"
+					class="ui-suggest-btn"
 					disabled={suggesting || creating}
 					title={m.gitcol_pr_suggest()}
 					aria-label={m.gitcol_pr_suggest()}
@@ -73,7 +73,7 @@
 			/>
 		</div>
 		<div class="field">
-			<label class="field-label" for="pr-create-body">{m.gitcol_pr_field_body()}</label>
+			<label class="ui-field-label" for="pr-create-body">{m.gitcol_pr_field_body()}</label>
 			<textarea
 				id="pr-create-body"
 				class="ui-input pr-create-body"
@@ -119,30 +119,6 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-	}
-
-	.field-label {
-		font-size: var(--text-caption);
-		color: var(--ink-muted);
-	}
-
-	.suggest-btn {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: 24px;
-		height: 22px;
-		background: none;
-		border: none;
-		border-radius: var(--radius-md);
-		color: var(--ink-faint);
-		cursor: pointer;
-		--icon-size: 14px;
-	}
-
-	.suggest-btn:hover:not(:disabled) {
-		background: var(--bg-hover);
-		color: var(--ink);
 	}
 
 	.pr-create-title {

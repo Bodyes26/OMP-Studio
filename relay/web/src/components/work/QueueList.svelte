@@ -14,7 +14,7 @@
 	import ThinkingMeter from '#lib/agent/components/ThinkingMeter.svelte';
 	import type { ThinkingLevel } from '#lib/agent/wire.ts';
 	import { listReorder } from '../../motion.ts';
-	import MachineGlyph from '../MachineGlyph.svelte';
+	import MachineGlyph from '#lib/ui/MachineGlyph.svelte';
 	import type { MachineOption, ProjectGroup, TaskEntry } from '../../multiMachine.ts';
 
 	let {
@@ -87,7 +87,7 @@
 								class:unreachable={!machineOnline(task)}
 								title={machineLabel(task)}
 							>
-								<MachineGlyph glyph={{ kind: machineOnline(task) ? 'remote' : 'offline' }} size={11} />
+								<MachineGlyph kind={machineOnline(task) ? 'remote' : 'offline'} size={11} />
 								<span class="machine-name">{machineLabel(task)}</span>
 							</span>
 							<span class="sep" aria-hidden="true">·</span>
@@ -129,8 +129,8 @@
 								<span class="sep" aria-hidden="true">·</span>
 								<span>
 									{task.imageCount === 1
-										? t('workImageCountSingle')
-										: t('workImagesCount', { count: task.imageCount })}
+										? t('chatImageCountSingular')
+										: t('chatImagesCount', { count: task.imageCount })}
 								</span>
 							{/if}
 						</span>

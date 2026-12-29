@@ -3,6 +3,7 @@
 	import { t, formatDateTime } from '#lib/automations/i18n.ts';
 	import type { AutomationOccurrence } from '#lib/automations/types.ts';
 	import AutomationOccurrenceDetail from './AutomationOccurrenceDetail.svelte';
+	import './automationStatus.css';
 	import { IconCheck, IconWarning, IconPlay, IconStop, IconChevronRight } from '#lib/icons.ts';
 
 	interface Props {
@@ -77,7 +78,7 @@
 							}}
 						>
 							<td>
-								<span class="status-pill status-{run.state}">
+								<span class="automation-state status-pill status-{run.state}">
 									{t(`exec_${run.state}` as any) || run.state}
 								</span>
 							</td>
@@ -220,15 +221,6 @@
 		font-weight: 600;
 	}
 
-	.status-pill.status-completed { background: color-mix(in srgb, var(--success) 15%, transparent); color: var(--success); }
-	.status-pill.status-running { background: color-mix(in srgb, var(--brand) 18%, transparent); color: var(--brand-ink); }
-	.status-pill.status-error,
-	.status-pill.status-timeout { background: color-mix(in srgb, var(--danger) 15%, transparent); color: var(--danger); }
-	.status-pill.status-needsInput { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
-	.status-pill.status-waiting { background: color-mix(in srgb, var(--ink-muted) 15%, transparent); color: var(--ink-muted); }
-	.status-pill.status-skipped,
-	.status-pill.status-superseded { background: color-mix(in srgb, var(--ink-faint) 15%, transparent); color: var(--ink-faint); }
-
 	.reason-badge {
 		display: inline-block;
 		padding: 2px 6px;
@@ -265,4 +257,6 @@
 		font-size: var(--text-caption);
 		min-height: 24px;
 	}
+	.status-pill.status-skipped,
+	.status-pill.status-superseded { background: color-mix(in srgb, var(--ink-faint) 15%, transparent); color: var(--ink-faint); }
 </style>

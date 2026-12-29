@@ -5,6 +5,7 @@
 // mancante e' una riga omessa, non un errore. La forma reale di `details`
 // per ogni tool sta in `ricerca/TOOL-DETAILS.md`, rilevata sul filo.
 
+import { isRecord } from '../../utils/records.ts';
 import type { Component } from 'svelte';
 import { getLocale } from '#lib/paraglide/runtime.js';
 import { m } from '#lib/paraglide/messages.js';
@@ -34,9 +35,8 @@ export interface ToolRenderer {
 }
 
 export function asRecord(value: unknown): Record<string, unknown> | null {
-	return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+	return isRecord(value) ? value : null;
 }
-
 export function str(value: unknown): string | undefined {
 	return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
@@ -65,8 +65,14 @@ export function recordList(value: unknown): Record<string, unknown>[] {
 
 /** Testo dei blocchi `text` di un risultato, concatenato. */
 export function resultText(result: ToolRenderProps['result']): string {
-	if (!result?.content) return '';
-	return result.content
+	return textOf(result?.content);
+}
+
+/** I messaggi `custom` possono contenere direttamente la stringa. */
+export function textOf(blocks: ContentBlock[] | string | undefined): string {
+	if (typeof blocks === 'string') return blocks;
+	if (!Array.isArray(blocks)) return '';
+	return blocks
 		.filter((block) => block.type === 'text' && typeof block.text === 'string')
 		.map((block) => block.text ?? '')
 		.join('\n');
@@ -74,9 +80,13 @@ export function resultText(result: ToolRenderProps['result']): string {
 
 /** Blocchi immagine di un risultato. */
 export function resultImages(result: ToolRenderProps['result']): { data: string; mimeType: string }[] {
-	if (!result?.content) return [];
+	return imagesOf(result?.content);
+}
+
+export function imagesOf(blocks: ContentBlock[] | string | undefined): { data: string; mimeType: string }[] {
+	if (!Array.isArray(blocks)) return [];
 	const images: { data: string; mimeType: string }[] = [];
-	for (const block of result.content) {
+	for (const block of blocks) {
 		if (block.type !== 'image' || typeof block.data !== 'string') continue;
 		images.push({ data: block.data, mimeType: block.mimeType ?? 'image/png' });
 	}

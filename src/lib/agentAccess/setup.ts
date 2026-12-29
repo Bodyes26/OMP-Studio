@@ -47,7 +47,7 @@ import {
 	type AgentProjectInfo
 } from './handler.ts';
 import { AgentAccessFailure, type AgentCommandEvent } from './protocol.ts';
-import { agentAccessStore, releaseUnreachable, type AgentAccessStatus } from './store.svelte.ts';
+import { agentAccessStore, canConverse, releaseUnreachable, type AgentAccessStatus } from './store.svelte.ts';
 import { providersMatch } from '#lib/quota/providers.ts';
 import type { AskQuestion } from '#lib/agent/askAnswers.ts';
 
@@ -199,17 +199,7 @@ export async function setupAgentAccess(setup: AgentAccessSetup): Promise<Unliste
 			});
 		},
 		control: agentControl,
-		canConverse: (clientId, projectId) => {
-			const status = agentAccessStore.status;
-			if (!status?.enabled || status.listening === false) return false;
-			const client = status.clients.find((candidate) => candidate.id === clientId);
-			return Boolean(
-				client &&
-				client.scopes.includes('read') &&
-				client.scopes.includes('answer') &&
-				(client.allProjects || client.projects.includes(projectId))
-			);
-		},
+		canConverse: (clientId, projectId) => canConverse(agentAccessStore.status, clientId, projectId),
 		records: agentJobRecords,
 		answerPrompt: (projectId, laneId, requestId, answer) =>
 			promptBus.resolveRequest(requestId, answer, { projectId, laneId }),

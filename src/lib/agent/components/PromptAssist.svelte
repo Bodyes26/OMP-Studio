@@ -198,15 +198,6 @@
 		review.pending = null;
 	}
 
-	function clearReviewKeepText(): void {
-		abortReviewRewrite();
-		review.active = false;
-		review.original = '';
-		review.current = 'O';
-		review.versions = {};
-		review.pending = null;
-	}
-
 	function classifyPrimary(settings: AssistantEffectiveSettings): string {
 		return settings.classifier || settings.classifierFallback;
 	}
@@ -580,14 +571,14 @@
 
 	function keepReview(): void {
 		commitCurrentReviewVersion();
-		clearReviewKeepText();
+		resetReview();
 	}
 
 	function bypassReview(): void {
 		if (!review.active) return;
 		const original = review.versions.O ?? review.original;
 		abortReviewRewrite();
-		clearReviewKeepText();
+		resetReview();
 		queueReady(original, false);
 	}
 
@@ -648,7 +639,7 @@
 		const directive = parseRewriteDirective(trimmed);
 		if (directive?.kind === 'bypass' && review.active) {
 			const original = directive.body || review.original;
-			clearReviewKeepText();
+			resetReview();
 			queueReady(original, alt);
 			return true;
 		}

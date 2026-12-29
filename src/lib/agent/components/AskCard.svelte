@@ -1283,30 +1283,10 @@
 		min-width: 0;
 	}
 
-	.ask-card {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-3);
-		background: var(--bg-raised);
-		border: 1px solid var(--line-strong);
-		border-radius: var(--radius-2xl);
-		padding: var(--space-3) var(--space-4) 0;
-		min-width: 0;
-		/* Tante domande con anteprima non devono spingere la chat fuori schermo:
-		   la scheda scorre e il pie' con Invia resta ancorato in fondo. */
-		max-height: 58vh;
-		overflow-y: auto;
-		box-shadow: var(--shadow-raise);
-	}
 	/* Col tabellone sopra (al massimo 34vh) la scheda cede spazio: insieme
 	   devono lasciare in vista la fine della conversazione. */
 	.ask-card.with-board {
 		max-height: 46vh;
-	}
-	/* Nella scheda che scorre i figli non devono comprimersi: con overflow
-	   proprio (la barra delle schede) un figlio flex si schiaccerebbe a zero. */
-	.ask-card > * {
-		flex-shrink: 0;
 	}
 	/* Le varianti senza pie' (input) chiudono con lo stesso respiro in basso. */
 	.ask-card > :last-child:not(.ask-foot) {
@@ -1669,19 +1649,6 @@
 		color: var(--ink);
 	}
 
-	/* Pie' a tutta larghezza, ancorato in fondo quando la scheda scorre. */
-	.ask-foot {
-		position: sticky;
-		bottom: 0;
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-		flex-wrap: wrap;
-		margin: 0 calc(-1 * var(--space-4));
-		padding: var(--space-2) var(--space-3);
-		border-top: 1px solid var(--line);
-		background: color-mix(in oklab, var(--bg-sunken) 45%, var(--bg-raised));
-	}
 	.ask-decide {
 		background: transparent;
 		border: 1px solid transparent;

@@ -9,6 +9,7 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import { needsManualUpdate, needsUpdate, peerUpdate } from '#lib/backend/peerUpdate.svelte.ts';
+	import { phaseIsTerminal } from '#lib/backend/peerUpdateOperation.ts';
 	import { updateCenter } from '#lib/stores/updateCenter.svelte.ts';
 	import { waitReasonText } from '#lib/updates/waitReasonText.ts';
 	import { studioUpdaterStore, formatVersion } from '#lib/stores/studioUpdater.svelte.ts';
@@ -43,8 +44,7 @@
 	 * casi l'aggiornamento non e' avvenuto e senza il pulsante resterebbe solo
 	 * la riga, senza modo di ritentare (S2-09).
 	 */
-	const canStart = $derived(needed &&
-		(!status || status.phase === 'failed' || status.phase === 'manual' || status.phase === 'cancelled'));
+	const canStart = $derived(needed && (!status || phaseIsTerminal(status.phase)));
 </script>
 
 {#if text || canStart}

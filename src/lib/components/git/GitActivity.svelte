@@ -65,7 +65,7 @@
 	</div>
 {/if}
 {#if work.error && !work.running}
-	<div class="error" role="alert" transition:chatReveal={{ blur: 3 }}>
+	<div class="error ui-error-panel" role="alert" transition:chatReveal={{ blur: 3 }}>
 		<div class="error-line">
 			<button
 				type="button"
@@ -84,7 +84,7 @@
 			</button>
 		</div>
 		{#if detailOpen && work.error.detail}
-			<pre class="error-detail" transition:trayFold>{work.error.detail}</pre>
+			<pre class="error-detail ui-error-detail" transition:trayFold>{work.error.detail}</pre>
 		{/if}
 	</div>
 {/if}
@@ -162,14 +162,6 @@
 		from { opacity: 0; transform: scale(0.4); }
 	}
 
-	.error {
-		margin: var(--space-1) var(--space-2) 0;
-		padding: var(--space-1) var(--space-2);
-		background: color-mix(in oklab, var(--danger) 8%, transparent);
-		border: 1px solid color-mix(in oklab, var(--danger) 30%, var(--line));
-		border-radius: var(--radius-md);
-	}
-
 	.error-line {
 		display: flex;
 		align-items: flex-start;
@@ -233,18 +225,4 @@
 		color: var(--ink);
 	}
 
-	.error-detail {
-		margin: var(--space-1) 0 0;
-		padding: var(--space-1);
-		background: var(--bg-sunken);
-		border-radius: var(--radius-sm);
-		color: var(--ink-muted);
-		font-family: var(--font-mono);
-		font-size: var(--text-caption);
-		line-height: 1.4;
-		white-space: pre-wrap;
-		word-break: break-word;
-		max-height: 180px;
-		overflow: auto;
-	}
 </style>

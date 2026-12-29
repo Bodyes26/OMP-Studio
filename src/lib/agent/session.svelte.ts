@@ -1,3 +1,4 @@
+import { randomUUID } from '../utils/randomId.ts';
 import { attachEditorContext, splitMessageAndEditorContext, stripEditorContext } from '#lib/editor/editorContext.ts';
 import { invoke as backendInvoke, LOCAL_MACHINE, type MachineId, type BackendCommand, type InvokeArgs } from '#lib/backend/ipc.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
@@ -37,6 +38,7 @@ import { guardSessionStart } from '#lib/stores/executionGuardRuntime.ts';
 import { createDeliveryId, isUnknownDeliveryError, type ChatDraft, type ChatReceiptsService } from './chatReceipts.ts';
 import { chatReceiptStore } from './chatReceipts.svelte.ts';
 import type { WaitContext } from './tools/wait';
+import { imagesOf, textOf } from './tools/types';
 import { authenticationFailureOutcome } from './providerAuthentication';
 
 let firstComposerReadyMarked = false;
@@ -670,28 +672,6 @@ function normalizeSubagentSnapshot(raw: unknown): AgentProgress | null {
 	return merged as AgentProgress;
 }
 
-function textOf(blocks: ContentBlock[] | string | undefined): string {
-	if (!blocks) return '';
-	// I messaggi `custom` di omp portano `content` come stringa: senza questo
-	// ramo `.filter` esploderebbe su un frame perfettamente legittimo.
-	if (typeof blocks === 'string') return blocks;
-	if (!Array.isArray(blocks)) return '';
-	return blocks
-		.filter((block) => block.type === 'text' && typeof block.text === 'string')
-		.map((block) => block.text ?? '')
-		.join('\n');
-}
-
-function imagesOf(blocks: ContentBlock[] | string | undefined): { data: string; mimeType: string }[] {
-	if (!blocks || !Array.isArray(blocks)) return [];
-	const images: { data: string; mimeType: string }[] = [];
-	for (const block of blocks) {
-		if (block.type !== 'image' || typeof block.data !== 'string') continue;
-		images.push({ data: block.data, mimeType: block.mimeType ?? 'image/png' });
-	}
-	return images;
-}
-
 /** `i` e' l'intento, non un argomento: va nell'intestazione della card. */
 function stripIntent(args: Record<string, unknown> | undefined): Record<string, unknown> {
 	if (!args) return {};
@@ -876,10 +856,7 @@ export class AgentSession {
 	/** Avvia la cattura RPC locale; ignora doppi avvii e macchine remote. */
 	async startDictation(): Promise<void> {
 		if (this.dictationCaptureId !== null || !this.canDictate) return;
-		const captureId =
-			typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-				? crypto.randomUUID()
-				: `dictation-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+		const captureId = randomUUID() ?? `dictation-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 		this.dictationCaptureId = captureId;
 		this.dictationSessionId = this.sessionId;
 		this.dictationEpoch = this.client.epoch;
@@ -1074,11 +1051,7 @@ export class AgentSession {
 				if (idx !== -1) this.readyWaiters.splice(idx, 1);
 				resolve(ready);
 			};
-			timer = window.setTimeout(() => {
-				const idx = this.readyWaiters.indexOf(done);
-				if (idx !== -1) this.readyWaiters.splice(idx, 1);
-				resolve(this.isReady);
-			}, timeoutMs);
+			timer = window.setTimeout(() => done(this.isReady), timeoutMs);
 			this.readyWaiters.push(done);
 		});
 	}
@@ -1761,13 +1734,8 @@ export class AgentSession {
 
 	/** Inizio dell'ultima risposta con del testo, in una riga (CPN-008). */
 	answerOpening(): string {
-		for (let i = this.entries.length - 1; i >= 0; i--) {
-			const entry = this.entries[i];
-			if (entry.kind !== 'assistant') continue;
-			const text = assistantEntryText(entry);
-			if (text) return openingOfText(text, ACTIVITY_MAX_CHARS);
-		}
-		return '';
+		const text = this.lastAssistantText;
+		return text ? openingOfText(text, ACTIVITY_MAX_CHARS) : '';
 	}
 
 	/**
@@ -2020,12 +1988,6 @@ export class AgentSession {
 		this.isStreaming = false;
 		this.setLocalCompacting(false);
 		this.agentState = 'unknown';
-		this.subagents = [];
-		this.subagentTouchSeq.clear();
-		this.backgroundJobs = [];
-		this.appliedSubagentSubscription = null;
-		this.subagentRefresh = null;
-		this.subagentRefreshQueued = false;
 		this.attachGeneration++;
 		this.viewSeq++;
 		this.abortedRun = false;
@@ -2049,8 +2011,6 @@ export class AgentSession {
 			clearTimeout(this.gitStatusRefreshTimer);
 			this.gitStatusRefreshTimer = null;
 		}
-		this.discardPendingToolUpdates();
-		this.clearSubagentSubscriptionRetry();
 		// Il task in attesa dell'insediamento torna in coda: il suo testo vive
 		// solo nel prompt perduto (D2, ARCHITECTURE §5.3).
 		this.dropStartupPrompts('chiusura');
@@ -5337,6 +5297,16 @@ export class AgentSession {
 		this.askTracker.reset();
 	}
 
+	private rejectUnsupportedAskForm(id: string): void {
+		this.clearStreamAsk();
+		void this.client.respondUi({ type: 'extension_ui_response', id, cancelled: true });
+		this.pushNotice(
+			'warning',
+			messages.chat_v2_ask_form_unsupported(),
+			messages.l10n_agent_notice_source_questions()
+		);
+	}
+
 	private applyAskToolDelta(inner: NonNullable<AgentSessionEvent['assistantMessageEvent']>) {
 		const index = inner.contentIndex ?? 0;
 		const call = inner.toolCall ?? (Array.isArray(inner.partial?.content)
@@ -5653,13 +5623,7 @@ export class AgentSession {
 		// ha il parser canonico per disegnarlo: ignorarlo lasciava l'anteprima
 		// «sta preparando le domande» appesa e l'agente fermo in attesa.
 		if (method === 'form') {
-			this.clearStreamAsk();
-			void this.client.respondUi({ type: 'extension_ui_response', id, cancelled: true });
-			this.pushNotice(
-				'warning',
-				messages.chat_v2_ask_form_unsupported(),
-				messages.l10n_agent_notice_source_questions()
-			);
+			this.rejectUnsupportedAskForm(id);
 			return;
 		}
 		if (ANSWERABLE_UI_METHODS[method] !== true) return;
@@ -5742,13 +5706,7 @@ export class AgentSession {
 			// versione non conosce): mai l'editor JSON grezzo al suo posto.
 			// L'estensione rifiuta gia' il modulo; qui si annulla per sicurezza.
 			if (typeof title === 'string' && title.startsWith(ASK_FORM_TITLE_PREFIX)) {
-				this.clearStreamAsk();
-				void this.client.respondUi({ type: 'extension_ui_response', id, cancelled: true });
-				this.pushNotice(
-					'warning',
-					messages.chat_v2_ask_form_unsupported(),
-					messages.l10n_agent_notice_source_questions()
-				);
+				this.rejectUnsupportedAskForm(id);
 				return;
 			}
 		}
@@ -7635,6 +7593,21 @@ export class AgentSession {
 		}
 	}
 
+	private async turnOffPrewalkOverlay(generation: number, forceOff: boolean): Promise<void> {
+		if (this.prewalk.state === 'armed') {
+			if (!this.overlayEnabled) {
+				await this.writePrewalkOverlay(true, generation);
+				// Gia' armato via slash: true e' un no-op senza notice. Lascia al
+				// watcher un intervallo prima di false, evitando eventi accorpati.
+				await this.settlePrewalkOverlay();
+			}
+			await this.confirmPrewalk('off', () => this.writePrewalkOverlay(false, generation));
+		} else if (forceOff || this.overlayEnabled) {
+			await this.writePrewalkOverlay(false, generation);
+			await this.settlePrewalkOverlay();
+		}
+	}
+
 	/** `into`: destinazione solo per questa chat (`/prewalk <modello>`), senza toccare `config.yml`. */
 	async armPrewalk(into?: string): Promise<void> {
 		await this.runPrewalk(async (generation) => {
@@ -7642,35 +7615,16 @@ export class AgentSession {
 			if (generation !== this.prewalkGeneration) throw new Error(messages.prewalk_session_changed());
 			if (into?.trim()) this.prewalkTargets = { ...targets, into: into.trim() };
 			// Il watcher reagisce al cambio, non alla riscrittura dello stesso valore.
-			if (this.prewalk.state === 'armed') {
-				if (!this.overlayEnabled) {
-					await this.writePrewalkOverlay(true, generation);
-					await this.settlePrewalkOverlay();
-				}
-				await this.confirmPrewalk('off', () => this.writePrewalkOverlay(false, generation));
-			} else if (this.overlayEnabled) {
-				await this.writePrewalkOverlay(false, generation);
-				await this.settlePrewalkOverlay();
-			}
+			await this.turnOffPrewalkOverlay(generation, false);
 			await this.confirmPrewalk('armed', () => this.writePrewalkOverlay(true, generation));
 		});
 	}
 
 	async disarmPrewalk(): Promise<void> {
 		await this.runPrewalk(async (generation) => {
-			if (this.prewalk.state === 'armed') {
-				if (!this.overlayEnabled) {
-					await this.writePrewalkOverlay(true, generation);
-					// Gia' armato via slash: true e' un no-op senza notice. Lascia al
-					// watcher un intervallo prima di false, evitando eventi accorpati.
-					await this.settlePrewalkOverlay();
-				}
-				await this.confirmPrewalk('off', () => this.writePrewalkOverlay(false, generation));
-			} else {
-				await this.writePrewalkOverlay(false, generation);
-				await this.settlePrewalkOverlay();
-				this.prewalk = { state: 'off' };
-			}
+			const wasArmed = this.prewalk.state === 'armed';
+			await this.turnOffPrewalkOverlay(generation, true);
+			if (!wasArmed) this.prewalk = { state: 'off' };
 		});
 	}
 
@@ -7681,16 +7635,7 @@ export class AgentSession {
 			if (generation !== this.prewalkGeneration) throw new Error(messages.prewalk_session_changed());
 			const next = { into: into?.trim() || targets.into, from: from?.trim() || targets.from };
 			this.prewalkTargets = next;
-			if (this.prewalk.state === 'armed') {
-				if (!this.overlayEnabled) {
-					await this.writePrewalkOverlay(true, generation);
-					await this.settlePrewalkOverlay();
-				}
-				await this.confirmPrewalk('off', () => this.writePrewalkOverlay(false, generation));
-			} else {
-				await this.writePrewalkOverlay(false, generation);
-				await this.settlePrewalkOverlay();
-			}
+			await this.turnOffPrewalkOverlay(generation, true);
 			this.prewalkRestarting = true;
 			await this.confirmPrewalk('armed', async () => {
 				await this.client.send({ type: 'prompt', message: `/prewalk restart ${next.from} ${next.into}` });
@@ -8626,14 +8571,7 @@ export class AgentSession {
 			this.flashNotice('info', messages.guided_goal_lab_unavailable());
 			return false;
 		}
-		if (this.loopActive) {
-			this.flashNotice('warning', messages.l10n_agent_loop_already_active());
-			return false;
-		}
-		if (this.goal && (this.goal.goal.status === 'active' || this.goal.goal.status === 'paused' || this.goal.goal.status === 'budget-limited')) {
-			this.flashNotice('warning', messages.guided_goal_already_active());
-			return false;
-		}
+		if (this.guidedGoalBlocked()) return false;
 		if (this.guidedGoalOpen) {
 			this.flashNotice('info', messages.guided_goal_already_open());
 			return false;
@@ -8644,6 +8582,20 @@ export class AgentSession {
 		this.askCurrentGuidedQuestion(true);
 		this.requestGoalSuggestions();
 		return true;
+	}
+
+	private guidedGoalBlocked(): boolean {
+		if (this.loopActive) {
+			// La continuazione nativa del goal e il loop non devono girare insieme.
+			this.flashNotice('warning', messages.l10n_agent_loop_already_active());
+			return true;
+		}
+		const status = this.goal?.goal.status;
+		if (status && status !== 'complete' && status !== 'dropped') {
+			this.flashNotice('warning', messages.guided_goal_already_active());
+			return true;
+		}
+		return false;
 	}
 
 	/** Proposte dell'agente con un turno a margine dell'estensione (facoltativo). */
@@ -8803,19 +8755,7 @@ export class AgentSession {
 	async launchGuidedGoal(): Promise<boolean> {
 		const interview = this.guidedGoal;
 		if (!interview || interview.phase !== 'draft' || !canLaunch(interview.draft)) return false;
-		if (this.loopActive) {
-			this.flashNotice('warning', messages.l10n_agent_loop_already_active());
-			return false;
-		}
-		if (
-			this.goal &&
-			(this.goal.goal.status === 'active' ||
-				this.goal.goal.status === 'paused' ||
-				this.goal.goal.status === 'budget-limited')
-		) {
-			this.flashNotice('warning', messages.guided_goal_already_active());
-			return false;
-		}
+		if (this.guidedGoalBlocked()) return false;
 		this.guidedGoal = { ...interview, phase: 'starting' };
 		const draft = interview.draft;
 		const created = await this.createGoal(goalMarkdown(draft), draft.tokenBudget ?? undefined, draft.attempts);
@@ -8838,16 +8778,7 @@ export class AgentSession {
 		const text = objective.trim();
 		if (!text) return false;
 		if (this.goalCreateBusy) return false;
-		if (this.loopActive) {
-			// La continuazione nativa del goal e il loop non devono girare insieme.
-			this.flashNotice('warning', messages.l10n_agent_loop_already_active());
-			return false;
-		}
-		const current = this.goal?.goal;
-		if (current && current.status !== 'complete' && current.status !== 'dropped') {
-			this.flashNotice('warning', messages.guided_goal_already_active());
-			return false;
-		}
+		if (this.guidedGoalBlocked()) return false;
 		this.goalCreateBusy = true;
 		try {
 			const res = await this.client.send<GoalResult>({

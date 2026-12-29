@@ -4,37 +4,18 @@
  */
 
 import { invoke } from '#lib/backend/ipc.ts';
-import { projectStore } from '#lib/stores/projects.svelte.ts';
 import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { stageAttachmentHeaders, type DroppedImage } from '#lib/agent/chatDrop.ts';
 import type { RemotePromptImage } from '$remote-protocol';
 import type { ImageContent } from '#lib/agent/wire.ts';
-import { RemoteCommandFailure } from './commands';
+import { RemoteCommandFailure, resolveRemoteLaneTarget } from './commands';
 import { m } from '#lib/paraglide/messages.js';
 /**
  * Interrompe il turno della corsia remota come farebbe il pulsante Stop di Studio.
  */
 export async function abortRemoteLane(projectId: string, laneId: string | null): Promise<void> {
-	const project = projectStore.projects.find((p) => p.id === projectId);
-	if (!project) {
-		throw new RemoteCommandFailure('not_found', m.l10n_lab_remote_project_not_found({ project: projectId }));
-	}
-
-	const isMain = !laneId || laneId === 'main';
-	const effectiveLaneId = isMain ? 'main' : laneId;
-
-	const lane = laneOrchestrator.laneRecord(project, effectiveLaneId);
-	if (!lane && !isMain) {
-		throw new RemoteCommandFailure(
-			'not_found',
-			m.l10n_lab_remote_lane_not_found({ lane: laneId ?? 'main', project: projectId })
-		);
-	}
-
-	const surface = (project.lane.laneId === effectiveLaneId)
-		? project.lane.surface
-		: (lane?.surface ?? 'gui');
+	const { isMain, effectiveLaneId, surface } = resolveRemoteLaneTarget(projectId, laneId);
 
 	if (surface === 'terminal') {
 		throw new RemoteCommandFailure(
@@ -74,25 +55,7 @@ export async function sendRemotePrompt(
 		throw new RemoteCommandFailure('rejected', m.l10n_lab_remote_prompt_text_too_long());
 	}
 
-	const project = projectStore.projects.find((p) => p.id === projectId);
-	if (!project) {
-		throw new RemoteCommandFailure('not_found', m.l10n_lab_remote_project_not_found({ project: projectId }));
-	}
-
-	const isMain = !laneId || laneId === 'main';
-	const effectiveLaneId = isMain ? 'main' : laneId;
-
-	const lane = laneOrchestrator.laneRecord(project, effectiveLaneId);
-	if (!lane && !isMain) {
-		throw new RemoteCommandFailure(
-			'not_found',
-			m.l10n_lab_remote_lane_not_found({ lane: laneId ?? 'main', project: projectId })
-		);
-	}
-
-	const surface = (project.lane.laneId === effectiveLaneId)
-		? project.lane.surface
-		: (lane?.surface ?? 'gui');
+	const { project, lane, isMain, effectiveLaneId, surface } = resolveRemoteLaneTarget(projectId, laneId);
 
 	if (surface === 'terminal') {
 		throw new RemoteCommandFailure(
@@ -224,24 +187,7 @@ export async function stageRemoteAttachment(
 		throw new RemoteCommandFailure('rejected', m.l10n_lab_remote_chunk_index_invalid());
 	}
 
-	const project = projectStore.projects.find((p) => p.id === projectId);
-	if (!project) {
-		throw new RemoteCommandFailure('not_found', m.l10n_lab_remote_project_not_found({ project: projectId }));
-	}
-
-	const isMain = !laneId || laneId === 'main';
-	const effectiveLaneId = isMain ? 'main' : laneId;
-	const lane = laneOrchestrator.laneRecord(project, effectiveLaneId);
-	if (!lane && !isMain) {
-		throw new RemoteCommandFailure(
-			'not_found',
-			m.l10n_lab_remote_lane_not_found({ lane: laneId ?? 'main', project: projectId })
-		);
-	}
-
-	const surface = (project.lane.laneId === effectiveLaneId)
-		? project.lane.surface
-		: (lane?.surface ?? 'gui');
+	const { project, lane, isMain, effectiveLaneId, surface } = resolveRemoteLaneTarget(projectId, laneId);
 
 	if (surface === 'terminal') {
 		throw new RemoteCommandFailure(
@@ -368,24 +314,7 @@ export async function refreshRemoteContext(
 	laneId: string | null,
 	force: boolean = false
 ): Promise<{ success: true }> {
-	const project = projectStore.projects.find((p) => p.id === projectId);
-	if (!project) {
-		throw new RemoteCommandFailure('not_found', m.l10n_lab_remote_project_not_found({ project: projectId }));
-	}
-
-	const isMain = !laneId || laneId === 'main';
-	const effectiveLaneId = isMain ? 'main' : laneId;
-	const lane = laneOrchestrator.laneRecord(project, effectiveLaneId);
-	if (!lane && !isMain) {
-		throw new RemoteCommandFailure(
-			'not_found',
-			m.l10n_lab_remote_lane_not_found({ lane: laneId ?? 'main', project: projectId })
-		);
-	}
-
-	const surface = (project.lane.laneId === effectiveLaneId)
-		? project.lane.surface
-		: (lane?.surface ?? 'gui');
+	const { isMain, effectiveLaneId, surface } = resolveRemoteLaneTarget(projectId, laneId);
 
 	if (surface === 'terminal') {
 		throw new RemoteCommandFailure(
@@ -422,24 +351,7 @@ export async function compactRemoteContext(
 	projectId: string,
 	laneId: string | null
 ): Promise<{ success: true }> {
-	const project = projectStore.projects.find((p) => p.id === projectId);
-	if (!project) {
-		throw new RemoteCommandFailure('not_found', m.l10n_lab_remote_project_not_found({ project: projectId }));
-	}
-
-	const isMain = !laneId || laneId === 'main';
-	const effectiveLaneId = isMain ? 'main' : laneId;
-	const lane = laneOrchestrator.laneRecord(project, effectiveLaneId);
-	if (!lane && !isMain) {
-		throw new RemoteCommandFailure(
-			'not_found',
-			m.l10n_lab_remote_lane_not_found({ lane: laneId ?? 'main', project: projectId })
-		);
-	}
-
-	const surface = (project.lane.laneId === effectiveLaneId)
-		? project.lane.surface
-		: (lane?.surface ?? 'gui');
+	const { isMain, effectiveLaneId, surface } = resolveRemoteLaneTarget(projectId, laneId);
 
 	if (surface === 'terminal') {
 		throw new RemoteCommandFailure(

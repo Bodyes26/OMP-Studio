@@ -12,11 +12,6 @@ export interface CommandSuggestionItem {
 	hits: number[];
 }
 
-export type SuggestKeyAction =
-	| { kind: 'move'; index: number }
-	| { kind: 'pick' }
-	| { kind: 'dismiss' };
-
 /**
  * Calcola gli indici dei caratteri corrispondenti alla query nel nome del comando.
  */
@@ -79,28 +74,4 @@ export function commandSuggestions(commands: RemoteSlashCommand[], rawQuery: str
 		}));
 
 	return [...regularCmds, ...skillCmds];
-}
-/**
- * Traduce un tasto della tastiera in un'azione sulla tendina aperta.
- * Chiama preventDefault sui tasti catturati.
- */
-export function suggestKeyAction(e: KeyboardEvent, count: number, index: number): SuggestKeyAction | null {
-	if (count === 0) return null;
-	switch (e.key) {
-		case 'ArrowDown':
-			e.preventDefault();
-			return { kind: 'move', index: (index + 1) % count };
-		case 'ArrowUp':
-			e.preventDefault();
-			return { kind: 'move', index: (index - 1 + count) % count };
-		case 'Enter':
-		case 'Tab':
-			e.preventDefault();
-			return { kind: 'pick' };
-		case 'Escape':
-			e.preventDefault();
-			return { kind: 'dismiss' };
-		default:
-			return null;
-	}
 }

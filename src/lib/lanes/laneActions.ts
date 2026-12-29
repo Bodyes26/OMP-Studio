@@ -104,6 +104,14 @@ export async function openLabEntry(
 	if (!project) return;
 
 	const api = labApiFor(project);
+	const reopenIndexIfClosed = async (): Promise<void> => {
+		if (entry.status !== 'closed') return;
+		try {
+			await api.updateIndex(project.canonicalProjectPath, entry.id, { status: 'active' });
+		} catch (err) {
+			console.warn('Riapertura stato prototipo nell\'indice fallita:', err);
+		}
+	};
 	const targetLaneId = laneId(`lab-${entry.id}`);
 	projectStore.setActive(ownerProjectId);
 
@@ -114,13 +122,7 @@ export async function openLabEntry(
 	if (existingLane) {
 		if (existingLane.status === 'archived' || existingLane.status === 'closed') {
 			// Riapertura di un prototipo chiuso
-			if (entry.status === 'closed') {
-				try {
-					await api.updateIndex(project.canonicalProjectPath, entry.id, { status: 'active' });
-				} catch (err) {
-					console.warn('Riapertura stato prototipo nell\'indice fallita:', err);
-				}
-			}
+			await reopenIndexIfClosed();
 			await laneStore.updateLane(ownerProjectId as ProjectId, targetLaneId, {
 				status: 'active',
 				archiveReason: null,
@@ -161,13 +163,7 @@ export async function openLabEntry(
 		titleLocked: false
 	};
 
-	if (entry.status === 'closed') {
-		try {
-			await api.updateIndex(project.canonicalProjectPath, entry.id, { status: 'active' });
-		} catch (err) {
-			console.warn('Riapertura stato prototipo nell\'indice fallita:', err);
-		}
-	}
+	await reopenIndexIfClosed();
 
 	await laneStore.upsertLane(record);
 	await laneOrchestrator.switchLane(ownerProjectId as ProjectId, targetLaneId);

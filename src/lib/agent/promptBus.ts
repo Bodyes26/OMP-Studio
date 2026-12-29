@@ -327,7 +327,7 @@ export class PromptBus {
 				ok: boolean;
 				error?: string;
 			}>(PROMPT_BUS_RESOLVE_ACK_EVENT, (payload) => {
-				this.handleRemoteResolveAck(payload);
+				this.handleRemoteAck(payload);
 			});
 			if (uResolveAck) this.unlistenBridge.push(uResolveAck);
 
@@ -348,7 +348,7 @@ export class PromptBus {
 				ok: boolean;
 				error?: string;
 			}>(PROMPT_BUS_CANCEL_ACK_EVENT, (payload) => {
-				this.handleRemoteCancelAck(payload);
+				this.handleRemoteAck(payload);
 			});
 			if (uCancelAck) this.unlistenBridge.push(uCancelAck);
 
@@ -420,25 +420,8 @@ export class PromptBus {
 			if (existing.status !== 'pending') {
 				return existing;
 			}			// Arricchimento della richiesta esistente
-			const enriched: PromptRequest = {
-				...existing,
-				laneId: payload.laneId !== undefined ? payload.laneId : existing.laneId,
-				toolCallId: payload.toolCallId ?? existing.toolCallId,
-				method: payload.method ?? existing.method,
-				questions: payload.questions ?? existing.questions,
-				questionIndex: payload.questionIndex ?? existing.questionIndex,
-				totalQuestions: payload.totalQuestions ?? existing.totalQuestions,
-				optionDetails: payload.optionDetails ?? existing.optionDetails,
-				options: payload.options ?? existing.options,
-				placeholder: payload.placeholder ?? existing.placeholder,
-				prefill: payload.prefill ?? existing.prefill,
-				deadline: payload.deadline ?? existing.deadline,
-				message: payload.message ?? existing.message,
-				title: payload.title || existing.title,
-				form: payload.form ?? existing.form,
-				formDraft: payload.formDraft ?? existing.formDraft,
-				responder: payload.responder ?? existing.responder
-			};
+			const enriched: PromptRequest = this.mergeRequestFields(existing, payload, payload.formDraft);
+			enriched.responder = payload.responder ?? existing.responder;
 			const incomingDraft = payload.formDraft ? copyAskFormDraft(payload.formDraft) : undefined;
 			if (incomingDraft) {
 				enriched.formDraft = incomingDraft;
@@ -487,6 +470,28 @@ export class PromptBus {
 		return request;
 	}
 
+	private pendingFor(requestId: string, target?: PromptTargetFilter): PromptRequest | null {
+		const request = this.requests.get(requestId);
+		if (!request || request.status !== 'pending') return null;
+		if (this.resolvingRequests.has(requestId)) return null;
+		if (!this.matchesTarget(request, target)) return null;
+		return request;
+	}
+
+	private armAck(nonce: string): Promise<{ ok: boolean; error?: string }> {
+		const { promise, resolve } = Promise.withResolvers<{ ok: boolean; error?: string }>();
+		const timer = setTimeout(() => {
+			this.pendingAcks.delete(nonce);
+			resolve({ ok: false, error: 'timeout' });
+		}, 10_000);
+		this.pendingAcks.set(nonce, (result) => {
+			clearTimeout(timer);
+			this.pendingAcks.delete(nonce);
+			resolve(result);
+		});
+		return promise;
+	}
+
 	/**
 	 * Risolve una richiesta con la risposta dell'utente.
 	 *
@@ -499,18 +504,8 @@ export class PromptBus {
 		target?: PromptTargetFilter,
 		fromResponder = false
 	): Promise<boolean> {
-		const request = this.requests.get(requestId);
-		if (!request || request.status !== 'pending') {
-			return false;
-		}
-
-		if (this.resolvingRequests.has(requestId)) {
-			return false;
-		}
-
-		if (!this.matchesTarget(request, target)) {
-			return false;
-		}
+		const request = this.pendingFor(requestId, target);
+		if (!request) return false;
 
 		// Se possiede il responder locale (authoritative owner): esegue e diffonde solo se ok
 		if (request.responder || fromResponder) {
@@ -552,16 +547,7 @@ export class PromptBus {
 		this.resolvingRequests.add(requestId);
 		const nonce = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 		try {
-			const { promise: ackPromise, resolve } = Promise.withResolvers<{ ok: boolean; error?: string }>();
-			const timer = setTimeout(() => {
-				this.pendingAcks.delete(nonce);
-				resolve({ ok: false, error: 'timeout' });
-			}, 10_000);
-			this.pendingAcks.set(nonce, (result) => {
-				clearTimeout(timer);
-				this.pendingAcks.delete(nonce);
-				resolve(result);
-			});
+			const ackPromise = this.armAck(nonce);
 
 			await this.broadcastFn(PROMPT_BUS_RESOLVE_REQUEST_EVENT, {
 				nonce,
@@ -605,18 +591,8 @@ export class PromptBus {
 	 * chiusa o inesistente.
 	 */
 	async cancelRequest(requestId: string, target?: PromptTargetFilter, fromResponder = false): Promise<boolean> {
-		const request = this.requests.get(requestId);
-		if (!request || request.status !== 'pending') {
-			return false;
-		}
-
-		if (this.resolvingRequests.has(requestId)) {
-			return false;
-		}
-
-		if (!this.matchesTarget(request, target)) {
-			return false;
-		}
+		const request = this.pendingFor(requestId, target);
+		if (!request) return false;
 
 		if (request.responder || fromResponder) {
 			this.resolvingRequests.add(requestId);
@@ -649,16 +625,7 @@ export class PromptBus {
 		this.resolvingRequests.add(requestId);
 		const nonce = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 		try {
-			const { promise: ackPromise, resolve } = Promise.withResolvers<{ ok: boolean; error?: string }>();
-			const timer = setTimeout(() => {
-				this.pendingAcks.delete(nonce);
-				resolve({ ok: false, error: 'timeout' });
-			}, 10_000);
-			this.pendingAcks.set(nonce, (result) => {
-				clearTimeout(timer);
-				this.pendingAcks.delete(nonce);
-				resolve(result);
-			});
+			const ackPromise = this.armAck(nonce);
 
 			await this.broadcastFn(PROMPT_BUS_CANCEL_REQUEST_EVENT, {
 				nonce,
@@ -886,6 +853,31 @@ export class PromptBus {
 		return rest;
 	}
 
+	private mergeRequestFields(
+		existing: PromptRequest,
+		incoming: PromptRequestPayload | SerializedPromptRequest,
+		formDraft: AskFormDraft | undefined
+	): PromptRequest {
+		return {
+			...existing,
+			laneId: incoming.laneId !== undefined ? incoming.laneId : existing.laneId,
+			toolCallId: incoming.toolCallId ?? existing.toolCallId,
+			method: incoming.method ?? existing.method,
+			questions: incoming.questions ?? existing.questions,
+			questionIndex: incoming.questionIndex ?? existing.questionIndex,
+			totalQuestions: incoming.totalQuestions ?? existing.totalQuestions,
+			optionDetails: incoming.optionDetails ?? existing.optionDetails,
+			options: incoming.options ?? existing.options,
+			placeholder: incoming.placeholder ?? existing.placeholder,
+			prefill: incoming.prefill ?? existing.prefill,
+			deadline: incoming.deadline ?? existing.deadline,
+			message: incoming.message ?? existing.message,
+			title: incoming.title || existing.title,
+			form: incoming.form ?? existing.form,
+			formDraft: formDraft ?? existing.formDraft
+		};
+	}
+
 	private broadcastRegistration(request: PromptRequest): void {
 		void this.broadcastFn(PROMPT_BUS_EVENTS.REGISTERED, this.serialize(request));
 	}
@@ -902,24 +894,7 @@ export class PromptBus {
 		const existing = this.requests.get(serialized.requestId);
 		if (existing) {
 			if (existing.status !== 'pending') return;
-			const enriched: PromptRequest = {
-				...existing,
-				laneId: serialized.laneId !== undefined ? serialized.laneId : existing.laneId,
-				toolCallId: serialized.toolCallId ?? existing.toolCallId,
-				method: serialized.method ?? existing.method,
-				questions: serialized.questions ?? existing.questions,
-				questionIndex: serialized.questionIndex ?? existing.questionIndex,
-				totalQuestions: serialized.totalQuestions ?? existing.totalQuestions,
-				optionDetails: serialized.optionDetails ?? existing.optionDetails,
-				options: serialized.options ?? existing.options,
-				placeholder: serialized.placeholder ?? existing.placeholder,
-				prefill: serialized.prefill ?? existing.prefill,
-				deadline: serialized.deadline ?? existing.deadline,
-				message: serialized.message ?? existing.message,
-				title: serialized.title || existing.title,
-				form: serialized.form ?? existing.form,
-				formDraft: incomingDraft ?? existing.formDraft
-			};
+			const enriched = this.mergeRequestFields(existing, serialized, incomingDraft);
 			if (incomingDraft) {
 				this.formDrafts.set(serialized.requestId, incomingDraft);
 			}
@@ -1005,7 +980,7 @@ export class PromptBus {
 		}
 	}
 
-	private handleRemoteResolveAck(payload: { nonce: string; requestId: string; ok: boolean; error?: string }): void {
+	private handleRemoteAck(payload: { nonce: string; requestId: string; ok: boolean; error?: string }): void {
 		if (!payload?.nonce) return;
 		const cb = this.pendingAcks.get(payload.nonce);
 		if (cb) {
@@ -1047,14 +1022,6 @@ export class PromptBus {
 			this.notifySubscribers();
 		} else {
 			void this.broadcastFn(PROMPT_BUS_CANCEL_ACK_EVENT, { nonce, requestId, ok: false });
-		}
-	}
-
-	private handleRemoteCancelAck(payload: { nonce: string; requestId: string; ok: boolean; error?: string }): void {
-		if (!payload?.nonce) return;
-		const cb = this.pendingAcks.get(payload.nonce);
-		if (cb) {
-			cb(payload);
 		}
 	}
 

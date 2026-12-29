@@ -11,6 +11,7 @@
 //! Il ripristino emette l'evento `studio-restore-draft` senza consumare la
 //! voce: la cancellazione e' sempre un gesto esplicito.
 
+import { randomUUID } from '../utils/randomId.ts';
 import type { ComposerSegment } from './composerDoc.ts';
 import type { ComposerAttachment } from './components/AttachmentThumb.svelte';
 
@@ -44,10 +45,7 @@ const STORE_NAME = 'drafts';
 const PROJECT_INDEX = 'byProject';
 
 function makeDraftId(): string {
-	const suffix =
-		typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-			? crypto.randomUUID()
-			: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+	const suffix = randomUUID() ?? `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 	return `draft-${suffix}`;
 }
 

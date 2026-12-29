@@ -62,7 +62,7 @@
 
 </script>
 
-<div class="pr-card">
+<div class="pr-card ui-card">
 	<div class="pr-head">
 		<span class="pr-number">{m.gitcol_pr_number({ number: pr.number })}</span>
 		<button type="button" class="pr-title" title={pr.title} onclick={() => onOpen(pr.url)}>{pr.title}</button>
@@ -154,16 +154,6 @@
 </div>
 
 <style>
-	.pr-card {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-1);
-		margin: var(--space-1) var(--space-2);
-		padding: var(--space-2);
-		background: var(--bg-raised);
-		border: 1px solid var(--line);
-		border-radius: var(--radius-lg);
-	}
 
 	.pr-head {
 		display: flex;

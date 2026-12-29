@@ -9,6 +9,7 @@
  * `error` non deve proporre nulla. Una sessione senza messaggi non e' un
  * lavoro da riprendere e si salta per guardare quella precedente.
  */
+import { asRecord } from './tools/types.ts';
 import type { MachineId } from '#lib/backend/ipc.ts';
 import type { SessionEntry } from './sessionsList.ts';
 
@@ -38,12 +39,6 @@ export interface SessionTailVerdict {
 }
 
 type UnknownRecord = Record<string, unknown>;
-
-function asRecord(value: unknown): UnknownRecord | null {
-	return value !== null && typeof value === 'object' && !Array.isArray(value)
-		? (value as UnknownRecord)
-		: null;
-}
 
 function timestampMs(value: unknown): number | null {
 	if (typeof value === 'number' && Number.isFinite(value)) {

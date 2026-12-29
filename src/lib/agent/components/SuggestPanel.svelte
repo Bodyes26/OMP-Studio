@@ -160,6 +160,73 @@
 	});
 </script>
 
+{#snippet namedRow(
+	item: ReferenceSuggestionItem | Extract<SuggestionItem, { kind: 'project' | 'directive' | 'role' | 'model' }>,
+	active: boolean,
+	index: number,
+	category?: ReferenceKind
+)}
+	{@const hitsOf = category !== undefined || item.kind === 'role' || item.kind === 'model' ? looseHits : phraseHits}
+	<button
+		type="button"
+		role="option"
+		aria-selected={active}
+		data-index={index}
+		data-category={category}
+		class="suggest-row"
+		class:reference-row={category !== undefined}
+		class:active
+		title={item.hint && item.hint !== item.label ? `${item.label} — ${item.hint}` : item.label}
+		onmousedown={(e) => e.preventDefault()}
+		onmouseenter={() => onHover(index)}
+		onclick={() => onPick(item)}
+	>
+		<span class="row-icon">
+			{#if category !== undefined}
+				{#if category === 'folder'}
+					<IconFolder />
+				{:else if category === 'symbol'}
+					<IconEditor />
+				{:else if category === 'task'}
+					<IconListTodo />
+				{:else if category === 'message'}
+					<IconComment />
+				{:else if category === 'tool'}
+					<IconTerminal />
+				{:else if category === 'branch'}
+					<IconGitBranch />
+				{:else if category === 'commit'}
+					<IconRoleCommit />
+				{:else if category === 'attachment'}
+					<IconAttach />
+				{:else if category === 'project'}
+					<IconFolderOpen />
+				{:else if category === 'preview'}
+					<IconViewPreview />
+				{:else}
+					<IconFile />
+				{/if}
+			{:else if item.kind === 'project'}
+				<span class="identity-dot project" style="--dot-h: {item.hue}"></span>
+			{:else if item.kind === 'role'}
+				{#if item.hue !== undefined}
+					<span class="identity-dot role" style="--dot-h: {item.hue}"></span>
+				{:else if item.value === 'default'}
+					<span class="identity-dot role is-default"></span>
+				{/if}
+			{:else if item.kind === 'directive'}
+				<span class="slash-glyph font-mono">/</span>
+			{:else}
+				<IconSparkles />
+			{/if}
+		</span>
+		<span class="file-name" use:matchBands={hitsOf(query, item.label)}>{item.label}</span>
+		{#if item.hint && item.hint !== item.label}
+			<span class="file-dir font-mono" use:matchBands={hitsOf(query, item.hint)}>{item.hint}</span>
+		{/if}
+	</button>
+{/snippet}
+
 <div class="suggest-anchor" bind:this={anchorEl} style={anchorStyle} aria-hidden="true"></div>
 
 {#if anchorEl}
@@ -276,84 +343,10 @@
 						</div>
 					</button>
 				{:else if item.kind === 'reference'}
-					<button
-						type="button"
-						role="option"
-						aria-selected={active}
-						data-index={index}
-						data-category={item.category}
-						class="suggest-row reference-row"
-						class:active
-						title={item.hint && item.hint !== item.label ? `${item.label} — ${item.hint}` : item.label}
-						onmousedown={(e) => e.preventDefault()}
-						onmouseenter={() => onHover(index)}
-						onclick={() => onPick(item)}
-					>
-						<span class="row-icon">
-							{#if item.category === 'folder'}
-								<IconFolder />
-							{:else if item.category === 'symbol'}
-								<IconEditor />
-							{:else if item.category === 'task'}
-								<IconListTodo />
-							{:else if item.category === 'message'}
-								<IconComment />
-							{:else if item.category === 'tool'}
-								<IconTerminal />
-							{:else if item.category === 'branch'}
-								<IconGitBranch />
-							{:else if item.category === 'commit'}
-								<IconRoleCommit />
-							{:else if item.category === 'attachment'}
-								<IconAttach />
-							{:else if item.category === 'project'}
-								<IconFolderOpen />
-							{:else if item.category === 'preview'}
-								<IconViewPreview />
-							{:else}
-								<IconFile />
-							{/if}
-						</span>
-						<span class="file-name" use:matchBands={looseHits(query, item.label)}>{item.label}</span>
-						{#if item.hint && item.hint !== item.label}
-							<span class="file-dir font-mono" use:matchBands={looseHits(query, item.hint)}>{item.hint}</span>
-						{/if}
-					</button>
+					{@render namedRow(item, active, index, item.category)}
 				{:else}
 					<!-- Ruoli e modelli si cercano a parole sciolte, progetti e direttive a frase intera. -->
-					{@const hitsOf = item.kind === 'role' || item.kind === 'model' ? looseHits : phraseHits}
-					<button
-						type="button"
-						role="option"
-						aria-selected={active}
-						data-index={index}
-						class="suggest-row"
-						class:active
-						title={item.hint && item.hint !== item.label ? `${item.label} — ${item.hint}` : item.label}
-						onmousedown={(e) => e.preventDefault()}
-						onmouseenter={() => onHover(index)}
-						onclick={() => onPick(item)}
-					>
-						<span class="row-icon">
-							{#if item.kind === 'project'}
-								<span class="identity-dot project" style="--dot-h: {item.hue}"></span>
-							{:else if item.kind === 'role'}
-								{#if item.hue !== undefined}
-									<span class="identity-dot role" style="--dot-h: {item.hue}"></span>
-								{:else if item.value === 'default'}
-									<span class="identity-dot role is-default"></span>
-								{/if}
-							{:else if item.kind === 'directive'}
-								<span class="slash-glyph font-mono">/</span>
-							{:else}
-								<IconSparkles />
-							{/if}
-						</span>
-						<span class="file-name" use:matchBands={hitsOf(query, item.label)}>{item.label}</span>
-						{#if item.hint && item.hint !== item.label}
-							<span class="file-dir font-mono" use:matchBands={hitsOf(query, item.hint)}>{item.hint}</span>
-						{/if}
-					</button>
+					{@render namedRow(item, active, index)}
 				{/if}
 			{/each}
 		{/if}
@@ -539,54 +532,6 @@
 		font-size: var(--text-caption);
 		color: var(--ink-faint);
 		margin-left: auto;
-	}
-
-	.cmd-content {
-		flex: 1;
-		min-width: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-	}
-
-	.cmd-top {
-		display: flex;
-		align-items: baseline;
-		gap: var(--space-2);
-		min-width: 0;
-	}
-
-	.cmd-name {
-		font-size: var(--text-xs);
-		font-weight: 600;
-		color: var(--ink);
-	}
-
-	.cmd-args {
-		font-size: var(--text-caption);
-		color: var(--ink-faint);
-	}
-
-	.cmd-badge-immediate {
-		margin-left: auto;
-		font-size: var(--text-caption);
-		color: var(--ink-faint);
-		padding: 0 4px;
-		background: var(--bg-base);
-		border-radius: var(--radius-sm);
-	}
-
-	.cmd-desc {
-		font-size: var(--text-caption);
-		line-height: 1.35;
-		color: var(--ink-muted);
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-
-	.suggest-row.active .cmd-desc {
-		white-space: normal;
 	}
 
 	.empty-notice {

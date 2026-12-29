@@ -399,6 +399,61 @@
 
 <svelte:window onkeydown={handleSuggestionKey} />
 
+{#snippet cardHeader(question: boolean)}
+	<header class="card-top">
+		<div class="card-row-name">
+			<div class="identity-wrap">
+				<button
+					type="button"
+					class="card-identity"
+					onclick={() => onFocusProject(project.id)}
+					title={m.companion_card_open_title({ project: name })}
+				>
+					{#if question}
+						<span class="p-dot" style="background: var(--warn)"></span>
+					{:else}
+						<span class="p-dot lit" class:is-working={isWorking}></span>
+					{/if}
+					<span class="p-name">{name}</span>
+					{#if project.label && project.label !== name}
+						<span class="p-sigla-badge">{project.label}</span>
+					{/if}
+				</button>
+			</div>
+			<Tooltip text={m.companion_card_close_title()} placement="top">
+				<button
+					type="button"
+					class="composer-icon-btn close-card-btn"
+					aria-label={m.companion_card_close_title()}
+					onclick={onCloseCard}
+				>
+					<IconClose />
+				</button>
+			</Tooltip>
+		</div>
+		<div class="card-row-meta">
+			{#if activeModelLabel}
+				<span class="p-model">
+					<ProviderLogo provider={activeProvider || activeModelLabel} size={11} />
+					<span>{activeModelLabel}</span>
+				</span>
+			{/if}
+			{#if queuedCount > 0}
+				<span class="p-queue-count">{queuedCount}</span>
+			{/if}
+			<span class="p-state">
+				{#if question}
+					<StatusMark status="attention" />
+					<span>{m.ui_companionview_chiede_risposta_de18()}</span>
+				{:else}
+					<StatusMark status={agentStatus.mark} />
+					{agentStatus.label}
+				{/if}
+			</span>
+		</div>
+	</header>
+{/snippet}
+
 <div class="priority-main">
 	<p class="focus-section-label">
 		{#if viewMode === 'question'}
@@ -419,49 +474,7 @@
 			data-project-id={project.id}
 			transition:trayFold
 		>
-			<header class="card-top">
-				<div class="card-row-name">
-					<div class="identity-wrap">
-						<button
-							type="button"
-							class="card-identity"
-							onclick={() => onFocusProject(project.id)}
-							title={m.companion_card_open_title({ project: name })}
-						>
-							<span class="p-dot" style="background: var(--warn)"></span>
-							<span class="p-name">{name}</span>
-							{#if project.label && project.label !== name}
-								<span class="p-sigla-badge">{project.label}</span>
-							{/if}
-						</button>
-					</div>
-					<Tooltip text={m.companion_card_close_title()} placement="top">
-						<button
-							type="button"
-							class="composer-icon-btn close-card-btn"
-							aria-label={m.companion_card_close_title()}
-							onclick={onCloseCard}
-						>
-							<IconClose />
-						</button>
-					</Tooltip>
-				</div>
-				<div class="card-row-meta">
-					{#if activeModelLabel}
-						<span class="p-model">
-							<ProviderLogo provider={activeProvider || activeModelLabel} size={11} />
-							<span>{activeModelLabel}</span>
-						</span>
-					{/if}
-					{#if queuedCount > 0}
-						<span class="p-queue-count">{queuedCount}</span>
-					{/if}
-					<span class="p-state">
-						<StatusMark status="attention" />
-						<span>{m.ui_companionview_chiede_risposta_de18()}</span>
-					</span>
-				</div>
-			</header>
+			{@render cardHeader(true)}
 
 			<CompanionAskBody
 				req={attention}
@@ -505,49 +518,7 @@
 			data-project-id={project.id}
 			transition:trayFold
 		>
-			<header class="card-top">
-				<div class="card-row-name">
-					<div class="identity-wrap">
-						<button
-							type="button"
-							class="card-identity"
-							onclick={() => onFocusProject(project.id)}
-							title={m.companion_card_open_title({ project: name })}
-						>
-							<span class="p-dot lit" class:is-working={isWorking}></span>
-							<span class="p-name">{name}</span>
-							{#if project.label && project.label !== name}
-								<span class="p-sigla-badge">{project.label}</span>
-							{/if}
-						</button>
-					</div>
-					<Tooltip text={m.companion_card_close_title()} placement="top">
-						<button
-							type="button"
-							class="composer-icon-btn close-card-btn"
-							aria-label={m.companion_card_close_title()}
-							onclick={onCloseCard}
-						>
-							<IconClose />
-						</button>
-					</Tooltip>
-				</div>
-				<div class="card-row-meta">
-					{#if activeModelLabel}
-						<span class="p-model">
-							<ProviderLogo provider={activeProvider || activeModelLabel} size={11} />
-							<span>{activeModelLabel}</span>
-						</span>
-					{/if}
-					{#if queuedCount > 0}
-						<span class="p-queue-count">{queuedCount}</span>
-					{/if}
-					<span class="p-state">
-						<StatusMark status={agentStatus.mark} />
-						{agentStatus.label}
-					</span>
-				</div>
-			</header>
+			{@render cardHeader(false)}
 
 			<div class="card-body">
 				<div class="reading-trigger">

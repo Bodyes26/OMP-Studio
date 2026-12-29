@@ -147,24 +147,8 @@ class BranchDiffStore {
 		this.generations.set(key, generation);
 		this.pendingBranch.set(key, branch ?? '');
 		this.pendingBase.set(key, requestedBaseKey);
-		if (!branch) {
-			this.states[key] = emptyState(null, requestedBase);
-			return Promise.resolve();
-		}
-		this.states[key] = {
-			branch,
-			baseRef: requestedBase,
-			// Il diff di un altro ramo non e' un confronto valido: si conserva
-			// solo quello dello stesso ramo e della stessa base.
-			diff:
-				previous?.branch === branch && previous?.baseRef === requestedBase
-					? (previous?.diff ?? null)
-					: null,
-			loading: true,
-			error: null,
-			errorCode: null,
-			loadedAt: previous?.loadedAt ?? 0
-		};
+		this.showLoading(key, branch, requestedBase);
+		if (!branch) return Promise.resolve();
 		let request: Promise<void> | undefined;
 		request = this.apiFor(machine)
 			.diff(projectPath, branch, requestedBase, true)

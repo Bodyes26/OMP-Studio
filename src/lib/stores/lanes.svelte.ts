@@ -94,6 +94,46 @@ function cloneProfile(profile: ProjectWorktreeProfile): ProjectWorktreeProfile {
 	};
 }
 
+function newLaneRecord(
+	project: Project,
+	options: Pick<LaneRecord, 'laneId' | 'title' | 'branch' | 'baseCommit' | 'targetBranch'> & {
+		wsPath: string;
+		origin?: LaneOrigin;
+		surface?: AgentSurface;
+		titleLocked: boolean;
+		adopted?: boolean;
+	}
+): LaneRecord {
+	const record: LaneRecord = {
+		projectId: project.id,
+		laneId: options.laneId,
+		title: options.title,
+		workspacePath: workspacePath(options.wsPath),
+		branch: options.branch,
+		baseCommit: options.baseCommit,
+		targetBranch: options.targetBranch,
+		createdAt: Date.now(),
+		status: 'active',
+		origin: options.origin ?? 'manual',
+		agentState: 'idle',
+		openFiles: [],
+		activeFile: null,
+		surface: options.surface ?? project.lane.surface,
+		sessionId: null,
+		headCommit: options.baseCommit,
+		recoveryState: 'registered',
+		archiveReason: null,
+		archivedAt: null,
+		recoveredAt: null,
+		kind: 'git',
+		labPrototypeId: null,
+		closedAt: null,
+		titleLocked: options.titleLocked
+	};
+	if (options.adopted !== undefined) record.adopted = options.adopted;
+	return record;
+}
+
 class LaneStore {
 	lanes = $state<LaneRecord[]>([]);
 	profiles = $state<ProjectWorktreeProfile[]>([]);
@@ -218,20 +258,8 @@ class LaneStore {
 		// Riconciliazione corsie Lab: verifica esistenza del workspace su disco
 		// al boot solo per il progetto attivo se e' un Lab
 		if (this.isTauri && activeProject) {
-			const now = Date.now();
-			for (const lane of this.lanes) {
-				if (lane.kind === 'lab' && lane.status !== 'archived' && lane.projectId === activeProject.id) {
-					const exists = lane.workspacePath
-						? await labApi.workspaceExists(lane.workspacePath).catch(() => false)
-						: false;
-					if (!exists) {
-						lane.status = 'archived';
-						lane.agentState = 'unknown';
-						lane.archiveReason = 'workspace_missing';
-						lane.archivedAt = now;
-						changed = true;
-					}
-				}
+			if (await this.archiveMissingLabLanes((lane) => lane.projectId === activeProject.id)) {
+				changed = true;
 			}
 		}
 
@@ -363,21 +391,9 @@ class LaneStore {
 		}
 
 		// Riconciliazione corsie Lab per i progetti rimanenti
-		const now = Date.now();
 		const activeId = projectStore.activeId;
-		for (const lane of this.lanes) {
-			if (lane.kind === 'lab' && lane.status !== 'archived' && lane.projectId !== activeId) {
-				const exists = lane.workspacePath
-					? await labApi.workspaceExists(lane.workspacePath).catch(() => false)
-					: false;
-				if (!exists) {
-					lane.status = 'archived';
-					lane.agentState = 'unknown';
-					lane.archiveReason = 'workspace_missing';
-					lane.archivedAt = now;
-					changed = true;
-				}
-			}
+		if (await this.archiveMissingLabLanes((lane) => lane.projectId !== activeId)) {
+			changed = true;
 		}
 
 		if (changed) {
@@ -400,6 +416,40 @@ class LaneStore {
 			changed = true;
 		}
 		return changed;
+	}
+
+	private async archiveMissingLabLanes(predicate: (lane: LaneRecord) => boolean): Promise<boolean> {
+		const now = Date.now();
+		let changed = false;
+		for (const lane of this.lanes) {
+			if (lane.kind !== 'lab' || lane.status === 'archived' || !predicate(lane)) continue;
+			const exists = lane.workspacePath
+				? await labApi.workspaceExists(lane.workspacePath).catch(() => false)
+				: false;
+			if (!exists) {
+				lane.status = 'archived';
+				lane.agentState = 'unknown';
+				lane.archiveReason = 'workspace_missing';
+				lane.archivedAt = now;
+				changed = true;
+			}
+		}
+		return changed;
+	}
+
+	private restoreMainLane(
+		ownerProjectId: ProjectId,
+		targetLaneId: LaneId,
+		project: Project | undefined
+	): void {
+		if (!project || project.lane.laneId !== targetLaneId) return;
+		const main = this.lanes.find(
+			(l) => l.projectId === ownerProjectId && l.laneId === MAIN_LANE_ID
+		);
+		projectStore.setProjectLane(
+			ownerProjectId,
+			main ?? createMainLane(ownerProjectId, project.canonicalProjectPath, project.lane.surface)
+		);
 	}
 
 	private assertWritable(): void {
@@ -724,32 +774,17 @@ class LaneStore {
 			branch = `omp/lane-${targetLaneId}`;
 		}
 
-		const record: LaneRecord = {
-			projectId: project.id,
+		const record = newLaneRecord(project, {
 			laneId: targetLaneId,
 			title,
-			workspacePath: workspacePath(wsPath),
+			wsPath,
 			branch,
 			baseCommit,
 			targetBranch,
-			createdAt: Date.now(),
-			status: 'active',
-			origin: options.origin ?? 'manual',
-			agentState: 'idle',
-			openFiles: [],
-			activeFile: null,
-			surface: options.surface ?? project.lane.surface,
-			sessionId: null,
-			headCommit: baseCommit,
-			recoveryState: 'registered',
-			archiveReason: null,
-			archivedAt: null,
-			recoveredAt: null,
-			kind: 'git',
-			labPrototypeId: null,
-			closedAt: null,
+			origin: options.origin,
+			surface: options.surface,
 			titleLocked: false
-		};
+		});
 
 		await this.upsertLane(record);
 		if (options.activate !== false) projectStore.setProjectLane(project.id, record);
@@ -898,33 +933,18 @@ class LaneStore {
 			wsPath = `${project.canonicalProjectPath}/.mock-wt-${targetLaneId}`;
 		}
 
-		const record: LaneRecord = {
-			projectId: project.id,
+		const record = newLaneRecord(project, {
 			laneId: targetLaneId,
 			title: branch,
-			workspacePath: workspacePath(wsPath),
+			wsPath,
 			branch,
 			baseCommit,
 			targetBranch,
-			createdAt: Date.now(),
-			status: 'active',
-			origin: options.origin ?? 'manual',
-			agentState: 'idle',
-			openFiles: [],
-			activeFile: null,
-			surface: options.surface ?? project.lane.surface,
-			sessionId: null,
-			headCommit: baseCommit,
-			recoveryState: 'registered',
-			archiveReason: null,
-			archivedAt: null,
-			recoveredAt: null,
-			kind: 'git',
-			labPrototypeId: null,
-			closedAt: null,
+			origin: options.origin,
+			surface: options.surface,
 			titleLocked: true,
 			adopted
-		};
+		});
 
 		await this.upsertLane(record);
 		if (options.activate !== false) projectStore.setProjectLane(project.id, record);
@@ -967,15 +987,7 @@ class LaneStore {
 			lane.recoveryState = 'registered';
 			await this.persistMutation();
 
-			if (project && project.lane.laneId === targetLaneId) {
-				const main = this.lanes.find(
-					(l) => l.projectId === ownerProjectId && l.laneId === MAIN_LANE_ID
-				);
-				projectStore.setProjectLane(
-					ownerProjectId,
-					main ?? createMainLane(ownerProjectId, project.canonicalProjectPath, project.lane.surface)
-				);
-			}
+			this.restoreMainLane(ownerProjectId, targetLaneId, project);
 			return { kind: 'archived' };
 		}
 		if (this.isTauri && project?.canonicalProjectPath && lane.workspacePath) {
@@ -1027,15 +1039,7 @@ class LaneStore {
 		await this.persistMutation();
 
 		// Se la corsia archiviata era attiva nel progetto, torna a Principale
-		if (project && project.lane.laneId === targetLaneId) {
-			const main = this.lanes.find(
-				(l) => l.projectId === ownerProjectId && l.laneId === MAIN_LANE_ID
-			);
-			projectStore.setProjectLane(
-				ownerProjectId,
-				main ?? createMainLane(ownerProjectId, project.canonicalProjectPath, project.lane.surface)
-			);
-		}
+		this.restoreMainLane(ownerProjectId, targetLaneId, project);
 		return { kind: 'archived' };
 	}
 

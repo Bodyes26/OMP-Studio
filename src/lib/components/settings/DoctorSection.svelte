@@ -75,7 +75,7 @@
 	const groupedItems = $derived(groupByCategory(doctorStore.filteredItems));
 </script>
 
-<div class="settings-section">
+<div class="settings-section settings-shared settings-doctor">
 	<div class="section-header">
 		<div class="section-title-wrap">
 			<div class="title-with-badge">
@@ -248,13 +248,6 @@
 </div>
 
 <style>
-	.settings-section {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-4);
-		padding: var(--space-3) var(--space-4);
-	}
-
 	.section-header {
 		display: flex;
 		align-items: flex-start;
@@ -276,13 +269,6 @@
 		align-items: center;
 		gap: var(--space-3);
 		flex-wrap: wrap;
-	}
-
-	.section-header h4 {
-		margin: 0;
-		font-size: var(--text-base);
-		font-weight: 600;
-		color: var(--ink);
 	}
 
 	.section-lead {
@@ -345,40 +331,10 @@
 		color: var(--ink-faint);
 	}
 
-	.section-block {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-2);
-	}
-
-	.block-header-row {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: var(--space-2);
-	}
-
-	.block-title {
-		font-size: var(--text-label);
-		font-weight: 600;
-		color: var(--ink);
-		text-transform: none;
-		letter-spacing: normal;
-	}
-
 	.block-count {
 		font-size: var(--text-caption);
 		font-variant-numeric: tabular-nums;
 		color: var(--ink-faint);
-	}
-
-	.section-group {
-		display: flex;
-		flex-direction: column;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		background: var(--bg-raised);
-		overflow: hidden;
 	}
 
 	.form-row {
@@ -389,10 +345,6 @@
 		padding: var(--space-3);
 		border-bottom: 1px solid var(--line);
 		transition: background-color var(--dur-fast) var(--ease-out);
-	}
-
-	.form-row:last-child {
-		border-bottom: none;
 	}
 
 	.form-row:hover {
@@ -430,12 +382,6 @@
 		min-width: 0;
 	}
 
-	.form-row-label {
-		font-size: var(--text-label);
-		font-weight: 500;
-		color: var(--ink);
-	}
-
 	.doctor-rec-box {
 		display: flex;
 		align-items: flex-start;
@@ -465,13 +411,6 @@
 
 	.rec-text {
 		flex: 1;
-	}
-
-	.form-row-control {
-		flex-shrink: 0;
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
 	}
 
 	.val-code {

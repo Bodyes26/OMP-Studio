@@ -87,9 +87,7 @@
 		menuEl?.querySelectorAll<HTMLButtonElement>('.item')[index]?.focus();
 	}
 
-	async function runItem(item: ContextMenuItem) {
-		if (item.disabled) return;
-		if (item.confirm && confirming !== item) return askConfirm(item);
+	function closeAndRestoreFocus() {
 		const invoker = contextMenu.invoker;
 		contextMenu.close();
 
@@ -98,6 +96,12 @@
 				invoker.focus();
 			} catch {}
 		}
+	}
+
+	async function runItem(item: ContextMenuItem) {
+		if (item.disabled) return;
+		if (item.confirm && confirming !== item) return askConfirm(item);
+		closeAndRestoreFocus();
 
 		try {
 			await item.run();
@@ -106,14 +110,7 @@
 		}
 	}
 	async function runSecondaryAction(action: NonNullable<ContextMenuItem['secondaryAction']>) {
-		const invoker = contextMenu.invoker;
-		contextMenu.close();
-
-		if (invoker && document.contains(invoker)) {
-			try {
-				invoker.focus();
-			} catch {}
-		}
+		closeAndRestoreFocus();
 
 		try {
 			await action.run();
@@ -166,25 +163,13 @@
 					void cancelConfirm();
 					break;
 				}
-				const invoker = contextMenu.invoker;
-				contextMenu.close();
-				if (invoker && document.contains(invoker)) {
-					try {
-						invoker.focus();
-					} catch {}
-				}
+				closeAndRestoreFocus();
 				break;
 			}
 			case 'Tab': {
 				event.preventDefault();
 				event.stopPropagation();
-				const invoker = contextMenu.invoker;
-				contextMenu.close();
-				if (invoker && document.contains(invoker)) {
-					try {
-						invoker.focus();
-					} catch {}
-				}
+				closeAndRestoreFocus();
 				break;
 			}
 			case 'Enter':

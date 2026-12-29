@@ -9,7 +9,8 @@
 	import KeyValue from '../parts/KeyValue.svelte';
 	import OutputBlock from '../parts/OutputBlock.svelte';
 	import ToolFileHeader from '../parts/ToolFileHeader.svelte';
-	import { asRecord, formatDecimal, resultText, str, type ToolRenderProps } from '../types';
+	import { formatBytes } from '../categories';
+	import { asRecord, resultText, str, type ToolRenderProps } from '../types';
 
 	let { args, result, origin }: ToolRenderProps = $props();
 
@@ -29,9 +30,7 @@
 			// `Blob` conta i byte senza allocare un buffer copia grande quanto il
 			// file ad ogni ricalcolo reattivo, a differenza di `TextEncoder.encode`.
 			const byteLen = new Blob([content]).size;
-			if (byteLen < 1024) return `${byteLen} B`;
-			if (byteLen < 1024 * 1024) return `${formatDecimal(byteLen / 1024, 1)} KB`;
-			return `${formatDecimal(byteLen / (1024 * 1024), 1)} MB`;
+			return formatBytes(byteLen);
 		}
 		return undefined;
 	});

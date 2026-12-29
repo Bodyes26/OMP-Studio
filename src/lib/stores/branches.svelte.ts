@@ -59,6 +59,19 @@ function entryKey(path: string, machine: MachineId): string {
 	return `${machine}|${normalizeProjectPath(path).toLowerCase()}`;
 }
 
+function newEntry(path: string, machine: MachineId, project: Project): BranchEntry {
+	return {
+		path,
+		machine,
+		paths: worktreePaths(project),
+		overview: null,
+		loading: false,
+		error: null,
+		loadedAt: 0,
+		seen: {}
+	};
+}
+
 /**
  * Rami tolti dalla barra dall'utente (RAM-020). La chiusura non tocca Git:
  * vive qui, per progetto, e sopravvive al riavvio come le altre preferenze di
@@ -181,16 +194,7 @@ class BranchStore {
 		const machine = (project.machineId ?? LOCAL_MACHINE) as MachineId;
 		const key = entryKey(path, machine);
 		if (!this.entries[key]) {
-			this.entries[key] = {
-				path,
-				machine,
-				paths: worktreePaths(project),
-				overview: null,
-				loading: false,
-				error: null,
-				loadedAt: 0,
-				seen: {}
-			};
+			this.entries[key] = newEntry(path, machine, project);
 		}
 		const paths = worktreePaths(project);
 		const entry = this.entries[key];
@@ -226,16 +230,7 @@ class BranchStore {
 		}
 
 		if (!this.entries[key]) {
-			this.entries[key] = {
-				path,
-				machine,
-				paths: worktreePaths(project),
-				overview: null,
-				loading: false,
-				error: null,
-				loadedAt: 0,
-				seen: {}
-			};
+			this.entries[key] = newEntry(path, machine, project);
 		}
 		const paths = worktreePaths(project);
 		const seen = this.seenAt(paths, machine);

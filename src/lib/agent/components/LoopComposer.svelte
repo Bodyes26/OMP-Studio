@@ -16,6 +16,7 @@
 		draftCommand,
 		formatElapsed,
 		isLoopActive,
+		loopEndText,
 		loopSegments,
 		sameLimit,
 		type LoopBetween,
@@ -226,26 +227,7 @@
 		return n === 1 ? m.loop_limit_one_iteration() : m.loop_limit_iterations({ count: n });
 	}
 
-	const endMessage = $derived.by(() => {
-		if (!loop?.end) return '';
-		const cmd = loop.condition?.command ?? '';
-		switch (loop.end.reason) {
-			case 'limit':
-				return m.loop_end_limit({ count: loop.limit?.kind === 'iterations' ? loop.limit.initial : loop.giro });
-			case 'duration':
-				return m.loop_end_duration();
-			case 'condition':
-				return loop.condition?.until
-					? m.loop_end_condition_until({ cmd })
-					: m.loop_end_condition_while({ cmd, exit: String(loop.end.exit ?? 1) });
-			case 'condition-timeout':
-				return m.loop_end_timeout({ cmd });
-			case 'condition-error':
-				return m.loop_end_error({ cmd, exit: String(loop.end.exit ?? '?'), detail: loop.end.detail ?? '' });
-			default:
-				return m.loop_end_stopped({ giro: loop.giro });
-		}
-	});
+	const endMessage = $derived(loop ? loopEndText(loop) : '');
 </script>
 
 {#snippet condText(cmd: string, until: boolean)}

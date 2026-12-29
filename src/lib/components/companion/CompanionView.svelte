@@ -1022,6 +1022,12 @@
 		}
 	}
 
+	function findAttentionRequest(projectId: string, laneId?: string | null): AttentionRequest | undefined {
+		return companionStore.attentionRequests.find(
+			(r) => r.projectId === projectId && (!laneId || (r.laneId ?? 'main') === laneId)
+		);
+	}
+
 	function handleRunTask(projectId: string, taskId: string) {
 		void companionStore.runTask(projectId, taskId, false);
 	}
@@ -1035,9 +1041,7 @@
 	) {
 		delete replyDrafts[askKey(projectId, laneId)];
 		delete customReplies[askKey(projectId, laneId)];
-		const targetReq = companionStore.attentionRequests.find(
-			(r) => r.projectId === projectId && (!laneId || (r.laneId ?? 'main') === laneId)
-		);
+		const targetReq = findAttentionRequest(projectId, laneId);
 		const targetReqId = requestId ?? targetReq?.pendingUi?.requestId;
 
 		presentation.selectedProjectId = null;
@@ -1090,11 +1094,7 @@
 		presentation.selectedProjectId = null;
 		presentation.selectedRequestId = null;
 		delete customReplies[askKey(projectId, laneId)];
-		const targetReqId =
-			requestId ??
-			companionStore.attentionRequests.find(
-				(r) => r.projectId === projectId && (!laneId || (r.laneId ?? 'main') === laneId)
-			)?.pendingUi?.requestId;
+		const targetReqId = requestId ?? findAttentionRequest(projectId, laneId)?.pendingUi?.requestId;
 		if (targetReqId) {
 			const handled = await companionStore.respondPrompt(targetReqId, { action: 'confirm', confirmed }, laneId);
 			if (handled) return;
@@ -1110,11 +1110,7 @@
 		presentation.selectedProjectId = null;
 		presentation.selectedRequestId = null;
 		delete customReplies[askKey(projectId, laneId)];
-		const targetReqId =
-			requestId ??
-			companionStore.attentionRequests.find(
-				(r) => r.projectId === projectId && (!laneId || (r.laneId ?? 'main') === laneId)
-			)?.pendingUi?.requestId;
+		const targetReqId = requestId ?? findAttentionRequest(projectId, laneId)?.pendingUi?.requestId;
 		if (targetReqId) {
 			const handled = await promptBus.cancelRequest(targetReqId, { projectId, laneId });
 			if (handled) companionStore.clearAttentionRequest(projectId, laneId, targetReqId);
@@ -1129,9 +1125,7 @@
 		requestId?: string | null,
 		note?: string
 	) {
-		const request = companionStore.attentionRequests.find(
-			(req) => req.projectId === projectId && (!laneId || (req.laneId ?? 'main') === laneId)
-		);
+		const request = findAttentionRequest(projectId, laneId);
 		let value = (replyDrafts[askKey(projectId, laneId)] ?? request?.pendingUi.prefill ?? '').trim();
 		if (note?.trim()) {
 			const suffix = m.l10n_cmp_companion_note_suffix({ note: note.trim() });

@@ -558,14 +558,7 @@ export class RelayStore {
 		/** Quando il telefono ha messo in coda il lavoro: `delivery.queuedAt`. */
 		createdAt: number;
 	}> {
-		if (this.closed) return [];
-		const rows = this.db
-			.query<RawDeferredRow, [string]>(
-				`SELECT d.* FROM deferred_commands d
-				 INNER JOIN devices v ON v.id = d.device_id AND v.revoked = 0
-				 WHERE d.host_id = ? ORDER BY d.created_at ASC, d.rowid ASC;`
-			)
-			.all(hostId);
+		const rows = this.deferredRows(hostId);
 		const out: Array<{
 			commandId: string;
 			deviceId: string;
@@ -598,14 +591,7 @@ export class RelayStore {
 	 * revocato) non compare come «in attesa».
 	 */
 	listDeferredSummaries(hostId: string): RemoteDeferredTask[] {
-		if (this.closed) return [];
-		const rows = this.db
-			.query<RawDeferredRow, [string]>(
-				`SELECT d.* FROM deferred_commands d
-				 INNER JOIN devices v ON v.id = d.device_id AND v.revoked = 0
-				 WHERE d.host_id = ? ORDER BY d.created_at ASC, d.rowid ASC;`
-			)
-			.all(hostId);
+		const rows = this.deferredRows(hostId);
 		return rows.map((row) => ({
 			commandId: row.command_id,
 			projectId: row.project_id,
@@ -615,6 +601,16 @@ export class RelayStore {
 		}));
 	}
 
+	private deferredRows(hostId: string): RawDeferredRow[] {
+		if (this.closed) return [];
+		return this.db
+			.query<RawDeferredRow, [string]>(
+				`SELECT d.* FROM deferred_commands d
+				 INNER JOIN devices v ON v.id = d.device_id AND v.revoked = 0
+				 WHERE d.host_id = ? ORDER BY d.created_at ASC, d.rowid ASC;`
+			)
+			.all(hostId);
+	}
 	/** Righe valide nell'outbox di una macchina: quelle consegnabili (RV-R1). */
 	countDeferredForHost(hostId: string): number {
 		if (this.closed) return 0;

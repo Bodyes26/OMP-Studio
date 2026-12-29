@@ -278,6 +278,12 @@ export class SessionRegistry<T extends AgentSessionLike = AgentSession> {
 		await Promise.allSettled(all.map((session) => session.close()));
 	}
 
+	private matchesProjectLane(session: T, projectId: string, laneId?: string): boolean {
+		if (session.projectKey.trim().toLowerCase() !== projectId.trim().toLowerCase()) return false;
+		if (laneId && (session.laneId ?? 'main').trim().toLowerCase() !== laneId.trim().toLowerCase()) return false;
+		return true;
+	}
+
 	/**
 	 * Instrada una risposta UI (ask, select, confirm, wizard, cancel) alla sessione corretta.
 	 *
@@ -328,12 +334,7 @@ export class SessionRegistry<T extends AgentSessionLike = AgentSession> {
 				// consegnava la risposta di una domanda scaduta a quella nuova.
 				return false;
 			}
-			if (target.projectKey.trim().toLowerCase() !== projectId.trim().toLowerCase()) {
-				return false;
-			}
-			if (laneId && (target.laneId ?? 'main').trim().toLowerCase() !== laneId.trim().toLowerCase()) {
-				return false;
-			}
+			if (!this.matchesProjectLane(target, projectId, laneId)) return false;
 			if (sessionId && target.sessionId && target.sessionId !== sessionId) {
 				return false;
 			}
@@ -342,12 +343,7 @@ export class SessionRegistry<T extends AgentSessionLike = AgentSession> {
 		if (!target && sessionId) {
 			target = this.findSessionById(sessionId);
 			if (target) {
-				if (target.projectKey.trim().toLowerCase() !== projectId.trim().toLowerCase()) {
-					return false;
-				}
-				if (laneId && (target.laneId ?? 'main').trim().toLowerCase() !== laneId.trim().toLowerCase()) {
-					return false;
-				}
+				if (!this.matchesProjectLane(target, projectId, laneId)) return false;
 			}
 		}
 

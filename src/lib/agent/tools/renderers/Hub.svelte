@@ -9,7 +9,8 @@
 	import { agentUiHooks } from '../../ui-context';
 	import KeyValue from '../parts/KeyValue.svelte';
 	import OutputBlock from '../parts/OutputBlock.svelte';
-	import StatusMark, { type StatusMarkType } from '#lib/ui/StatusMark.svelte';
+	import StatusMark from '#lib/ui/StatusMark.svelte';
+	import { toStatusMarkStatus } from '../../taskRow';
 	import {
 		asRecord,
 		formatDuration,
@@ -37,29 +38,6 @@
 	const stdinText = $derived(str(args.text));
 	const signal = $derived(str(args.signal));
 	const keys = $derived(strList(args.keys));
-
-	function toStatusMarkStatus(status?: string): StatusMarkType {
-		switch (status?.toLowerCase()) {
-			case 'completed':
-			case 'success':
-			case 'done':
-				return 'completed';
-			case 'failed':
-			case 'error':
-				return 'failed';
-			case 'running':
-			case 'in_progress':
-				return 'running';
-			case 'blocked':
-				return 'blocked';
-			case 'aborted':
-			case 'cancelled':
-			case 'abandoned':
-				return 'aborted';
-			default:
-				return 'pending';
-		}
-	}
 
 	const argsRows = $derived.by(() => {
 		const rows: { key: string; value: string }[] = [];

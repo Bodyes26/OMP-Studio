@@ -8,6 +8,7 @@
  * - non cancella/ripristina nulla se qualcun altro ha cambiato lo schedule.
  */
 
+import { clipLine, compactText } from '../utils/format.ts';
 import type { ImageContent } from './wire.ts';
 import type { StudioTask, TaskSchedule } from '../stores/taskSerialization.ts';
 import { sameFieldValue } from '../stores/taskSerialization.ts';
@@ -51,19 +52,9 @@ export interface HomeRowText {
 	preview: string;
 }
 
-function compactText(text: string): string {
-	return text.replace(/\s+/g, ' ').trim();
-}
-
-function clipText(text: string, max: number): string {
-	const compact = compactText(text);
-	if (compact.length <= max) return compact;
-	return `${compact.slice(0, Math.max(0, max - 1)).trimEnd()}\u2026`;
-}
-
 function makeText(title: string, preview: string): HomeRowText {
 	const cleanTitle = compactText(title);
-	const cleanPreview = clipText(preview, HOME_ROW_PREVIEW_MAX_CHARS);
+	const cleanPreview = clipLine(preview, HOME_ROW_PREVIEW_MAX_CHARS, true);
 	return {
 		title: cleanTitle,
 		preview: cleanPreview === cleanTitle ? '' : cleanPreview

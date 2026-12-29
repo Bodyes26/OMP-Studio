@@ -1,3 +1,4 @@
+import { formatContextTokens } from '../models/modelPicker.ts';
 /**
  * Testi e toni degli stati dei modelli gratuiti, in un solo posto.
  *
@@ -56,7 +57,7 @@ export function exclusionText(exclusion: Exclusion): string {
 		case 'notText':
 			return m.free_status_ineligible_not_text();
 		case 'contextTooSmall':
-			return m.free_status_ineligible_context_small({ context: formatContext(exclusion.context) });
+			return m.free_status_ineligible_context_small({ context: formatContextTokens(exclusion.context) });
 		case 'contextUnknown':
 			return m.free_status_ineligible_context_unknown();
 		case 'expired':
@@ -248,11 +249,4 @@ export function formatDateTime(ms: number | null | undefined): string {
 	const date = new Date(ms);
 	if (Number.isNaN(date.getTime())) return '';
 	return new Intl.DateTimeFormat(getLocale() || 'en', { dateStyle: 'short', timeStyle: 'short' }).format(date);
-}
-
-export function formatContext(tokens: number | null | undefined): string {
-	if (!tokens) return '';
-	if (tokens >= 1_000_000) return `${Math.round(tokens / 1_000_000)}M`;
-	if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
-	return String(tokens);
 }

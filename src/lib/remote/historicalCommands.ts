@@ -15,7 +15,7 @@ import type {
 	RemoteSessionPage,
 	RemoteSessionSummary
 } from '$remote-protocol';
-import { projectStore } from '#lib/stores/projects.svelte.ts';
+import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
 import { laneStore } from '#lib/stores/lanes.svelte.ts';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { taskStore, type TaskSessionOrigin } from '#lib/stores/tasks.svelte.ts';
@@ -285,21 +285,7 @@ export function rawMessagesToTranscriptEntries(
 	return entries;
 }
 
-/**
- * Restituisce l'elenco paginato delle sessioni di un progetto, includendo
- * la Principale, i worktree attivi e le sessioni persistite dei task storici.
- */
-export async function listRemoteSessions(
-	projectId: string,
-	before: string | null,
-	limit: number,
-	query?: string
-): Promise<RemoteSessionPage> {
-	const project = projectStore.projects.find((p) => p.id === projectId);
-	if (!project) {
-		throw new RemoteCommandFailure('not_found', m.l10n_lab_remote_project_not_found({ project: projectId }));
-	}
-
+function resolveSessionRoots(project: Project) {
 	const canonicalPath = project.canonicalProjectPath || project.id;
 
 	// Raccogli tutte le radici note (principale + worktree attivi e storici)
@@ -317,6 +303,26 @@ export async function listRemoteSessions(
 			worktreePaths.add(origin.workspacePath);
 		}
 	}
+
+	return { canonicalPath, projectLanes, taskOrigins, worktreePaths };
+}
+
+/**
+ * Restituisce l'elenco paginato delle sessioni di un progetto, includendo
+ * la Principale, i worktree attivi e le sessioni persistite dei task storici.
+ */
+export async function listRemoteSessions(
+	projectId: string,
+	before: string | null,
+	limit: number,
+	query?: string
+): Promise<RemoteSessionPage> {
+	const project = projectStore.projects.find((p) => p.id === projectId);
+	if (!project) {
+		throw new RemoteCommandFailure('not_found', m.l10n_lab_remote_project_not_found({ project: projectId }));
+	}
+
+	const { canonicalPath, projectLanes, taskOrigins, worktreePaths } = resolveSessionRoots(project);
 
 	const trimmedQuery = query?.trim() || '';
 	const sessionsMap = new Map<string, { entry?: SessionEntry; origin?: TaskSessionOrigin }>();
@@ -442,20 +448,7 @@ export async function remoteSessionHistory(
 		throw new RemoteCommandFailure('not_found', m.l10n_lab_remote_project_not_found({ project: projectId }));
 	}
 
-	const canonicalPath = project.canonicalProjectPath || project.id;
-	const worktreePaths = new Set<string>();
-	const projectLanes = laneStore.lanesFor(project.id as ProjectId);
-	for (const lane of projectLanes) {
-		if (lane.kind === 'git' && lane.laneId !== 'main' && lane.workspacePath) {
-			worktreePaths.add(lane.workspacePath);
-		}
-	}
-	const taskOrigins = taskStore.originsFor(canonicalPath);
-	for (const origin of taskOrigins) {
-		if (origin.workspacePath) {
-			worktreePaths.add(origin.workspacePath);
-		}
-	}
+	const { canonicalPath, projectLanes, worktreePaths } = resolveSessionRoots(project);
 
 	// Controlla se la sessione richiesta e' quella attualmente aperta in memoria
 	let activeEntries: TranscriptEntry[] | null = null;

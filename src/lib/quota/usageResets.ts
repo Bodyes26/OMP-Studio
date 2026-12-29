@@ -42,20 +42,7 @@ export interface ResetProviderPolicy {
 
 export type ResetSettingsMap = Record<ResetProviderId, ResetProviderPolicy>;
 
-export interface ResetCreditItem {
-	id?: string;
-	title?: string;
-	program?: string;
-	status?: string;
-	remainingCount?: number;
-	usable?: boolean;
-	requiresLimit?: boolean;
-	clears?: string[];
-	blocking?: string[];
-	usedFractions?: Record<string, number>;
-	grantedAt?: string;
-	expiresAt?: string;
-}
+export type ResetCreditItem = NonNullable<NonNullable<QuotaReport['resetCredits']>['credits']>[number];
 
 export interface ResetAccountRaw {
 	provider: string;
@@ -472,16 +459,7 @@ function buildSingleSummary(
 	nowMs: number,
 	fallbackIndex: number
 ): AccountResetSummary {
-	const reportReset = report?.resetCredits as
-		| {
-				availableCount?: number;
-				redeemableCount?: number;
-				eligible?: boolean;
-				reason?: string;
-				nextCreditId?: string;
-				credits?: ResetCreditItem[];
-		  }
-		| undefined;
+	const reportReset = report?.resetCredits;
 
 	const rawAvailable = account?.availableCount ?? reportReset?.availableCount ?? 0;
 	const bankedCount = Math.max(0, Math.trunc(rawAvailable));

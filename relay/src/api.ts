@@ -119,9 +119,9 @@ function getRelayOrigin(req: Request): string {
 	return `${scheme}://${host}`.toLowerCase();
 }
 
-function isSameOrigin(req: Request): boolean {
+function isSameOrigin(req: Request, allowMissing = false): boolean {
 	const origin = req.headers.get('origin');
-	if (!origin) return false;
+	if (!origin) return allowMissing;
 	return origin.toLowerCase() === getRelayOrigin(req);
 }
 
@@ -145,6 +145,28 @@ function parseCookies(header: string | null): Record<string, string> {
 		}
 	}
 	return cookies;
+}
+
+function authenticatedMutation(req: Request, store: RelayStore): DeviceRecord | Response {
+	if (!isSameOrigin(req)) return apiError('forbidden_origin', 'Invalid Origin header', 403);
+	return authenticateDevice(req, store) ?? apiError('unauthorized', 'Unauthorized session', 401);
+}
+
+function issueCode(store: RelayStore, id: string, issuer: 'host' | 'device', kind: PairingKind): Response {
+	const now = Date.now();
+	store.prunePairingCodes(now);
+	const host = issuer === 'host';
+	const count = host ? store.countActiveCodesForHost(id, now) : store.countActiveCodesForDevice(id, now);
+	if (count >= MAX_ACTIVE_CODES_PER_DEVICE) {
+		return apiError('rate_limited', `Too many active pairing codes for ${host ? 'this host' : 'device'}`, 429);
+	}
+	const normalized = normalizePairingCode(generatePairingCode());
+	if (!normalized) return apiError('bad_request', 'Failed to generate code', 400);
+	const expiresAt = now + PAIRING_CODE_TTL_MS;
+	if (host) store.createHostPairingCode(hashSecret(normalized), id, expiresAt);
+	else store.createPairingCode(hashSecret(normalized), kind, id, expiresAt);
+	const resBody: CreateCodeResponse = { code: formatPairingCode(normalized), kind, expiresAt };
+	return Response.json(resBody, { headers: BASE_HEADERS });
 }
 
 async function parseBody<T>(req: Request): Promise<T | null> {
@@ -303,8 +325,7 @@ export async function handleRequest(
 	if (pathname === API.pairDevice) {
 		if (req.method !== 'POST') return new Response('Method not allowed', { status: 405, headers: BASE_HEADERS });
 
-		const origin = req.headers.get('origin');
-		if (origin && origin.toLowerCase() !== getRelayOrigin(req)) {
+		if (!isSameOrigin(req, true)) {
 			return apiError('forbidden_origin', 'Invalid Origin header', 403);
 		}
 
@@ -361,8 +382,7 @@ export async function handleRequest(
 	if (pathname === API.pairHost) {
 		if (req.method !== 'POST') return new Response('Method not allowed', { status: 405, headers: BASE_HEADERS });
 
-		const origin = req.headers.get('origin');
-		if (origin && origin.toLowerCase() !== getRelayOrigin(req)) {
+		if (!isSameOrigin(req, true)) {
 			return apiError('forbidden_origin', 'Invalid Origin header', 403);
 		}
 
@@ -425,10 +445,8 @@ export async function handleRequest(
 	// Logout e revoca del dispositivo corrente.
 	if (pathname === API.logout) {
 		if (req.method !== 'POST') return new Response('Method not allowed', { status: 405, headers: BASE_HEADERS });
-		if (!isSameOrigin(req)) return apiError('forbidden_origin', 'Invalid Origin header', 403);
-
-		const device = authenticateDevice(req, store);
-		if (!device) return apiError('unauthorized', 'Unauthorized session', 401);
+		const device = authenticatedMutation(req, store);
+		if (device instanceof Response) return device;
 
 		invalidateDevice(device.id, store, socketHub, previews);
 
@@ -453,26 +471,7 @@ export async function handleRequest(
 		const device = authenticateDevice(req, store);
 		if (!device) return apiError('unauthorized', 'Unauthorized session', 401);
 
-		const now = Date.now();
-		// Elimina codici usati o scaduti prima di valutare la quota attiva
-		store.prunePairingCodes(now);
-
-		if (store.countActiveCodesForDevice(device.id, now) >= MAX_ACTIVE_CODES_PER_DEVICE) {
-			return apiError('rate_limited', 'Too many active pairing codes for device', 429);
-		}
-
-		const rawCode = generatePairingCode();
-		const normalized = normalizePairingCode(rawCode);
-		if (!normalized) return apiError('bad_request', 'Failed to generate code', 400);
-		const expiresAt = now + PAIRING_CODE_TTL_MS;
-		store.createPairingCode(hashSecret(normalized), body.kind as PairingKind, device.id, expiresAt);
-
-		const resBody: CreateCodeResponse = {
-			code: formatPairingCode(normalized),
-			kind: body.kind,
-			expiresAt
-		};
-		return Response.json(resBody, { headers: BASE_HEADERS });
+		return issueCode(store, device.id, 'device', body.kind);
 	}
 
 	// ---------------------------------------------------------------------------
@@ -500,18 +499,7 @@ export async function handleRequest(
 		if (!body || body.kind !== 'device') {
 			return apiError('bad_request', 'Hosts can only create device codes', 400);
 		}
-		const now = Date.now();
-		store.prunePairingCodes(now);
-		if (store.countActiveCodesForHost(host.id, now) >= MAX_ACTIVE_CODES_PER_DEVICE) {
-			return apiError('rate_limited', 'Too many active pairing codes for this host', 429);
-		}
-		const rawCode = generatePairingCode();
-		const normalized = normalizePairingCode(rawCode);
-		if (!normalized) return apiError('bad_request', 'Failed to generate code', 400);
-		const expiresAt = now + PAIRING_CODE_TTL_MS;
-		store.createHostPairingCode(hashSecret(normalized), host.id, expiresAt);
-		const resBody: CreateCodeResponse = { code: formatPairingCode(normalized), kind: 'device', expiresAt };
-		return Response.json(resBody, { headers: BASE_HEADERS });
+		return issueCode(store, host.id, 'host', 'device');
 	}
 
 	// R-MI-55: deposito del codice corto, ancorato all'host che lo deposita.
@@ -672,10 +660,8 @@ export async function handleRequest(
 	// Revoca di un dispositivo specifico.
 	if (pathname.startsWith('/v1/devices/')) {
 		if (req.method !== 'DELETE') return new Response('Method not allowed', { status: 405, headers: BASE_HEADERS });
-		if (!isSameOrigin(req)) return apiError('forbidden_origin', 'Invalid Origin header', 403);
-
-		const currentDevice = authenticateDevice(req, store);
-		if (!currentDevice) return apiError('unauthorized', 'Unauthorized session', 401);
+		const currentDevice = authenticatedMutation(req, store);
+		if (currentDevice instanceof Response) return currentDevice;
 
 		const targetId = pathname.slice('/v1/devices/'.length);
 		if (!invalidateDevice(targetId, store, socketHub, previews)) {
@@ -697,10 +683,8 @@ export async function handleRequest(
 	// Eliminazione e revoca di una macchina registrata.
 	if (pathname.startsWith('/v1/hosts/')) {
 		if (req.method !== 'DELETE') return new Response('Method not allowed', { status: 405, headers: BASE_HEADERS });
-		if (!isSameOrigin(req)) return apiError('forbidden_origin', 'Invalid Origin header', 403);
-
-		const currentDevice = authenticateDevice(req, store);
-		if (!currentDevice) return apiError('unauthorized', 'Unauthorized session', 401);
+		const currentDevice = authenticatedMutation(req, store);
+		if (currentDevice instanceof Response) return currentDevice;
 
 		const targetId = pathname.slice('/v1/hosts/'.length);
 		socketHub.closeHostIfConnected(targetId, CloseCode.revoked, 'host deleted');
@@ -727,10 +711,8 @@ export async function handleRequest(
 
 	// Registrazione di una sottoscrizione Web Push.
 	if (pathname === API.pushSubscriptions && req.method === 'POST') {
-		if (!isSameOrigin(req)) return apiError('forbidden_origin', 'Invalid Origin header', 403);
-
-		const device = authenticateDevice(req, store);
-		if (!device) return apiError('unauthorized', 'Unauthorized session', 401);
+		const device = authenticatedMutation(req, store);
+		if (device instanceof Response) return device;
 
 		const body = await parseBody<SavePushSubscriptionRequest>(req);
 		if (
@@ -766,10 +748,8 @@ export async function handleRequest(
 
 	// Cancellazione di una o tutte le sottoscrizioni Web Push del dispositivo.
 	if (pathname === API.pushSubscriptions && req.method === 'DELETE') {
-		if (!isSameOrigin(req)) return apiError('forbidden_origin', 'Invalid Origin header', 403);
-
-		const device = authenticateDevice(req, store);
-		if (!device) return apiError('unauthorized', 'Unauthorized session', 401);
+		const device = authenticatedMutation(req, store);
+		if (device instanceof Response) return device;
 
 		const body = await parseBody<DeletePushSubscriptionRequest>(req);
 		store.deletePushSubscriptionsForDevice(device.id, body?.endpoint);
@@ -781,10 +761,8 @@ export async function handleRequest(
 	// propria (vedi `servePreview`), che la PWA stessa non ammette per i suoi script.
 	if (pathname === API.preview) {
 		if (req.method !== 'POST') return new Response('Method not allowed', { status: 405, headers: BASE_HEADERS });
-		if (!isSameOrigin(req)) return apiError('forbidden_origin', 'Invalid Origin header', 403);
-
-		const device = authenticateDevice(req, store);
-		if (!device) return apiError('unauthorized', 'Unauthorized session', 401);
+		const device = authenticatedMutation(req, store);
+		if (device instanceof Response) return device;
 
 		// S11-L2: la generazione si legge prima del corpo. Se il telefono viene
 		// revocato mentre la risposta e' in volo, `put` la trova cambiata e non

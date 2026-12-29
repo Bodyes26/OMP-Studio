@@ -1,5 +1,5 @@
-import { remoteBridge, type HandoffCode, type HostPhone, type RemoteStatus } from '#lib/remote/bridge.ts';
-import { normalizePairingCode, type RemoteCaptureResult } from '$remote-protocol';
+import { remoteBridge, type HostPhone, type RemoteStatus } from '#lib/remote/bridge.ts';
+import { normalizePairingCode, type HandoffCreateResponse, type RemoteCaptureResult } from '$remote-protocol';
 import { invoke, type UnlistenFn } from '#lib/backend/ipc.ts';
 import { m } from '#lib/paraglide/messages.js';
 
@@ -175,7 +175,7 @@ export class RemoteStore {
 	}
 
 	/** R-REM-37: QR monouso per il punto della chat (non è un codice di abbinamento). */
-	async createHandoff(projectId: string, laneId: string, messageId: string): Promise<HandoffCode | null> {
+	async createHandoff(projectId: string, laneId: string, messageId: string): Promise<HandoffCreateResponse | null> {
 		this.actionError = null;
 		try {
 			return await this.bridge.createHandoff(projectId, laneId, messageId);

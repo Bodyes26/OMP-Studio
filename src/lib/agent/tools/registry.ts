@@ -6,6 +6,8 @@
 
 import Generic from './Generic.svelte';
 import type { ToolRenderer } from './types';
+// Gli alias vivono in categories con la canonicalizzazione: una sola mappa.
+import { TOOL_ALIASES } from './categories';
 
 import AstEdit from './renderers/AstEdit.svelte';
 import AstGrep from './renderers/AstGrep.svelte';
@@ -93,37 +95,10 @@ const REGISTRY: Record<string, ToolRenderer> = {
 	yield: { component: Yield, expandable: true }
 };
 
-/**
- * Nomi alternativi con cui gli stessi tool si presentano. Tenerli separati
- * dal registro rende visibile quali sono alias e quali renderer veri.
- */
-const ALIASES: Record<string, string> = {
-	astedit: 'ast_edit',
-	'ast-edit': 'ast_edit',
-	astgrep: 'ast_grep',
-	'ast-grep': 'ast_grep',
-	'generate-image': 'generate_image',
-	generateimage: 'generate_image',
-	'inspect-image': 'inspect_image',
-	inspectimage: 'inspect_image',
-	'web-search': 'web_search',
-	websearch: 'web_search',
-	'report-tool-issue': 'report_issue',
-	report_tool_issue: 'report_issue',
-	'memory-recall': 'recall',
-	memory_recall: 'recall',
-	'memory-reflect': 'reflect',
-	memory_reflect: 'reflect',
-	'memory-retain': 'retain',
-	memory_retain: 'retain',
-	propose: 'resolve',
-	reject: 'resolve'
-};
-
 export function rendererFor(toolName: string): ToolRenderer {
 	const direct = REGISTRY[toolName];
 	if (direct) return direct;
-	const aliased = ALIASES[toolName.toLowerCase()];
+	const aliased = TOOL_ALIASES[toolName.toLowerCase()];
 	if (aliased) return REGISTRY[aliased] ?? GENERIC;
 	return GENERIC;
 }

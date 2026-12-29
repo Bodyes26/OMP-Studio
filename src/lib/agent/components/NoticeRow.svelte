@@ -16,7 +16,7 @@
 </script>
 
 <div
-	class="notice-row"
+	class="notice-row agent-trace-row"
 	class:rv-blur={fresh}
 	class:error={entry.level === 'error'}
 	class:warning={entry.level === 'warning'}
@@ -25,7 +25,7 @@
 >
 	<div class="main-line">
 		<div class="message-wrap">
-			<span class="level-icon" aria-hidden="true">
+			<span class="level-icon agent-trace-icon" aria-hidden="true">
 				{#if entry.level === 'error'}
 					<IconStatusFailed />
 				{:else if entry.level === 'warning'}
@@ -95,17 +95,6 @@
 </div>
 
 <style>
-	.notice-row {
-		width: 100%;
-		padding: 2px 0;
-		font-size: var(--text-trace);
-		line-height: 1.5;
-		color: var(--ink-muted);
-		display: flex;
-		flex-direction: column;
-		gap: 3px;
-	}
-
 	.main-line {
 		display: flex;
 		align-items: center;
@@ -121,17 +110,6 @@
 		gap: 6px;
 		min-width: 0;
 		flex: 1;
-	}
-
-	.level-icon {
-		--icon-size: 14px;
-		width: 14px;
-		height: 14px;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		flex-shrink: 0;
-		color: var(--ink-faint);
 	}
 
 	.notice-row.error .level-icon {

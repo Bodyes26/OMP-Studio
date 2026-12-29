@@ -192,6 +192,18 @@
 	);
 </script>
 
+{#snippet poolRow(row: FreeModelRow)}
+	<FreePoolRow
+		{row}
+		providerLabel={providerLabel(row)}
+		privacyUrl={privacyFor(row)}
+		{busy}
+		onPin={(selector) => void togglePinned(selector)}
+		onExclude={(selector) => void toggleExcludedModel(selector)}
+		onRetry={probe}
+	/>
+{/snippet}
+
 <div class="free-tab">
 	<header class="free-header">
 		<div class="header-glyph" aria-hidden="true"><IconGift /></div>
@@ -337,15 +349,7 @@
 			{:else if poolRows.length > 0}
 				<div class="pool-list">
 					{#each poolRows as row (row.selector)}
-						<FreePoolRow
-							{row}
-							providerLabel={providerLabel(row)}
-							privacyUrl={privacyFor(row)}
-							{busy}
-							onPin={(selector) => void togglePinned(selector)}
-							onExclude={(selector) => void toggleExcludedModel(selector)}
-							onRetry={probe}
-						/>
+						{@render poolRow(row)}
 					{/each}
 				</div>
 			{:else if view.models.length === 0}
@@ -361,15 +365,7 @@
 					<p class="out-desc">{m.free_pool_out_desc()}</p>
 					<div class="pool-list out-list">
 						{#each outRows as row (row.selector)}
-							<FreePoolRow
-								{row}
-								providerLabel={providerLabel(row)}
-								privacyUrl={privacyFor(row)}
-								{busy}
-								onPin={(selector) => void togglePinned(selector)}
-								onExclude={(selector) => void toggleExcludedModel(selector)}
-								onRetry={probe}
-							/>
+							{@render poolRow(row)}
 						{/each}
 					</div>
 				</details>

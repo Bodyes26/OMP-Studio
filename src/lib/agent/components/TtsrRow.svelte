@@ -9,12 +9,12 @@
 </script>
 
 <div
-	class="ttsr-row"
+	class="ttsr-row agent-trace-row"
 	class:rv-blur={fresh}
 	style={fresh ? '--dur: 400ms; --blur: 4px;' : undefined}
 >
-	<div class="main-line">
-		<span class="row-icon" aria-hidden="true">
+	<div class="main-line agent-trace-main">
+		<span class="row-icon agent-trace-icon" aria-hidden="true">
 			<IconRule />
 		</span>
 		<span class="label">{m.rules_context_rules_title()}:</span>
@@ -31,34 +31,8 @@
 </div>
 
 <style>
-	.ttsr-row {
-		width: 100%;
-		padding: 2px 0;
-		font-size: var(--text-trace);
-		line-height: 1.5;
-		color: var(--ink-muted);
-		display: flex;
-		flex-direction: column;
-		gap: 3px;
-	}
-
 	.main-line {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		min-width: 0;
 		flex-wrap: wrap;
-	}
-
-	.row-icon {
-		--icon-size: 14px;
-		width: 14px;
-		height: 14px;
-		color: var(--ink-faint);
-		flex-shrink: 0;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
 	}
 
 	.label {

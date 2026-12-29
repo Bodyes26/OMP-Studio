@@ -140,7 +140,7 @@
 			</div>
 
 			<div class="countdown">
-				{t('codeExpiresIn', { time: formattedTime })}
+				{t('expiresIn', { time: formattedTime })}
 			</div>
 		</div>
 

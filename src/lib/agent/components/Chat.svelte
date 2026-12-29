@@ -212,7 +212,7 @@
 	$effect(() => {
 		if (!visible || readOnly) return;
 		if (projectSettle.takeChatFocus() && document.hasFocus()) {
-			void svelteTick().then(() => composerRef?.focus());
+			focusComposerSoon();
 		}
 	});
 	// Ganci condivisi passati via contesto: i componenti annidati non hanno
@@ -347,7 +347,7 @@
 	function minimizeAsk() {
 		if (!session.pendingUi) return;
 		askMinimizedRequestId = session.pendingUi.requestId;
-		if (visible && document.hasFocus()) void svelteTick().then(() => composerRef?.focus());
+		focusComposerSoon();
 	}
 	function openAsk() {
 		askMinimizedRequestId = null;
@@ -2234,9 +2234,7 @@
 					/>
 					<SchedulePopover
 						{session}
-						onClose={() => {
-							if (visible && document.hasFocus()) void svelteTick().then(() => composerRef?.focus());
-						}}
+						onClose={focusComposerSoon}
 					/>
 				<Composer
 					bind:this={composerRef}
@@ -2306,7 +2304,7 @@
 			{session}
 			onClose={() => {
 				session.branchPanelOpen = false;
-				if (visible && document.hasFocus()) void svelteTick().then(() => composerRef?.focus());
+				focusComposerSoon();
 			}}
 		/>
 	{/if}

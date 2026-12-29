@@ -1,0 +1,29 @@
+/* Feedback di programmazione condiviso da coda e Home: stesso testo e stesso
+   pulsante Annulla, prima copiati identici nei tre componenti. */
+.feedback-text {
+	min-width: 0;
+	color: var(--ink-muted);
+	font-size: var(--text-caption);
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+}
+
+.feedback-undo {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	min-height: 24px;
+	padding: 2px 6px;
+	border: 0;
+	border-radius: var(--radius-sm);
+	background: transparent;
+	color: var(--brand-ink);
+	font: inherit;
+	font-size: var(--text-caption);
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.feedback-undo:hover {
+	background: var(--bg-hover);
+}

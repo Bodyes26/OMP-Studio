@@ -1,14 +1,7 @@
 import type { ContextReport } from './contextReport';
-
-/** Dati della cache necessari al pannello, senza credenziali o dettagli RPC. */
-interface ContextCacheUsage {
-	input?: number;
-	output?: number;
-	cacheRead?: number;
-	cacheWrite?: number;
-	totalTokens?: number;
-	cttl?: { ephemeral5m?: number; ephemeral1h?: number };
-}
+import type { PromptCacheObservation } from './promptCache';
+import type { CacheWarmingInFlight, CacheWarmingLast } from './sessionModes';
+import type { CacheWarmingMode } from './wire';
 
 /** Contratto serializzabile del pannello: indipendente da sessioni, DOM e Tauri. */
 export interface ContextPanelState {
@@ -31,32 +24,13 @@ export interface ContextPanelState {
 	contextReportVersion: number;
 	sessionCost: number | null;
 	subagentCost: number;
-	promptCacheObservation: {
-		at: number;
-		provider?: string;
-		model?: string;
-		usage: ContextCacheUsage;
-	} | null;
+	promptCacheObservation: PromptCacheObservation | null;
 	promptCacheContextChanged: boolean;
-	cacheWarmingInFlight: {
-		phase: 'streaming' | 'idle';
-		provider: string;
-		model: string;
-		since: number;
-	} | null;
-	cacheWarmingLast: {
-		outcome: 'hit' | 'miss' | 'error' | 'aborted';
-		phase?: 'streaming' | 'idle';
-		provider?: string;
-		model?: string;
-		usage?: ContextCacheUsage;
-		cost?: number;
-		warmingStopReason?: string;
-		at: number;
-	} | null;
+	cacheWarmingInFlight: CacheWarmingInFlight | null;
+	cacheWarmingLast: CacheWarmingLast | null;
 }
 
-export type RemoteContextSnapshot = ContextPanelState & { cacheWarmingMode: 'off' | 'streaming' | 'idle' };
+export type RemoteContextSnapshot = ContextPanelState & { cacheWarmingMode: CacheWarmingMode };
 
 export type ContextPanelSession = ContextPanelState & {
 	availableCommands?: unknown;

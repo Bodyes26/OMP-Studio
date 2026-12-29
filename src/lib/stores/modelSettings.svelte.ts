@@ -15,6 +15,7 @@ import {
 	IconRoleAdvisor
 } from '../icons';
 import type {
+	ModelConfigDto,
 	ModelCost,
 	ModelThinkingInfo,
 	ModelDto,
@@ -103,30 +104,6 @@ export interface CustomProviderDef {
 
 export interface CustomProvidersFile {
 	providers: Record<string, CustomProviderDef>;
-}
-
-
-export interface ModelConfigDto {
-	/** Ruoli salvati in `config.yml` globale (non quelli effettivi della chat). */
-	modelRoles: Record<string, string>;
-	cycleOrder: string[];
-	disabledProviders: string[];
-	fallbackChains: Record<string, string[]>;
-	fallbackOn?: FallbackOnMode;
-	extraContextFiles?: string[];
-	defaultThinkingLevel?: string;
-	cacheWarming?: string;
-	modelPreset?: string;
-	effectiveModelPreset?: string;
-	modelPresets?: Record<string, ModelPresetDto>;
-	projectModelPresets?: Record<string, ModelPresetDto>;
-	modelRoleStorage?: ModelRoleStorage;
-	projectModelRoles?: Record<string, string | null>;
-	effectiveModelRoles?: Record<string, string>;
-	roleOrigins?: Record<string, 'project' | 'global'>;
-	projectPath?: string;
-	projectConfigPath?: string;
-	projectConfigError?: string;
 }
 
 /**

@@ -480,27 +480,23 @@ export function getCachedColorizedCode(code: string, language: string | undefine
 	const requested = (language ?? '').trim().toLowerCase();
 	if (!requested) return null;
 	const resolved = LANGUAGE_ALIASES[requested] ?? requested;
-	const cacheKey = `${resolved}:${code}`;
-	const cached = colorizeCache.get(cacheKey);
-	if (cached !== undefined) {
-		colorizeCache.delete(cacheKey);
-		colorizeCache.set(cacheKey, cached);
-		return cached;
-	}
-	return null;
+	return cachedColorization(`${resolved}:${code}`);
 }
 
+function cachedColorization(cacheKey: string): string | null {
+	const cached = colorizeCache.get(cacheKey);
+	if (cached === undefined) return null;
+	colorizeCache.delete(cacheKey);
+	colorizeCache.set(cacheKey, cached);
+	return cached;
+}
 export async function colorizeCode(code: string, language: string | undefined): Promise<string | null> {
 	const requested = (language ?? '').trim().toLowerCase();
 	if (!requested) return null;
 	const resolved = LANGUAGE_ALIASES[requested] ?? requested;
 	const cacheKey = `${resolved}:${code}`;
-	const cached = colorizeCache.get(cacheKey);
-	if (cached !== undefined) {
-		colorizeCache.delete(cacheKey);
-		colorizeCache.set(cacheKey, cached);
-		return cached;
-	}
+	const cached = cachedColorization(cacheKey);
+	if (cached !== null) return cached;
 
 	// Caricamento dinamico: Monaco pesa diversi megabyte e non deve essere
 	// caricato nel frame iniziale prima che un messaggio contenga codice.

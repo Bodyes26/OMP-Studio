@@ -19,7 +19,9 @@
 	import { pendingCalls, pendingCommandLabel, pendingSeconds } from '#lib/backend/pendingCalls.svelte.ts';
 	import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
 	import { pendingReasonText } from '#lib/stores/projectMachines.svelte.ts';
-	import { agoParts, machineState, type MachineDotState } from '#lib/stores/machineStatus.ts';
+	import { agoParts, machineState } from '#lib/stores/machineStatus.ts';
+	import { feedbackText } from './machineFeedbackText.ts';
+	import { stateLabel } from './machineStateLabel.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { i18n } from '#lib/i18n/i18n.svelte.ts';
 	import MachineGlyph from '#lib/ui/MachineGlyph.svelte';
@@ -50,16 +52,6 @@
 		const { value, unit } = agoParts(sinceMs);
 		if (unit === 'minute' && value === 0) return m.machines_ago_now();
 		return i18n.formatRelativeTime(-value, unit);
-	}
-
-	function stateLabel(state: MachineDotState): string {
-		switch (state) {
-			case 'online': return m.machines_state_online();
-			case 'waiting': return m.machines_response_waiting();
-			case 'relay': return m.machines_state_relay();
-			case 'incompatible': return m.machines_state_incompatible();
-			default: return m.machines_state_offline();
-		}
 	}
 
 	function routeText(peer: LinkedMachine): string {
@@ -151,32 +143,6 @@
 		}) : null;
 	}
 
-	/**
-	 * Conferma o attesa della destinazione; un messaggio locale non basta
-	 * (IMP-006). `failed` distingue l'errore, che non scade come una conferma.
-	 */
-	function feedbackOf(peer: LinkedMachine): { text: string; failed: boolean } | null {
-		const op = machineFeedback.latestFor(peer.id);
-		if (!op) return null;
-		if (op.phase === 'failed') {
-			return { text: m.machines_feedback_failed({ error: op.detail ?? '' }), failed: true };
-		}
-		const name = { name: peer.name };
-		const waiting = op.phase === 'waiting';
-		switch (op.kind) {
-			case 'prompt':
-				return { text: waiting ? m.machines_feedback_prompt_waiting(name) : m.machines_feedback_prompt_confirmed(name), failed: false };
-			case 'files':
-				return { text: waiting ? m.machines_feedback_files_waiting(name) : m.machines_feedback_files_confirmed(name), failed: false };
-			case 'session':
-				return { text: waiting ? m.machines_feedback_session_waiting(name) : m.machines_feedback_session_confirmed(name), failed: false };
-			case 'queue':
-				return { text: waiting ? m.machines_feedback_queue_waiting(name) : m.machines_feedback_queue_confirmed(name), failed: false };
-			case 'git':
-				return { text: waiting ? m.machines_feedback_git_waiting(name) : m.machines_feedback_git_confirmed(name), failed: false };
-		}
-	}
-
 	function openDevice(peer: LinkedMachine): void {
 		onClose?.();
 		settingsStore.openDevice('computer', peer.id);
@@ -229,7 +195,7 @@
 				{@const lines = copyLines(peer)}
 				{@const job = jobsText(peer)}
 				{@const update = updateText(peer)}
-				{@const feedback = feedbackOf(peer)}
+				{@const feedback = feedbackText(machineFeedback.latestFor(peer.id), peer.name)}
 				{@const pendingQueue = machineFeedback.activeFor(peer.id).filter((op) => op.kind === 'queue').length}
 				{@const wait = pendingCalls.waitingOn(peer.id)}
 				<button

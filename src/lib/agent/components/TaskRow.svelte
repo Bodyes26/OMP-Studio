@@ -14,7 +14,8 @@
 		type TaskRowModel,
 		type TaskRowStatus,
 		isPillStatus,
-		formatTokensMetric
+		formatTokensMetric,
+		toStatusMarkStatus
 	} from '../taskRow';
 	interface Props {
 		model: TaskRowModel;
@@ -74,11 +75,6 @@
 		}
 	}
 
-	function toStatusMarkStatus(status: TaskRowStatus) {
-		if (status === 'abandoned') return 'aborted';
-		return status;
-	}
-
 	const detailsLinger = new Lingering<boolean>();
 	$effect(() => {
 		detailsLinger.update((model.expandable && isExpanded) ? true : undefined);
@@ -111,6 +107,27 @@
 	</div>
 {/snippet}
 
+{#snippet rowCore()}
+	{@render glyphSlot()}
+	{@render rowMain()}
+
+	<span class="row-metric" class:is-empty={!model.metric} aria-hidden={!model.metric}>
+		{model.metric ?? ''}
+	</span>
+
+	{#if showGitDiff && gitDiff}
+		<GitDiffBadge additions={gitDiff.additions} deletions={gitDiff.deletions} />
+	{/if}
+
+	<span class="status-slot">
+		{#if isPillStatus(model.status) && model.status !== 'completed'}
+			<span class="status-pill status-{model.status}">
+				{statusLabel(model.status)}
+			</span>
+		{/if}
+	</span>
+{/snippet}
+
 <div
 	class="task-row status-{model.status} {className}"
 	class:is-expanded={isExpanded}
@@ -125,24 +142,7 @@
 				aria-expanded={isExpanded}
 				aria-controls={isExpanded ? detailsId : undefined}
 			>
-				{@render glyphSlot()}
-				{@render rowMain()}
-
-				<span class="row-metric" class:is-empty={!model.metric} aria-hidden={!model.metric}>
-					{model.metric ?? ''}
-				</span>
-
-				{#if showGitDiff && gitDiff}
-					<GitDiffBadge additions={gitDiff.additions} deletions={gitDiff.deletions} />
-				{/if}
-
-				<span class="status-slot">
-					{#if isPillStatus(model.status) && model.status !== 'completed'}
-						<span class="status-pill status-{model.status}">
-							{statusLabel(model.status)}
-						</span>
-					{/if}
-				</span>
+				{@render rowCore()}
 
 				<span class="chevron" class:expanded={isExpanded} aria-hidden="true">
 					<IconChevronRight />
@@ -150,24 +150,7 @@
 			</button>
 		{:else}
 			<div class="row-static">
-				{@render glyphSlot()}
-				{@render rowMain()}
-
-				<span class="row-metric" class:is-empty={!model.metric} aria-hidden={!model.metric}>
-					{model.metric ?? ''}
-				</span>
-
-				{#if showGitDiff && gitDiff}
-					<GitDiffBadge additions={gitDiff.additions} deletions={gitDiff.deletions} />
-				{/if}
-
-				<span class="status-slot">
-					{#if isPillStatus(model.status) && model.status !== 'completed'}
-						<span class="status-pill status-{model.status}">
-							{statusLabel(model.status)}
-						</span>
-					{/if}
-				</span>
+				{@render rowCore()}
 			</div>
 		{/if}
 
@@ -276,7 +259,8 @@
 		font-size: inherit;
 	}
 
-	.row-trigger {
+	.row-trigger,
+	.row-static {
 		display: flex;
 		align-items: center;
 		gap: var(--space-2, 8px);
@@ -303,19 +287,6 @@
 	}
 
 	.row-static {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2, 8px);
-		flex: 1;
-		min-width: 0;
-		min-height: 36px;
-		padding: 4px var(--space-2, 8px);
-		border-radius: var(--radius-md, 6px);
-		border: none;
-		background: transparent;
-		color: inherit;
-		font-size: inherit;
-		text-align: left;
 		cursor: default;
 	}
 

@@ -3,6 +3,7 @@
 	import { t, formatDateTime, formatDuration } from '#lib/automations/i18n.ts';
 	import type { AutomationDefinition, AutomationState } from '#lib/automations/types.ts';
 	import AutomationHistory from './AutomationHistory.svelte';
+	import { nextTabKey } from './tabKeys.ts';
 	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
 	import {
 		IconPlay,
@@ -37,17 +38,8 @@
 	);
 
 	function handleTabKeyDown(event: KeyboardEvent) {
-		if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-		if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-		event.preventDefault();
-		const index = detailTabs.indexOf(activeDetailTab);
-		const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
-		const next: DetailTab =
-			event.key === 'Home'
-				? detailTabs[0]
-				: event.key === 'End'
-					? detailTabs[detailTabs.length - 1]
-					: detailTabs[(index + step + detailTabs.length) % detailTabs.length];
+		const next = nextTabKey(event, detailTabs, activeDetailTab);
+		if (!next) return;
 		activeDetailTab = next;
 		document.getElementById(`detail-tab-${next}`)?.focus();
 	}
