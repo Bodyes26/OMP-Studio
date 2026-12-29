@@ -1632,7 +1632,7 @@
 		const lane = reviewingLane;
 		if (!project || !lane) return;
 		reviewingLane = null;
-		await laneLanding.askLaneToResolveConflicts(project.id, lane.laneId, prompt);
+		await laneLanding.resolveInLane(project, lane.laneId, prompt);
 	}
 	// La replica conserva l'id: l'ordine degli specchi cambia a ogni riepilogo.
 	// L'editor appartiene alla coda scelta all'apertura, non al primo id trovato.

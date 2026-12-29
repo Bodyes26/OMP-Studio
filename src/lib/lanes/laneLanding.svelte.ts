@@ -1,33 +1,37 @@
-// Servizio reattivo per l'integrazione delle corsie in un clic (Lane Landing).
+// Unione dei rami (RAM-033…RAM-039). L'unione la fa Studio, non un agente.
 //
-// Governa l'intero ciclo di atterraggio (landing) delle corsie:
-// 1. Controllo prerequisiti (conferma conflitti pregressi, stato agente principale).
-// 2. Chiusura ordinata o esenzione processi chiamante.
-// 3. Invocazione del comando Tauri `worktree_land` (squash deterministico in Rust).
-// 4. Gestione degli esiti (integrated, already_integrated, conflicts, queued, awaiting_confirm, nothing, error).
-// 5. Creazione e aggiornamento delle card reattive nella chat di Studio.
-// 6. Coda persistente con ripresa automatica ogni 15s o quando la sessione principale torna libera.
-// 7. Annullamento integrazione via `worktree_undo_land`.
-// Le richieste del bridge (`lane-bridge://request`) le smista
-// `agentLanes.svelte.ts`: qui arriva solo `land()` per `corsia_integra`.
+// Un'unione e' una richiesta con uno stato (`LaneUnion`), visibile nella chat
+// del ramo e in barra. Il giro la porta avanti a ogni cambiamento che conta:
+// main che finisce, main che chiede, file salvati, agente del ramo che
+// consegna. Va una alla volta per progetto e prima del prossimo task in coda.
+// Finita, toglie cartella e ramo da sola; tutto resta annullabile.
+//
+// Le richieste degli agenti (`corsia_integra`) entrano dalla stessa porta.
 
+import { untrack } from 'svelte';
 import { invoke } from '#lib/backend/ipc.ts';
-import { laneStore } from '#lib/stores/lanes.svelte.ts';
+import { linkStore } from '#lib/backend/link.svelte.ts';
+import { gitApiFor } from '#lib/git/api.ts';
+import { LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
+import { laneStore, type LaneRecord } from '#lib/stores/lanes.svelte.ts';
+import { branchStore } from '#lib/stores/branches.svelte.ts';
+import { gitStateStore } from '#lib/stores/gitState.svelte.ts';
 import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
-import type { ProjectId, LaneId } from '#lib/types/lanes.ts';
+import { MAIN_LANE_ID, type AgentLane, type ProjectId, type LaneId } from '#lib/types/lanes.ts';
 import type { AgentSession } from '#lib/agent/session.svelte.ts';
+import { noticeDeck, NOTICE_MS } from '#lib/ui/notices.svelte.ts';
 import { m } from '#lib/paraglide/messages.js';
-import {
-	ignoredFilesFromDetail,
-	ignoredFilesPreview,
-	laneBranchDeleteArgs,
-	worktreeErrorMessage
-} from './laneCleanup';
 import { landingNeedsUserConfirm } from './integrationGate';
 import { landRemoteLane } from './remoteLanes';
-import { confirmDeleteBranchAfterMerge } from '#lib/git/afterMerge.ts';
+import { closedBranches } from './closedBranches.svelte';
+import { peerClosures } from './peerClosure.svelte';
+import { stopLaneProcesses } from './processSupervisor';
+import {
+	holdsMain, isWaiting, readDecision, readTestReport, waitFor,
+	type MainState, type UnionStage
+} from './unionRules';
 
 export type LandCaller =
 	| { kind: 'gui' }
@@ -136,53 +140,74 @@ export type WorktreeLandOutcome =
 	| WorktreeLandOutcomeQueued
 	| WorktreeLandOutcomeNothing;
 
-export interface WorktreeUndoLandOutcome {
-	targetBranch: string;
-	head: string;
-	restoredBranch: string;
+
+/** Cio' che serve per togliere cartella e ramo dopo l'unione. */
+interface LandedUnion {
+	recordId: string;
+	tip: string | null;
+	commit: string | null;
+	previousTarget: string | null;
 }
 
-export interface QueuedLaneLanding {
+export interface LaneUnion {
 	projectId: string;
 	laneId: LaneId;
+	branch: string;
+	target: string;
+	stage: UnionStage;
+	/** Messaggio del commit. */
 	message: string;
-	reason: 'target_overlap' | 'main_busy';
+	requestedAt: number;
 	files: string[];
-	queuedAt: number;
-	confirmed?: boolean;
+	/** Ramo che viene prima, in `waiting_turn`. */
+	after: string | null;
+	error: string | null;
+	/** Test che non passa, come lo ha scritto l'agente. */
+	testDetail: string;
+	/** «Unisci adesso» davanti a una domanda di main. */
+	force: boolean;
+	/** Conflitti gia' decisi dall'utente. */
+	confirmed: boolean;
+	/** L'agente a cui si e' chiesto qualcosa ha cominciato a rispondere. */
+	started: boolean;
+	/** Ultima risposta dell'agente prima della richiesta: serve a riconoscere la nuova. */
+	baseline: string | null;
+	/** La corsia era ferma dopo la richiesta: se riparte, l'utente le ha scritto. */
+	settled: boolean;
+	/** Decisione presa con main: a lavoro finito si unisce senza richiedere. */
+	landWhenDone: boolean;
+	attempts: number;
+	landed: LandedUnion | null;
 }
 
+/** «E' successo»: una riga nella chat di main. */
 export interface LaneLandingRecord {
-	id: string; // landingId univoco
+	id: string;
 	projectId: string;
 	laneId: LaneId;
-	laneTitle: string;
+	branch: string;
 	targetBranch: string;
-	createdAt: number;
-	kind:
-		| 'integrated'
-		| 'already_integrated'
-		| 'conflicts'
-		| 'queued'
-		| 'awaiting_confirm'
-		| 'nothing'
-		| 'error'
-		| 'undone';
-	commit?: string;
-	previousTarget?: string;
-	files?: string[];
-	error?: WorktreeErrorPayload;
-	isUndoing?: boolean;
-	undoError?: string;
-	undoDetail?: string;
-	restoredBranch?: string;
-	message?: string;
-	reason?: 'target_overlap' | 'main_busy';
-	worktreePath?: string;
+	kind: 'integrated' | 'undone';
+	commit: string | null;
+	/** Chiusura sulle altre copie, file conservati, cio' che resta aperto. */
+	notes: string[];
+	closedId: string | null;
+	previousTarget: string | null;
+	isUndoing: boolean;
+	/** main e' andato avanti: si chiede prima di aggiungere un commit. */
+	askRevert: boolean;
+	undoError: string | null;
 }
 
+const STORAGE_KEY = 'omp-studio.laneUnions';
+/** Rete di sicurezza: gli eventi fanno il lavoro, il giro riprende cio' che sfugge. */
+const FALLBACK_MS = 15_000;
+/** Tentativi di togliere una cartella ancora in uso prima di lasciarla e dirlo. */
+const MAX_CLOSE_ATTEMPTS = 20;
 
-const QUEUE_STORAGE_KEY = 'omp-studio.laneLandingQueue';
+function unionKey(projectId: string, laneId: string): string {
+	return `${projectId}\0${laneId}`;
+}
 
 function parseWorktreeError(error: unknown): WorktreeErrorPayload {
 	if (typeof error === 'object' && error !== null) {
@@ -207,810 +232,648 @@ function parseWorktreeError(error: unknown): WorktreeErrorPayload {
 }
 
 export class LaneLandingService {
-	// Mappa reattiva delle operazioni di landing eseguite, visualizzate nelle card chat.
 	records = $state<Record<string, LaneLandingRecord>>({});
-
-	// Coda reattiva delle integrazioni in attesa (target_overlap o main_busy).
-	queue = $state<QueuedLaneLanding[]>([]);
-
-	// Insieme di corsie che hanno avuto conflitti e necessitano conferma utente.
-	private needsConfirmKeys = $state<string[]>([]);
-
-	private timer: number | null = null;
-	private isResuming = false;
+	private unions = $state<Record<string, LaneUnion>>({});
+	/** Corsie passate da conflitti in questa sessione: un agente non le unisce da solo. */
+	private needsConfirm = new Set<string>();
+	private readonly advancing = new Set<string>();
+	private readonly again = new Set<string>();
 	private readonly landing = new Set<string>();
-	private initialized = false;
+	private stopWatching: (() => void) | null = null;
+	private timer: ReturnType<typeof setInterval> | null = null;
 
 	init(): void {
-		if (this.initialized) return;
-		this.initialized = true;
-		this.loadQueue();
-		// A finestra nascosta il giro e' sospeso e riparte al ritorno: era un
-		// timer da 15 s sempre acceso (S7-05).
+		if (this.stopWatching) return;
+		this.load();
+		peerClosures.init();
+		this.stopWatching = $effect.root(() => {
+			$effect(() => {
+				const projects = this.watchSignals();
+				untrack(() => { for (const id of projects) void this.advance(id); });
+			});
+			$effect(() => {
+				// Un computer che torna in linea puo' avere rami da chiudere.
+				if (linkStore.status.peers.some((peer) => peer.online)) untrack(() => void peerClosures.resume());
+			});
+		});
+		// Gira anche a finestra nascosta: un'unione chiesta non aspetta che
+		// l'utente torni a guardare (RAM-033).
 		this.timer = setInterval(() => {
-			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-			void this.processQueue();
-		}, 15_000) as unknown as number;
+			for (const id of this.projectsWithUnions()) void this.advance(id);
+			void peerClosures.resume();
+		}, FALLBACK_MS);
 	}
 
 	dispose(): void {
-		if (this.timer !== null) {
-			clearInterval(this.timer);
-			this.timer = null;
-		}
-		this.initialized = false;
+		this.stopWatching?.();
+		this.stopWatching = null;
+		if (this.timer !== null) clearInterval(this.timer);
+		this.timer = null;
 	}
 
-	private isLaneNeedingConfirm(projectId: string, laneId: string): boolean {
-		const key = `${projectId}:${laneId}`;
-		return this.needsConfirmKeys.includes(key);
+	unionFor(projectId: string, laneId: string | null | undefined): LaneUnion | null {
+		return laneId ? this.unions[unionKey(projectId, laneId)] ?? null : null;
 	}
 
-	private markLaneNeedsConfirm(projectId: string, laneId: string): void {
-		const key = `${projectId}:${laneId}`;
-		if (!this.needsConfirmKeys.includes(key)) {
-			this.needsConfirmKeys = [...this.needsConfirmKeys, key];
-		}
+	/** Righe con una domanda aperta per la chat di main di questo progetto. */
+	revertAsks(projectId: string): LaneLandingRecord[] {
+		return Object.values(this.records).filter((record) => record.projectId === projectId && record.askRevert);
 	}
 
-	private clearLaneNeedsConfirm(projectId: string, laneId: string): void {
-		const key = `${projectId}:${laneId}`;
-		this.needsConfirmKeys = this.needsConfirmKeys.filter((k) => k !== key);
+	private projectsWithUnions(): Set<string> {
+		return new Set(Object.values(this.unions).map((union) => union.projectId));
 	}
 
-	private loadQueue(): void {
-		try {
-			if (typeof localStorage === 'undefined') return;
-			const raw = localStorage.getItem(QUEUE_STORAGE_KEY);
-			if (raw) {
-				const parsed = JSON.parse(raw);
-				if (Array.isArray(parsed)) {
-					this.queue = parsed;
-				}
+	/** Legge tutto cio' che puo' sbloccare un'unione, cosi' l'effetto riparte. */
+	private watchSignals(): Set<string> {
+		const projects = new Set<string>();
+		for (const union of Object.values(this.unions)) {
+			projects.add(union.projectId);
+			void union.stage;
+			const project = projectStore.projects.find((candidate) => candidate.id === union.projectId);
+			if (!project) continue;
+			void this.mainState(project);
+			void this.laneWorking(project, union.laneId);
+			for (const id of [MAIN_LANE_ID, union.laneId]) {
+				const session = sessionRegistry.getLaneSession(project.id, id);
+				void session?.pendingUi;
+				void session?.inferredAttention;
 			}
-		} catch (err) {
-			console.warn('[laneLanding] Errore caricamento coda da localStorage:', err);
+			if (union.stage === 'waiting_files' && project.canonicalProjectPath) {
+				void gitStateStore.snapshotFor(
+					project.canonicalProjectPath,
+					(project.machineId ?? LOCAL_MACHINE) as MachineId
+				)?.hasUncommitted;
+			}
 		}
+		return projects;
 	}
 
-	private saveQueue(): void {
+	private load(): void {
 		try {
-			if (typeof localStorage === 'undefined') return;
-			localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(this.queue));
-		} catch (err) {
-			console.warn('[laneLanding] Errore salvataggio coda in localStorage:', err);
+			const stored: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]');
+			if (!Array.isArray(stored)) return;
+			for (const union of stored as LaneUnion[]) this.unions[unionKey(union.projectId, union.laneId)] = union;
+			this.syncHolds();
+		} catch (error) {
+			console.warn('[laneLanding] unioni in attesa illeggibili:', error);
 		}
 	}
 
-	private enqueue(
-		item: QueuedLaneLanding,
-		laneTitle: string,
-		targetBranch: string
-	): LandResult {
-		const alreadyQueued = this.queue.some(
-			(q) => q.projectId === item.projectId && q.laneId === item.laneId
-		);
-		this.queue = [
-			...this.queue.filter((q) => !(q.projectId === item.projectId && q.laneId === item.laneId)),
-			item
-		];
-		this.saveQueue();
+	/** Sul disco vanno solo gli stati che hanno senso dopo un riavvio. */
+	private save(): void {
+		const kept = Object.values(this.unions)
+			.filter((union) => isWaiting(union.stage) || union.stage === 'resolved' || union.stage === 'tests_failing' || union.stage === 'closing')
+			.map((union) => $state.snapshot(union));
+		localStorage.setItem(STORAGE_KEY, JSON.stringify(kept));
+		this.syncHolds();
+	}
 
-		const agentText =
-			item.reason === 'main_busy'
-				? m.l10n_state_landing_queued_busy()
-				: m.l10n_state_landing_queued_local_changes({ files: item.files.join(', ') });
+	private syncHolds(): void {
+		const held = new Set(Object.values(this.unions).filter((union) => holdsMain(union.stage)).map((union) => union.projectId));
+		laneOrchestrator.setUnionHolds(held);
+	}
 
-		// La ripresa ritenta ogni 15 s: la card si crea solo al primo accodamento.
-		if (!alreadyQueued) {
-			this.createCard({
-				projectId: item.projectId,
-				laneId: item.laneId,
-				laneTitle,
-				targetBranch,
-				kind: 'queued',
-				files: item.files,
-				reason: item.reason,
-				message: item.message
+	private drop(union: LaneUnion): void {
+		delete this.unions[unionKey(union.projectId, union.laneId)];
+		this.save();
+	}
+
+	private setStage(union: LaneUnion, stage: UnionStage, patch: Partial<LaneUnion> = {}): void {
+		const current = this.unions[unionKey(union.projectId, union.laneId)];
+		if (!current) return;
+		Object.assign(current, patch, { stage });
+		this.save();
+	}
+
+	private lane(project: Project, laneId: string): LaneRecord | undefined {
+		return laneStore.lanesFor(project.id as ProjectId).find((lane) => lane.laneId === laneId);
+	}
+
+	private laneWorking(project: Project, laneId: string): boolean {
+		const session = sessionRegistry.getLaneSession(project.id, laneId);
+		if (session?.isStreaming || session?.hasPendingStartupPrompts || session?.isCompacting) return true;
+		return laneOrchestrator.laneAgentState(project, laneId) === 'working' || linkStore.laneBusyRemotely(project.id, laneId);
+	}
+
+	private laneAsking(project: Project, laneId: string): boolean {
+		const session = sessionRegistry.getLaneSession(project.id, laneId);
+		return Boolean(session?.pendingUi || session?.inferredAttention);
+	}
+
+	/**
+	 * Una domanda a fine turno vale come lavoro aperto: main non scrive, ma la
+	 * risposta puo' cambiare gli stessi file (RAM-034).
+	 */
+	mainState(project: Project): MainState {
+		if (this.laneAsking(project, MAIN_LANE_ID) || linkStore.laneQuestionRemotely(project.id, MAIN_LANE_ID)) return 'question';
+		if (this.laneWorking(project, MAIN_LANE_ID)) return 'busy';
+		return laneOrchestrator.laneAgentState(project, MAIN_LANE_ID) === 'attention' ? 'question' : 'free';
+	}
+
+	/** Richiesta dell'utente dai pulsanti: l'esito si vede nella chat del ramo. */
+	async request(project: Project, laneId: LaneId, options: { force?: boolean; confirmed?: boolean } = {}): Promise<void> {
+		if (projectStore.isRemote(project)) {
+			await this.requestRemote(project, laneId);
+			return;
+		}
+		const existing = this.unionFor(project.id, laneId);
+		// Il doppio clic non crea una seconda richiesta.
+		if (existing && (existing.stage === 'merging' || existing.stage === 'closing' || existing.stage === 'resolving')) return;
+		const lane = this.lane(project, laneId);
+		if (!lane) return;
+		this.create(project, lane, { force: options.force, confirmed: options.confirmed, requestedAt: existing?.requestedAt });
+		await this.advance(project.id);
+	}
+
+	private create(
+		project: Project,
+		lane: LaneRecord,
+		options: { message?: string; force?: boolean; confirmed?: boolean; requestedAt?: number }
+	): LaneUnion {
+		const key = unionKey(project.id, lane.laneId);
+		this.unions[key] = {
+			projectId: project.id,
+			laneId: lane.laneId,
+			branch: lane.branch ?? lane.title,
+			target: lane.targetBranch ?? 'main',
+			stage: 'waiting_turn',
+			message: options.message?.trim() || this.commitMessage(project, lane),
+			requestedAt: options.requestedAt ?? Date.now(),
+			files: [],
+			after: null,
+			error: null,
+			testDetail: '',
+			force: options.force === true,
+			confirmed: options.confirmed === true,
+			started: false,
+			baseline: null,
+			settled: !this.laneWorking(project, lane.laneId),
+			landWhenDone: false,
+			attempts: 0,
+			landed: null
+		};
+		this.save();
+		return this.unions[key];
+	}
+
+	/** Cosa cambia, nelle parole dell'agente o nel titolo della chat. */
+	private commitMessage(project: Project, lane: LaneRecord): string {
+		const session = sessionRegistry.getLaneSession(project.id, lane.laneId) as AgentSession | undefined;
+		return lane.agentSummary?.trim().split('\n')[0] || session?.sessionName?.trim() || lane.branch || lane.title;
+	}
+
+	private async requestRemote(project: Project, laneId: LaneId): Promise<void> {
+		try {
+			const result = await landRemoteLane(project, { op: 'land', laneId, interactive: true });
+			noticeDeck.show({
+				tone: result.kind === 'error' ? 'error' : 'info',
+				text: result.kind === 'integrated' || result.kind === 'already_integrated'
+					? m.union_done({ branch: this.lane(project, laneId)?.branch ?? laneId, target: result.targetBranch })
+					: result.agentText,
+				duration: NOTICE_MS.read
 			});
-		}
-
-		return {
-			kind: 'queued',
-			reason: item.reason,
-			files: item.files,
-			agentText
-		};
-	}
-
-	removeFromQueue(projectId: string, laneId: string): void {
-		const prevLen = this.queue.length;
-		this.queue = this.queue.filter(
-			(item) => !(item.projectId === projectId && item.laneId === laneId)
-		);
-		if (this.queue.length !== prevLen) {
-			this.saveQueue();
+		} catch (error) {
+			noticeDeck.show({ tone: 'error', text: parseWorktreeError(error).message, duration: NOTICE_MS.read });
 		}
 	}
 
-	/**
-	 * Riprende l'elaborazione della coda se ci sono elementi in attesa.
-	 */
-	async processQueue(): Promise<void> {
-		if (this.isResuming || this.queue.length === 0) return;
-		this.isResuming = true;
-		try {
-			const items = [...this.queue];
-			for (const item of items) {
-				const project = projectStore.projects.find((p) => p.id === item.projectId);
-				if (!project) continue;
-
-				// Agente principale o della corsia al lavoro: si ritenta al giro dopo.
-				if (this.isMainAgentBusy(project)) continue;
-				if (sessionRegistry.getLaneSession(project.id, item.laneId)?.isStreaming) continue;
-
-				const result = await this.land(project, item.laneId, {
-					message: item.message,
-					caller: { kind: 'gui' },
-					confirmed: item.confirmed ?? true
-				});
-
-				// Rimuovi dalla coda su qualunque esito diverso da queued
-				if (result.kind !== 'queued') {
-					this.removeFromQueue(item.projectId, item.laneId);
-				}
-			}
-		} finally {
-			this.isResuming = false;
-		}
+	cancel(projectId: string, laneId: string): void {
+		const union = this.unionFor(projectId, laneId);
+		if (union && union.stage !== 'merging' && union.stage !== 'closing') this.drop(union);
 	}
 
 	/**
-	 * Verifica se la sessione principale del progetto e' in streaming o lavora.
-	 */
-	isMainAgentBusy(project: Project): boolean {
-		const mainSession = sessionRegistry.getMainSession(project.id);
-		if (mainSession?.isStreaming) return true;
-		const terminalWorking = laneOrchestrator.laneAgentState(project, 'main') === 'working';
-		return terminalWorking;
-	}
-
-	/**
-	 * Cerca la sessione target (GUI) a cui recapitare la card di chat.
-	 * Destinazione: sessione GUI principale del progetto se esiste, altrimenti
-	 * la sessione GUI attiva del progetto; se nessuna, null.
-	 */
-	private findTargetSession(projectId: string): AgentSession | null {
-		const mainSession = sessionRegistry.getMainSession(projectId);
-		if (mainSession) return mainSession as AgentSession;
-
-		const project = projectStore.projects.find((p) => p.id === projectId);
-		if (project?.lane.laneId) {
-			const laneSession = sessionRegistry.getLaneSession(projectId, project.lane.laneId);
-			if (laneSession) return laneSession as AgentSession;
-		}
-
-		const all = sessionRegistry.getAllSessions();
-		const fallback = all.find((s) => s.projectKey === projectId);
-		return (fallback as AgentSession) ?? null;
-	}
-
-	/**
-	 * Crea un record reattivo e aggiunge la card al transcript della chat target.
-	 */
-	private createCard(params: {
-		projectId: string;
-		laneId: LaneId;
-		laneTitle: string;
-		targetBranch: string;
-		kind: LaneLandingRecord['kind'];
-		commit?: string;
-		previousTarget?: string;
-		files?: string[];
-		error?: WorktreeErrorPayload;
-		reason?: 'target_overlap' | 'main_busy';
-		message?: string;
-		worktreePath?: string;
-	}): string {
-		const landingId = crypto.randomUUID();
-		const record: LaneLandingRecord = {
-			id: landingId,
-			projectId: params.projectId,
-			laneId: params.laneId,
-			laneTitle: params.laneTitle,
-			targetBranch: params.targetBranch,
-			createdAt: Date.now(),
-			kind: params.kind,
-			commit: params.commit,
-			previousTarget: params.previousTarget,
-			files: params.files,
-			error: params.error,
-			reason: params.reason,
-			message: params.message,
-			worktreePath: params.worktreePath
-		};
-
-		this.records[landingId] = record;
-
-		const session = this.findTargetSession(params.projectId);
-		if (session && typeof session.pushLaneLanding === 'function') {
-			session.pushLaneLanding(landingId);
-		}
-
-		return landingId;
-	}
-
-	/**
-	 * Pipeline di atterraggio (land) in un clic.
+	 * Porta d'ingresso con risposta immediata: gli agenti (`corsia_integra`) e
+	 * l'altro computer. Lo stato resta lo stesso dei pulsanti.
 	 */
 	async land(project: Project, laneId: LaneId, opts: LandOptions): Promise<LandResult> {
-		const key = `${project.id}\0${laneId}`;
-		if (this.landing.has(key)) {
-			const message = m.lanereview_integrating();
-			return { kind: 'error', error: { code: 'integrating', message }, agentText: message };
-		}
-		this.landing.add(key);
-		try {
-			return await this.landOnce(project, laneId, opts);
-		} finally {
-			this.landing.delete(key);
-		}
-	}
-
-	private async landOnce(project: Project, laneId: LaneId, opts: LandOptions): Promise<LandResult> {
 		if (projectStore.isRemote(project)) {
 			try {
 				return await landRemoteLane(project, {
 					op: 'land', laneId, message: opts.message, interactive: opts.caller.kind === 'gui', confirmed: opts.confirmed
 				});
 			} catch (error) {
-				const parsed = parseWorktreeError(error);
-				return { kind: 'error', error: parsed, agentText: parsed.message };
+				return this.failure(parseWorktreeError(error));
 			}
 		}
-		const lane = laneStore
-			.lanesFor(project.id as ProjectId)
-			.find((candidate) => candidate.laneId === laneId);
-
-		if (!lane?.workspacePath || lane.kind === 'lab' || laneId === 'main' ||
+		const lane = this.lane(project, laneId);
+		if (!lane?.workspacePath || lane.kind === 'lab' || laneId === MAIN_LANE_ID ||
 			lane.status === 'closed' || lane.status === 'archived') {
-			const errPayload: WorktreeErrorPayload = {
+			return this.failure({
 				code: 'lane_not_supported',
-				message:
-					lane?.kind === 'lab' ? m.lane_landing_lab_unsupported() : m.lane_landing_lane_missing()
-			};
-			return {
-				kind: 'error',
-				error: errPayload,
-				agentText: errPayload.message
-			};
-		}
-
-		const targetBranch = lane.targetBranch ?? 'main';
-		const commitMessage = (opts.message?.trim() || lane.title).trim() || `Merge lane ${laneId}`;
-
-		// 1. Controllo conferma conflitti pregressi. Il Set vive solo in memoria:
-		//    lo stato 'conflict' persistito mantiene l'obbligo anche dopo un riavvio.
-		const needsConfirm = landingNeedsUserConfirm(
-			this.isLaneNeedingConfirm(project.id, laneId),
-			lane.status
-		);
-		if (needsConfirm && !opts.confirmed && opts.caller.kind !== 'gui') {
-			this.createCard({
-				projectId: project.id,
-				laneId,
-				laneTitle: lane.title,
-				targetBranch,
-				kind: 'awaiting_confirm',
-				message: commitMessage
+				message: lane?.kind === 'lab' ? m.lane_landing_lab_unsupported() : m.lane_landing_lane_missing()
 			});
-
-			return {
-				kind: 'awaiting_confirm',
-				laneId,
-				projectId: project.id,
-				agentText: m.l10n_state_landing_awaiting_confirm()
-			};
 		}
-
-		// 2. Controllo agente principale occupato
-		const isCallerMain =
-			opts.caller.kind !== 'gui' && opts.caller.callerLaneId === 'main';
-		if (!isCallerMain && this.isMainAgentBusy(project)) {
-			return this.enqueue(
-				{
-					projectId: project.id,
-					laneId,
-					message: commitMessage,
-					reason: 'main_busy',
-					files: [],
-					queuedAt: Date.now(),
-					confirmed: opts.confirmed
-				},
-				lane.title,
-				targetBranch
-			);
+		const existing = this.unionFor(project.id, laneId);
+		if (existing?.stage === 'merging' || existing?.stage === 'closing') {
+			return this.failure({ code: 'integrating', message: m.lanereview_integrating() });
 		}
-
-		// Anche quando integra il coordinatore, l'RPC inattivo del figlio
-		// occupa la cartella. Solo chi integra se stesso deve restare vivo.
-		let exemptOwners: ExemptOwner[] | undefined;
-		if (opts.caller.kind === 'gui' || opts.caller.callerLaneId !== laneId) {
-			const laneSession = sessionRegistry.getLaneSession(project.id, laneId);
-			if (laneSession) {
-				if (laneSession.isStreaming) {
-					const errPayload: WorktreeErrorPayload = {
-						code: 'agent_busy',
-						message: m.lane_landing_agent_busy()
-					};
-					return {
-						kind: 'error',
-						error: errPayload,
-						agentText: errPayload.message
-					};
-				}
-				try {
-					await sessionRegistry.disposeSession(laneSession);
-				} catch (error) {
-					const parsed = parseWorktreeError(error);
-					return { kind: 'error', error: parsed, agentText: parsed.message };
-				}
-			}
-		} else {
-			exemptOwners = [{ kind: opts.caller.kind, ownerId: opts.caller.ownerId }];
+		const byUser = opts.caller.kind === 'gui' || opts.confirmed === true;
+		const flagged = landingNeedsUserConfirm(this.needsConfirm.has(unionKey(project.id, laneId)), lane.status);
+		if (flagged && !byUser) {
+			// Le stesse righe cambiate da main le decide l'utente, non l'agente.
+			this.setStage(existing ?? this.create(project, lane, { message: opts.message }), 'resolved');
+			return { kind: 'awaiting_confirm', laneId, projectId: project.id, agentText: m.l10n_state_landing_awaiting_confirm() };
 		}
-		// 4. Invocazione del comando Tauri `worktree_land`
-		const previousStatus = lane.status;
-		if (previousStatus !== 'integrating') {
-			await laneStore
-				.updateLane(project.id as ProjectId, laneId, { status: 'integrating' })
-				.catch(() => undefined);
+		const union = this.create(project, lane, { message: opts.message, confirmed: byUser, requestedAt: existing?.requestedAt });
+		// Se chiama main, main ha appena finito cio' che riguarda l'unione.
+		const callerIsMain = opts.caller.kind !== 'gui' && opts.caller.callerLaneId === MAIN_LANE_ID;
+		const wait = waitFor({ main: callerIsMain ? 'free' : this.mainState(project), force: false, ahead: this.ahead(union)?.branch ?? null });
+		if (wait) {
+			this.setStage(union, wait, { after: this.ahead(union)?.branch ?? null });
+			void this.advance(project.id);
+			return { kind: 'queued', reason: 'main_busy', files: [], agentText: m.l10n_state_landing_queued_busy() };
 		}
+		return this.merge(project, union, opts.caller);
+	}
 
-		let outcome: WorktreeLandOutcome;
-		try {
-			outcome = await invoke<WorktreeLandOutcome>('worktree_land', {
-				args: {
-					projectPath: project.canonicalProjectPath,
-					worktreePath: lane.workspacePath,
-					laneId,
-					targetBranch: lane.targetBranch ?? null,
-					message: commitMessage,
-					exemptOwners
-				}
-			}, { machine: project.machineId });
-		} catch (error) {
-			const parsed = parseWorktreeError(error);
-			if (previousStatus !== 'integrating') {
-				const revertStatus = previousStatus === 'conflict' ? 'conflict' : 'review_ready';
-				await laneStore
-					.updateLane(project.id as ProjectId, laneId, { status: revertStatus })
-					.catch(() => undefined);
-			}
+	/** L'unione che viene prima di questa e che main sta ancora tenendo. */
+	private ahead(union: LaneUnion): LaneUnion | null {
+		return Object.values(this.unions)
+			.filter((other) => other.projectId === union.projectId && other.laneId !== union.laneId &&
+				(other.stage === 'merging' || (isWaiting(other.stage) && other.stage !== 'waiting_files' && other.requestedAt < union.requestedAt)))
+			.sort((a, b) => a.requestedAt - b.requestedAt)[0] ?? null;
+	}
 
-			this.createCard({
-				projectId: project.id,
-				laneId,
-				laneTitle: lane.title,
-				targetBranch,
-				kind: 'error',
-				error: parsed
-			});
-
-			return {
-				kind: 'error',
-				error: parsed,
-				agentText: parsed.detail
-					? m.l10n_state_landing_error_detail({ message: parsed.message, detail: parsed.detail })
-					: m.l10n_state_landing_error({ error: parsed.message })
-			};
-		}
-
-		// 5. Gestione degli esiti
-		if (outcome.kind === 'integrated') {
-			this.clearLaneNeedsConfirm(project.id, laneId);
-			this.removeFromQueue(project.id, laneId);
-
-			const isCallerOwnLane =
-				opts.caller.kind !== 'gui' && opts.caller.callerLaneId === laneId;
-			this.schedulePostLandCleanup(project, laneId, isCallerOwnLane, outcome.laneHead);
-
-			this.createCard({
-				projectId: project.id,
-				laneId,
-				laneTitle: lane.title,
-				targetBranch: outcome.targetBranch,
-				kind: 'integrated',
-				commit: outcome.commit,
-				previousTarget: outcome.previousTarget,
-				files: outcome.files
-			});
-
-			const shortCommit = outcome.commit.slice(0, 7);
-			const agentText = m.l10n_state_landing_integrated({
-				branch: outcome.targetBranch,
-				commit: shortCommit,
-				count: outcome.files.length
-			});
-
-			return {
-				kind: 'integrated',
-				commit: outcome.commit,
-				previousTarget: outcome.previousTarget,
-				targetBranch: outcome.targetBranch,
-				laneHead: outcome.laneHead,
-				files: outcome.files,
-				agentText
-			};
-		}
-
-		if (outcome.kind === 'already_integrated') {
-			this.clearLaneNeedsConfirm(project.id, laneId);
-			this.removeFromQueue(project.id, laneId);
-
-			const isCallerOwnLane =
-				opts.caller.kind !== 'gui' && opts.caller.callerLaneId === laneId;
-			this.schedulePostLandCleanup(project, laneId, isCallerOwnLane);
-
-			this.createCard({
-				projectId: project.id,
-				laneId,
-				laneTitle: lane.title,
-				targetBranch: outcome.targetBranch,
-				kind: 'already_integrated',
-				commit: outcome.commit
-			});
-
-			const shortCommit = outcome.commit.slice(0, 7);
-			const agentText = m.l10n_state_landing_already({
-				branch: outcome.targetBranch,
-				commit: shortCommit
-			});
-
-			return {
-				kind: 'already_integrated',
-				commit: outcome.commit,
-				targetBranch: outcome.targetBranch,
-				agentText
-			};
-		}
-
-		if (outcome.kind === 'conflicts') {
-			await laneStore
-				.updateLane(project.id as ProjectId, laneId, { status: 'conflict' })
-				.catch(() => undefined);
-			this.markLaneNeedsConfirm(project.id, laneId);
-			this.removeFromQueue(project.id, laneId);
-
-			this.createCard({
-				projectId: project.id,
-				laneId,
-				laneTitle: lane.title,
-				targetBranch: outcome.targetBranch,
-				kind: 'conflicts',
-				files: outcome.files,
-				worktreePath: outcome.worktreePath
-			});
-
-			// Nessuna istruzione git all'agente (Gate R43): i conflitti li vede
-			// l'utente nella revisione, che Studio gli apre.
-			const fileList = outcome.files.map((f) => `- ${f}`).join('\n');
-			const agentText = m.l10n_state_landing_conflicts({
-				branch: outcome.targetBranch,
-				files: fileList
-			});
-
-			return {
-				kind: 'conflicts',
-				files: outcome.files,
-				worktreePath: outcome.worktreePath,
-				targetBranch: outcome.targetBranch,
-				agentText
-			};
-		}
-
-		if (outcome.kind === 'queued') {
-			if (previousStatus !== 'integrating') {
-				await laneStore
-					.updateLane(project.id as ProjectId, laneId, { status: previousStatus })
-					.catch(() => undefined);
-			}
-			return this.enqueue(
-				{
-					projectId: project.id,
-					laneId,
-					message: commitMessage,
-					reason: 'target_overlap',
-					files: outcome.files,
-					queuedAt: Date.now(),
-					confirmed: opts.confirmed
-				},
-				lane.title,
-				targetBranch
-			);
-		}
-
-		// outcome.kind === 'nothing'
-		if (previousStatus !== 'integrating') {
-			await laneStore
-				.updateLane(project.id as ProjectId, laneId, { status: 'review_ready' })
-				.catch(() => undefined);
-		}
-		this.removeFromQueue(project.id, laneId);
-
-		this.createCard({
-			projectId: project.id,
-			laneId,
-			laneTitle: lane.title,
-			targetBranch: outcome.targetBranch,
-			kind: 'nothing'
-		});
-
-		const agentText = m.l10n_state_landing_nothing({ branch: outcome.targetBranch });
+	private failure(error: WorktreeErrorPayload): LandResult {
 		return {
-			kind: 'nothing',
-			targetBranch: outcome.targetBranch,
-			agentText
+			kind: 'error',
+			error,
+			agentText: error.detail
+				? m.l10n_state_landing_error_detail({ message: error.message, detail: error.detail })
+				: m.l10n_state_landing_error({ error: error.message })
 		};
 	}
 
-	/**
-	 * Pulizia completa asincrona post-integrazione:
-	 * se il chiamante e' l'agente della corsia stessa, attende il termine
-	 * dello streaming prima di chiudere la sessione, archiviare e cancellare il branch.
-	 */
-	private schedulePostLandCleanup(
-		project: Project,
-		laneId: LaneId,
-		isCallerOwnLane: boolean,
-		expectedTip?: string
-	): void {
-		const doCleanup = async () => {
-			const laneRecord = laneStore.lanesFor(project.id as ProjectId).find((l) => l.laneId === laneId);
-			if (!laneRecord || laneRecord.status !== 'integrating') return;
-			const laneTitle = laneRecord.title;
-			const targetBranch = laneRecord.targetBranch ?? 'main';
-			const branch = laneRecord.branch ?? '';
-			// RAM-015: un ramo dell'utente (o adottato) non si archivia ne' si
-			// cancella da solo. Resta visibile con il suo worktree; la domanda
-			// «Eliminare <ramo>?» la pone la barra dei rami. L'auto-cleanup resta
-			// solo per i nomi generati da Studio, che nessuno ha scelto.
-			const studioGenerated = !laneRecord.adopted && branch === `omp/lane-${laneId}`;
-			try {
-				if (!studioGenerated) {
-					// Anche «Mantieni il ramo» deve lasciare una corsia riutilizzabile.
-					await laneStore.updateLane(project.id as ProjectId, laneId, { status: 'active' });
-					if (branch && project.canonicalProjectPath) {
-						void confirmDeleteBranchAfterMerge(project.canonicalProjectPath, branch, {
-							machine: project.machineId, expectedTip
-						});
-					}
-					return;
-				}
-				const session = sessionRegistry.getLaneSession(project.id, laneId);
-				if (session) {
-					await sessionRegistry.disposeSession(session);
-				}
-				const outcome = await laneStore.archiveLane(project.id as ProjectId, laneId, 'integrated', {
-					stopProcesses: true
-				});
-				if (outcome.kind === 'cleanup-pending' && outcome.diagnosis.code === 'ignored_files') {
-					// L'integrazione e' riuscita: i file ignorati fermano solo la
-					// pulizia automatica. La corsia resta in barra e l'utente la
-					// elimina confermando l'elenco dal dialogo.
-					await laneStore
-						.updateLane(project.id as ProjectId, laneId, {
-							status: 'review_ready',
-							recoveryState: 'cleanup_pending'
-						})
-						.catch(() => undefined);
-					const files = ignoredFilesFromDetail(outcome.diagnosis.detail);
-					const { shown, more } = ignoredFilesPreview(files);
-					const listed = shown.join(', ');
-					const text = m.lane_landing_cleanup_ignored({
-						files: more > 0 ? `${listed} ${m.lanestrip_delete_ignored_more({ count: more })}` : listed
-					});
-					this.findTargetSession(project.id)?.pushNotice('warning', text, 'studio');
-					return;
-				}
-				if (outcome.kind !== 'archived') {
-					const errorMsg =
-						outcome.kind === 'processes-active'
-							? m.lane_landing_cleanup_processes_active()
-							: outcome.diagnosis.message || m.lane_landing_cleanup_remove_failed();
-					await laneStore
-						.updateLane(project.id as ProjectId, laneId, { status: 'review_ready', recoveryState: 'cleanup_pending' })
-						.catch(() => undefined);
-					this.createCard({
-						projectId: project.id,
-						laneId,
-						laneTitle,
-						targetBranch,
-						kind: 'error',
-						message: errorMsg,
-						error: { code: 'cleanup_failed', message: errorMsg }
-					});
-					const targetSession = this.findTargetSession(project.id);
-					targetSession?.pushNotice('warning', errorMsg, 'studio');
-					return;
-				}
-				if (project.canonicalProjectPath) {
-					try {
-						await invoke(
-							'worktree_delete_lane_branch',
-							laneBranchDeleteArgs(project.canonicalProjectPath, laneId, false),
-							{ machine: project.machineId }
-						);
-					} catch (branchErr) {
-						const errorMsg = worktreeErrorMessage(branchErr, m.lane_error_branch_delete_failed());
-						if (laneRecord && laneRecord.recoveryState !== 'cleanup_pending') {
-							await laneStore.updateLane(project.id as ProjectId, laneId, {
-								recoveryState: 'cleanup_pending'
-							});
-						}
-						this.createCard({
-							projectId: project.id,
-							laneId,
-							laneTitle,
-							targetBranch,
-							kind: 'error',
-							message: m.lane_landing_branch_not_deleted({ error: errorMsg }),
-							error: { code: 'cleanup_failed', message: m.lane_landing_branch_not_deleted({ error: errorMsg }) }
-						});
-						const targetSession = this.findTargetSession(project.id);
-						targetSession?.pushNotice(
-							'warning',
-							m.lane_landing_branch_not_deleted({ error: errorMsg }),
-							'studio'
-						);
-					}
-				}
-			} catch (err) {
-				console.warn('[laneLanding] Errore pulizia post-integrazione:', err);
-				const errorMsg =
-					err instanceof Error
-						? err.message
-						: worktreeErrorMessage(err, m.lane_landing_cleanup_failed());
-				const current = laneStore.lanes.find((lane) => lane.projectId === project.id && lane.laneId === laneId);
-				if (current && current.status !== 'archived') {
-					await laneStore
-						.updateLane(project.id as ProjectId, laneId, { status: 'review_ready', recoveryState: 'cleanup_pending' })
-						.catch(() => undefined);
-				}
-				this.createCard({
-					projectId: project.id,
-					laneId,
-					laneTitle,
-					targetBranch,
-					kind: 'error',
-					message: errorMsg,
-					error: { code: 'cleanup_failed', message: errorMsg }
-				});
-				const targetSession = this.findTargetSession(project.id);
-				targetSession?.pushNotice('warning', errorMsg, 'studio');
-			}
-		};
-
-		if (!isCallerOwnLane) {
-			void doCleanup();
+	/** Un giro per progetto alla volta; un segnale arrivato nel mezzo ne fa un altro. */
+	async advance(projectId: string): Promise<void> {
+		if (this.advancing.has(projectId)) {
+			this.again.add(projectId);
 			return;
 		}
-
-		// Attesa leggera fine streaming per la sessione della corsia chiamante
-		const startMs = Date.now();
-		const check = () => {
-			const session = sessionRegistry.getLaneSession(project.id, laneId);
-			const streaming = session?.isStreaming === true;
-			if (!streaming || Date.now() - startMs > 45_000) {
-				void doCleanup();
-			} else {
-				setTimeout(check, 250);
-			}
-		};
-		setTimeout(check, 250);
+		this.advancing.add(projectId);
+		try {
+			do {
+				this.again.delete(projectId);
+				const project = projectStore.projects.find((candidate) => candidate.id === projectId);
+				if (!project || !laneStore.ready) return;
+				const ordered = Object.values(this.unions)
+					.filter((union) => union.projectId === projectId)
+					.sort((a, b) => a.requestedAt - b.requestedAt);
+				for (const { laneId } of ordered) {
+					const union = this.unionFor(projectId, laneId);
+					if (union) await this.step(project, union);
+				}
+			} while (this.again.has(projectId));
+		} finally {
+			this.advancing.delete(projectId);
+		}
 	}
 
-	/**
-	 * Annulla l'integrazione ripristinando il commit precedente del branch target.
-	 */
-	async undo(landingId: string): Promise<boolean> {
-		const record = this.records[landingId];
-		if (
-			!record ||
-			record.kind !== 'integrated' ||
-			!record.commit ||
-			!record.previousTarget
-		) {
-			return false;
+	private async step(project: Project, union: LaneUnion): Promise<void> {
+		const lane = this.lane(project, union.laneId);
+		if (!lane || lane.status === 'archived' || lane.status === 'closed') {
+			this.drop(union);
+			return;
 		}
+		if (union.stage === 'closing') return this.finishClosing(project, lane, union);
+		if (union.stage === 'resolving') return this.checkResolved(project, union);
+		if (union.stage === 'consulting') return this.checkDecision(project, union);
+		if (!isWaiting(union.stage)) return;
 
-		const project = projectStore.projects.find((p) => p.id === record.projectId);
-		if (!project?.canonicalProjectPath) {
-			record.undoError = m.lane_landing_project_path_missing();
-			return false;
+		if (this.laneWorking(project, union.laneId)) {
+			// Scrivere al ramo vuol dire che il lavoro non era finito (RAM-033).
+			if (union.settled) {
+				this.drop(union);
+				noticeDeck.show({ tone: 'info', text: m.union_cancelled_by_work({ branch: union.branch }), duration: NOTICE_MS.read });
+			}
+			return;
 		}
+		if (!union.settled) this.setStage(union, union.stage, { settled: true });
+		const ahead = this.ahead(union);
+		const wait = waitFor({ main: this.mainState(project), force: union.force, ahead: ahead?.branch ?? null });
+		if (wait) {
+			if (union.stage !== wait || union.after !== (ahead?.branch ?? null)) this.setStage(union, wait, { after: ahead?.branch ?? null });
+			return;
+		}
+		await this.merge(project, union, { kind: 'gui' });
+	}
 
-		record.isUndoing = true;
-		record.undoError = undefined;
-		record.undoDetail = undefined;
+	private exemptOwners(project: Project, laneId: LaneId, caller: LandCaller): ExemptOwner[] {
+		if (caller.kind !== 'gui' && caller.callerLaneId === laneId) return [{ kind: caller.kind, ownerId: caller.ownerId }];
+		// La chat ferma del ramo non scrive: resta aperta durante l'unione.
+		const session = sessionRegistry.getLaneSession(project.id, laneId) as AgentSession | undefined;
+		return session?.client.id != null ? [{ kind: 'agent', ownerId: session.client.id }] : [];
+	}
 
+	private async merge(project: Project, union: LaneUnion, caller: LandCaller): Promise<LandResult> {
+		const key = unionKey(project.id, union.laneId);
+		if (this.landing.has(key)) return this.failure({ code: 'integrating', message: m.lanereview_integrating() });
+		this.landing.add(key);
 		try {
-			const outcome = await invoke<WorktreeUndoLandOutcome>('worktree_undo_land', {
-				args: {
-					projectPath: project.canonicalProjectPath,
-					laneId: record.laneId,
-					targetBranch: record.targetBranch,
-					commit: record.commit,
-					previousTarget: record.previousTarget
-				}
-			}, { machine: project.machineId });
+			return await this.mergeOnce(project, union, caller);
+		} finally {
+			this.landing.delete(key);
+		}
+	}
 
-			record.kind = 'undone';
-			record.restoredBranch = outcome.restoredBranch;
-			return true;
+	private async mergeOnce(project: Project, union: LaneUnion, caller: LandCaller): Promise<LandResult> {
+		const lane = this.lane(project, union.laneId);
+		if (!lane?.workspacePath) {
+			this.drop(union);
+			return this.failure({ code: 'lane_not_supported', message: m.lane_landing_lane_missing() });
+		}
+		const previousStatus = lane.status === 'integrating' ? 'active' : lane.status;
+		const setStatus = (status: LaneRecord['status']) =>
+			laneStore.updateLane(project.id as ProjectId, union.laneId, { status }).catch(() => undefined);
+		this.setStage(union, 'merging', { error: null, files: [] });
+		await setStatus('integrating');
+
+		const land = () => invoke<WorktreeLandOutcome>('worktree_land', {
+			args: {
+				projectPath: project.canonicalProjectPath,
+				worktreePath: lane.workspacePath,
+				laneId: union.laneId,
+				targetBranch: lane.targetBranch ?? null,
+				message: union.message,
+				exemptOwners: this.exemptOwners(project, union.laneId, caller)
+			}
+		}, { machine: project.machineId });
+		let outcome: WorktreeLandOutcome;
+		try {
+			outcome = await land().catch(async (error) => {
+				// Un server di prova rimasto acceso nel ramo non e' una domanda per
+				// l'utente: la cartella sta per sparire, si ferma e si riprova.
+				if (parseWorktreeError(error).code !== 'processes_active' || caller.kind !== 'gui') throw error;
+				await stopLaneProcesses(project.id as ProjectId, union.laneId);
+				return land();
+			});
 		} catch (error) {
 			const parsed = parseWorktreeError(error);
-			record.undoError = parsed.message;
-			record.undoDetail = parsed.detail;
-			return false;
+			await setStatus(previousStatus);
+			this.setStage(union, 'failed', { error: parsed.detail ? `${parsed.message} (${parsed.detail})` : parsed.message });
+			return this.failure(parsed);
+		}
+
+		switch (outcome.kind) {
+			case 'integrated':
+			case 'already_integrated': {
+				this.needsConfirm.delete(unionKey(project.id, union.laneId));
+				const integrated = outcome.kind === 'integrated' ? outcome : null;
+				const recordId = this.pushRecord(project, union, outcome.targetBranch, outcome.commit, integrated?.previousTarget ?? null);
+				if (integrated) this.tellMain(project, union, integrated.files);
+				// Da qui in poi e' la chiusura, salvata con la richiesta: dopo un
+				// riavvio la riprende lei, non il recupero delle unioni a meta'.
+				await setStatus('active');
+				this.setStage(union, 'closing', {
+					landed: {
+						recordId,
+						tip: integrated?.laneHead ?? null,
+						commit: integrated?.commit ?? null,
+						previousTarget: integrated?.previousTarget ?? null
+					}
+				});
+				void branchStore.refresh(project, true);
+				void this.advance(project.id);
+				return integrated
+					? {
+							...integrated,
+							agentText: m.l10n_state_landing_integrated({
+								branch: integrated.targetBranch, commit: integrated.commit.slice(0, 7), count: integrated.files.length
+							})
+						}
+					: {
+							kind: 'already_integrated', commit: outcome.commit, targetBranch: outcome.targetBranch,
+							agentText: m.l10n_state_landing_already({ branch: outcome.targetBranch, commit: outcome.commit.slice(0, 7) })
+						};
+			}
+			case 'conflicts': {
+				await setStatus('conflict');
+				this.needsConfirm.add(unionKey(project.id, union.laneId));
+				this.setStage(union, 'resolving', { files: outcome.files });
+				void this.askToResolve(project, union, m.union_prompt_resolve({ target: outcome.targetBranch, files: outcome.files.join('\n') }));
+				return { ...outcome, agentText: m.l10n_state_landing_conflicts({ branch: outcome.targetBranch, files: outcome.files.map((file) => `- ${file}`).join('\n') }) };
+			}
+			case 'queued':
+				await setStatus(previousStatus);
+				this.setStage(union, 'waiting_files', { files: outcome.files });
+				return { ...outcome, agentText: m.l10n_state_landing_queued_local_changes({ files: outcome.files.join(', ') }) };
+			case 'nothing':
+				await setStatus('active');
+				this.drop(union);
+				if (caller.kind === 'gui') noticeDeck.show({ tone: 'info', text: m.union_nothing({ branch: union.branch }), duration: NOTICE_MS.read });
+				return { ...outcome, agentText: m.l10n_state_landing_nothing({ branch: outcome.targetBranch }) };
+		}
+	}
+
+	/** Una chat nel terminale passa alla vista Studio: solo li' la richiesta arriva. */
+	private async guiSession(project: Project, lane: AgentLane | LaneRecord): Promise<AgentSession> {
+		if (laneOrchestrator.laneSurface(project, lane.laneId) !== 'gui') {
+			await laneOrchestrator.switchLane(project.id as ProjectId, lane.laneId);
+			await laneOrchestrator.switchSurface(project.id, 'gui', { confirmed: true });
+		}
+		const session = laneOrchestrator.getOrCreateAgentSession(project, lane);
+		const known = laneOrchestrator.terminalMeta[laneOrchestrator.runtimeKey(project.id, lane.laneId)]?.sessionId;
+		await session.ensureOpen(known ?? session.sessionId);
+		return session;
+	}
+
+	/** Consegna una richiesta all'agente del ramo senza spostare la vista. */
+	private async askToResolve(project: Project, union: LaneUnion, prompt: string): Promise<void> {
+		try {
+			const lane = this.lane(project, union.laneId);
+			if (!lane) return;
+			const session = await this.guiSession(project, lane);
+			this.setStage(union, 'resolving', { started: false, baseline: session.lastAssistantText });
+			const outcome = await session.prompt(prompt, [], 'followUp', { skipEditorContext: true });
+			if (outcome === 'failed') throw new Error(m.union_agent_unreachable({ branch: union.branch }));
+		} catch (error) {
+			this.setStage(union, 'failed', { error: parseWorktreeError(error).message });
+		}
+	}
+
+	/** Dalla revisione: l'agente del ramo risolve i conflitti gia' presenti. */
+	async resolveInLane(project: Project, laneId: LaneId, prompt: string): Promise<void> {
+		const lane = this.lane(project, laneId);
+		if (!lane) return;
+		await laneOrchestrator.switchLane(project.id as ProjectId, laneId);
+		await this.askToResolve(project, this.unionFor(project.id, laneId) ?? this.create(project, lane, {}), prompt);
+	}
+
+	/** L'agente interrogato ha finito di rispondere? `null` = non ancora. */
+	private answerOf(project: Project, union: LaneUnion, laneId: string): string | null {
+		const session = sessionRegistry.getLaneSession(project.id, laneId) as AgentSession | undefined;
+		if (!session) return null;
+		if (this.laneWorking(project, laneId)) {
+			if (!union.started) this.setStage(union, union.stage, { started: true });
+			return null;
+		}
+		if (this.laneAsking(project, laneId)) return null;
+		const text = session.lastAssistantText;
+		return union.started || text !== union.baseline ? text ?? '' : null;
+	}
+
+	private async checkResolved(project: Project, union: LaneUnion): Promise<void> {
+		const answer = this.answerOf(project, union, union.laneId);
+		if (answer === null) return;
+		const tests = readTestReport(answer);
+		if (tests.report === 'failed') {
+			this.setStage(union, 'tests_failing', { testDetail: tests.detail });
+		} else if (union.landWhenDone) {
+			await this.merge(project, union, { kind: 'gui' });
+		} else {
+			this.setStage(union, 'resolved');
+		}
+	}
+
+	/** «Sistemalo»: i test tornano all'agente del ramo. */
+	async fixTests(projectId: string, laneId: string): Promise<void> {
+		const project = projectStore.projects.find((candidate) => candidate.id === projectId);
+		const union = this.unionFor(projectId, laneId);
+		if (project && union) await this.askToResolve(project, union, m.union_prompt_fix_tests());
+	}
+
+	/** «Parlane con main»: main confronta le due versioni e fa la domanda. */
+	async consultMain(projectId: string, laneId: string): Promise<void> {
+		const project = projectStore.projects.find((candidate) => candidate.id === projectId);
+		const union = this.unionFor(projectId, laneId);
+		const lane = project && this.lane(project, laneId);
+		if (!project || !union || !lane) return;
+		const branchSession = sessionRegistry.getLaneSession(projectId, laneId) as AgentSession | undefined;
+		await laneOrchestrator.switchLane(project.id as ProjectId, MAIN_LANE_ID);
+		try {
+			const main = await this.guiSession(project, laneOrchestrator.mainLaneRecord(project));
+			this.setStage(union, 'consulting', { started: false, baseline: main.lastAssistantText });
+			const outcome = await main.prompt(m.union_prompt_consult({
+				branch: union.branch,
+				folder: lane.workspacePath ?? '',
+				files: union.files.join('\n'),
+				summary: branchSession?.lastAssistantText?.trim() || lane.agentSummary?.trim() || union.message
+			}), [], 'followUp', { skipEditorContext: true });
+			if (outcome === 'failed') this.setStage(union, 'resolved');
+		} catch (error) {
+			this.setStage(union, 'resolved', { error: parseWorktreeError(error).message });
+		}
+	}
+
+	private async checkDecision(project: Project, union: LaneUnion): Promise<void> {
+		const answer = this.answerOf(project, union, MAIN_LANE_ID);
+		if (answer === null) return;
+		const decision = readDecision(answer);
+		// Senza decisione la conversazione con main continua.
+		if (!decision) return;
+		this.setStage(union, 'resolving', { landWhenDone: true, confirmed: true });
+		await this.askToResolve(project, union, m.union_prompt_apply({ decision }));
+	}
+
+	/** main non rilegge i file da solo: al prossimo messaggio sa cosa e' cambiato. */
+	private tellMain(project: Project, union: LaneUnion, files: string[]): void {
+		const main = sessionRegistry.getMainSession(project.id) as AgentSession | undefined;
+		main?.addContextNote(m.union_context_note({ branch: union.branch, files: files.slice(0, 200).join('\n') }));
+	}
+
+	private pushRecord(project: Project, union: LaneUnion, target: string, commit: string, previousTarget: string | null): string {
+		const id = crypto.randomUUID();
+		this.records[id] = {
+			id, projectId: project.id, laneId: union.laneId, branch: union.branch, targetBranch: target,
+			kind: 'integrated', commit, notes: [], closedId: null, previousTarget,
+			isUndoing: false, askRevert: false, undoError: null
+		};
+		(sessionRegistry.getMainSession(project.id) as AgentSession | undefined)?.pushLaneLanding(id);
+		return id;
+	}
+
+	private async finishClosing(project: Project, lane: LaneRecord, union: LaneUnion): Promise<void> {
+		// L'agente che ha chiesto l'unione dal suo ramo finisce prima la frase.
+		if (this.laneWorking(project, union.laneId)) return;
+		const landed = union.landed;
+		const record = landed ? this.records[landed.recordId] : undefined;
+		const note = (text: string) => {
+			if (record) record.notes = [...record.notes, text];
+			else noticeDeck.show({ tone: 'info', text, duration: NOTICE_MS.read });
+		};
+		const branch = lane.branch ?? union.branch;
+		try {
+			const overview = await gitApiFor((project.machineId ?? LOCAL_MACHINE) as MachineId).overview(project.canonicalProjectPath ?? '');
+			const info = overview.branches.find((candidate) => candidate.name === branch);
+			const tip = landed?.tip ?? info?.tip;
+			if (!info || !tip) throw { code: 'invalid_path', message: m.lane_error_not_found() };
+			const published = overview.remoteBranches.find(
+				(remote) => remote.name === branch && remote.ref === info.upstream && remote.tip === tip
+			);
+			const session = sessionRegistry.getLaneSession(project.id, union.laneId);
+			if (project.lane.laneId === union.laneId) await laneOrchestrator.switchLane(project.id as ProjectId, MAIN_LANE_ID);
+			if (session) await sessionRegistry.disposeSession(session);
+			const closed = await closedBranches.close(project, {
+				branch, expectedTip: tip, title: union.message, reason: 'integrated',
+				commit: landed?.commit, previousTarget: landed?.previousTarget
+			});
+			if (record) record.closedId = closed.id;
+			this.drop(union);
+			await laneStore.archiveLane(project.id as ProjectId, union.laneId, 'integrated', { stopProcesses: true });
+			void branchStore.refresh(project, true);
+			if (closed.files.length > 0) note(m.union_files_kept());
+			for (const text of await peerClosures.closeOnCopies(project, branch, tip, union.message)) note(text);
+			if (published) {
+				await invoke('worktree_closed_delete_remote', {
+					args: { projectPath: project.canonicalProjectPath, id: closed.id, remote: published.remote, branch: published.name }
+				}, { machine: project.machineId }).catch(() => note(m.union_remote_kept()));
+			}
+		} catch (error) {
+			const parsed = parseWorktreeError(error);
+			const busy = parsed.code === 'worktree_in_use' || parsed.code === 'processes_active' || parsed.code === 'git_command_failed';
+			if (busy && union.attempts < MAX_CLOSE_ATTEMPTS) {
+				// Un programma tiene ancora un file: il giro successivo riprova.
+				this.setStage(union, 'closing', { attempts: union.attempts + 1 });
+				return;
+			}
+			this.drop(union);
+			await laneStore.updateLane(project.id as ProjectId, union.laneId, { status: 'active' }).catch(() => undefined);
+			note(m.union_branch_kept({ reason: parsed.message }));
+		}
+	}
+
+	/** «Annulla» sulla riga: main, ramo e cartella tornano come prima. */
+	async undo(recordId: string, revert = false): Promise<void> {
+		const record = this.records[recordId];
+		const project = projectStore.projects.find((candidate) => candidate.id === record?.projectId);
+		if (!record || !project || record.isUndoing || record.kind !== 'integrated') return;
+		record.isUndoing = true;
+		record.undoError = null;
+		try {
+			if (record.closedId) {
+				await closedBranches.undo(project, record.closedId, revert);
+			} else if (record.previousTarget) {
+				// La cartella e' ancora li': basta riportare indietro main.
+				const union = this.unionFor(record.projectId, record.laneId);
+				if (union) this.drop(union);
+				await invoke('worktree_undo_land', {
+					args: {
+						projectPath: project.canonicalProjectPath, laneId: record.laneId, targetBranch: record.targetBranch,
+						commit: record.commit, previousTarget: record.previousTarget
+					}
+				}, { machine: project.machineId });
+				await laneStore.updateLane(project.id as ProjectId, record.laneId, { status: 'active' });
+			} else {
+				throw new Error(m.union_undo_unavailable());
+			}
+			peerClosures.forget(project.id, record.branch);
+			record.kind = 'undone';
+			record.askRevert = false;
+			void branchStore.refresh(project, true);
+		} catch (error) {
+			const parsed = parseWorktreeError(error);
+			if (parsed.code === 'target_moved' && !revert && record.closedId) record.askRevert = true;
+			else record.undoError = parsed.detail ? `${parsed.message} (${parsed.detail})` : parsed.message;
 		} finally {
 			record.isUndoing = false;
 		}
 	}
 
-	/**
-	 * Conferma dell'integrazione richiamata dal pulsante della card 'awaiting_confirm'.
-	 */
-	async confirmLanding(landingId: string): Promise<LandResult | null> {
-		const record = this.records[landingId];
-		if (!record) return null;
-
-		const project = projectStore.projects.find((p) => p.id === record.projectId);
-		if (!project) return null;
-
-		return this.land(project, record.laneId, {
-			message: record.message,
-			caller: { kind: 'gui' },
-			confirmed: true
-		});
-	}
-
-	/**
-	 * Invia un prompt alla corsia per richiedere la risoluzione dei conflitti Git.
-	 */
-	async askLaneToResolveConflicts(
-		projectId: string,
-		laneId: LaneId,
-		promptText?: string
-	): Promise<void> {
-		const project = projectStore.projects.find((p) => p.id === projectId);
-		if (!project) return;
-
-		await laneOrchestrator.switchLane(project.id as ProjectId, laneId);
-		let refreshed = projectStore.projects.find((p) => p.id === project.id);
-		if (!refreshed || refreshed.lane.laneId !== laneId) return;
-
-		if (refreshed.lane.surface !== 'gui') {
-			// La richiesta dell'utente e' gia' stata registrata: qui serve la GUI
-			// per consegnare il prompt, non una seconda conferma (COM-004).
-			await laneOrchestrator.switchSurface(project.id, 'gui', { confirmed: true });
-			refreshed = projectStore.projects.find((p) => p.id === project.id);
-		}
-		if (
-			!refreshed ||
-			refreshed.lane.laneId !== laneId ||
-			refreshed.lane.surface !== 'gui'
-		) {
-			return;
-		}
-
-		const session = laneOrchestrator.getOrCreateAgentSession(refreshed, refreshed.lane);
-		await session.ensureOpen(session.sessionId);
-
-		const targetBranch = refreshed.lane.targetBranch ?? 'main';
-		const text = promptText ?? m.lane_landing_conflict_prompt({ branch: targetBranch });
-
-		await session.prompt(text);
+	dismissRevert(recordId: string): void {
+		const record = this.records[recordId];
+		if (record) record.askRevert = false;
 	}
 }
 

@@ -8,7 +8,6 @@ import { laneOrchestrator } from './laneOrchestrator.svelte';
 import { labApi, labApiFor } from '#lib/lab/api.ts';
 import { trackUsage } from '#lib/usage/track.ts';
 import type { LabIndexEntry } from '#lib/lab/types.ts';
-import { reviewProjectProfile } from './laneProfile';
 import { requestRemoteLane } from './remoteLanes';
 import {
 	laneId,
@@ -18,6 +17,8 @@ import {
 	type ProjectId
 } from '#lib/types/lanes.ts';
 import type { LaneRecord } from '#lib/stores/lanePersistence.ts';
+import { m } from '#lib/paraglide/messages.js';
+import { laneCreations } from './laneCreations.svelte';
 import { getLocale } from '#lib/paraglide/runtime.js';
 /**
  * Formatta un timestamp in data relativa breve ("adesso", "2m fa", "3h fa", "ieri", "25 set")
@@ -53,29 +54,6 @@ export function formatRelativeDate(timestamp: number): string {
 	} catch {
 		return new Date(timestamp).toLocaleDateString(locale);
 	}
-}
-
-/**
- * Flusso condiviso di creazione worktree per LaneStrip e ProjectPopover:
- * controlla il profilo tecnico, richiede il consenso una tantum se necessario,
- * altrimenti crea la nuova corsia tramite laneOrchestrator.
- */
-export async function startCreateWorktreeFlow(
-	project: Project,
-	callbacks?: {
-		onProfileReview?: (review: unknown) => void;
-	}
-): Promise<void> {
-	try {
-		const review = await reviewProjectProfile(project);
-		if (review?.needsConsent) {
-			callbacks?.onProfileReview?.(review);
-			return;
-		}
-	} catch (err) {
-		console.error('Analisi profilo fallita:', err);
-	}
-	await laneOrchestrator.createNewLane(project);
 }
 
 /**
@@ -170,6 +148,21 @@ export async function openLabEntry(
 	projectStore.setActive(ownerProjectId);
 	const lane = await labLaneFor(project, entry);
 	await laneOrchestrator.switchLane(ownerProjectId as ProjectId, lane.laneId);
+}
+
+/** Prototipo nuovo dalla barra o dal composer: la scheda in attesa sta in barra. */
+export function startPrototype(project: Project): void {
+	const path = project.canonicalProjectPath;
+	if (!path) return;
+	laneCreations.start({
+		projectId: project.id,
+		kind: 'prototype',
+		label: m.lanestrip_new_prototype(),
+		run: async () => {
+			const entry = await labApiFor(project).createPrototype(path);
+			await openLabEntry(project.id, entry);
+		}
+	});
 }
 
 /**

@@ -1224,7 +1224,8 @@ class ProjectStore {
 			// Senza questo campo la corsia attiva risultava mai rinominata a mano
 			// dove manca il record in lanes.json (bozze Lab, snapshot di
 			// `saveLaneSnapshot`): il nome automatico poteva sovrascrivere il titolo.
-			titleLocked: target.titleLocked
+			titleLocked: target.titleLocked,
+			draft: target.draft
 		};
 	}
 

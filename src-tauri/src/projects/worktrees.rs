@@ -83,6 +83,7 @@ fn parse_git_version(text: &str) -> Option<(u32, u32, u32)> {
     Some((major, minor, patch))
 }
 
+mod lane_closure;
 mod lane_integrate;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -1286,7 +1287,13 @@ fn registration_for_root(
     }
     for (branch, registration) in branch_registrations(context)? {
         let (managed, _, _, _) = registered_values_from(Some(&registration), root);
-        if managed && branch.starts_with(LANE_BRANCH_PREFIX) {
+        // Un ramo creato da Studio e poi rinominato resta di Studio; quello
+        // adottato e' dell'utente e la sua cartella persa non si tocca.
+        let adopted = registration
+            .adopted
+            .as_deref()
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+        if managed && !adopted {
             return Ok(Some(branch));
         }
     }
@@ -4392,6 +4399,70 @@ pub async fn worktree_attach_branch(
         .map_err(|error| task_join_error("worktree_attach_branch", error))?
 }
 
+#[command]
+pub async fn worktree_close_branch(args: lane_closure::CloseBranchArgs) -> Result<lane_closure::ClosedBranch, WorktreeError> {
+    if crate::automations::is_project_locked(&args.project_path, None) {
+        return Err(project_locked_error(&args.project_path));
+    }
+    tokio::task::spawn_blocking(move || lane_closure::close_branch_sync(args))
+        .await
+        .map_err(|error| task_join_error("worktree_close_branch", error))?
+}
+
+#[command]
+pub async fn worktree_closed_restore(args: lane_closure::ClosedBranchArgs) -> Result<lane_closure::RestoredBranch, WorktreeError> {
+    if crate::automations::is_project_locked(&args.project_path, None) {
+        return Err(project_locked_error(&args.project_path));
+    }
+    tokio::task::spawn_blocking(move || lane_closure::restore_closed_sync(args))
+        .await
+        .map_err(|error| task_join_error("worktree_closed_restore", error))?
+}
+
+#[command]
+pub async fn worktree_closed_undo(args: lane_closure::UndoClosedArgs) -> Result<lane_closure::RestoredBranch, WorktreeError> {
+    if crate::automations::is_project_locked(&args.project_path, None) {
+        return Err(project_locked_error(&args.project_path));
+    }
+    tokio::task::spawn_blocking(move || lane_closure::undo_closed_sync(args))
+        .await
+        .map_err(|error| task_join_error("worktree_closed_undo", error))?
+}
+
+#[command]
+pub async fn worktree_closed_delete_remote(args: lane_closure::ClosedRemoteArgs) -> Result<(), WorktreeError> {
+    if crate::automations::is_project_locked(&args.project_path, None) {
+        return Err(project_locked_error(&args.project_path));
+    }
+    tokio::task::spawn_blocking(move || lane_closure::delete_closed_remote_sync(args))
+        .await
+        .map_err(|error| task_join_error("worktree_closed_delete_remote", error))?
+}
+
+#[command]
+pub async fn worktree_republish_branch(args: lane_closure::RepublishArgs) -> Result<(), WorktreeError> {
+    if crate::automations::is_project_locked(&args.project_path, None) {
+        return Err(project_locked_error(&args.project_path));
+    }
+    tokio::task::spawn_blocking(move || lane_closure::republish_sync(args))
+        .await
+        .map_err(|error| task_join_error("worktree_republish_branch", error))?
+}
+
+#[command]
+pub async fn worktree_commit_contained(args: lane_closure::CommitContainedArgs) -> Result<bool, WorktreeError> {
+    tokio::task::spawn_blocking(move || lane_closure::commit_contained_sync(args))
+        .await
+        .map_err(|error| task_join_error("worktree_commit_contained", error))?
+}
+
+#[command]
+pub async fn worktree_closed_list(args: ListWorktreesArgs) -> Result<Vec<lane_closure::ClosedBranch>, WorktreeError> {
+    tokio::task::spawn_blocking(move || lane_closure::closed_branches_sync(&args.project_path))
+        .await
+        .map_err(|error| task_join_error("worktree_closed_list", error))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5997,6 +6068,165 @@ mod tests {
             stop_processes: false,
             discard_ignored: false,
         }
+    }
+
+    fn close_request(repo: &TestRepository, branch: &str, reason: lane_closure::CloseReason) -> lane_closure::CloseBranchArgs {
+        let tip = String::from_utf8_lossy(&test_git(&repo.root, &["rev-parse", branch]).stdout).trim().to_string();
+        lane_closure::CloseBranchArgs {
+            project_path: path_string(&repo.root).unwrap(),
+            branch: branch.to_string(),
+            expected_tip: tip,
+            title: "Login AD".to_string(),
+            reason,
+            commit: None,
+            previous_target: None,
+            stop_processes: false,
+        }
+    }
+
+    /// Ramo nato da Studio, rinominato, con un file ignorato che Git non salva,
+    /// unito e chiuso: e' il giro completo che l'utente fa ogni volta.
+    fn landed_and_closed(repo: &TestRepository, lane: &str) -> (lane_closure::ClosedBranch, String) {
+        fs::write(repo.root.join(".gitignore"), "*.locale\n").unwrap();
+        test_git(&repo.root, &["add", ".gitignore"]);
+        test_git(&repo.root, &["commit", "-m", "ignora"]);
+        let mut args = create_args(repo, lane);
+        args.base_commit = sha_of(&repo.root);
+        let created = create_sync(args).unwrap();
+        let worktree = PathBuf::from(&created.worktree_path);
+        test_git(&repo.root, &["branch", "-m", created.branch.as_deref().unwrap(), "login-ad"]);
+        fs::write(worktree.join("login.txt"), "accesso\n").unwrap();
+        fs::write(worktree.join("note.locale"), "solo qui\n").unwrap();
+        let outcome = lane_integrate::land_sync(land_request(repo, &created.worktree_path, lane, "Login AD")).unwrap();
+        let WorktreeLandOutcome::Integrated { commit, previous_target, .. } = outcome else {
+            panic!("atteso Integrated");
+        };
+        let mut request = close_request(repo, "login-ad", lane_closure::CloseReason::Integrated);
+        request.commit = Some(commit);
+        request.previous_target = Some(previous_target);
+        let closed = lane_closure::close_branch_sync(request).unwrap();
+        assert!(!worktree.exists());
+        assert!(!lane_branch_exists(repo, "login-ad"));
+        (closed, created.worktree_path)
+    }
+
+    #[test]
+    fn chiusura_conserva_i_file_locali_e_annulla_riporta_tutto() {
+        let repo = repository(true);
+        let (closed, worktree) = landed_and_closed(&repo, "cl01");
+        assert_eq!(closed.files, vec!["note.locale".to_string()]);
+        let listed = lane_closure::closed_branches_sync(&path_string(&repo.root).unwrap()).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].branch, "login-ad");
+
+        let restored = lane_closure::undo_closed_sync(lane_closure::UndoClosedArgs {
+            project_path: path_string(&repo.root).unwrap(),
+            id: closed.id.clone(),
+            revert: false,
+        })
+        .unwrap();
+        assert_eq!(restored.branch, "login-ad");
+        assert_eq!(restored.worktree.unwrap().lane_id.as_deref(), Some("cl01"));
+        assert!(!repo.root.join("login.txt").exists());
+        assert_eq!(fs::read_to_string(Path::new(&worktree).join("note.locale")).unwrap(), "solo qui\n");
+        assert_eq!(fs::read_to_string(Path::new(&worktree).join("login.txt")).unwrap(), "accesso\n");
+        assert_eq!(sha_of(&repo.root), closed.previous_target.unwrap());
+        assert!(!lane_branch_exists(&repo, "omp/restored-cl01"));
+        assert!(lane_closure::closed_branches_sync(&path_string(&repo.root).unwrap()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn annulla_con_main_avanti_toglie_solo_quel_ramo_e_si_puo_riunire() {
+        let repo = repository(true);
+        let (closed, worktree) = landed_and_closed(&repo, "cl02");
+        commit_file(&repo.root, "dopo.txt", "altro\n", "lavoro dopo");
+        let undo = |revert| lane_closure::undo_closed_sync(lane_closure::UndoClosedArgs {
+            project_path: path_string(&repo.root).unwrap(),
+            id: closed.id.clone(),
+            revert,
+        });
+        assert_eq!(undo(false).unwrap_err().code, WorktreeErrorCode::TargetMoved);
+        assert!(!lane_branch_exists(&repo, "login-ad"));
+        undo(true).unwrap();
+        assert!(!repo.root.join("login.txt").exists());
+        assert!(repo.root.join("dopo.txt").exists());
+        let again = lane_integrate::land_sync(land_request(&repo, &worktree, "cl02", "Login AD")).unwrap();
+        assert!(matches!(again, WorktreeLandOutcome::Integrated { .. }));
+        assert!(repo.root.join("login.txt").exists());
+    }
+
+    #[test]
+    fn chiusura_rifiuta_lavoro_arrivato_dopo_e_modifiche_non_salvate() {
+        let repo = repository(true);
+        let created = create_sync(create_args(&repo, "cl03")).unwrap();
+        let worktree = PathBuf::from(&created.worktree_path);
+        let branch = created.branch.unwrap();
+        let stale = close_request(&repo, &branch, lane_closure::CloseReason::Deleted);
+        commit_file(&worktree, "nuovo.txt", "x\n", "arrivato dopo");
+        assert_eq!(lane_closure::close_branch_sync(stale).unwrap_err().code, WorktreeErrorCode::LaneDivergedAfterIntegrate);
+        fs::write(worktree.join("sporco.txt"), "x\n").unwrap();
+        let dirty = close_request(&repo, &branch, lane_closure::CloseReason::Deleted);
+        assert_eq!(lane_closure::close_branch_sync(dirty).unwrap_err().code, WorktreeErrorCode::DirtyWorktree);
+        assert!(worktree.join("sporco.txt").exists());
+        assert!(lane_closure::closed_branches_sync(&path_string(&repo.root).unwrap()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn ripristino_di_un_ramo_eliminato_senza_unire_e_nome_gia_preso() {
+        let repo = repository(true);
+        let created = create_sync(create_args(&repo, "cl04")).unwrap();
+        let branch = created.branch.unwrap();
+        commit_file(Path::new(&created.worktree_path), "mai-unito.txt", "x\n", "mai unito");
+        let closed = lane_closure::close_branch_sync(close_request(&repo, &branch, lane_closure::CloseReason::Deleted)).unwrap();
+        test_git(&repo.root, &["branch", &branch]);
+        let restored = lane_closure::restore_closed_sync(lane_closure::ClosedBranchArgs {
+            project_path: path_string(&repo.root).unwrap(),
+            id: closed.id,
+        })
+        .unwrap();
+        assert_eq!(restored.branch, format!("{branch}-2"));
+        assert_eq!(restored.tip, closed.tip);
+        assert!(Path::new(&restored.worktree.unwrap().worktree_path).join("mai-unito.txt").exists());
+    }
+
+    #[test]
+    fn copia_remota_si_elimina_solo_se_identica_e_si_ripubblica() {
+        let repo = repository_with_remote();
+        let created = create_sync(create_args(&repo, "cl05")).unwrap();
+        let branch = created.branch.unwrap();
+        commit_file(Path::new(&created.worktree_path), "a.txt", "a\n", "a");
+        test_git(&repo.root, &["push", "origin", &branch]);
+        let closed = lane_closure::close_branch_sync(close_request(&repo, &branch, lane_closure::CloseReason::Deleted)).unwrap();
+        let remote_tip = || String::from_utf8_lossy(&test_git(&repo.root, &["ls-remote", "origin", &format!("refs/heads/{branch}")]).stdout).trim().to_string();
+        let delete = |id: &str| lane_closure::delete_closed_remote_sync(lane_closure::ClosedRemoteArgs {
+            project_path: path_string(&repo.root).unwrap(),
+            id: id.to_string(),
+            remote: "origin".to_string(),
+            branch: branch.clone(),
+            tip: None,
+        });
+        // Qualcuno ha pubblicato altro lavoro sullo stesso ramo: non si tocca.
+        test_git(&repo.root, &["push", "--force", "origin", &format!("HEAD:refs/heads/{branch}")]);
+        assert!(delete(&closed.id).is_err());
+        assert!(!remote_tip().is_empty());
+        test_git(&repo.root, &["push", "--force", "origin", &format!("{}:refs/heads/{branch}", closed.tip)]);
+        delete(&closed.id).unwrap();
+        assert!(remote_tip().is_empty());
+
+        let restored = lane_closure::restore_closed_sync(lane_closure::ClosedBranchArgs {
+            project_path: path_string(&repo.root).unwrap(),
+            id: closed.id,
+        })
+        .unwrap();
+        let remote = restored.remote.expect("copia remota ricordata");
+        lane_closure::republish_sync(lane_closure::RepublishArgs {
+            project_path: path_string(&repo.root).unwrap(),
+            remote: remote.remote,
+            remote_branch: remote.branch,
+            branch: restored.branch,
+        })
+        .unwrap();
+        assert!(remote_tip().starts_with(&closed.tip));
     }
 
     #[test]

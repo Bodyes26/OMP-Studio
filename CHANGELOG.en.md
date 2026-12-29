@@ -13,6 +13,10 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Added
 
+- **Git: A new branch is an empty chat** — The + opens the normal chat right away: write and go. Branch and folder are created with your first message and Studio picks the name. From “Starts from main” you can change the base, open an existing branch or make it a prototype (RAM-029, RAM-030).
+- **Git: Merge into main in one click** — When the work is done the chat asks whether to merge. If main is working or waiting for your answer, Studio merges as soon as it can, before the next queued task and even with the window hidden (RAM-033, RAM-034).
+- **Git: Undo and restore branches** — “Undo” brings main, branch and folder back as they were. “All branches” keeps the recently closed ones for 30 days, merged or deleted, with their local files (RAM-036, RAM-037, RAM-038).
+- **Git: Conflicts resolved in the branch** — If main changed the same lines, the branch agent combines both versions and runs the tests again without touching main. Then you choose whether to discuss it with main or merge as is (RAM-035).
 - **Questions: Answer later** — If you close Studio while a question is waiting, the form reopens by itself when you resume the session. The last unanswered question also has an “Answer now” button (ASK-033, ASK-034).
 - **Design: Watch a board take shape** — While the agent works, the parts still to be written are stone made of characters, in their real position, and are uncovered when they actually arrive. You see which part is being written and when the version is finished, even if the agent stops to ask you a question; until then it can't be approved (SD-031).
 - **Design: Several agents on one board** — The agent can hand different boards, or different parts of the same board, to several subagents at once: everything lands in the same version. An agent about to overwrite another's work is stopped (SD-035).
@@ -21,6 +25,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Changed
 
+- **Git: Cleaner branch bar** — Each branch shows its name and at most one sign: working, waiting, needs you, ready. Hover it to read the status and find the buttons (RAM-031).
+- **Git: Branches close on their own after merging** — Studio removes folder and branch without asking anything else, also on the other computer and on GitHub if there is no extra work there. If the computer is off, it happens when it is back online (RAM-036, RAM-039).
 - **Chat: Images in the sentence** — After you send a message, the thumbnail stays next to its name as in the composer, without changing line spacing. Open it with a click or the keyboard. Unreferenced photos stay inside the bubble (CMP-089).
 - **Design: Return to recent canvases** — When you switch projects, the last three canvases keep the open board, zoom and prototype state. On return, Studio checks for updates without reloading unchanged boards (SD-042).
 - **Queue: Cleaner task merging** — When you merge several tasks, the new one holds the numbered texts and the photos, with no codes. Saving removes the originals from the queue, on Remote and your other computers too, and “Undo” puts them back. If preparation is set to run on save, the rewrite starts by itself, takes the merge into account and also suggests the title. “Merge with…” and the switch for deleting the originals are gone (CMP-088).
@@ -78,6 +84,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Removed
 
+- **Git: “New branch” window** — Replaced by the empty chat the + opens. The notice above the branch bar and the “Delete the branch?” question after a merge from the bar are gone too (RAM-029, RAM-032, RAM-036).
 - **Chat: Warnings about pushes and sensitive files** — Studio no longer flags `git push`, deletions or edits to files such as `package.json`, and no longer adds a warning written by the smol model. Reply suggestions stay (Gate R40).
 
 ## [2.0.1] - 2026-12-28

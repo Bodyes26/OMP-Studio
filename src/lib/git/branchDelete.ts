@@ -1,19 +1,17 @@
 /**
- * Eliminazione di un ramo che puo' essere ancora in un worktree.
+ * Eliminazione di un ramo, dalla barra e dalla colonna Git.
  *
- * Il comando Git rifiuta un ramo in checkout. La barra dei rami e la colonna
- * Git passano da qui: per un worktree gestito da Studio il backend libera da
- * solo il checkout dopo aver verificato l'integrazione, quindi la corsia si
- * archivia solo DOPO il successo. Archiviare prima e farsi rifiutare il ramo
- * (non integrato, sporco, lock) lasciava l'utente senza worktree e senza un
- * modo di riaprirlo. L'unica eccezione e' un worktree adottato fuori dalle
- * cartelle Studio: Git non lo libera, quindi va chiuso prima e ripristinato
- * se la cancellazione poi fallisce.
+ * Il ramo passa dall'archivio dei chiusi (RAM-038): cartella e ramo si tolgono
+ * insieme e per 30 giorni «Tutti i rami» li ripristina, file locali compresi.
+ * Fa eccezione una cartella creata fuori da Studio, che va chiusa prima e
+ * rimessa al suo posto se la cancellazione poi fallisce.
  */
 import { m } from '#lib/paraglide/messages.js';
 import { gitApiFor, type BranchDeleteResult, type GitOpError } from '#lib/git/api.ts';
-import { LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
-import { laneStore } from '#lib/stores/lanes.svelte.ts';
+import { invoke, LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
+import { laneStore, type LaneRecord } from '#lib/stores/lanes.svelte.ts';
+import { closedBranches } from '#lib/lanes/closedBranches.svelte.ts';
+import { worktreeErrorCode, worktreeErrorMessage } from '#lib/lanes/laneCleanup.ts';
 import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
 import { restoreWorktreeLane } from '#lib/lanes/laneLifecycle.ts';
 import { stopLaneProcesses } from '#lib/lanes/processSupervisor.ts';
@@ -35,6 +33,7 @@ export async function deleteBranchFlow(
 ): Promise<BranchDeleteResult> {
 	const canonical = project.canonicalProjectPath;
 	if (!canonical) throw new Error(m.lane_error_create_without_path());
+	const machine = (project.machineId ?? LOCAL_MACHINE) as MachineId;
 	const ownerProjectId = project.id as ProjectId;
 	const lane = laneStore
 		.lanesFor(ownerProjectId)
@@ -45,6 +44,55 @@ export async function deleteBranchFlow(
 				candidate.branch === branch &&
 				candidate.status !== 'archived'
 		);
+	const overview = await gitApiFor(machine).overview(canonical);
+	const info = overview.branches.find((candidate) => candidate.name === branch);
+	if (!info || info.isDefault || info.isPrimary) {
+		throw { code: 'protected', message: m.lanestrip_branch_delete_protected() } satisfies GitOpError;
+	}
+	if (!options.force && !info.mergedIntoBase) {
+		throw { code: 'not_merged', message: m.lanestrip_branch_delete_unmerged() } satisfies GitOpError;
+	}
+	let closedId: string;
+	try {
+		closedId = (await closedBranches.close(project, {
+			branch,
+			expectedTip: info.tip,
+			title: lane?.title ?? branch,
+			reason: info.mergedIntoBase ? 'integrated' : 'deleted'
+		})).id;
+	} catch (error) {
+		// Una cartella creata a mano fuori da Studio la toglie solo il flusso
+		// che la chiude prima del ramo e la rimette se qualcosa va storto.
+		if (worktreeErrorCode(error) !== 'unmanaged_worktree') throw error;
+		return deleteExternalBranch(project, canonical, branch, lane, options);
+	}
+	if (lane) {
+		await laneOrchestrator
+			.archiveLane(ownerProjectId, lane.laneId as LaneId, 'rejected', { stopProcesses: true })
+			.catch((error) => console.warn('Ramo eliminato ma scheda non archiviata:', error));
+	}
+	const upstream = overview.remoteBranches.find((candidate) => candidate.ref === info.upstream)
+		?? overview.remoteBranches.find((candidate) => candidate.remote === options.remote && candidate.name === branch);
+	if (!options.remote || !upstream) return { deletedLocal: true, deletedRemote: false, remoteError: null };
+	try {
+		await invoke('worktree_closed_delete_remote', {
+			args: { projectPath: canonical, id: closedId, remote: upstream.remote, branch: upstream.name, tip: upstream.tip }
+		}, { machine });
+		return { deletedLocal: true, deletedRemote: true, remoteError: null };
+	} catch (error) {
+		return { deletedLocal: true, deletedRemote: false, remoteError: worktreeErrorMessage(error, String(error)) };
+	}
+}
+
+async function deleteExternalBranch(
+	project: Project,
+	canonical: string,
+	branch: string,
+	lane: LaneRecord | undefined,
+	options: DeleteBranchOptions
+): Promise<BranchDeleteResult> {
+	const ownerProjectId = project.id as ProjectId;
+	const machine = (project.machineId ?? LOCAL_MACHINE) as MachineId;
 	let archived = false;
 	// Un worktree adottato vive fuori dalle cartelle `.omp-wt-*`: Git lo
 	// rifiuterebbe in checkout e il backend non lo libera da solo. Si chiude
@@ -70,7 +118,6 @@ export async function deleteBranchFlow(
 		}
 		archived = true;
 	}
-	const machine = (project.machineId ?? LOCAL_MACHINE) as MachineId;
 	// Il backend libera il checkout gestito senza fermare agenti o terminali:
 	// vanno arrestati prima, come faceva la vecchia archiviazione, altrimenti
 	// resterebbero vivi su una cartella cancellata (o bloccherebbero Git).

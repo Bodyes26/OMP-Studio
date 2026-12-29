@@ -1191,16 +1191,28 @@ Un mazzo solo per tutta l'app (`src/lib/ui/NoticeDeck.svelte`, GRA-025), nello s
 - **Pillola:** `--bg-raised`, bordo 1 px con la tinta al 40% su `--line`, raggio 17 px, `--shadow-dock`, etichetta 12 px. Testo sempre `--ink`, dettaglio `--ink-muted`. Azione principale con fondo tinta al 14% e testo nella tinta; le altre senza fondo.
 - **Tinta:** `--brand-ink` per le informazioni, `--warn` per l'attenzione, `--danger` per gli errori. Vale per retino, bordo e azione principale.
 - **Retino:** punti da 1 px su passo 6 px, uno solo, nel colore dell'avviso davanti. Sale dal bordo del composer e sfuma in alto e ai lati. È il conto alla rovescia: si ritira dai lati verso la pillola con il tempo che resta. Se l'avviso non scade resta intero.
+- **Azioni:** al massimo una, «Annulla» o «Chiudi». Una scelta vera non sta in una pillola: usa il blocco «Ti chiede». Gli avvisi più vecchi con altre azioni sono da rivedere.
 - **Mazzo:** davanti il più recente a tempo, poi quelli che restano. Ne spuntano due, 8 px l'uno, al 94% e 88%; «+N» dice quanti sono. Col puntatore o il fuoco il mazzo si apre e il tempo si ferma.
 - **Tempi:** 3 s per un esito, 5 s con un'azione, un avviso o un errore a tempo; con altri in attesa al massimo 3 s. Mai oltre 5 s. Un errore che richiede attenzione non scade.
 - **Movimento:** la pillola entra in 300 ms (`--ease-reveal`, 14 px, scala 0,94, blur 4 px) ed esce in 220 ms; il retino cresce e si ritira in 400 ms. Con movimento ridotto nessuna entrata o uscita e il tempo scorre a scatti.
 - **Posizione:** sul composer della chat a schermo, altrimenti sopra la barra di stato. Un avviso che resta riserva il suo spazio sopra il composer. Un `<dialog>` aperto con `showModal()` va registrato con `hostNoticesIn`, altrimenti l'avviso resta coperto e inerte.
 
-### Schede di esito nel transcript
+### Tre forme per ciò che Studio dice in chat
 
-La scheda d'integrazione della corsia (`LaneLandingCard`) è una superficie neutra: bordo
-`--line`, `--radius-lg`, nessuna ombra né vetro. L'esito colora solo icona e testo di stato;
-le azioni usano `.ui-button-primary` (tinta brand al 16%, testo `--brand-ink`) e `.ui-button-secondary`.
+Un messaggio di Studio usa una sola di queste forme, scelta da cosa chiede all'utente (RAM-032). Mai linguette o barre attaccate sopra il composer.
+
+- **Ti chiede** (`ChatAskBlock`): blocco in fondo alla chat. `--bg-raised`, bordo `--line-strong`, raggio 16 px, padding 20 px, titolo 17/600. Un pulsante consigliato pieno (`--brand-ink` su `--bg-sunken`), largo quanto il blocco e alto 42 px; sotto, al massimo due alternative da 36 px con solo il bordo. Mentre una scelta è in corso nessun pulsante si preme due volte.
+- **Sta succedendo:** una pillola del NoticeDeck, senza X, con al massimo l'azione «Annulla».
+- **È successo** (`LaneLandingCard`): una riga di testo nel racconto, senza riquadro. Segno `--success`, corpo di traccia, azioni testuali in `--brand-ink` («Vedi modifiche», «Annulla»).
+
+I testi dicono cosa cambia per l'utente: niente «worktree», numero di commit o elenco di file.
+
+### Barra dei rami (LaneStrip)
+
+- **Un nome e al massimo un segno** (RAM-031), 12 px, prima del nome: anello che gira = al lavoro; anello fermo = in attesa; punto `--warn` da 7 px = aspetta te; spunta `--brand-ink` = pronto; ampolla e glifo del computer per Laboratorio e rami che vivono altrove; nessun segno = fermo. Se ne valgono più d'uno vince quello che aspetta l'utente, poi il lavoro, poi l'attesa. Niente scritte di stato, asterischi, numeri o pulsanti in linea.
+- **Popover** (`BranchPopover`): dopo 260 ms di sosta o col fuoco da tastiera; passando a un ramo vicino cambia subito. Nome, stato in una frase, azioni a tutta larghezza, una per riga, alte almeno 32 px; quella consigliata è piena. Freccia giù entra nelle azioni, Esc torna al ramo.
+- **La barra non si sposta sotto il puntatore:** aprire un ramo con la sua cartella non ne cambia il posto.
+- **Scheda nuovo ramo:** è la chat vuota normale, con in più «Parte da main» nella barra del composer. La × la chiude senza lasciare niente.
 
 ### Riga di esito persistente (OutcomeRow)
 

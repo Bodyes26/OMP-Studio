@@ -433,10 +433,12 @@ export function buildBranchPills(input: BranchPillInput): BranchPills {
 	const pinned = branchPills
 		.filter((pill) => pill.isPinned)
 		.sort((a, b) => a.pinOrder - b.pinOrder || a.name.localeCompare(b.name));
-	const active = branchPills.filter((pill) => pill.isActive && !pill.isPinned);
+	// Aprire un ramo con la sua cartella non lo sposta: la barra resta ferma
+	// sotto il puntatore. Solo un ramo che prima non era qui si aggiunge in testa.
+	const active = branchPills.filter((pill) => pill.isActive && !pill.isPinned && !pill.hasWorktree);
 	const worktrees = branchPills.filter(
 		(pill) =>
-			!hiddenByDismiss(pill) && pill.hasWorktree && !pill.isPinned && !pill.isActive
+			(pill.isActive || !hiddenByDismiss(pill)) && pill.hasWorktree && !pill.isPinned
 	);
 	// Sporchi, agenti al lavoro, conflitti e rami con una collocazione peer:
 	// sempre visibili anche senza pin o worktree (RAM-005 §7.1).

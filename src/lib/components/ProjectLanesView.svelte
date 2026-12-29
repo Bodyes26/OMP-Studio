@@ -26,8 +26,7 @@
 	import { labApiFor } from '#lib/lab/api.ts';
 	import {
 		formatRelativeDate,
-		openLabEntry,
-		startCreateWorktreeFlow
+		openLabEntry
 	} from '#lib/lanes/laneActions.ts';
 	import {
 		closeLane,
@@ -38,10 +37,7 @@
 		type ClosedLaneEntry,
 		type LaneUnintegratedLoss
 	} from '#lib/lanes/laneLifecycle.ts';
-	import {
-		recordAllowlistDecision,
-		type ProjectProfileReview
-	} from '#lib/lanes/laneProfile.ts';
+	import { openBranchDraft } from '#lib/lanes/branchDraftLaunch.ts';
 	import {
 		ignoredFilesPreview,
 		unintegratedLoss,
@@ -58,7 +54,6 @@
 	import { IconClose, IconDiff, IconGitBranch, IconLab, IconTrash } from '#lib/icons.ts';
 	import Switch from '#lib/ui/Switch.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
-	import LaneProfileDialog from './LaneProfileDialog.svelte';
 
 	interface Props {
 		project: Project;
@@ -127,10 +122,7 @@
 	/** Esito leggibile di un'azione fallita; resta finche' non cambia progetto. */
 	let notice = $state<string | null>(null);
 
-	let creatingWorktree = $state(false);
 	let creatingPrototype = $state(false);
-	/** Consenso una tantum sul profilo tecnico, in attesa dell'utente. */
-	let profileReview = $state<ProjectProfileReview | null>(null);
 
 	const ownerProjectId = $derived(project.id as ProjectId);
 
@@ -228,8 +220,6 @@
 		confirmState = null;
 		notice = null;
 		busyKey = null;
-		profileReview = null;
-		creatingWorktree = false;
 		creatingPrototype = false;
 		closedLanes = [];
 		closedLoading = false;
@@ -425,83 +415,17 @@
 		return disposed || startedAt !== untrack(() => project.id);
 	}
 
+	/** Stessa strada del + in barra: una scheda pronta per il primo messaggio (RAM-029). */
 	function createWorktree() {
-		if (creatingWorktree || creatingPrototype) return;
+		if (creatingPrototype) return;
 		const owner = untrack(() => project);
-		const startedAt = project.id;
-		notice = null;
-		// La scheda in attesa vive nella riga corsie, come per il menu «+»:
-		// chiusa la card resta il segno che la creazione e' partita, e l'esito
-		// se fallisce (R-MI-88).
-		laneCreations.start({
-			projectId: startedAt,
-			kind: 'lane',
-			label: m.lanestrip_new_worktree(),
-			run: async () => {
-				creatingWorktree = true;
-				try {
-					// Flusso condiviso: se c'e' un consenso da chiedere lo restituisce
-					// qui e la creazione aspetta la risposta dell'utente, non un secondo
-					// form.
-					await startCreateWorktreeFlow(owner, {
-						onProfileReview: (review) => {
-							if (stale(startedAt)) return;
-							profileReview = review as ProjectProfileReview;
-						}
-					});
-					if (stale(startedAt)) return;
-					if (!profileReview) onClose();
-				} catch (error) {
-					// L'errore resta nella card aperta, dove sta il pulsante: la
-					// scheda in attesa nella riga corsie non lo ripete (R-MI-88).
-					if (!stale(startedAt)) notice = m.project_tabs_lanes_create_failed({ error: errorText(error) });
-				} finally {
-					if (!stale(startedAt)) creatingWorktree = false;
-				}
-			}
-		});
-	}
-
-	async function confirmProfile(accepted: string[]) {
-		const review = profileReview;
-		profileReview = null;
-		if (!review) return;
-		const owner = untrack(() => project);
-		const startedAt = project.id;
-		try {
-			await recordAllowlistDecision(owner, {
-				accepted,
-				reviewed: review.pendingCandidates.map((candidate) => candidate.relativePath)
-			});
-		} catch (error) {
-			if (!stale(startedAt)) {
-				notice = m.project_tabs_lanes_create_failed({ error: errorText(error) });
-			}
-			return;
-		}
-		if (stale(startedAt)) return;
-		// Consenso registrato: si crea e basta. Rilanciare il flusso rifarebbe
-		// la scansione del profilo appena decisa (LaneStrip fa lo stesso).
-		laneCreations.start({
-			projectId: startedAt,
-			kind: 'lane',
-			label: m.lanestrip_new_worktree(),
-			run: async () => {
-				creatingWorktree = true;
-				try {
-					await laneOrchestrator.createNewLane(owner);
-					if (!stale(startedAt)) onClose();
-				} catch (error) {
-					if (!stale(startedAt)) notice = m.project_tabs_lanes_create_failed({ error: errorText(error) });
-				} finally {
-					if (!stale(startedAt)) creatingWorktree = false;
-				}
-			}
-		});
+		projectStore.setActive(owner.id);
+		onClose();
+		void openBranchDraft(owner);
 	}
 
 	function createPrototype() {
-		if (creatingPrototype || creatingWorktree) return;
+		if (creatingPrototype) return;
 		const owner = untrack(() => project);
 		const startedAt = project.id;
 		const path = owner.canonicalProjectPath;
@@ -708,18 +632,17 @@
 		<button
 			type="button"
 			class="create-btn"
-			disabled={!isGitRepo || creatingWorktree || creatingPrototype}
-			aria-busy={creatingWorktree}
+			disabled={!isGitRepo || creatingPrototype}
 			title={!isGitRepo ? m.lab_lane_new_worktree_disabled_no_git() : undefined}
 			onclick={() => void createWorktree()}
 		>
-			{#if creatingWorktree}<span class="create-spinner" aria-hidden="true"></span>{:else}<IconGitBranch />{/if}
-			<span>{creatingWorktree ? m.tm_arrivals_creating() : m.lanestrip_new_worktree()}</span>
+			<IconGitBranch />
+			<span>{m.branch_draft_title()}</span>
 		</button>
 		<button
 			type="button"
 			class="create-btn"
-			disabled={!project.canonicalProjectPath || creatingWorktree || creatingPrototype}
+			disabled={!project.canonicalProjectPath || creatingPrototype}
 			aria-busy={creatingPrototype}
 			onclick={() => void createPrototype()}
 		>
@@ -924,13 +847,6 @@
 	{/if}
 </div>
 
-<LaneProfileDialog
-	open={profileReview !== null}
-	detection={profileReview?.detection ?? null}
-	candidates={profileReview?.pendingCandidates ?? []}
-	onConfirm={(accepted) => void confirmProfile(accepted)}
-	onCancel={() => (profileReview = null)}
-/>
 
 <style>
 	.lanes-view {

@@ -864,10 +864,6 @@ class AgentLaneService {
 			callerLaneId: projectStore.isRemote(project) ? null : callerIsMain(payload.callerLaneId) ? 'main' : payload.callerLaneId
 		};
 		const result = await laneLanding.land(project, lane.laneId, { message: messaggio, caller });
-		if (result.kind === 'conflicts') {
-			// La corsia passa all'utente: revisione aperta, nessuna istruzione git all'agente.
-			this.requestReview(project.id, lane.laneId);
-		}
 		return {
 			ok: result.kind !== 'error',
 			text: result.agentText,

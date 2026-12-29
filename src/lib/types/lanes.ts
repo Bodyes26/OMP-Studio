@@ -47,6 +47,8 @@ export interface AgentLane {
 	titleLocked?: boolean;
 	/** Indica se la corsia e' associata a un branch git preesistente adottato. */
 	adopted?: boolean;
+	/** Scheda «nuovo ramo» senza ramo ne' cartella: vive solo in memoria (RAM-029). */
+	draft?: boolean;
 }
 
 export type ProjectStack = 'aspnet' | 'dotnet' | 'vite' | 'svelte' | 'node' | 'static';
