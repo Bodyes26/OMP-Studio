@@ -51,6 +51,7 @@ All brand icons, trademarks, and registered trademarks belong to their respectiv
 - GitLab is a trademark of GitLab, Inc.
 - Hugging Face is a trademark of Hugging Face, Inc.
 - Kiro is a trademark of Amazon.com, Inc. or its affiliates; the bundled `static/provider-logos/kiro.svg` is the Lobe Icons mark.
+- StepFun is a trademark of its respective owner; the bundled `static/provider-logos/stepfun.svg` is the Lobe Icons mark.
 
 ## Locally bundled provider marks
 

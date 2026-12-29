@@ -10,7 +10,8 @@
 		tokenrouter: '/provider-logos/tokenrouter.svg',
 		xkiro: '/provider-logos/xkiro.svg',
 		kiro: '/provider-logos/kiro.svg',
-		openrouter: '/provider-logos/openrouter.svg'
+		openrouter: '/provider-logos/openrouter.svg',
+		stepfun: '/provider-logos/stepfun.svg'
 	};
 	const monochromeLogos = new Set(['llama.cpp', 'commandcode', 'tokenrouter', 'devin']);
 </script>

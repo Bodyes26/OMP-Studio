@@ -939,6 +939,7 @@ interface StudioPlanApi {
 	registerTool(definition: {
 		name: string;
 		label: string;
+		loadMode?: "essential" | "discoverable";
 		description: string;
 		parameters: ZodType;
 		approval: "read" | "write" | "exec";
@@ -1330,6 +1331,9 @@ export default function studioPlanExtension(pi: StudioPlanApi): void {
 
 	pi.registerTool({
 		name: PLAN_SUBMIT_TOOL,
+		// Senza, dopo `/reload` o partendo col Piano gia' attivo omp lo monta come
+		// comando bash, che il Piano limita e il Laboratorio vieta.
+		loadMode: "essential",
 		label: isLab ? tr("Invio brief del Laboratorio", "Studio Lab Brief Submit") : tr("Invio piano", "Studio Plan Submit"),
 		description: isLab
 			? "Submit the brief written to local://<slug>-plan.md for review in OMP Studio. Only available while brief review is pending. Blocks until the user decides: returns requested changes (update the brief and submit again) or approval (stop immediately)."

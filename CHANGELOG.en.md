@@ -42,6 +42,9 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- **Agents: Plan and /loop after /reload** — With omp 19.8.15 and later, `/reload` no longer takes away the agent's tool for submitting the plan, and a `/loop` run stays paused without sending another round (OMP-03).
+- **Models: Images in custom models** — Models you add to a provider and free models found by Studio are no longer marked “text only”: omp decides, or you choose next to each model. Switch the ones you had added by hand to “Images: auto”.
+- **Models: StepFun logo** — StepFun and Step Plan providers have their logo.
 - **Machines: Fewer requests while idle** — When project copies and open tabs stay the same, Studio avoids repeating Git checks in chat and sending the same file list to the other computer (PERF-003, PERF-004).
 - **Machines: Closed branches staying in the bar** — A branch closed on one computer no longer shows up in the other computer's branch bar (RAM-005, RAM-017).
 - **Machines: False “another omp process” notice** — When work starts from the other computer in a new chat, the chat no longer says the session is busy and no longer inherits the previous one's title. If you open a conversation mid-turn, earlier messages appear by themselves when it ends (R-MI-07).

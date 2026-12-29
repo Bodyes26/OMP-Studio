@@ -1132,7 +1132,8 @@ class ModelSettingsStore {
 					maxTokens: m.maxTokens,
 					reasoning: m.reasoning,
 					thinking: undefined,
-					input: m.input,
+					// Vuoto = automatico (chiave tolta da `models.yml`): capacita' ignote qui.
+					input: m.input?.length ? m.input : undefined,
 					cost: undefined,
 					isCustom: true
 				});

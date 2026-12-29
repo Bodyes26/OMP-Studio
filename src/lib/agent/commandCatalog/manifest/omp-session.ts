@@ -1053,31 +1053,35 @@ export const OMP_ENTRIES_SESSION: readonly CommandManifestEntry[] = [
 		text: {
 			it: {
 				title: 'Ricarica contesto',
-				summary: 'Rilegge le fonti del contesto e applica subito le modifiche alla sessione.',
+				summary: 'Rilegge istruzioni, regole, skill, comandi ed estensioni e applica subito le modifiche alla sessione.',
 				benefits: [
+					'Da omp 19.8.15 riavvia anche le estensioni, senza chiudere la chat',
+					'Se l’agente sta lavorando, parte appena finisce; un ciclo /loop in corso resta in pausa e lo riprendi tu',
 					'Con tree aggiorni anche tutti i subagenti attivi della sessione',
-					'Con keep conservi la cache e rinvii le modifiche al prossimo aggiornamento del prompt'
+					'Con keep conservi la cache: gli strumenti si aggiornano subito dove possibile, il resto al prossimo aggiornamento del prompt'
 				],
 				examples: [
 					{ command: '/reload', note: 'Aggiorna subito la sessione' },
 					{ command: '/reload tree', note: 'Includi i subagenti attivi' },
 					{ command: '/reload keep', note: 'Conserva la cache del prompt' }
 				],
-				whenToUse: 'Quando modifichi le istruzioni durante la sessione.'
+				whenToUse: 'Quando modifichi istruzioni o estensioni durante la sessione.'
 			},
 			en: {
 				title: 'Reload context',
-				summary: 'Reloads context sources and applies changes to the session immediately.',
+				summary: 'Reloads instructions, rules, skills, commands and extensions, and applies changes to the session immediately.',
 				benefits: [
+					'From omp 19.8.15 it also restarts extensions without closing the chat',
+					'If the agent is working, it runs as soon as the agent finishes; a running /loop stays paused until you resume it',
 					'Use tree to update all live subagents under this session too',
-					'Use keep to preserve the cache and defer changes until the next prompt refresh'
+					'Use keep to preserve the cache: tools update now where possible, the rest at the next prompt refresh'
 				],
 				examples: [
 					{ command: '/reload', note: 'Update the session now' },
 					{ command: '/reload tree', note: 'Include live subagents' },
 					{ command: '/reload keep', note: 'Keep the prompt cache' }
 				],
-				whenToUse: 'When you change instructions during a session.'
+				whenToUse: 'When you change instructions or extensions during a session.'
 			}
 		}
 	},

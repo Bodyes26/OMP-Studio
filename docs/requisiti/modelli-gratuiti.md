@@ -108,4 +108,6 @@ Rapporto completo, con fonti e date, in `ricerca/modelli-gratuiti-provider-2026-
 
 2026-12-24, correzioni prima della 1.12.0 (utente: «correggi pure tutto, non solo i più gravi, ma anche tutti gli altri problemi che hanno trovato») — FREE-002: una prova che dopo la quota fattura a consumo non entra nel gruppo automatico; se il catalogo non lo dichiara, è esclusa. FREE-023: l'esclusione del progetto vale anche per titoli, suggerimenti e ruoli ausiliari. Prova: test Rust `free_models` e `test/free-models-provider-save.test.ts`.
 
+2026-12-29 (utente: «correggi i punti 1, 2 e 3») — FREE-010: i modelli scoperti si scrivono senza `input`, così omp usa le capacità del suo catalogo e non perde le immagini. Il «solo testo» già scritto da Studio si toglie una volta sola (`inputReleased` nello stato); da lì in poi `input: [text]` è una scelta dell'utente e resta. Prova: test Rust `solo_testo_di_studio_si_toglie_una_volta_sola` e `input_vuoto_toglie_la_chiave_e_assente_la_conserva`; su omp 19.8.16 lo stesso modello senza `input` accetta immagini, con `[text]` no.
+
 2026-12-24 — FREE-030: Studio legge l'elenco aggiornato dal repository GitHub (`main`, `site/public/free-models.json`), scelto dall'utente con il modulo di pubblicazione; vale la copia inclusa nell'app se GitHub non risponde o ha una data più vecchia.

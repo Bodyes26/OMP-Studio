@@ -182,6 +182,10 @@ pub struct FreeModelsState {
     pub conflict: Option<Vec<ConflictItem>>,
     #[serde(default)]
     pub catalog_error: Option<String>,
+    /// Le voci di `models.yml` segnate «solo testo» da Studio sono gia' state
+    /// liberate: da qui in poi `input: [text]` e' una scelta dell'utente.
+    #[serde(default)]
+    pub input_released: bool,
 }
 
 pub fn exclusion(candidate: &FreeCandidate, today: &str) -> Option<Exclusion> {
@@ -714,8 +718,11 @@ async fn run_cycle(app: &AppHandle, discover: bool, force: bool) -> Result<(), S
             state.sources = reports;
             state.refreshed_at = Some(now.timestamp_millis());
             state.catalog_error = catalog_error;
-            if let Err(error) = providers::sync_custom_models(&catalog, &state.models).await {
-                crate::studio_log::warn("free-models", format!("models.yml: {error}"));
+            match providers::sync_custom_models(&catalog, &state.models, !state.input_released).await {
+                Ok(()) => state.input_released = true,
+                Err(error) => {
+                    crate::studio_log::warn("free-models", format!("models.yml: {error}"));
+                }
             }
         }
         save_state_in(&dir, &state)?;
@@ -1403,6 +1410,7 @@ mod tests {
     #[test]
     fn stato_serializzato_si_rilegge_uguale() {
         let state = FreeModelsState {
+            input_released: true,
             refreshed_at: Some(5),
             sources: vec![SourceReport {
                 source: "kilo".into(),

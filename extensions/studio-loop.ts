@@ -1015,6 +1015,11 @@ export default function studioLoopExtension(pi: LoopApi): void {
 		loadFromSession(ctx);
 	});
 
+	// Da omp 19.8.15 `/reload` ricrea l'estensione nello stesso processo: senza
+	// questo stacco il timer o la condizione del vecchio motore invierebbero
+	// ancora un giro. Quello nuovo riparte in pausa dalla sessione.
+	pi.on("session_shutdown", () => engine.detach());
+
 	pi.on("agent_end", (event, ctx) => {
 		if (!isGui(ctx)) return;
 		ctxRef = ctx;

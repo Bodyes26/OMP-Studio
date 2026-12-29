@@ -274,8 +274,7 @@
 					name: m.l10n_cmp_providers_custom_model_default_name(),
 					contextWindow: 128000,
 					maxTokens: 8192,
-					reasoning: false,
-					input: ['text']
+					reasoning: false
 				}
 			]
 		});
@@ -293,9 +292,19 @@
 			name: m.l10n_cmp_providers_custom_model_name({ n }),
 			contextWindow: 128000,
 			maxTokens: 8192,
-			reasoning: false,
-			input: ['text']
+			reasoning: false
 		});
+	}
+
+	// Senza `input` decide il catalogo di omp; l'elenco vuoto toglie la scelta salvata.
+	function imageInputChoice(input: string[] | undefined): 'auto' | 'image' | 'text' {
+		if (!input?.length) return 'auto';
+		return input.includes('image') ? 'image' : 'text';
+	}
+
+	function setImageInput(providerName: string, modelIndex: number, choice: string) {
+		const input = choice === 'image' ? ['text', 'image'] : choice === 'text' ? ['text'] : [];
+		modelSettingsStore.updateDraftCustomModel(providerName, modelIndex, { input });
 	}
 
 	function handleDeleteCustomModel(providerName: string, modelIndex: number) {
@@ -721,6 +730,18 @@
 											aria-label={m.providers_tab_max_output_tokens_aria()}
 											oninput={(e) => { const v = (e.currentTarget as HTMLInputElement).value; modelSettingsStore.updateDraftCustomModel(selectedProvider.id, mIdx, { maxTokens: v ? Number(v) : undefined }); }}
 										/>
+										<Tooltip text={m.providers_tab_images_tooltip()}>
+											<select
+												class="ui-select inp-images"
+												aria-label={m.providers_tab_images_aria()}
+												value={imageInputChoice(model.input)}
+												onchange={(e) => setImageInput(selectedProvider.id, mIdx, (e.currentTarget as HTMLSelectElement).value)}
+											>
+												<option value="auto">{m.providers_tab_images_auto()}</option>
+												<option value="image">{m.providers_tab_images_on()}</option>
+												<option value="text">{m.providers_tab_images_off()}</option>
+											</select>
+										</Tooltip>
 										<Tooltip text={m.providers_tab_reasoning_tooltip()}>
 											<label class="chk-cap">
 												<input type="checkbox" class="ui-checkbox" checked={!!model.reasoning} onchange={(e) => modelSettingsStore.updateDraftCustomModel(selectedProvider.id, mIdx, { reasoning: (e.currentTarget as HTMLInputElement).checked })} />
@@ -1444,18 +1465,23 @@
 
 	.model-edit-row {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 6px;
 	}
 
+	.model-edit-row + .model-edit-row {
+		margin-top: var(--space-2);
+	}
+
 	.inp-id {
-		flex: 2;
+		flex: 2 1 180px;
 		min-width: 0;
 		font-family: var(--font-mono);
 	}
 
 	.inp-name {
-		flex: 2;
+		flex: 2 1 180px;
 		min-width: 0;
 	}
 
@@ -1463,6 +1489,11 @@
 		width: 110px;
 		flex-shrink: 0;
 		font-family: var(--font-mono);
+	}
+
+	.inp-images {
+		width: 136px;
+		flex-shrink: 0;
 	}
 
 	.chk-cap {

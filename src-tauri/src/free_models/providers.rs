@@ -361,7 +361,9 @@ fn model_from_entry(entry: &FreeModelEntry) -> CustomModelDef {
         context_window: entry.candidate.context_window,
         max_tokens: None,
         reasoning: None,
-        input: Some(vec!["text".to_string()]),
+        // Un elenco esplicito vince sul catalogo di omp: «solo testo» toglierebbe
+        // le immagini ai modelli che le accettano.
+        input: None,
     }
 }
 
@@ -376,6 +378,9 @@ fn model_from_entry(entry: &FreeModelEntry) -> CustomModelDef {
 /// Un contesto sconosciuto non fa uscire la voce: senza `contextWindow` omp usa
 /// il suo valore predefinito e la scoperta successiva lo riporta, cosi' il
 /// modello entra nel pool al giro dopo invece di sparire da `models.yml`.
+///
+/// `release_input` vale una volta sola: toglie il «solo testo» che Studio
+/// scriveva su ogni modello scoperto.
 fn syncable(exclusion: Option<&Exclusion>) -> bool {
     matches!(exclusion, None | Some(Exclusion::ContextUnknown))
 }
@@ -384,6 +389,7 @@ fn desired_models(
     provider: &str,
     existing: &[CustomModelDef],
     entries: &[FreeModelEntry],
+    release_input: bool,
 ) -> Vec<CustomModelDef> {
     let known: HashSet<&str> = entries
         .iter()
@@ -410,8 +416,8 @@ fn desired_models(
             let mut updated = model.clone();
             updated.name = entry.candidate.name.clone();
             updated.context_window = entry.candidate.context_window.or(model.context_window);
-            if updated.input.is_none() {
-                updated.input = model_from_entry(entry).input;
+            if release_input && updated.input.as_deref() == Some(&["text".to_string()][..]) {
+                updated.input = Some(Vec::new());
             }
             desired.push(updated);
         }
@@ -428,6 +434,7 @@ fn desired_models(
 pub async fn sync_custom_models(
     catalog: &ProviderCatalog,
     models: &[FreeModelEntry],
+    release_input: bool,
 ) -> Result<(), String> {
     // Un provider spento non compare nel catalogo di omp: senza questo salto la
     // scoperta lo vedrebbe sparito e ne cancellerebbe i modelli da `models.yml`,
@@ -455,7 +462,7 @@ pub async fn sync_custom_models(
         {
             continue;
         }
-        let desired = desired_models(&template.id, &definition.models, models);
+        let desired = desired_models(&template.id, &definition.models, models, release_input);
         if desired != definition.models {
             definition.models = desired;
             changed = true;
@@ -642,7 +649,7 @@ mod tests {
             too_small,
             no_context,
         ];
-        let desired = desired_models("requesty", &existing, &entries);
+        let desired = desired_models("requesty", &existing, &entries, false);
         let ids: Vec<&str> = desired.iter().map(|model| model.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -651,7 +658,8 @@ mod tests {
         );
         assert_eq!(desired[0].name, "A nuova");
         assert_eq!(desired[0].context_window, Some(200_000));
-        assert_eq!(desired[0].input, Some(vec!["text".to_string()]));
+        assert_eq!(desired[0].input, None);
+        assert_eq!(desired[2].input, None, "le capacita' le decide il catalogo di omp");
         assert_eq!(desired[1].name, "Pagato");
         assert_eq!(desired[2].id, "b-free");
         assert_eq!(desired[3].context_window, None);
@@ -668,7 +676,7 @@ mod tests {
             input: Some(vec!["text".to_string(), "image".to_string()]),
         }];
         let entries = vec![entry("free-ai/glm-5.3", "GLM 5.3", Some(200_000))];
-        let desired = desired_models("free-ai", &existing, &entries);
+        let desired = desired_models("free-ai", &existing, &entries, true);
         assert_eq!(desired.len(), 1);
         assert_eq!(desired[0].name, "GLM 5.3");
         assert_eq!(desired[0].context_window, Some(200_000));
@@ -678,6 +686,23 @@ mod tests {
         );
         assert_eq!(desired[0].max_tokens, Some(8192));
         assert_eq!(desired[0].reasoning, Some(true));
+    }
+
+    #[test]
+    fn solo_testo_di_studio_si_toglie_una_volta_sola() {
+        let text_only = |id: &str| CustomModelDef {
+            id: id.to_string(),
+            name: id.to_string(),
+            context_window: Some(200_000),
+            input: Some(vec!["text".to_string()]),
+            ..Default::default()
+        };
+        let existing = vec![text_only("glm-5.3"), text_only("aggiunto-a-mano")];
+        let entries = vec![entry("free-ai/glm-5.3", "glm-5.3", Some(200_000))];
+        let released = desired_models("free-ai", &existing, &entries, true);
+        assert_eq!(released[0].input, Some(Vec::new()));
+        assert_eq!(released[1].input, existing[1].input, "voce dell'utente");
+        assert_eq!(desired_models("free-ai", &existing, &entries, false), existing);
     }
 
     #[test]
