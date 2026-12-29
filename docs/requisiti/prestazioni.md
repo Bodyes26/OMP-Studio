@@ -88,6 +88,24 @@ Nessun requisito di altri registri viene rimosso. Precisazioni approvate (P2):
 
 ## Verifiche
 
+### 2026-12-29 — Studio in uso, Mac e Windows
+
+Entrambi `2.0.2-nightly.1` (avvii del 28/12 in `studio.log` sul Mac e `studio.prev.log` sul PC). Tracce `perf-trace.prev.log` + `perf-trace.log`, PC copiato in sola lettura con `macchina_esegui` (job `1e74eea8-3115-4ab4-b59d-ef50f6e0a9e7`). Per la quiete: 02:00–03:00 UTC del 29/12, estremi Unix ms `[1798509600000,1798513200000)`, 4.843 righe Mac e 6.039 PC. Collegamento attivo, nessuna apertura di sessione o cambio corsia tracciati; è un campione notturno, non una prova controllata dell'assenza di gesti e turni. Manutenzione automatica inclusa. Per storico e riapertura: tutte le tracce conservate fino alle 06:29 UTC circa, stesso processo su ciascuna macchina.
+
+| ID | Mac | Windows | Stato e limiti della prova |
+|---|---|---|---|
+| PERF-003 | 1.054 processi, 17,57/min | 1.238 processi, 20,63/min | **Oltre 1/min** nel campione. Solo `rust git` con etichetta `git `, non tutti i 1.938/2.313 span Git. Inclusi 20/40 fetch. Reazione a modifica esterna entro 1 s e nuova build: **da misurare**. |
+| PERF-004 | 239 richieste, 3,98/min; 213 `git_state_snapshot` | 526 richieste, 8,77/min; 166 `git_state_snapshot`, 132 `file_watch_set` | **Oltre 0,2/min**. Solo `rust link invoke` e `call_peer`, senza fasi, battito, esecuzione host o doppione web. Propagazione entro 10 s e nuova build: **da misurare**. |
+| PERF-007 | Nessuna coppia di marche | Nessuna coppia di marche | **Da misurare**: avvio già ruotato fuori dalle tracce. Mancano `layout mount` → `tabs painted` (<100 ms) e prova di digitazione. |
+| PERF-008 | Prima insediata +2,453 s, attiva +2,696 s; sesta +52,516 s | Prima +6,542 s; quinta +26,435 s | Un avvio dai log applicativi, non dieci. Prima sul Mac **oltre 1,2 s**. Sul Mac le prime aperture remote hanno incontrato `incompatible_version` durante il riavvio del PC. Ultima insediata osservata ≠ tutte pronte con 12 progetti entro 5 s: **da misurare**. |
+| PERF-009 | 7 `sessions load` locali: mediana 33 ms, massimo 2.121 ms; 4 ≥30 ms | 2 locali: 77,3 e 84,1 ms; 34 remote verso il Mac: 98,1–575 ms, 11 a meno di 2 s dalla precedente | Letture oltre soglia, ma lo span misura `fetchSessionsList`, non apertura a indice caldo. Non indica scansioni, invalidazioni o motivo della richiesta. Dieci aperture e nuova chat: **da misurare**. |
+| PERF-010 | 2 `transcript rendered`, 69 e 36 voci | Nessuna marca equivalente | **Da misurare**: nessuna coppia clic → primo disegno su 1.000 messaggi (<100 ms). `rpc_open` e `attach` non misurano il gesto. |
+| PERF-014 | 12 `usage --json`, 2 `usage reset` | 12 `usage --json`, 2 `usage reset` | Entro il limite orario di 12 nel campione; non sono 12 coppie complete. Sul PC anche 12 richieste remote per ciascuno di `usage_snapshot`, `usage_reset_list` e `provider_hosts`, già incluse in PERF-004. Aggiornamento entro 2 s da fine turno: **da misurare**. |
+
+**Interventi e prova.** Le letture `git_state_snapshot` totalizzano 90,1 s sul Mac e 16,8 s sul PC; `file_watch_set` 11,4 s sul PC (somme delle durate, non blocco dell'interfaccia). Sul Mac 99 intervalli tra snapshot e sul PC almeno 108 tra registrazioni dei file durano 29–31 s. Le tracce non identificano il chiamante di ogni singola richiesta. La striscia delle copie ora distingue un cambio di destinazione da una nuova pubblicazione delle stesse copie e usa gli annunci con controllo di sicurezza; l'editor non reinvia percorsi invariati e li ripristina alla riconnessione. Prove mirate: `test/link-budget.test.ts`, `test/editor-stale-load.test.ts`, `test/perf-report.test.ts` (contatori e finestra di `scripts/perf-report.mjs`). Effetto complessivo sui due computer **da misurare**: restano fetch, quota, controlli di sicurezza e versioni.
+
+**Limiti.** Le fasi del collegamento occupano più righe per richiesta e servono a PERF-006; non sono altre richieste. Le tracce non riportano dimensione o identità dei contenuti né l'uso dei risultati dei modelli di fondo. Non provano che si possa scartare un invio, una lettura dello storico o una generazione di titoli senza perdere aggiornamenti.
+
 2026-12-13 — PERF-002, misure parziali su Mac (mediana di cinque ripetizioni dopo riscaldamento, ms prima → dopo). Bun: 500 ricerche di un progetto fra 2 × 150 copie, 53,60 → 1,90; 1.000 frammenti su 2.500 messaggi, 12,38 → 5,29. Node: 200 coppie inizio/fine strumento con 12 KB di output senza ascoltatori Remote, 1,91 → 0,23. Misure isolate, non latenza complessiva della GUI né verifica Windows.
 
 | Data | Requisiti | Scenario e risultato | Prova |

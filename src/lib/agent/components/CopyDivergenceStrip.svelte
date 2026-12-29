@@ -22,12 +22,16 @@
 	 * e senza questa mappa ognuna rilanciava lo stesso `git_upstream_status`
 	 * delle stesse copie (S5-07).
 	 */
-	const refreshedAt = new Map<string, number>();
-	const REFRESH_MS = 60_000;
+	const refreshedAt = new Map<string, { group: string; at: number }>();
 </script>
 
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
+	import { untrack } from 'svelte';
+	import { supportsGitStateBeat } from '#lib/backend/ipc.ts';
+	import { perfLegacy } from '#lib/perfLegacy.ts';
+	import { gitStateStore } from '#lib/stores/gitState.svelte.ts';
+	import { copyStripRefreshDue, RECONCILE_INTERVAL_MS } from '#lib/stores/copySyncCadence.ts';
 	import { projectStore, normalizeProjectPath } from '#lib/stores/projects.svelte.ts';
 	import { githubStore } from '#lib/stores/github.svelte.ts';
 	import { copyDivergence, copyPending, dirtyCopiesElsewhere, divergenceSummary, pendingReasonText, projectGroup, provenance, refreshCopiesGit, machineName } from '#lib/stores/projectMachines.svelte.ts';
@@ -153,26 +157,35 @@
 		alignStatusVisible(copyAlign) ? alignWaitingText(copyAlign.waiting) : null
 	);
 
-	// La barra rilegge git solo per la tessera attiva: qui servono tutte le
-	// copie, altrimenti l'avviso resterebbe fermo su uno stato vecchio. Una
-	// sola lettura per progetto anche con piu' chat montate (S5-07), e da
-	// finestra nascosta il giro rallenta come gli altri poller (S7-05).
+	// Un nuovo riepilogo dell'host ricrea gli oggetti progetto, non le copie.
+	// Il timer dipende dalle destinazioni, non dalle istanze o dallo stato Git.
+	const copyGroup = $derived(visible && view?.kind === 'copies'
+		? JSON.stringify(view.copies.map(c => [c.machineId, c.project.canonicalProjectPath, c.online]))
+		: null);
 	$effect(() => {
-		const target = project;
-		if (!target || !visible || provenance(target).kind !== 'copies') return;
-		const read = (force: boolean) => {
+		const group = copyGroup;
+		const id = projectId;
+		if (!group) return;
+		const read = () => {
+			const target = project;
+			if (!target || view?.kind !== 'copies') return;
 			const now = Date.now();
-			const last = refreshedAt.get(target.id) ?? 0;
-			if (!force && now - last < REFRESH_MS / 6) return;
-			refreshedAt.set(target.id, now);
-			refreshCopiesGit(target, force);
+			const last = refreshedAt.get(id);
+			const announced = !perfLegacy('gitWatch') && !perfLegacy('linkPush') && view.copies.every(copy => {
+				if (!copy.online) return true;
+				const path = copy.project.canonicalProjectPath;
+				return path && githubStore.upstreamFor(copy.machineId, path)
+					&& gitStateStore.isTracked(path, copy.machineId)
+					&& (copy.local ? gitStateStore.hasLocalWatcher(path) : supportsGitStateBeat(copy.machineId));
+			});
+			if (last?.group === group && !copyStripRefreshDue(now - last.at, announced)) return;
+			refreshedAt.set(id, { group, at: now });
+			refreshCopiesGit(target);
 		};
-		read(false);
-		const tick = () => {
-			if (document.visibilityState === 'hidden') return;
-			read(false);
-		};
-		const timer = setInterval(tick, REFRESH_MS);
+		untrack(read);
+		const timer = setInterval(() => {
+			if (document.visibilityState !== 'hidden') read();
+		}, RECONCILE_INTERVAL_MS);
 		return () => clearInterval(timer);
 	});
 

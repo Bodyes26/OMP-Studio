@@ -27,6 +27,7 @@ let getActiveModelContent: () => string | null;
 
 type PendingRead = { resolve: (value: { content: string }) => void; reject: (error: Error) => void };
 let readRequests = new Map<string, PendingRead[]>();
+const watches: string[][] = [];
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -39,7 +40,10 @@ before(async () => {
 		if (command === 'plugin:path|resolve_directory') return Promise.resolve('/tmp');
 		if (command === 'plugin:event|listen') return Promise.resolve(1);
 		if (command === 'plugin:event|unlisten') return Promise.resolve(null);
-		if (command === 'file_watch_set') return Promise.resolve(null);
+		if (command === 'file_watch_set') {
+			watches.push(args.paths as string[]);
+			return Promise.resolve(null);
+		}
 		if (command === 'file_stat_many') {
 			const rels = (args.rels as string[] | undefined) ?? [];
 			return Promise.resolve(
@@ -82,11 +86,37 @@ before(async () => {
 
 beforeEach(() => {
 	resetMonacoState();
+	watches.length = 0;
 	readRequests = new Map();
 });
 
 after(() => {
 	dom.uninstall();
+});
+
+it('riepiloghi identici non rispediscono le schede, chiusura e smontaggio liberano i percorsi', async () => {
+	const files = state(['a.ts', 'b.ts']);
+	const target = dom.document.createElement('div');
+	dom.document.body.appendChild(target);
+	const comp = mount(Editor, { target, intro: false, props: {
+		projectPath: '/work/watch', filePath: 'a.ts', get filePaths() { return get(files); }
+	} });
+	try {
+		flushSync();
+		await flush();
+		for (let i = 0; i < 120; i++) {
+			set(files, ['a.ts', 'b.ts']);
+			flushSync();
+		}
+		set(files, ['a.ts']);
+		flushSync();
+		await flush();
+	} finally {
+		await unmount(comp);
+		target.remove();
+	}
+	assert.deepEqual(watches.map(paths => paths.map(path => path.replaceAll('\\', '/'))),
+		[['/work/watch/a.ts', '/work/watch/b.ts'], ['/work/watch/a.ts'], []]);
 });
 
 async function raceScenario(project: string, staleFails: boolean) {

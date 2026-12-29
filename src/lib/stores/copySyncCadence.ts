@@ -32,6 +32,13 @@ export const TICK_MS = 10_000;
 /** Da nascosta si legge un tick su sei. */
 export const TICKS_WHILE_HIDDEN = 6;
 
+/** La striscia di divergenza non e' un secondo poller delle copie:
+ * con gli annunci basta il controllo di sicurezza, altrimenti resta
+ * la rilettura al minuto. Una copia nuova o tornata online parte subito. */
+export function copyStripRefreshDue(elapsed: number, announced: boolean): boolean {
+	return elapsed >= (announced ? FULL_CHECK_MS : RECONCILE_INTERVAL_MS);
+}
+
 /**
  * Ogni quanto si chiedono le cime di una gemella che non annuncia
  * (`null` = nessun poll: le cime arrivano dagli eventi).

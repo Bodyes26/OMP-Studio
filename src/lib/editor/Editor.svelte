@@ -347,17 +347,20 @@
 
 	const editorOwnerId = `editor:${crypto.randomUUID()}`;
 
-	// Mantiene l'insieme dei percorsi osservati allineato alle tab attualmente aperte (EXT-011).
-	// Dipende solo dall'elenco: aprire o chiudere una scheda non rilegge le altre (PERF-020).
-	$effect(() => {
-		const currentProject = projectPath;
-		if (!currentProject || filePaths.length === 0) {
-			void invoke('file_watch_set', { owner: editorOwnerId, paths: [] });
-			return;
-		}
-		const absPaths = filePaths.map((p: string) => joinProjectPath(currentProject, p));
-		void invoke('file_watch_set', { owner: editorOwnerId, paths: absPaths });
-	});
+	// L'host ripubblica le schede anche senza variazioni. Conta il contenuto,
+	// non l'identita' dell'array; dopo una riconnessione va invece reinviato.
+	let watchedPaths: string[] | null = [];
+	function syncFileWatch() {
+		const root = projectPath;
+		const paths: string[] = root ? filePaths.map((p: string) => joinProjectPath(root, p)) : [];
+		const previous = watchedPaths;
+		if (previous && paths.length === previous.length && paths.every((p, i) => p === previous[i])) return;
+		watchedPaths = paths;
+		void invoke('file_watch_set', { owner: editorOwnerId, paths }).catch(() => {
+			if (watchedPaths === paths) watchedPaths = null;
+		});
+	}
+	$effect(syncFileWatch);
 
 	type FileStampRow = PreviewFileStamp & { rel: string };
 
@@ -464,6 +467,8 @@
 		let unlisten: UnlistenFn | null = null;
 		void backend.listenResync(() => {
 			if (!active) return;
+			watchedPaths = null;
+			syncFileWatch();
 			void refreshCachedFiles(projectPath);
 		}).then((cleanup) => {
 			if (active) unlisten = cleanup;
@@ -1477,7 +1482,7 @@
 		clearGutterDebounce();
 		disposeDiff();
 		stopResize();
-		void invoke('file_watch_set', { owner: editorOwnerId, paths: [] });
+		if (watchedPaths?.length !== 0) void invoke('file_watch_set', { owner: editorOwnerId, paths: [] });
 		// Il Monaco e' uno solo e passa all'editor del progetto successivo: una
 		// lettura di questo arrivata dopo lo smontaggio aggiorna la cache dei
 		// file, ma non deve agganciare il suo modello ne' le sue decorazioni
