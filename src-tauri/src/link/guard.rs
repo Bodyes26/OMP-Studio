@@ -182,9 +182,45 @@ fn snapshot_of(inner: &Inner, revision: u64) -> GuardSnapshot {
     GuardSnapshot { revision, claims, choices }
 }
 
+/// Reclami e scelte di un'azione `sync`, con i reclami firmati da `publisher`.
+fn sync_payload(publisher: &str, action: &Value) -> Result<(Vec<ExecutionClaim>, Vec<ExecutionChoice>), String> {
+    let claims = action.get("claims").cloned().unwrap_or_else(|| Value::Array(Vec::new()));
+    let claims: Vec<ExecutionClaim> = serde_json::from_value(claims)
+        .map_err(|error| format!("Invalid guard claims: {error}"))?;
+    let mut claims = sanitize_claims(claims)?;
+    let publisher: String = publisher.trim().chars().take(MAX_TEXT).collect();
+    for claim in &mut claims { claim.publisher = Some(publisher.clone()); }
+    let choices = action
+        .get("choices")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| format!("Invalid guard choices: {error}"))?
+        .unwrap_or_default();
+    Ok((claims, choices))
+}
+
+fn merge_choices(target: &mut HashMap<String, ExecutionChoice>, incoming: Vec<ExecutionChoice>) -> Result<(), String> {
+    for choice in incoming.into_iter().take(MAX_CLAIMS) {
+        merge_choice(target, sanitize_choice(choice)?);
+    }
+    Ok(())
+}
+
 impl ExecutionGuard {
     fn bump(&self) -> u64 {
         self.revision.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn choose(&self, action: &Value) -> Result<GuardSnapshot, String> {
+        let raw = action.get("choice").cloned().unwrap_or(Value::Null);
+        let choice: ExecutionChoice = serde_json::from_value(raw)
+            .map_err(|error| format!("Invalid guard choice: {error}"))?;
+        let choice = sanitize_choice(choice)?;
+        let mut inner = self.inner.lock();
+        merge_choice(&mut inner.choices, choice);
+        let revision = self.bump();
+        Ok(snapshot_of(&inner, revision))
     }
 
     pub(crate) fn snapshot(&self) -> GuardSnapshot {
@@ -199,38 +235,14 @@ impl ExecutionGuard {
         match op {
             "state" => Ok(self.snapshot()),
             "sync" => {
-                let claims = action.get("claims").cloned().unwrap_or_else(|| Value::Array(Vec::new()));
-                let claims: Vec<ExecutionClaim> = serde_json::from_value(claims)
-                    .map_err(|error| format!("Invalid guard claims: {error}"))?;
-                let mut claims = sanitize_claims(claims)?;
-                let publisher: String = publisher.trim().chars().take(MAX_TEXT).collect();
-                for claim in &mut claims { claim.publisher = Some(publisher.clone()); }
-                let incoming_choices: Vec<ExecutionChoice> = action
-                    .get("choices")
-                    .cloned()
-                    .map(serde_json::from_value)
-                    .transpose()
-                    .map_err(|error| format!("Invalid guard choices: {error}"))?
-                    .unwrap_or_default();
+                let (claims, choices) = sync_payload(publisher, action)?;
                 let mut inner = self.inner.lock();
                 inner.local = claims;
-                for choice in incoming_choices.into_iter().take(MAX_CLAIMS) {
-                    let choice = sanitize_choice(choice)?;
-                    merge_choice(&mut inner.choices, choice);
-                }
+                merge_choices(&mut inner.choices, choices)?;
                 let revision = self.bump();
                 Ok(snapshot_of(&inner, revision))
             }
-            "choose" => {
-                let raw = action.get("choice").cloned().unwrap_or(Value::Null);
-                let choice: ExecutionChoice = serde_json::from_value(raw)
-                    .map_err(|error| format!("Invalid guard choice: {error}"))?;
-                let choice = sanitize_choice(choice)?;
-                let mut inner = self.inner.lock();
-                merge_choice(&mut inner.choices, choice);
-                let revision = self.bump();
-                Ok(snapshot_of(&inner, revision))
-            }
+            "choose" => self.choose(action),
             other => Err(format!("Unknown execution guard action: {other}")),
         }
     }
@@ -242,42 +254,18 @@ impl ExecutionGuard {
         match op {
             "state" => Ok(self.snapshot()),
             "sync" => {
-                let raw_claims = action.get("claims").cloned().unwrap_or_else(|| Value::Array(Vec::new()));
-                let claims: Vec<ExecutionClaim> = serde_json::from_value(raw_claims)
-                    .map_err(|error| format!("Invalid guard claims: {error}"))?;
-                let mut claims = sanitize_claims(claims)?;
-                let publisher: String = peer.trim().chars().take(MAX_TEXT).collect();
-                for claim in &mut claims { claim.publisher = Some(publisher.clone()); }
-                let incoming_choices: Vec<ExecutionChoice> = action
-                    .get("choices")
-                    .cloned()
-                    .map(serde_json::from_value)
-                    .transpose()
-                    .map_err(|error| format!("Invalid guard choices: {error}"))?
-                    .unwrap_or_default();
+                let (claims, choices) = sync_payload(peer, action)?;
                 let mut inner = self.inner.lock();
                 if claims.is_empty() {
                     inner.remote.remove(peer);
                 } else {
                     inner.remote.insert(peer.to_owned(), claims);
                 }
-                for choice in incoming_choices.into_iter().take(MAX_CLAIMS) {
-                    let choice = sanitize_choice(choice)?;
-                    merge_choice(&mut inner.choices, choice);
-                }
+                merge_choices(&mut inner.choices, choices)?;
                 let revision = self.bump();
                 Ok(snapshot_of(&inner, revision))
             }
-            "choose" => {
-                let raw = action.get("choice").cloned().unwrap_or(Value::Null);
-                let choice: ExecutionChoice = serde_json::from_value(raw)
-                    .map_err(|error| format!("Invalid guard choice: {error}"))?;
-                let choice = sanitize_choice(choice)?;
-                let mut inner = self.inner.lock();
-                merge_choice(&mut inner.choices, choice);
-                let revision = self.bump();
-                Ok(snapshot_of(&inner, revision))
-            }
+            "choose" => self.choose(action),
             other => Err(format!("Unknown execution guard action: {other}")),
         }
     }

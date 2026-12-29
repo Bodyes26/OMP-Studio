@@ -754,13 +754,17 @@ impl Engine {
         }
 
         let run_id = uuid_v4();
-        let mut executions = Vec::new();
-
-        if def.targets.mode == "aggregate" {
-            executions.push(AutomationExecution {
+        let target_groups: Vec<Vec<ResolvedAutomationTarget>> = if def.targets.mode == "aggregate" {
+            vec![targets.clone()]
+        } else {
+            targets.iter().map(|target| vec![target.clone()]).collect()
+        };
+        let executions = target_groups
+            .into_iter()
+            .map(|targets| AutomationExecution {
                 id: uuid_v4(),
                 run_id: run_id.clone(),
-                targets: targets.clone(),
+                targets,
                 state: "waiting".to_string(),
                 reason: None,
                 started_at: None,
@@ -774,29 +778,8 @@ impl Engine {
                 active_duration_ms: 0,
                 active_since: None,
                 output_truncated: false,
-            });
-        } else {
-            for target in &targets {
-                executions.push(AutomationExecution {
-                    id: uuid_v4(),
-                    run_id: run_id.clone(),
-                    targets: vec![target.clone()],
-                    state: "waiting".to_string(),
-                    reason: None,
-                    started_at: None,
-                    finished_at: None,
-                    exit_code: None,
-                    model: None,
-                    session_id: None,
-                    result: None,
-                    question: None,
-                    human_deadline: None,
-                    active_duration_ms: 0,
-                    active_since: None,
-                    output_truncated: false,
-                });
-            }
-        }
+            })
+            .collect();
 
         let occ = AutomationOccurrence {
             id: run_id,
@@ -876,21 +859,10 @@ impl Engine {
                             self.pending_ai_requests.lock().remove(&exec.id);
                             self.release_project_locks(&exec.id);
 
-                            let update = AutomationAiUpdate {
-                                execution_id: exec.id.clone(),
-                                state: "timeout".to_string(),
-                                session_id: None,
-                                model: None,
-                                result: None,
-                                question: None,
-                                reason: Some(
-                                    crate::tr!(
-                                        "Tempo di risposta umana scaduto (AUT-044)",
-                                        "Human reply time expired (AUT-044)"
-                                    )
-                                    .to_string(),
-                                ),
-                            };
+                            let update = timeout_update(&exec.id, crate::tr!(
+                                "Tempo di risposta umana scaduto (AUT-044)",
+                                "Human reply time expired (AUT-044)"
+                            ));
                             let _ = self.storage.set_execution_update(&update, None);
                             self.send_notification(
                                 &occ.automation_id,
@@ -922,21 +894,10 @@ impl Engine {
                                 self.pending_ai_requests.lock().remove(&exec.id);
                                 self.release_project_locks(&exec.id);
 
-                                let update = AutomationAiUpdate {
-                                    execution_id: exec.id.clone(),
-                                    state: "timeout".to_string(),
-                                    session_id: None,
-                                    model: None,
-                                    result: None,
-                                    question: None,
-                                    reason: Some(
-                                        crate::tr!(
-                                            "Timeout esecuzione AI superato (AUT-043)",
-                                            "AI execution timeout exceeded (AUT-043)"
-                                        )
-                                        .to_string(),
-                                    ),
-                                };
+                                let update = timeout_update(&exec.id, crate::tr!(
+                                    "Timeout esecuzione AI superato (AUT-043)",
+                                    "AI execution timeout exceeded (AUT-043)"
+                                ));
                                 let _ = self.storage.set_execution_update(&update, None);
                                 self.send_notification(
                                     &occ.automation_id,
@@ -2344,40 +2305,10 @@ impl Engine {
                 }
             }
             "open" => {
-                for rp in &ctx.projects {
-                    if rp.open {
-                        candidates.push(ResolvedAutomationTarget {
-                            key: rp.path.clone(),
-                            project_id: Some(rp.id.clone()),
-                            path: rp.path.clone(),
-                            name: rp.name.clone(),
-                            kind: "project".to_string(),
-                        });
-                    }
-                }
+                candidates.extend(ctx.projects.iter().filter(|rp| rp.open).map(project_target));
             }
-            "registered" => {
-                for rp in &registered {
-                    candidates.push(ResolvedAutomationTarget {
-                        key: rp.path.clone(),
-                        project_id: Some(rp.id.clone()),
-                        path: rp.path.clone(),
-                        name: rp.name.clone(),
-                        kind: "project".to_string(),
-                    });
-                }
-            }
-            "studio" => {
-                candidates.push(ResolvedAutomationTarget {
-                    key: "studio".to_string(),
-                    project_id: None,
-                    path: std::env::current_dir()
-                        .map(|p| p.to_string_lossy().to_string())
-                        .unwrap_or_else(|_| ".".to_string()),
-                    name: "OMP Studio".to_string(),
-                    kind: "studio".to_string(),
-                });
-            }
+            "registered" => candidates.extend(registered.iter().map(project_target)),
+            "studio" => candidates.push(studio_target()),
             "directory" => {
                 let dir_paths = if !targets.project_paths.is_empty() {
                     &targets.project_paths
@@ -2408,15 +2339,7 @@ impl Engine {
 
         // Inclusione studio se richiesta
         if targets.include_studio && !candidates.iter().any(|c| c.kind == "studio") {
-            candidates.push(ResolvedAutomationTarget {
-                key: "studio".to_string(),
-                project_id: None,
-                path: std::env::current_dir()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_else(|_| ".".to_string()),
-                name: "OMP Studio".to_string(),
-                kind: "studio".to_string(),
-            });
+            candidates.push(studio_target());
         }
 
         // Applicazione filtri di target (AUT-007, AUT-073)
@@ -2542,20 +2465,55 @@ fn filter_period_cutoff(period: &str, original_instant_ms: i64, timezone: &str) 
     }
 }
 
+fn timeout_update(execution_id: &str, reason: &str) -> AutomationAiUpdate {
+    AutomationAiUpdate {
+        execution_id: execution_id.to_string(),
+        state: "timeout".to_string(),
+        session_id: None,
+        model: None,
+        result: None,
+        question: None,
+        reason: Some(reason.to_string()),
+    }
+}
+
+fn project_target(project: &AutomationProject) -> ResolvedAutomationTarget {
+    ResolvedAutomationTarget {
+        key: project.path.clone(),
+        project_id: Some(project.id.clone()),
+        path: project.path.clone(),
+        name: project.name.clone(),
+        kind: "project".to_string(),
+    }
+}
+
+fn studio_target() -> ResolvedAutomationTarget {
+    ResolvedAutomationTarget {
+        key: "studio".to_string(),
+        project_id: None,
+        path: std::env::current_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| ".".to_string()),
+        name: "OMP Studio".to_string(),
+        kind: "studio".to_string(),
+    }
+}
+
+/// SHA-256 di un file, calcolato a blocchi senza processi esterni.
 pub fn hash_file(path: &Path) -> Result<String, String> {
     let mut file = File::open(path).map_err(|e| {
         crate::tr!(
-            format!("Apertura file per hash: {}", e),
-            format!("Opening file for hashing: {}", e)
+            format!("Apertura del file da verificare {}: {}", path.display(), e),
+            format!("Opening the file to verify {}: {}", path.display(), e)
         )
     })?;
     let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 8192];
+    let mut buffer = [0u8; 64 * 1024];
     loop {
         let n = file.read(&mut buffer).map_err(|e| {
             crate::tr!(
-                format!("Lettura file per hash: {}", e),
-                format!("Reading file for hashing: {}", e)
+                format!("Lettura del file da verificare {}: {}", path.display(), e),
+                format!("Reading the file to verify {}: {}", path.display(), e)
             )
         })?;
         if n == 0 {

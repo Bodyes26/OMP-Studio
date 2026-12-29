@@ -14,16 +14,12 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
+use crate::previews::{optional_id, text_field};
+
 /// Cartella di scambio condivisa con l'estensione. Deve restare allineata
 /// con `extensions/studio-diagram.ts`.
 pub fn diagrams_dir() -> Option<PathBuf> {
-    if cfg!(target_os = "windows") {
-        let local = std::env::var("LOCALAPPDATA").ok()?;
-        Some(PathBuf::from(local).join("omp-studio").join("diagrams"))
-    } else {
-        let home = std::env::var("HOME").ok()?;
-        Some(PathBuf::from(home).join(".omp-studio").join("diagrams"))
-    }
+    Some(crate::previews::studio_home()?.join("diagrams"))
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -54,34 +50,14 @@ fn read_diagram(path: &std::path::Path) -> Option<DiagramPayload> {
     if mermaid.trim().is_empty() {
         return None;
     }
-    let cwd = value
-        .get("cwd")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let session_id = value
-        .get("session_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let lane_id = value
-        .get("lane_id")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let project_id = value
-        .get("project_id")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
     Some(DiagramPayload {
         id,
         title,
         mermaid,
-        cwd,
-        session_id,
-        lane_id,
-        project_id,
+        cwd: text_field(&value, "cwd"),
+        session_id: text_field(&value, "session_id"),
+        lane_id: optional_id(&value, "lane_id"),
+        project_id: optional_id(&value, "project_id"),
     })
 }
 

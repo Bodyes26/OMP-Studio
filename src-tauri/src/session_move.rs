@@ -174,21 +174,21 @@ fn is_session_file(path: &Path, session: &str) -> bool {
         .is_some_and(|id| id.eq_ignore_ascii_case(session))
 }
 
+/// I transcript nelle cartelle dei progetti sotto `root`, se `root` si legge.
+fn transcripts(root: &Path) -> Option<impl Iterator<Item = PathBuf>> {
+    let folders = std::fs::read_dir(root).ok()?.flatten().map(|folder| folder.path());
+    Some(
+        folders
+            .filter(|folder| folder.is_dir())
+            .filter_map(|folder| std::fs::read_dir(folder).ok())
+            .flat_map(|entries| entries.flatten().map(|entry| entry.path()))
+            .filter(|path| path.is_file() && is_jsonl(path)),
+    )
+}
+
 /// Il transcript di questa sessione fra le cartelle dei progetti sotto `root`.
 fn find_transcript(root: &Path, session: &str) -> Option<PathBuf> {
-    for folder in std::fs::read_dir(root).ok()?.flatten() {
-        if !folder.path().is_dir() {
-            continue;
-        }
-        let Ok(entries) = std::fs::read_dir(folder.path()) else { continue };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_file() && is_session_file(&path, session) {
-                return Some(path);
-            }
-        }
-    }
-    None
+    transcripts(root)?.find(|path| is_session_file(path, session))
 }
 
 /// Cartelle che `omp` puo' usare per `project_path`: la candidata che esiste
@@ -203,22 +203,10 @@ fn workspace_folder(root: &Path, project_path: &str) -> Option<PathBuf> {
         return Some(existing.clone());
     }
     let wanted = normalize(project_path);
-    for folder in std::fs::read_dir(root).ok()?.flatten() {
-        if !folder.path().is_dir() {
-            continue;
-        }
-        let Ok(entries) = std::fs::read_dir(folder.path()) else { continue };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() || !is_jsonl(&path) {
-                continue;
-            }
-            if header_of(&path).is_some_and(|(_, cwd)| normalize(&cwd) == wanted) {
-                return Some(folder.path());
-            }
-        }
-    }
-    candidates.into_iter().next()
+    transcripts(root)?
+        .find(|path| header_of(path).is_some_and(|(_, cwd)| normalize(&cwd) == wanted))
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .or_else(|| candidates.into_iter().next())
 }
 
 /// Il JSONL non si riscrive (S11-S2): dopo un trasferimento il suo header
@@ -1005,20 +993,27 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// Una chat gia' arrivata a destinazione col trasferimento `t-1`: cartella di
+    /// prova, radice delle sessioni, destinazione, id, transcript e suo percorso.
+    fn arrived(tag: &str, source: &str) -> (PathBuf, PathBuf, String, String, String, PathBuf) {
+        let root = scratch(tag);
+        let sessions_root = sessions(&root);
+        let destination = workspace(&root, "dest");
+        let session = uuid::Uuid::new_v4().to_string();
+        let first = transcript(&session, source, "{\"type\":\"message\",\"n\":1}\n");
+        import_into(&sessions_root, &destination, source, &session, first.as_bytes(), None, Some("t-1")).unwrap();
+        let path = find_transcript(&sessions_root, &session).unwrap();
+        (root, sessions_root, destination, session, first, path)
+    }
+
     /// S1/F1: la destinazione ha gia' questa storia **piu' lunga** (l'utente
     /// l'ha ripresa li' e ha aggiunto turni). Il nuovo tentativo dalla
     /// partenza congelata non deve rispondere un rifiuto certo, altrimenti il
     /// frontend riapre la partenza e ci sono due scrittori.
     #[test]
     fn la_destinazione_gia_avanti_non_risponde_un_rifiuto_certo() {
-        let root = scratch("avanti");
-        let sessions_root = sessions(&root);
-        let destination = workspace(&root, "dest");
         let source = "/Users/me/dev/app";
-        let session = uuid::Uuid::new_v4().to_string();
-        let first = transcript(&session, source, "{\"type\":\"message\",\"n\":1}\n");
-        import_into(&sessions_root, &destination, source, &session, first.as_bytes(), None, Some("t-1")).unwrap();
-        let path = find_transcript(&sessions_root, &session).unwrap();
+        let (root, sessions_root, destination, session, first, path) = arrived("avanti", source);
         // La destinazione riprende la chat e scrive: la sua copia e' avanti.
         let ahead = format!("{first}{{\"type\":\"message\",\"n\":2}}\n");
         fs::write(&path, ahead.as_bytes()).unwrap();
@@ -1049,14 +1044,8 @@ mod tests {
     /// partenza), perche' la destinazione e' gia' uno scrittore.
     #[test]
     fn un_nuovo_tentativo_sulla_copia_proseguita_e_un_esito_incerto() {
-        let root = scratch("proseguita");
-        let sessions_root = sessions(&root);
-        let destination = workspace(&root, "dest");
         let source = "/Users/me/dev/app";
-        let session = uuid::Uuid::new_v4().to_string();
-        let first = transcript(&session, source, "{\"type\":\"message\",\"n\":1}\n");
-        import_into(&sessions_root, &destination, source, &session, first.as_bytes(), None, Some("t-1")).unwrap();
-        let path = find_transcript(&sessions_root, &session).unwrap();
+        let (root, sessions_root, destination, session, first, path) = arrived("proseguita", source);
         let diverged = transcript(&session, source, "{\"type\":\"message\",\"n\":9}\n");
         fs::write(&path, diverged.as_bytes()).unwrap();
 
@@ -1072,14 +1061,8 @@ mod tests {
     /// che non manda l'identita'.
     #[test]
     fn un_trasferimento_diverso_sulla_copia_divergente_e_un_rifiuto_certo() {
-        let root = scratch("identita-diversa");
-        let sessions_root = sessions(&root);
-        let destination = workspace(&root, "dest");
         let source = "/Users/me/dev/app";
-        let session = uuid::Uuid::new_v4().to_string();
-        let first = transcript(&session, source, "{\"type\":\"message\",\"n\":1}\n");
-        import_into(&sessions_root, &destination, source, &session, first.as_bytes(), None, Some("t-1")).unwrap();
-        let path = find_transcript(&sessions_root, &session).unwrap();
+        let (root, sessions_root, destination, session, first, path) = arrived("identita-diversa", source);
         let diverged = transcript(&session, source, "{\"type\":\"message\",\"n\":9}\n");
         fs::write(&path, diverged.as_bytes()).unwrap();
 

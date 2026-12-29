@@ -241,20 +241,8 @@ pub(crate) fn root_commit(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fs::git;
     use std::process::Command;
-
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let mut cmd = Command::new("git");
-        cmd.current_dir(dir).args(args).env("GIT_OPTIONAL_LOCKS", "0");
-        crate::git_env::sanitize(&mut cmd);
-        let out = cmd.output().expect("git");
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
-    }
 
     fn git_ok(dir: &Path, args: &[&str]) -> bool {
         let mut cmd = Command::new("git");

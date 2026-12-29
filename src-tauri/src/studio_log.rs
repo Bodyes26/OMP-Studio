@@ -15,8 +15,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{command, AppHandle, Manager};
+
+use crate::link::epoch_ms;
 
 /// Oltre questa soglia il file corrente diventa `studio.prev.log`.
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
@@ -42,13 +43,6 @@ impl Level {
             Level::Error => "ERROR",
         }
     }
-}
-
-fn epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 /// `2026-10-19T10:06:42.123Z`. UTC come nel frontend (`toISOString`): le due

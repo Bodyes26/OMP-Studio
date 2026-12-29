@@ -313,7 +313,17 @@ fn compute_daily_occurrences(
         )
         .to_string()
     })?;
-    let (hour, minute, second) = parse_time_str(time_str)?;
+    compute_fixed_time_occurrences(parse_time_str(time_str)?, None, timezone, after_ms, count)
+}
+
+/// Occorrenze a un orario fisso, ogni giorno oppure solo nei `weekdays` indicati.
+fn compute_fixed_time_occurrences(
+    (hour, minute, second): (u32, u32, u32),
+    weekdays: Option<&[u32]>,
+    timezone: &str,
+    after_ms: i64,
+    count: usize,
+) -> Result<Vec<i64>, String> {
     let tz = parse_timezone(timezone)?;
 
     let utc_dt = DateTime::from_timestamp_millis(after_ms).ok_or_else(|| {
@@ -331,7 +341,9 @@ fn compute_daily_occurrences(
     while occurrences.len() < count && days_checked < MAX_SEARCH_DAYS {
         days_checked += 1;
 
-        if let Some(naive_time) = NaiveTime::from_hms_opt(hour, minute, second) {
+        let naive_time = NaiveTime::from_hms_opt(hour, minute, second)
+            .filter(|_| weekdays.is_none_or(|days| matches_weekday(current_date.weekday(), days)));
+        if let Some(naive_time) = naive_time {
             let naive_dt = current_date.and_time(naive_time);
 
             match tz.from_local_datetime(&naive_dt) {
@@ -380,7 +392,7 @@ fn compute_weekly_occurrences(
         )
         .to_string()
     })?;
-    let (hour, minute, second) = parse_time_str(time_str)?;
+    let time = parse_time_str(time_str)?;
 
     if trigger.weekdays.is_empty() {
         return Err(crate::tr!(
@@ -390,55 +402,18 @@ fn compute_weekly_occurrences(
         .to_string());
     }
 
-    let tz = parse_timezone(timezone)?;
+    compute_fixed_time_occurrences(time, Some(&trigger.weekdays), timezone, after_ms, count)
+}
 
-    let utc_dt = DateTime::from_timestamp_millis(after_ms).ok_or_else(|| {
-        crate::tr!(
-            format!("Timestamp after_ms non valido: {}", after_ms),
-            format!("Invalid after_ms timestamp: {}", after_ms)
-        )
-    })?;
-    let local_dt = utc_dt.with_timezone(&tz);
-    let mut current_date = local_dt.date_naive();
-
-    let mut occurrences = Vec::with_capacity(count);
-    let mut days_checked = 0;
-
-    while occurrences.len() < count && days_checked < MAX_SEARCH_DAYS {
-        days_checked += 1;
-
-        if matches_weekday(current_date.weekday(), &trigger.weekdays) {
-            if let Some(naive_time) = NaiveTime::from_hms_opt(hour, minute, second) {
-                let naive_dt = current_date.and_time(naive_time);
-
-                match tz.from_local_datetime(&naive_dt) {
-                    LocalResult::Single(dt) => {
-                        let ts = dt.timestamp_millis();
-                        if ts > after_ms {
-                            occurrences.push(ts);
-                        }
-                    }
-                    LocalResult::Ambiguous(earliest, _latest) => {
-                        // AUT-038: Prima occorrenza univoca nel cambio d'ora autunnale
-                        let ts = earliest.timestamp_millis();
-                        if ts > after_ms {
-                            occurrences.push(ts);
-                        }
-                    }
-                    LocalResult::None => {
-                        // AUT-038: Salto orario inesistente
-                    }
-                }
-            }
-        }
-
-        current_date = match current_date.succ_opt() {
-            Some(d) => d,
-            None => break,
-        };
-    }
-
-    Ok(occurrences)
+/// Primi `count` istanti `base + k * interval_ms` strettamente futuri rispetto ad `after_ms`:
+/// se `base` e' nel passato (es. Studio riaperto dopo ore di chiusura) si avanza a passi interi.
+fn slots_after(base: i64, interval_ms: i64, after_ms: i64, count: usize) -> Vec<i64> {
+    let first = if base > after_ms {
+        base
+    } else {
+        base + ((after_ms - base) / interval_ms + 1) * interval_ms
+    };
+    (0..count as i64).map(|k| first + k * interval_ms).collect()
 }
 
 /// Calcolo occorrenze a intervallo fisso (`interval`).
@@ -471,24 +446,7 @@ fn compute_interval_occurrences(
     // Allineamento al minuto
     let anchor_minute = (raw_anchor / MS_PER_MINUTE) * MS_PER_MINUTE;
 
-    let mut occurrences = Vec::with_capacity(count);
-
-    let first_slot = if anchor_minute > after_ms {
-        anchor_minute
-    } else {
-        // Calcola il passo k >= 1 tale che anchor_minute + k * interval_ms > after_ms
-        let diff = after_ms - anchor_minute;
-        let k = (diff / interval_ms) + 1;
-        anchor_minute + k * interval_ms
-    };
-
-    let mut current = first_slot;
-    while occurrences.len() < count {
-        occurrences.push(current);
-        current += interval_ms;
-    }
-
-    Ok(occurrences)
+    Ok(slots_after(anchor_minute, interval_ms, after_ms, count))
 }
 
 /// Calcolo occorrenze per intervallo dopo la fine (`afterFinish`).
@@ -530,22 +488,5 @@ fn compute_after_finish_occurrences(
         }
     };
 
-    let first_slot = if base_time > after_ms {
-        base_time
-    } else {
-        // Se la scadenza calcolata e' nel passato (es. Studio riaperto dopo ore di chiusura),
-        // avanziamo a passi interi fino al primo minuto utile strettamente futuro rispetto ad after_ms
-        let diff = after_ms - base_time;
-        let k = (diff / interval_ms) + 1;
-        base_time + k * interval_ms
-    };
-
-    let mut occurrences = Vec::with_capacity(count);
-    let mut current = first_slot;
-    while occurrences.len() < count {
-        occurrences.push(current);
-        current += interval_ms;
-    }
-
-    Ok(occurrences)
+    Ok(slots_after(base_time, interval_ms, after_ms, count))
 }

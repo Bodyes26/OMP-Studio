@@ -90,18 +90,7 @@ fn parse_catalog(bytes: &[u8]) -> Result<Vec<CatalogModel>, String> {
 /// dichiara `pricingStatus`; se il binario non risponde, la cache locale
 /// (senza stato del prezzo, quindi con l'euristica economica disattivata).
 async fn load_catalog() -> Vec<CatalogModel> {
-    let omp_path = crate::omp_ops::get_omp_binary();
-    let live = tokio::task::spawn_blocking(move || {
-        let mut command = std::process::Command::new(omp_path);
-        command.arg("models").arg("--kind").arg("all").arg("--json");
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000);
-        }
-        crate::omp_ops::omp_capture(command)
-    })
-    .await;
+    let live = tokio::task::spawn_blocking(crate::models_ops::run_omp_models_json).await;
 
     let live_models = match live {
         Ok(Ok(output)) if output.status.success() => parse_catalog(&output.stdout).unwrap_or_default(),

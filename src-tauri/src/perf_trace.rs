@@ -12,8 +12,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tauri::{command, AppHandle, Manager};
+
+use crate::link::epoch_ms;
 
 /// Oltre questa soglia il file passa a `perf-trace.prev.log` e riparte: la
 /// cancellazione secca portava via l'avvio di Studio e le misure del boot,
@@ -26,13 +28,6 @@ static SINK: OnceLock<Mutex<Sender<String>>> = OnceLock::new();
 /// cioe' dentro `setup`: le righe dei moduli che partivano prima misuravano
 /// da un'origine gia' spostata in avanti.
 static STARTED: OnceLock<Instant> = OnceLock::new();
-
-fn epoch_ms() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0)
-}
 
 /// Fissa l'origine dell'orologio. Idempotente: la seconda chiamata non sposta
 /// l'origine gia' presa (una misura gia' scritta non deve cambiare scala).

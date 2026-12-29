@@ -168,6 +168,15 @@ fn probe(root: &Path, segments: &[String], exact: bool) -> Probe {
     Probe::Unique { actual, case_changed }
 }
 
+fn io_failure(error: &std::io::Error) -> CompareFileContent {
+    match classify_io(error) {
+        Probe::Missing => CompareFileContent::simple("missing"),
+        Probe::Denied => CompareFileContent::simple("denied"),
+        Probe::Error(message) => CompareFileContent { message: Some(message), ..CompareFileContent::simple("error") },
+        _ => CompareFileContent::simple("error"),
+    }
+}
+
 fn read_unique(root: &Path, actual: &[String], case_changed: bool) -> CompareFileContent {
     let resolved = actual.join("/");
     if case_changed {
@@ -191,24 +200,14 @@ fn read_unique(root: &Path, actual: &[String], case_changed: bool) -> CompareFil
     // dalla radice.
     let path = match path.canonicalize() {
         Ok(canonical) => canonical,
-        Err(error) => return match classify_io(&error) {
-            Probe::Missing => CompareFileContent::simple("missing"),
-            Probe::Denied => CompareFileContent::simple("denied"),
-            Probe::Error(message) => CompareFileContent { message: Some(message), ..CompareFileContent::simple("error") },
-            _ => CompareFileContent::simple("error"),
-        },
+        Err(error) => return io_failure(&error),
     };
     if !path.starts_with(root) {
         return CompareFileContent::simple("denied");
     }
     let meta = match fs::metadata(&path) {
         Ok(meta) => meta,
-        Err(error) => return match classify_io(&error) {
-            Probe::Missing => CompareFileContent::simple("missing"),
-            Probe::Denied => CompareFileContent::simple("denied"),
-            Probe::Error(message) => CompareFileContent { message: Some(message), ..CompareFileContent::simple("error") },
-            _ => CompareFileContent::simple("error"),
-        },
+        Err(error) => return io_failure(&error),
     };
     if !meta.is_file() {
         return CompareFileContent::simple("missing");
@@ -221,12 +220,7 @@ fn read_unique(root: &Path, actual: &[String], case_changed: bool) -> CompareFil
     }
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(error) => return match classify_io(&error) {
-            Probe::Missing => CompareFileContent::simple("missing"),
-            Probe::Denied => CompareFileContent::simple("denied"),
-            Probe::Error(message) => CompareFileContent { message: Some(message), ..CompareFileContent::simple("error") },
-            _ => CompareFileContent::simple("error"),
-        },
+        Err(error) => return io_failure(&error),
     };
     let probe_len = bytes.len().min(crate::projects::BINARY_PROBE_BYTES);
     if bytes[..probe_len].contains(&0) {

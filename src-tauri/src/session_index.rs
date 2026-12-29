@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Instant, UNIX_EPOCH};
 use tauri::{command, AppHandle, Manager};
@@ -100,18 +100,70 @@ pub fn matches_query(entry: &SessionEntry, query_lower: &str) -> bool {
         || entry.id.to_lowercase().contains(query_lower)
 }
 
-fn get_user_home() -> Option<String> {
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.is_empty() {
-            return Some(home);
-        }
+/// Percorso, data di modifica in secondi e dimensione di un transcript `.jsonl`.
+fn jsonl_meta(file: &fs::DirEntry) -> Option<(PathBuf, i64, u64)> {
+    let path = file.path();
+    if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+        return None;
     }
-    if let Ok(home) = std::env::var("USERPROFILE") {
-        if !home.is_empty() {
-            return Some(home);
-        }
+    let meta = file.metadata().ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    Some((path, mtime, meta.len()))
+}
+
+/// Scrive nell'indice le sessioni lette da disco: (percorso, data, dimensione, dati).
+fn upsert_sessions(
+    conn: &Connection,
+    items: Vec<(String, i64, u64, ParsedSessionInfo)>,
+) -> Result<(), String> {
+    let mut upsert_stmt = conn.prepare(
+        "INSERT INTO sessions (
+             session_id, path, project_path, normalized_project_path,
+             mtime, size, header_title, first_prompt, created_at
+         )
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT(session_id) DO UPDATE SET
+             path = excluded.path,
+             project_path = excluded.project_path,
+             normalized_project_path = excluded.normalized_project_path,
+             mtime = excluded.mtime,
+             size = excluded.size,
+             header_title = excluded.header_title,
+             first_prompt = excluded.first_prompt,
+             created_at = excluded.created_at;"
+    ).map_err(|e| e.to_string())?;
+
+    for (path_str, mtime, size, info) in items {
+        let norm = normalize_path_for_compare(&info.project_path);
+        let _ = upsert_stmt.execute(params![
+            info.session_id,
+            path_str,
+            info.project_path,
+            norm,
+            mtime,
+            size as i64,
+            info.header_title,
+            info.first_prompt,
+            mtime,
+        ]);
     }
-    None
+    Ok(())
+}
+
+/// Riga di `session_id, header_title, omp_title, studio_title, first_prompt, created_at`.
+fn session_entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionEntry> {
+    let first_prompt: Option<String> = row.get(4)?;
+    Ok(SessionEntry {
+        id: row.get(0)?,
+        title: resolve_entry_title(row.get(2)?, row.get(1)?, row.get(3)?),
+        prompt: first_prompt.map(|p| truncate_title(&p)).unwrap_or_default(),
+        created_at: row.get(5)?,
+    })
 }
 
 /// Nomi (minuscoli) che `omp` puo' dare alla cartella delle sessioni di
@@ -131,7 +183,7 @@ pub fn session_folder_candidates(project_path: &str) -> Vec<String> {
     let p_norm = trimmed_proj.replace('\\', "/").to_lowercase();
 
     // Se sotto la home utente
-    if let Some(home) = get_user_home() {
+    if let Some(home) = crate::omp_ops::get_user_home() {
         let h_norm = home.trim_end_matches(['/', '\\']).replace('\\', "/").to_lowercase();
         if p_norm == h_norm {
             candidates.push("-".to_string());
@@ -634,23 +686,7 @@ impl SessionIndex {
                     continue;
                 }
                 if let Ok(files) = fs::read_dir(&folder_path) {
-                    for file in files.flatten() {
-                        let path = file.path();
-                        if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                            continue;
-                        }
-                        let Ok(meta) = file.metadata() else {
-                            continue;
-                        };
-                        let mtime = meta
-                            .modified()
-                            .ok()
-                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                            .map(|d| d.as_secs() as i64)
-                            .unwrap_or(0);
-                        let size = meta.len();
-                        discovered.push((path, mtime, size));
-                    }
+                    discovered.extend(files.flatten().filter_map(|file| jsonl_meta(&file)));
                 }
             }
         }
@@ -717,40 +753,7 @@ impl SessionIndex {
                 let _ = tx.execute("DELETE FROM sessions WHERE path = ?1", params![rem_path]);
             }
 
-            {
-                let mut upsert_stmt = tx.prepare(
-                    "INSERT INTO sessions (
-                         session_id, path, project_path, normalized_project_path,
-                         mtime, size, header_title, first_prompt, created_at
-                     )
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                     ON CONFLICT(session_id) DO UPDATE SET
-                         path = excluded.path,
-                         project_path = excluded.project_path,
-                         normalized_project_path = excluded.normalized_project_path,
-                         mtime = excluded.mtime,
-                         size = excluded.size,
-                         header_title = excluded.header_title,
-                         first_prompt = excluded.first_prompt,
-                         created_at = excluded.created_at;"
-                ).map_err(|e| e.to_string())?;
-
-                for (path_str, mtime, size, info) in parsed_items {
-                    let norm = normalize_path_for_compare(&info.project_path);
-                    let _ = upsert_stmt.execute(params![
-                        info.session_id,
-                        path_str,
-                        info.project_path,
-                        norm,
-                        mtime,
-                        size as i64,
-                        info.header_title,
-                        info.first_prompt,
-                        mtime,
-                    ]);
-                }
-            }
-
+            upsert_sessions(&tx, parsed_items)?;
             tx.commit().map_err(|e| e.to_string())?;
         }
 
@@ -836,21 +839,7 @@ impl SessionIndex {
                 let Ok(files) = fs::read_dir(&folder_path) else {
                     continue;
                 };
-                for file in files.flatten() {
-                    let path = file.path();
-                    if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                        continue;
-                    }
-                    let Ok(meta) = file.metadata() else {
-                        continue;
-                    };
-                    let mtime = meta
-                        .modified()
-                        .ok()
-                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs() as i64)
-                        .unwrap_or(0);
-                    let size = meta.len();
+                for (path, mtime, size) in files.flatten().filter_map(|file| jsonl_meta(&file)) {
                     let path_str = path.to_string_lossy().to_string();
 
                     let up_to_date = check_stmt
@@ -887,39 +876,7 @@ impl SessionIndex {
 
         let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-        {
-            let mut upsert_stmt = tx.prepare(
-                "INSERT INTO sessions (
-                     session_id, path, project_path, normalized_project_path,
-                     mtime, size, header_title, first_prompt, created_at
-                 )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                 ON CONFLICT(session_id) DO UPDATE SET
-                     path = excluded.path,
-                     project_path = excluded.project_path,
-                     normalized_project_path = excluded.normalized_project_path,
-                     mtime = excluded.mtime,
-                     size = excluded.size,
-                     header_title = excluded.header_title,
-                     first_prompt = excluded.first_prompt,
-                     created_at = excluded.created_at;"
-            ).map_err(|e| e.to_string())?;
-
-            for (path_str, mtime, size, info) in parsed_items {
-                let norm = normalize_path_for_compare(&info.project_path);
-                let _ = upsert_stmt.execute(params![
-                    info.session_id,
-                    path_str,
-                    info.project_path,
-                    norm,
-                    mtime,
-                    size as i64,
-                    info.header_title,
-                    info.first_prompt,
-                    mtime,
-                ]);
-            }
-        }
+        upsert_sessions(&tx, parsed_items)?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(())
     }
@@ -941,24 +898,7 @@ impl SessionIndex {
 
         let query_lower = query.map(|q| q.trim().to_lowercase()).filter(|q| !q.is_empty());
 
-        let iter = stmt.query_map(params![norm], |row| {
-            let id: String = row.get(0)?;
-            let header_title: Option<String> = row.get(1)?;
-            let omp_title: Option<String> = row.get(2)?;
-            let studio_title: Option<String> = row.get(3)?;
-            let first_prompt: Option<String> = row.get(4)?;
-            let created_at: i64 = row.get(5)?;
-
-            let title = resolve_entry_title(omp_title, header_title, studio_title);
-            let prompt = first_prompt.map(|p| truncate_title(&p)).unwrap_or_default();
-
-            Ok(SessionEntry {
-                id,
-                title,
-                prompt,
-                created_at,
-            })
-        }).map_err(|e| e.to_string())?;
+        let iter = stmt.query_map(params![norm], session_entry_from_row).map_err(|e| e.to_string())?;
 
         let mut results = Vec::new();
         for item in iter.flatten() {
@@ -991,24 +931,7 @@ impl SessionIndex {
              ORDER BY created_at DESC;"
         ).map_err(|e| e.to_string())?;
 
-        let iter = stmt.query_map([], |row| {
-            let id: String = row.get(0)?;
-            let header_title: Option<String> = row.get(1)?;
-            let omp_title: Option<String> = row.get(2)?;
-            let studio_title: Option<String> = row.get(3)?;
-            let first_prompt: Option<String> = row.get(4)?;
-            let created_at: i64 = row.get(5)?;
-
-            let title = resolve_entry_title(omp_title, header_title, studio_title);
-            let prompt = first_prompt.map(|p| truncate_title(&p)).unwrap_or_default();
-
-            Ok(SessionEntry {
-                id,
-                title,
-                prompt,
-                created_at,
-            })
-        }).map_err(|e| e.to_string())?;
+        let iter = stmt.query_map([], session_entry_from_row).map_err(|e| e.to_string())?;
 
         let mut results = Vec::new();
         for item in iter.flatten() {

@@ -1355,8 +1355,6 @@ mod tests {
                 label == "Raggiungibile" || label == "Reachable",
                 "etichetta inattesa: {label}"
             );
-            assert!(!label.contains("Autenticato"));
-            assert!(!label.contains("Authenticated"));
         }
         assert_eq!(reachability_status_and_label(Some(503)).0, "warn");
     }

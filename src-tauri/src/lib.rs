@@ -57,6 +57,8 @@ use rpc::{
 };
 mod projects;
 mod task_context;
+#[cfg(test)]
+mod test_fs;
 use projects::{
     file_git_head, file_git_rev, file_read, file_read_bytes, file_write, git_current_branch,
     git_diff_stats,

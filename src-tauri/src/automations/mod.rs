@@ -249,6 +249,34 @@ fn is_definition_in_owner_scope(
     false
 }
 
+/// Salva la bozza di un agente e la apre in revisione nella UI (AUT-002).
+fn propose_draft(
+    engine: &Engine,
+    owner: &crate::lane_bridge::BridgeOwner,
+    definition: AutomationDefinition,
+    base_revision: Option<u64>,
+    now: i64,
+    text: &str,
+) -> Result<serde_json::Value, String> {
+    let draft = AutomationDraft {
+        id: storage::uuid_v4(),
+        definition,
+        base_revision,
+        conversation: Vec::new(),
+        created_at: now,
+        updated_at: now,
+        source: format!("agent:{}", owner.owner_id),
+    };
+    engine.storage().save_draft(&draft)?;
+    let _ = engine.app().emit("automations://review", serde_json::json!({ "draftId": draft.id }));
+    let _ = engine.app().emit("automations://changed", ());
+    Ok(serde_json::json!({
+        "ok": true,
+        "text": text,
+        "details": { "draftId": draft.id, "definition": draft.definition }
+    }))
+}
+
 /// Ponte per richieste provenienti da agenti esterni (lane_bridge / HTTP).
 /// Rispetta il vincolo AUT-000A, AUT-002, AUT-061: le modifiche possono essere SOLO proposte come bozze,
 /// nessuna attivazione, esecuzione o cancellazione diretta da parte degli agenti.
@@ -365,38 +393,10 @@ pub fn agent_request(
                 }
             }
 
-            let draft = AutomationDraft {
-                id: storage::uuid_v4(),
-                definition: def,
-                base_revision: None,
-                conversation: Vec::new(),
-                created_at: now,
-                updated_at: now,
-                source: format!("agent:{}", owner.owner_id),
-            };
-
-            engine.storage().save_draft(&draft)?;
-
-            // Notifica la UI per mostrare la nuova bozza in revisione (AUT-002)
-            let _ = engine.app().emit(
-                "automations://review",
-                serde_json::json!({
-                    "draftId": draft.id
-                }),
-            );
-            let _ = engine.app().emit("automations://changed", ());
-
-            Ok(serde_json::json!({
-                "ok": true,
-                "text": crate::tr!(
-                    "Bozza creata e proposta per la revisione utente nella UI di OMP Studio.",
-                    "Draft created and proposed for user review in the OMP Studio UI."
-                ),
-                "details": {
-                    "draftId": draft.id,
-                    "definition": draft.definition
-                }
-            }))
+            propose_draft(&engine, owner, def, None, now, crate::tr!(
+                "Bozza creata e proposta per la revisione utente nella UI di OMP Studio.",
+                "Draft created and proposed for user review in the OMP Studio UI."
+            ))
         }
         "propose_update" => {
             let id = body.get("id").and_then(|v| v.as_str()).ok_or_else(|| {
@@ -445,37 +445,10 @@ pub fn agent_request(
             updated_def.revision = existing.revision;
             updated_def.updated_at = now;
 
-            let draft = AutomationDraft {
-                id: storage::uuid_v4(),
-                definition: updated_def,
-                base_revision: Some(existing.revision),
-                conversation: Vec::new(),
-                created_at: now,
-                updated_at: now,
-                source: format!("agent:{}", owner.owner_id),
-            };
-
-            engine.storage().save_draft(&draft)?;
-
-            let _ = engine.app().emit(
-                "automations://review",
-                serde_json::json!({
-                    "draftId": draft.id
-                }),
-            );
-            let _ = engine.app().emit("automations://changed", ());
-
-            Ok(serde_json::json!({
-                "ok": true,
-                "text": crate::tr!(
-                    "Aggiornamento proposto come bozza per la revisione utente nella UI di OMP Studio.",
-                    "Update proposed as a draft for user review in the OMP Studio UI."
-                ),
-                "details": {
-                    "draftId": draft.id,
-                    "definition": draft.definition
-                }
-            }))
+            propose_draft(&engine, owner, updated_def, Some(existing.revision), now, crate::tr!(
+                "Aggiornamento proposto come bozza per la revisione utente nella UI di OMP Studio.",
+                "Update proposed as a draft for user review in the OMP Studio UI."
+            ))
         }
         "projects" => {
             let operation = body

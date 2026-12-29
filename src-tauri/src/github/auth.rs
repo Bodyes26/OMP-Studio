@@ -458,15 +458,21 @@ struct GithubUserApi {
     avatar_url: Option<String>,
 }
 
-/// Valida un Personal Access Token interrogando GitHub API.
-async fn validate_github_token(token: &str) -> Result<GithubUserApi, String> {
-    let client = reqwest::Client::builder()
-        .user_agent("OMP-Studio")
-        .build()
-        .map_err(|e| e.to_string())?;
+/// Client HTTP verso GitHub; `None` lascia la richiesta senza scadenza.
+pub(super) fn http_client(timeout: Option<Duration>) -> reqwest::Result<reqwest::Client> {
+    let builder = reqwest::Client::builder().user_agent("OMP-Studio");
+    match timeout {
+        Some(timeout) => builder.timeout(timeout),
+        None => builder,
+    }
+    .build()
+}
 
-    let res = client
-        .get("https://api.github.com/user")
+/// GET autenticata verso l'API di GitHub.
+pub(super) async fn api_get(url: &str, token: &str) -> Result<reqwest::Response, String> {
+    http_client(None)
+        .map_err(|e| e.to_string())?
+        .get(url)
         .bearer_auth(token)
         .send()
         .await
@@ -475,7 +481,26 @@ async fn validate_github_token(token: &str) -> Result<GithubUserApi, String> {
                 format!("Richiesta API GitHub fallita: {e}"),
                 format!("GitHub API request failed: {e}")
             )
-        })?;
+        })
+}
+
+/// Stato di un collegamento fatto con un token personale.
+async fn token_status(user: GithubUserApi) -> Result<GithubAuthStatus, String> {
+    Ok(GithubAuthStatus {
+        installed: run_blocking(find_gh_binary).await?.is_some(),
+        authenticated: true,
+        username: Some(user.login),
+        name: user.name,
+        avatar_url: user.avatar_url,
+        method: "token".to_string(),
+        protocol: "https".to_string(),
+        error: None,
+    })
+}
+
+/// Valida un Personal Access Token interrogando GitHub API.
+async fn validate_github_token(token: &str) -> Result<GithubUserApi, String> {
+    let res = api_get("https://api.github.com/user", token).await?;
 
     if !res.status().is_success() {
         return Err(crate::tr!(
@@ -503,18 +528,7 @@ pub async fn github_get_status() -> Result<GithubAuthStatus, String> {
 
     if let Some(token) = &saved_token {
         match validate_github_token(token).await {
-            Ok(user) => {
-                return Ok(GithubAuthStatus {
-                    installed: run_blocking(find_gh_binary).await?.is_some(),
-                    authenticated: true,
-                    username: Some(user.login),
-                    name: user.name,
-                    avatar_url: user.avatar_url,
-                    method: "token".to_string(),
-                    protocol: "https".to_string(),
-                    error: None,
-                });
-            }
+            Ok(user) => return token_status(user).await,
             Err(err) => {
                 if run_blocking(find_gh_binary).await?.is_none() {
                     return Ok(GithubAuthStatus {
@@ -629,16 +643,7 @@ pub async fn github_set_token(token: String) -> Result<GithubAuthStatus, String>
     let user = validate_github_token(trimmed).await?;
     save_token(Some(trimmed.to_string()), Some("https".to_string()))?;
 
-    Ok(GithubAuthStatus {
-        installed: run_blocking(find_gh_binary).await?.is_some(),
-        authenticated: true,
-        username: Some(user.login),
-        name: user.name,
-        avatar_url: user.avatar_url,
-        method: "token".to_string(),
-        protocol: "https".to_string(),
-        error: None,
-    })
+    token_status(user).await
 }
 
 /// Disconnette Studio da GitHub: cancella sempre e solo il PAT salvato da Studio.

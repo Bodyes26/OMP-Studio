@@ -104,18 +104,24 @@ fn detach_matching(state: &mut WatcherState, matches: impl Fn(&WatchOwner) -> bo
 /// la WebView nuova registra i suoi al primo disegno, quelli vecchi non
 /// tornano utili a nessuno e terrebbero acceso il watcher di sistema.
 pub fn detach_window(app: &AppHandle, label: &str) -> usize {
-    let mut state = WATCHER_STATE.lock();
-    let before = state.owners.len();
     // Gli owner di un peer arrivano instradati dalla WebView principale ma
     // restano legati al peer: si tolgono alla sua uscita, non alla ricarica.
-    detach_matching(&mut state, |owner| owner.peer.is_none() && owner.window == label);
+    detach_and_rebuild(app, &format!("della finestra {label}"), |owner| {
+        owner.peer.is_none() && owner.window == label
+    })
+}
+
+fn detach_and_rebuild(app: &AppHandle, what: &str, matches: impl Fn(&WatchOwner) -> bool) -> usize {
+    let mut state = WATCHER_STATE.lock();
+    let before = state.owners.len();
+    detach_matching(&mut state, matches);
     let removed = before - state.owners.len();
     if removed == 0 {
         return 0;
     }
     let all_paths = union_owner_paths(&state.owners);
     if let Err(error) = rebuild_watcher_locked(app, &mut state, all_paths) {
-        crate::studio_log::info("file_watch", format!("Ricostruzione dopo lo stacco della finestra {label}: {error}"));
+        crate::studio_log::info("file_watch", format!("Ricostruzione dopo lo stacco {what}: {error}"));
     }
     removed
 }
@@ -123,18 +129,7 @@ pub fn detach_window(app: &AppHandle, label: &str) -> usize {
 /// Stacca gli owner di un peer disconnesso o revocato (F11-E4): le sue schede
 /// sono chiuse, i suoi percorsi escono dall'osservazione.
 pub fn detach_peer(app: &AppHandle, peer: &str) -> usize {
-    let mut state = WATCHER_STATE.lock();
-    let before = state.owners.len();
-    detach_matching(&mut state, |owner| owner.peer.as_deref() == Some(peer));
-    let removed = before - state.owners.len();
-    if removed == 0 {
-        return 0;
-    }
-    let all_paths = union_owner_paths(&state.owners);
-    if let Err(error) = rebuild_watcher_locked(app, &mut state, all_paths) {
-        crate::studio_log::info("file_watch", format!("Ricostruzione dopo lo stacco del peer {peer}: {error}"));
-    }
-    removed
+    detach_and_rebuild(app, &format!("del peer {peer}"), |owner| owner.peer.as_deref() == Some(peer))
 }
 
 /// Rimuove l'eventuale prefisso UNC di Windows (`\\?\`) dal percorso canonico.

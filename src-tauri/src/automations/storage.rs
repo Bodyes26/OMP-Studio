@@ -48,6 +48,25 @@ fn occurrence_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AutomationOc
     })
 }
 
+/// Converte una riga di `drafts` nella bozza corrispondente.
+fn draft_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AutomationDraft> {
+    let base_revision: Option<i64> = row.get(2)?;
+    let def_json: String = row.get(3)?;
+    let conv_json: String = row.get(4)?;
+    let definition = serde_json::from_str::<AutomationDefinition>(&def_json).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
+    })?;
+    Ok(AutomationDraft {
+        id: row.get(0)?,
+        definition,
+        base_revision: base_revision.map(|r| r as u64),
+        conversation: serde_json::from_str(&conv_json).unwrap_or_default(),
+        source: row.get(5)?,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
+    })
+}
+
 pub struct Storage {
     conn: Arc<Mutex<Connection>>,
     outputs_dir: PathBuf,
@@ -496,37 +515,7 @@ impl Storage {
             ))?;
 
         let rows = stmt
-            .query_map([], |row| {
-                let id: String = row.get(0)?;
-                let _automation_id: Option<String> = row.get(1)?;
-                let base_revision: Option<i64> = row.get(2)?;
-                let def_json: String = row.get(3)?;
-                let conv_json: String = row.get(4)?;
-                let source: String = row.get(5)?;
-                let created_at: i64 = row.get(6)?;
-                let updated_at: i64 = row.get(7)?;
-
-                let definition =
-                    serde_json::from_str::<AutomationDefinition>(&def_json).map_err(|e| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            3,
-                            rusqlite::types::Type::Text,
-                            Box::new(e),
-                        )
-                    })?;
-                let conversation =
-                    serde_json::from_str::<Vec<AssistantMessage>>(&conv_json).unwrap_or_default();
-
-                Ok(AutomationDraft {
-                    id,
-                    definition,
-                    base_revision: base_revision.map(|r| r as u64),
-                    conversation,
-                    created_at,
-                    updated_at,
-                    source,
-                })
-            })
+            .query_map([], draft_from_row)
             .map_err(|e| {
                 crate::tr!(
                     format!("Errore query bozze: {}", e),
@@ -539,36 +528,12 @@ impl Storage {
 
     pub fn get_draft(&self, id: &str) -> Option<AutomationDraft> {
         let conn = self.conn.lock();
-        let res = conn.query_row(
+        conn.query_row(
             "SELECT id, automation_id, base_revision, definition_json, conversation_json, source, created_at, updated_at FROM drafts WHERE id = ?1",
             params![id],
-            |row| {
-                let id: String = row.get(0)?;
-                let _automation_id: Option<String> = row.get(1)?;
-                let base_revision: Option<i64> = row.get(2)?;
-                let def_json: String = row.get(3)?;
-                let conv_json: String = row.get(4)?;
-                let source: String = row.get(5)?;
-                let created_at: i64 = row.get(6)?;
-                let updated_at: i64 = row.get(7)?;
-
-                let definition = serde_json::from_str::<AutomationDefinition>(&def_json)
-                    .map_err(|e| rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e)))?;
-                let conversation = serde_json::from_str::<Vec<AssistantMessage>>(&conv_json)
-                    .unwrap_or_default();
-
-                Ok(AutomationDraft {
-                    id,
-                    definition,
-                    base_revision: base_revision.map(|r| r as u64),
-                    conversation,
-                    created_at,
-                    updated_at,
-                    source,
-                })
-            },
-        );
-        res.ok()
+            draft_from_row,
+        )
+        .ok()
     }
 
     pub fn save_draft(&self, draft: &AutomationDraft) -> Result<(), String> {
@@ -641,18 +606,7 @@ impl Storage {
 
         let mut occurrences: Vec<AutomationOccurrence> = rows.flatten().collect();
 
-        // Popola le esecuzioni con una sola query: il ciclo per occorrenza
-        // faceva fino a 51 query a ogni tick (S9-06).
-        if !occurrences.is_empty() {
-            let run_ids: Vec<&str> = occurrences.iter().map(|occ| occ.id.as_str()).collect();
-            let mut by_run = self.get_executions_for_runs_locked(&conn, &run_ids);
-            for occ in &mut occurrences {
-                if let Some(executions) = by_run.remove(&occ.id) {
-                    occ.executions = executions;
-                }
-            }
-        }
-
+        self.attach_executions_locked(&conn, &mut occurrences);
         Ok(occurrences)
     }
 
@@ -684,16 +638,20 @@ impl Storage {
             })?;
 
         let mut occurrences: Vec<AutomationOccurrence> = rows.flatten().collect();
-        if !occurrences.is_empty() {
-            let run_ids: Vec<&str> = occurrences.iter().map(|occ| occ.id.as_str()).collect();
-            let mut by_run = self.get_executions_for_runs_locked(&conn, &run_ids);
-            for occ in &mut occurrences {
-                if let Some(executions) = by_run.remove(&occ.id) {
-                    occ.executions = executions;
-                }
+        self.attach_executions_locked(&conn, &mut occurrences);
+        Ok(occurrences)
+    }
+
+    /// Popola le esecuzioni con una sola query: il ciclo per occorrenza
+    /// faceva fino a 51 query a ogni tick (S9-06).
+    fn attach_executions_locked(&self, conn: &Connection, occurrences: &mut [AutomationOccurrence]) {
+        let run_ids: Vec<&str> = occurrences.iter().map(|occ| occ.id.as_str()).collect();
+        let mut by_run = self.get_executions_for_runs_locked(conn, &run_ids);
+        for occ in occurrences {
+            if let Some(executions) = by_run.remove(&occ.id) {
+                occ.executions = executions;
             }
         }
-        Ok(occurrences)
     }
 
     /// Esecuzioni di piu' occorrenze in una sola query (`WHERE run_id IN (...)`),
@@ -780,56 +738,16 @@ impl Storage {
 
     pub fn get_occurrence(&self, id: &str) -> Option<AutomationOccurrence> {
         let conn = self.conn.lock();
-        let res = conn.query_row(
-            "SELECT id, automation_id, revision, name, scheduled_at, created_at, deadline, state, acknowledged, requires_review, reasons_json, targets_json, definition_json
-             FROM occurrences WHERE id = ?1",
-            params![id],
-            |row| {
-                let id: String = row.get(0)?;
-                let automation_id: String = row.get(1)?;
-                let revision: i64 = row.get(2)?;
-                let name: String = row.get(3)?;
-                let scheduled_at: i64 = row.get(4)?;
-                let created_at: i64 = row.get(5)?;
-                let deadline: i64 = row.get(6)?;
-                let state: String = row.get(7)?;
-                let acknowledged: i32 = row.get(8)?;
-                let requires_review: i32 = row.get(9)?;
-                let reasons_json: String = row.get(10)?;
-                let targets_json: String = row.get(11)?;
-                let def_json: String = row.get(12)?;
-
-                let reasons = serde_json::from_str::<Vec<AutomationEvent>>(&reasons_json).unwrap_or_default();
-                let targets = serde_json::from_str::<Vec<ResolvedAutomationTarget>>(&targets_json).unwrap_or_default();
-                let definition = serde_json::from_str::<AutomationDefinition>(&def_json)
-                    .map_err(|e| rusqlite::Error::FromSqlConversionFailure(12, rusqlite::types::Type::Text, Box::new(e)))?;
-
-                Ok(AutomationOccurrence {
-                    id,
-                    automation_id,
-                    revision: revision as u64,
-                    name,
-                    scheduled_at,
-                    created_at,
-                    deadline,
-                    state,
-                    reasons,
-                    targets,
-                    executions: Vec::new(),
-                    definition,
-                    acknowledged: acknowledged != 0,
-                    requires_review: requires_review != 0,
-                })
-            },
-        );
-
-        if let Ok(mut occ) = res {
-            occ.executions = self.get_executions_for_run_locked(&conn, &occ.id);
-
-            Some(occ)
-        } else {
-            None
-        }
+        let mut occ = conn
+            .query_row(
+                "SELECT id, automation_id, revision, name, scheduled_at, created_at, deadline, state, acknowledged, requires_review, reasons_json, targets_json, definition_json
+                 FROM occurrences WHERE id = ?1",
+                params![id],
+                occurrence_from_row,
+            )
+            .ok()?;
+        occ.executions = self.get_executions_for_run_locked(&conn, &occ.id);
+        Some(occ)
     }
 
     pub fn save_occurrence(&self, occ: &AutomationOccurrence) -> Result<(), String> {
@@ -1506,55 +1424,15 @@ impl AutomationOccurrence {
             return;
         }
 
-        // Se almeno una esecuzione chiede input umano -> needsInput (AUT-028, AUT-044)
-        if self.executions.iter().any(|e| e.state == "needsInput") {
-            self.state = "needsInput".to_string();
-            return;
-        }
-
-        // Se almeno una è ancora in running -> running
-        if self.executions.iter().any(|e| e.state == "running") {
-            self.state = "running".to_string();
-            return;
-        }
-
-        // Se almeno una è ancora in waiting -> waiting
-        if self.executions.iter().any(|e| e.state == "waiting") {
-            self.state = "waiting".to_string();
-            return;
-        }
-
-        // Se almeno una ha esito unknown -> unknown
-        if self.executions.iter().any(|e| e.state == "unknown") {
-            self.state = "unknown".to_string();
-            self.requires_review = true;
-            return;
-        }
-
-        // Se tutte sono finite
-        let all_completed = self.executions.iter().all(|e| e.state == "completed");
-        let any_error = self
-            .executions
-            .iter()
-            .any(|e| e.state == "error" || e.state == "timeout");
-
-        if all_completed {
-            self.state = "completed".to_string();
-        } else if any_error {
-            self.state = "error".to_string();
-        } else if self.executions.iter().any(|e| e.state == "interrupted") {
-            self.state = "interrupted".to_string();
-        } else if self.executions.iter().any(|e| e.state == "skipped") {
-            self.state = "skipped".to_string();
-        }
+        let states: Vec<String> = self.executions.iter().map(|e| e.state.clone()).collect();
+        let (state, requires_review) = compute_aggregated_state(&states);
+        self.state = state;
+        self.requires_review |= requires_review;
     }
 }
 
 pub fn chrono_now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    crate::link::epoch_ms() as i64
 }
 
 pub fn uuid_v4() -> String {

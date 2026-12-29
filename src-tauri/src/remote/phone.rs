@@ -43,7 +43,7 @@ struct HostDevicesPayload {
     devices: Vec<HostPhone>,
 }
 
-fn manager(app: &AppHandle) -> Result<tauri::State<'_, RemoteManager>, String> {
+pub(crate) fn remote_manager(app: &AppHandle) -> Result<tauri::State<'_, RemoteManager>, String> {
     app.try_state::<RemoteManager>().ok_or_else(|| {
         crate::tr!(
             "Modulo di controllo remoto non inizializzato",
@@ -84,7 +84,7 @@ pub async fn remote_create_handoff(
     if project_id.trim().is_empty() || lane_id.trim().is_empty() || message_id.trim().is_empty() {
         return Err(crate::tr!("Punto della chat non valido", "Invalid chat point").to_string());
     }
-    let state = manager(&app)?;
+    let state = remote_manager(&app)?;
     let (relay, credential) = relay_and_credential(&state)?;
     let response = state
         .ctx
@@ -128,7 +128,7 @@ pub async fn remote_create_handoff(
 /// R-REM-39: telefoni abbinati a questo host, con il permesso di cattura locale.
 #[tauri::command]
 pub async fn remote_list_phones(app: AppHandle) -> Result<Vec<HostPhone>, String> {
-    let state = manager(&app)?;
+    let state = remote_manager(&app)?;
     let (relay, credential) = relay_and_credential(&state)?;
     let response = state
         .ctx
@@ -179,7 +179,7 @@ pub async fn remote_set_capture_permission(
             crate::tr!("Identificativo dispositivo non valido", "Invalid device id").to_string(),
         );
     }
-    let state = manager(&app)?;
+    let state = remote_manager(&app)?;
     let path = capture_permissions::permissions_path(&state.config_path);
     capture_permissions::set_allowed(&path, &device_id, allowed)
 }
@@ -196,7 +196,7 @@ pub async fn remote_capture_studio_window(
             crate::tr!("Identificativo dispositivo non valido", "Invalid device id").to_string(),
         );
     }
-    let path = capture_permissions::permissions_path(&manager(&app)?.config_path);
+    let path = capture_permissions::permissions_path(&remote_manager(&app)?.config_path);
     let authorized = || {
         capture_permissions::is_allowed(&path, &device_id)
             .then_some(())

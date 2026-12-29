@@ -6,7 +6,6 @@
 //! all'utente invece di degradare in silenzio come nei suggerimenti.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 use tauri::command;
 
 /// Tetto difensivo al materiale: il frontend taglia gia' sotto questa misura.
@@ -71,11 +70,7 @@ pub async fn review_turn(
         return Ok(Vec::new());
     }
     let material: String = material.chars().take(MAX_MATERIAL_CHARS).collect();
-    let project = project_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from);
+    let project = crate::directives_ops::project_dir(project_path);
     let model = crate::directives_ops::resolve_assistant_model_for(
         project.as_deref(),
         model_selector.as_deref(),

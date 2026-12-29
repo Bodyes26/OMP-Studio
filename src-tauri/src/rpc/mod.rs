@@ -18,7 +18,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::{BufRead, BufReader, Write};
 use std::marker::PhantomData;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Weak};
 use std::thread;
@@ -323,6 +323,13 @@ pub(crate) fn turn_running_in(path: &std::path::Path) -> bool {
 }
 
 impl RpcManager {
+    fn allocate_id(&self) -> u64 {
+        let mut next = self.next_id.lock();
+        let id = *next;
+        *next += 1;
+        id
+    }
+
     pub fn new() -> Self {
         let sessions = Arc::new(Mutex::new(HashMap::new()));
         let followers = Arc::new(Mutex::new(Vec::new()));
@@ -1403,22 +1410,24 @@ impl ProgressCoalescer {
     /// precedono: un `tool_execution_end` non deve arrivare prima
     /// dell'ultimo `tool_execution_update` della stessa chiamata.
     pub(super) fn publish(&self, kind: &str, frame: String) {
-        let _gate = self.gate.lock();
+        let _gate = self.flush_pending();
+        self.hub.publish(kind, frame);
+    }
+
+    /// Spedisce gli aggiornamenti in attesa e lascia al chiamante il `gate` preso.
+    fn flush_pending(&self) -> parking_lot::MutexGuard<'_, ()> {
+        let gate = self.gate.lock();
         let batch = std::mem::take(&mut self.state.lock().pending);
         for entry in batch {
             self.hub.publish(&entry.label, entry.frame);
         }
-        self.hub.publish(kind, frame);
+        gate
     }
 
     /// Come `publish`, ma con la sessione che cambia conversazione: la
     /// pubblicazione della hub chiude anche le domande in sospeso.
     fn conversation_changed(&self, request_id: Option<&str>) {
-        let _gate = self.gate.lock();
-        let batch = std::mem::take(&mut self.state.lock().pending);
-        for entry in batch {
-            self.hub.publish(&entry.label, entry.frame);
-        }
+        let _gate = self.flush_pending();
         self.hub.conversation_changed(request_id);
     }
 
@@ -1442,11 +1451,7 @@ impl ProgressCoalescer {
     /// Svuota l'ultimo giro e chiude la coda: il flusher esce, e nessun
     /// aggiornamento puo' uscire dopo il frame che chiude la sessione.
     fn close(&self) {
-        let _gate = self.gate.lock();
-        let batch = std::mem::take(&mut self.state.lock().pending);
-        for entry in batch {
-            self.hub.publish(&entry.label, entry.frame);
-        }
+        let _gate = self.flush_pending();
         self.state.lock().closed = true;
         self.wake.notify_all();
     }
@@ -2261,6 +2266,82 @@ pub(crate) fn prepare_open_prerequisites() {
     let _ = handle;
 }
 
+/// PF-A2: la ricerca del binario (candidati e `--version`) e' un costo per
+/// avvio, non per apertura. L'interruttore `sessionPriority` la riporta a
+/// ogni sessione.
+fn rpc_omp_binary() -> String {
+    if crate::perf_flags::legacy(crate::perf_flags::Legacy::SessionPriority) {
+        crate::omp_ops::get_omp_binary()
+    } else {
+        crate::omp_ops::omp_binary_for_open()
+    }
+}
+
+/// Hub di una sessione nuova, con chi la apre gia' iscritto.
+fn hub_with(consumer: NewConsumer) -> Result<Arc<SessionHub>, String> {
+    let hub = Arc::new(SessionHub::new());
+    hub.attach((consumer.make_sink)(), Some(consumer.owner), Resume::Fresh)?;
+    Ok(hub)
+}
+
+fn add_resume_args(command: &mut Command, resume: Option<&str>, continue_last: bool) {
+    let mut args = Vec::new();
+    apply_resume_or_continue(&mut args, resume, continue_last, crate::omp_ops::session_transcript_exists);
+    command.args(args);
+}
+
+/// Console nascosta su Windows; altrove `PATH` completo e gruppo di processi proprio.
+fn configure_rpc_command(command: &mut Command) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: senza, ogni sessione GUI farebbe lampeggiare una
+        // console.
+        command.creation_flags(0x08000000);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let current_path = std::env::var("PATH").unwrap_or_default();
+        if let Ok(home) = std::env::var("HOME") {
+            command.env(
+                "PATH",
+                format!(
+                    "{}/.bun/bin:{}/.cargo/bin:{}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{}",
+                    home, home, home, current_path
+                ),
+            );
+        }
+    }
+    #[cfg(unix)]
+    own_process_group(command);
+}
+
+/// Le tre pipe del processo appena avviato; se ne manca una lo termina.
+fn take_stdio(child: &mut Child) -> Result<(ChildStdin, ChildStdout, ChildStderr), String> {
+    let missing = match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
+        (Some(stdin), Some(stdout), Some(stderr)) => return Ok((stdin, stdout, stderr)),
+        (None, _, _) => crate::tr!("stdin di omp non disponibile", "omp stdin unavailable"),
+        (_, None, _) => crate::tr!("stdout di omp non disponibile", "omp stdout unavailable"),
+        _ => crate::tr!("stderr di omp non disponibile", "omp stderr unavailable"),
+    };
+    let _ = child.kill();
+    Err(missing.to_string())
+}
+
+/// Tiene in `tail` le ultime righe di stderr.
+fn spawn_stderr_tail_reader(stderr: ChildStderr, tail: Arc<Mutex<VecDeque<String>>>) {
+    thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            let mut tail = tail.lock();
+            if tail.len() == STDERR_TAIL_LINES {
+                tail.pop_front();
+            }
+            tail.push_back(line);
+        }
+    });
+}
+
 pub(crate) fn open_main_session(
     manager: &RpcManager,
     args: OpenMainArgs,
@@ -2309,28 +2390,11 @@ pub(crate) fn open_main_session(
     };
 
     let stats = Arc::new(RpcStats::default());
-    let hub = Arc::new(SessionHub::new());
-    hub.attach(
-        (consumer.make_sink)(),
-        Some(consumer.owner),
-        Resume::Fresh,
-    )?;
+    let hub = hub_with(consumer)?;
 
-    let rpc_id = {
-        let mut guard = manager.next_id.lock();
-        let id = *guard;
-        *guard += 1;
-        id
-    };
+    let rpc_id = manager.allocate_id();
 
-    // PF-A2: la ricerca del binario (candidati e `--version`) e' un costo per
-    // avvio, non per apertura. L'interruttore `sessionPriority` la riporta a
-    // ogni sessione.
-    let omp_path = if crate::perf_flags::legacy(crate::perf_flags::Legacy::SessionPriority) {
-        crate::omp_ops::get_omp_binary()
-    } else {
-        crate::omp_ops::omp_binary_for_open()
-    };
+    let omp_path = rpc_omp_binary();
 
     let readonly_extension = if is_read_only {
         crate::pty::write_extension("studio-readonly.ts", READONLY_EXTENSION_TS)
@@ -2438,16 +2502,11 @@ pub(crate) fn open_main_session(
         command.arg("-e").arg(path);
     }
     // Applica resume (se sessione valida) oppure continue_last
-    let mut session_args = Vec::new();
-    apply_resume_or_continue(
-        &mut session_args,
+    add_resume_args(
+        &mut command,
         resume.as_deref(),
         continue_last.unwrap_or(false) && crate::session_move::allow_implicit_resume(&cwd),
-        crate::omp_ops::session_transcript_exists,
     );
-    for arg in session_args {
-        command.arg(arg);
-    }
     if let Some(m) = model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         command.arg("--model").arg(m);
         // `--models` vuole selettori concreti, e un ruolo `free`/`free-auto` e' un
@@ -2538,30 +2597,7 @@ pub(crate) fn open_main_session(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: senza, ogni sessione GUI farebbe lampeggiare una
-        // console.
-        command.creation_flags(0x08000000);
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let current_path = std::env::var("PATH").unwrap_or_default();
-        if let Ok(home) = std::env::var("HOME") {
-            command.env(
-                "PATH",
-                format!(
-                    "{}/.bun/bin:{}/.cargo/bin:{}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{}",
-                    home, home, home, current_path
-                ),
-            );
-        }
-    }
-    #[cfg(unix)]
-    own_process_group(&mut command);
+    configure_rpc_command(&mut command);
 
     let _spawn_span = crate::perf_trace::span(
         "boot",
@@ -2604,33 +2640,7 @@ pub(crate) fn open_main_session(
         }
     };
 
-    let stdin = match child.stdin.take() {
-        Some(s) => s,
-        None => {
-            let _ = child.kill();
-            return Err(
-                crate::tr!("stdin di omp non disponibile", "omp stdin unavailable").to_string(),
-            );
-        }
-    };
-    let stdout = match child.stdout.take() {
-        Some(s) => s,
-        None => {
-            let _ = child.kill();
-            return Err(
-                crate::tr!("stdout di omp non disponibile", "omp stdout unavailable").to_string(),
-            );
-        }
-    };
-    let stderr = match child.stderr.take() {
-        Some(s) => s,
-        None => {
-            let _ = child.kill();
-            return Err(
-                crate::tr!("stderr di omp non disponibile", "omp stderr unavailable").to_string(),
-            );
-        }
-    };
+    let (stdin, stdout, stderr) = take_stdio(&mut child)?;
 
     let stdin = Arc::new(Mutex::new(Some(stdin)));
     let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL_LINES)));
@@ -2729,15 +2739,7 @@ pub(crate) fn open_main_session(
         });
     });
 
-    thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            let mut tail = stderr_tail.lock();
-            if tail.len() == STDERR_TAIL_LINES {
-                tail.pop_front();
-            }
-            tail.push_back(line);
-        }
-    });
+    spawn_stderr_tail_reader(stderr, stderr_tail);
 
     Ok(rpc_id)
 }
@@ -2877,11 +2879,7 @@ pub(crate) fn open_lab_session(
             )
         ));
     }
-    let canonical_ws = crate::lab::paths::strip_unc_prefix(
-        ws_path
-            .canonicalize()
-            .unwrap_or_else(|_| ws_path.to_path_buf()),
-    );
+    let canonical_ws = crate::lab::paths::canonical_project_path(ws_path);
     let resolved_ws_str = canonical_ws.to_string_lossy().to_string();
     let wanted_project_id = project_id
         .as_deref()
@@ -2906,12 +2904,7 @@ pub(crate) fn open_lab_session(
         consumer
     };
     let stats = Arc::new(RpcStats::default());
-    let hub = Arc::new(SessionHub::new());
-    hub.attach(
-        (consumer.make_sink)(),
-        Some(consumer.owner),
-        Resume::Fresh,
-    )?;
+    let hub = hub_with(consumer)?;
 
     let clean_project_path = project_path
         .as_deref()
@@ -2932,22 +2925,12 @@ pub(crate) fn open_lab_session(
                 )
             ));
         }
-        let canon = crate::lab::paths::strip_unc_prefix(
-            p.canonicalize().unwrap_or_else(|_| p.to_path_buf()),
-        );
-        Some(canon.to_string_lossy().to_string())
+        Some(crate::lab::paths::canonical_project_path(p).to_string_lossy().to_string())
     } else {
         None
     };
 
-    // PF-A2: la ricerca del binario (candidati e `--version`) e' un costo per
-    // avvio, non per apertura. L'interruttore `sessionPriority` la riporta a
-    // ogni sessione.
-    let omp_path = if crate::perf_flags::legacy(crate::perf_flags::Legacy::SessionPriority) {
-        crate::omp_ops::get_omp_binary()
-    } else {
-        crate::omp_ops::omp_binary_for_open()
-    };
+    let omp_path = rpc_omp_binary();
     let lab_extension =
         crate::pty::write_extension("studio-lab.ts", LAB_EXTENSION_TS).ok_or_else(|| {
             crate::tr!(
@@ -2971,12 +2954,7 @@ pub(crate) fn open_lab_session(
     let ask_extension =
         crate::pty::write_extension("studio-ask.ts", crate::pty::ASK_EXTENSION_TS);
 
-    let rpc_id = {
-        let mut guard = manager.next_id.lock();
-        let id = *guard;
-        *guard += 1;
-        id
-    };
+    let rpc_id = manager.allocate_id();
 
     let lab_config_path = write_lab_session_config(
         rpc_id,
@@ -3013,16 +2991,7 @@ pub(crate) fn open_lab_session(
     if let Some(path) = &ask_extension {
         command.arg("-e").arg(path);
     }
-    let mut session_args = Vec::new();
-    apply_resume_or_continue(
-        &mut session_args,
-        resume.as_deref(),
-        continue_last.unwrap_or(false),
-        crate::omp_ops::session_transcript_exists,
-    );
-    for arg in session_args {
-        command.arg(arg);
-    }
+    add_resume_args(&mut command, resume.as_deref(), continue_last.unwrap_or(false));
     if let Some(m) = model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         command.arg("--model").arg(m);
     }
@@ -3079,28 +3048,7 @@ pub(crate) fn open_lab_session(
         command.env("OMP_STUDIO_BRIDGE_TOKEN", token);
         cleanup.with_bridge();
     }
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let current_path = std::env::var("PATH").unwrap_or_default();
-        if let Ok(home) = std::env::var("HOME") {
-            command.env(
-                "PATH",
-                format!(
-                    "{}/.bun/bin:{}/.cargo/bin:{}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{}",
-                    home, home, home, current_path
-                ),
-            );
-        }
-    }
-    #[cfg(unix)]
-    own_process_group(&mut command);
+    configure_rpc_command(&mut command);
 
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -3133,33 +3081,7 @@ pub(crate) fn open_lab_session(
         }
     };
 
-    let stdin = match child.stdin.take() {
-        Some(s) => s,
-        None => {
-            let _ = child.kill();
-            return Err(
-                crate::tr!("stdin di omp non disponibile", "omp stdin unavailable").to_string(),
-            );
-        }
-    };
-    let stdout = match child.stdout.take() {
-        Some(s) => s,
-        None => {
-            let _ = child.kill();
-            return Err(
-                crate::tr!("stdout di omp non disponibile", "omp stdout unavailable").to_string(),
-            );
-        }
-    };
-    let stderr = match child.stderr.take() {
-        Some(s) => s,
-        None => {
-            let _ = child.kill();
-            return Err(
-                crate::tr!("stderr di omp non disponibile", "omp stderr unavailable").to_string(),
-            );
-        }
-    };
+    let (stdin, stdout, stderr) = take_stdio(&mut child)?;
 
     let stdin = Arc::new(Mutex::new(Some(stdin)));
     let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL_LINES)));
@@ -3247,15 +3169,7 @@ pub(crate) fn open_lab_session(
         });
     });
 
-    thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            let mut tail = stderr_tail.lock();
-            if tail.len() == STDERR_TAIL_LINES {
-                tail.pop_front();
-            }
-            tail.push_back(line);
-        }
-    });
+    spawn_stderr_tail_reader(stderr, stderr_tail);
 
     Ok(rpc_id)
 }
@@ -3555,12 +3469,6 @@ pub fn close_automation_execution(app: &tauri::AppHandle, execution_id: &str) ->
         let session = manager.sessions.lock().remove(&id);
         if let Some(session) = session {
             session.kill_tree();
-            if let Some(config_file) = session.config_path.as_ref() {
-                let _ = std::fs::remove_file(config_file);
-            }
-            if let Some(pool_file) = session.pool_path.as_ref() {
-                let _ = std::fs::remove_file(pool_file);
-            }
             crate::lane_bridge::revoke_owner("agent", id);
             return true;
         }
@@ -4721,16 +4629,22 @@ mod tests {
         assert_eq!(strip_shell_trace(raw_text_mention), None);
     }
 
-    /// S1-rpc-07: l'ultimo aggiornamento per chiave vince, e un frame di altro
-    /// tipo non lo scavalca mai. Il risultato deve essere lo stesso per tutte
-    /// le superfici iscritte, WebView o collegamento.
-    #[test]
-    fn gli_aggiornamenti_di_progresso_si_accorpano_per_chiave_e_non_scavalcano_gli_altri_frame() {
+    /// Accorpatore con una finestra iscritta, e i frame che questa riceve.
+    fn progresso_di_prova() -> (Arc<ProgressCoalescer>, ChannelLog) {
         let hub = Arc::new(SessionHub::new());
         let progress = ProgressCoalescer::new(hub.clone());
         let (sink, received) = channel_di_prova();
         hub.attach(Box::new(ChannelSink::new(sink, Arc::new(diag::SinkStats::default()))), Some("main".into()), Resume::Fresh)
             .unwrap();
+        (progress, received)
+    }
+
+    /// S1-rpc-07: l'ultimo aggiornamento per chiave vince, e un frame di altro
+    /// tipo non lo scavalca mai. Il risultato deve essere lo stesso per tutte
+    /// le superfici iscritte, WebView o collegamento.
+    #[test]
+    fn gli_aggiornamenti_di_progresso_si_accorpano_per_chiave_e_non_scavalcano_gli_altri_frame() {
+        let (progress, received) = progresso_di_prova();
 
         let update = |tool: &str, value: u32| {
             serde_json::json!({
@@ -4769,12 +4683,8 @@ mod tests {
     /// Il timer deve svuotare la coda anche se omp tace dopo un aggiornamento.
     #[test]
     fn un_aggiornamento_rimasto_solo_esce_comunque_entro_la_finestra() {
-        let hub = Arc::new(SessionHub::new());
-        let progress = ProgressCoalescer::new(hub.clone());
+        let (progress, received) = progresso_di_prova();
         spawn_progress_flusher(progress.clone());
-        let (sink, received) = channel_di_prova();
-        hub.attach(Box::new(ChannelSink::new(sink, Arc::new(diag::SinkStats::default()))), Some("main".into()), Resume::Fresh)
-            .unwrap();
         progress.push("subagent:s1".into(), "subagent_progress", r#"{"type":"subagent_progress","payload":{"id":"s1"}}"#.into());
 
         let deadline = Instant::now() + PROGRESS_WINDOW + Duration::from_secs(2);
@@ -4790,15 +4700,7 @@ mod tests {
     /// degli altri frame.
     #[test]
     fn una_raffica_di_cinquantamila_frame_di_progresso_resta_limitata_e_non_riordina() {
-        let hub = Arc::new(SessionHub::new());
-        let progress = ProgressCoalescer::new(hub.clone());
-        let (sink, received) = channel_di_prova();
-        hub.attach(
-            Box::new(ChannelSink::new(sink, Arc::new(diag::SinkStats::default()))),
-            Some("main".into()),
-            Resume::Fresh,
-        )
-        .unwrap();
+        let (progress, received) = progresso_di_prova();
 
         let started = Instant::now();
         for i in 0..50_000u32 {

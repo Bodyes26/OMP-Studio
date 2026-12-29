@@ -9,6 +9,7 @@
 //! - Tracciamento dell'attività locale per i filtri di ammissione.
 
 use super::model::{AutomationDefinition, AutomationEvent, AutomationProject};
+use super::storage::chrono_now_ms;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -249,7 +250,7 @@ impl Observer {
                                 automation_id: Some(def.id.clone()),
                                 event: AutomationEvent {
                                     kind: "projectOpened".to_string(),
-                                    at: now_millis(),
+                                    at: chrono_now_ms(),
                                     project_path: Some(proj.path.clone()),
                                     paths: vec![],
                                     branch: None,
@@ -1214,14 +1215,6 @@ fn definition_targets_project(def: &AutomationDefinition, project_path: &str) ->
     true
 }
 
-/// Restituisce il timestamp unix corrente in millisecondi.
-fn now_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
 /// Esegue un comando Git in sola lettura con timeout rigoroso, senza shell o PowerShell.
 fn run_git_bounded(
     cwd: &Path,
@@ -1503,7 +1496,7 @@ mod tests {
             "omp-events-{}-{}-{}",
             name,
             std::process::id(),
-            now_millis()
+            chrono_now_ms()
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1540,7 +1533,7 @@ mod tests {
         let mut events = Vec::new();
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         loop {
-            events.extend(observer.poll(now_millis()));
+            events.extend(observer.poll(chrono_now_ms()));
             if ready(observer) {
                 return events;
             }
@@ -1611,7 +1604,7 @@ mod tests {
         .unwrap();
         let mut observer = Observer::new();
         observer.update(&projects, &[definition], &[]);
-        let _ = observer.poll(now_millis());
+        let _ = observer.poll(chrono_now_ms());
         assert_eq!(
             observer.dispatched_git_checks(),
             1,
@@ -1683,10 +1676,10 @@ mod tests {
         // Un risultato in volo all'uscita dall'osservazione non deve
         // ripristinare la baseline vecchia.
         observer.update(&projects, std::slice::from_ref(&definition), &[]);
-        let _ = observer.poll(now_millis());
+        let _ = observer.poll(chrono_now_ms());
         observer.update(&projects, &[], &[]);
         std::thread::sleep(Duration::from_millis(120));
-        let _ = observer.poll(now_millis());
+        let _ = observer.poll(chrono_now_ms());
         assert_eq!(
             observer.current_commit(&project_path),
             None,

@@ -143,6 +143,17 @@ pub(crate) fn ref_exists(cwd: &Path, reference: &str) -> bool {
         .unwrap_or(false)
 }
 
+pub(crate) fn ensure_branch_exists(root: &Path, branch: &str) -> Result<(), GitOpError> {
+    if ref_exists(root, &format!("refs/heads/{branch}")) {
+        return Ok(());
+    }
+    Err(GitOpError::with_detail(
+        GitOpErrorCode::NotFound,
+        crate::tr!("Il ramo non esiste", "The branch does not exist"),
+        branch.to_string(),
+    ))
+}
+
 pub(crate) fn current_branch(cwd: &Path) -> Option<String> {
     let output = run_git(cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()?;
     if !output.status.success() {

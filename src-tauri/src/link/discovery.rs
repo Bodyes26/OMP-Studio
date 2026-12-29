@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iroh::address_lookup::{EndpointInfo, UserData};
-use iroh::{Endpoint, EndpointAddr, EndpointId};
+use iroh::{Endpoint, EndpointAddr};
 use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -55,11 +55,7 @@ impl Discovered {
     }
 
     pub fn endpoint_addr(&self) -> Result<EndpointAddr, String> {
-        let id: EndpointId = self.id.parse().map_err(|_| "Invalid endpoint identity")?;
-        let mut addr = EndpointAddr::new(id);
-        if let Ok(relay) = self.relay.parse() { addr = addr.with_relay_url(relay); }
-        for ip in &self.ips { addr = addr.with_ip_addr(*ip); }
-        Ok(addr)
+        self.address().endpoint("")
     }
 
     pub fn address(&self) -> Address {
@@ -278,7 +274,7 @@ mod tests {
     #[test]
     fn a_discovered_endpoint_is_read_back_with_its_name_and_addresses() {
         use iroh::address_lookup::EndpointData;
-        let id: EndpointId = MAC.parse().unwrap();
+        let id: iroh::EndpointId = MAC.parse().unwrap();
         let mut data = EndpointData::default();
         data.set_user_data(user_data("MacBook", "macos"));
         data.add_ip_addrs(vec!["192.168.1.8:4242".parse().unwrap()]);

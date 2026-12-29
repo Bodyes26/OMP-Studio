@@ -102,23 +102,7 @@ pub fn canonical_project(path: &Path) -> PathBuf {
     let resolved = crate::pty::resolve_project_root(&path.to_string_lossy())
         .map(PathBuf::from)
         .unwrap_or_else(|| path.to_path_buf());
-    dunce_canonical(&resolved)
-}
-
-fn dunce_canonical(path: &Path) -> PathBuf {
-    match std::fs::canonicalize(path) {
-        Ok(canonical) => {
-            #[cfg(windows)]
-            {
-                let text = canonical.to_string_lossy();
-                if let Some(stripped) = text.strip_prefix(r"\\?\") {
-                    return PathBuf::from(stripped);
-                }
-            }
-            canonical
-        }
-        Err(_) => path.to_path_buf(),
-    }
+    crate::lab::paths::canonical_project_path(&resolved)
 }
 
 pub fn path(app: &AppHandle) -> Result<PathBuf, String> {

@@ -11,7 +11,8 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 use super::auth::{
-    capture_with_timeout, find_authorized_gh_binary, get_saved_token, run_blocking, GIT_GH_TIMEOUT,
+    capture_with_timeout, find_authorized_gh_binary, get_saved_token, http_client, run_blocking,
+    GIT_GH_TIMEOUT,
 };
 use super::repos::parse_github_url;
 
@@ -193,15 +194,7 @@ struct GhCliWorkflow {
 
 #[derive(Deserialize)]
 struct GhApiWorkflows {
-    workflows: Vec<GhApiWorkflow>,
-}
-
-#[derive(Deserialize)]
-struct GhApiWorkflow {
-    id: u64,
-    name: String,
-    path: String,
-    state: String,
+    workflows: Vec<GhCliWorkflow>,
 }
 
 fn get_project_github_slug(project_path: &Path) -> Option<(String, String)> {
@@ -407,12 +400,8 @@ async fn github_api_get<T: DeserializeOwned>(
     let Some(token) = get_saved_token() else {
         return Ok(None);
     };
-    let client = reqwest::Client::builder()
-        .user_agent("OMP-Studio")
-        .timeout(ACTIONS_API_TIMEOUT)
-        .build()
-        .map_err(|e| e.to_string())?;
-    let res = client
+    let res = http_client(Some(ACTIONS_API_TIMEOUT))
+        .map_err(|e| e.to_string())?
         .get(url)
         .query(query)
         .bearer_auth(token)

@@ -278,46 +278,26 @@ fn compute_next_companion_geometry(app: &AppHandle) -> Option<CompanionState> {
 ///
 /// In modalita' Spotlight l'altezza non si salva (la decide il contenuto).
 pub fn persist_companion_geometry(app: &AppHandle) {
-    if let Some(next_state) = compute_next_companion_geometry(app) {
-        let changed = {
-            if let Ok(mut guard) = COMPANION_STATE.lock() {
-                if *guard != next_state {
-                    *guard = next_state.clone();
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        };
-        if changed {
-            let _ = write_companion_state_to_disk(&next_state);
-        }
+    if let Some(next_state) = remember_companion_geometry(app) {
+        let _ = write_companion_state_to_disk(&next_state);
     }
+}
+
+/// Aggiorna la copia in memoria e restituisce lo stato da scrivere, se e' cambiato.
+fn remember_companion_geometry(app: &AppHandle) -> Option<CompanionState> {
+    let next_state = compute_next_companion_geometry(app)?;
+    let mut guard = COMPANION_STATE.lock().ok()?;
+    if *guard == next_state {
+        return None;
+    }
+    *guard = next_state.clone();
+    Some(next_state)
 }
 
 /// Variante asincrona con spawn_blocking per comandi Tauri non bloccanti.
 pub async fn persist_companion_geometry_async(app: &AppHandle) {
-    if let Some(next_state) = compute_next_companion_geometry(app) {
-        let changed = {
-            if let Ok(mut guard) = COMPANION_STATE.lock() {
-                if *guard != next_state {
-                    *guard = next_state.clone();
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        };
-        if changed {
-            let _ = tokio::task::spawn_blocking(move || {
-                write_companion_state_to_disk(&next_state)
-            })
-            .await;
-        }
+    if let Some(next_state) = remember_companion_geometry(app) {
+        let _ = tokio::task::spawn_blocking(move || write_companion_state_to_disk(&next_state)).await;
     }
 }
 

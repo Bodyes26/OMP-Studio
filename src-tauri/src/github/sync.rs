@@ -1058,6 +1058,8 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::OnceLock;
 
+    use crate::test_fs::{copy_dir_all, loose_head, remove_dir_all_force};
+
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
     static SEED_FIXTURE_PATH: OnceLock<PathBuf> = OnceLock::new();
 
@@ -1067,74 +1069,6 @@ mod tests {
         let existing = fs::read_to_string(git_config_path).unwrap_or_default();
         fs::write(git_config_path, format!("{existing}{content}"))
             .expect("impossibile scrivere la configurazione git del fixture");
-    }
-
-    fn set_writable_recursive(path: &Path) {
-        if let Ok(entries) = fs::read_dir(path) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if let Ok(meta) = p.metadata() {
-                    let mut perms = meta.permissions();
-                    if perms.readonly() {
-                        // Su Windows toglie il readonly; su Unix aggiunge solo il bit di scrittura del proprietario evitando world-writable.
-                        #[cfg(windows)]
-                        #[allow(clippy::permissions_set_readonly_false)]
-                        perms.set_readonly(false);
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            let mode = perms.mode();
-                            perms.set_mode(mode | 0o200);
-                        }
-                        let _ = fs::set_permissions(&p, perms);
-                    }
-                    if meta.is_dir() {
-                        set_writable_recursive(&p);
-                    }
-                }
-            }
-        }
-    }
-
-    fn remove_dir_all_force(path: &Path) {
-        if !path.exists() {
-            return;
-        }
-        if fs::remove_dir_all(path).is_err() {
-            set_writable_recursive(path);
-            let _ = fs::remove_dir_all(path);
-        }
-    }
-
-    fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
-        fs::create_dir_all(dst)?;
-        for entry in fs::read_dir(src)? {
-            let entry = entry?;
-            let ty = entry.file_type()?;
-            let dest_path = dst.join(entry.file_name());
-            if ty.is_dir() {
-                copy_dir_all(&entry.path(), &dest_path)?;
-            } else {
-                fs::copy(entry.path(), &dest_path)?;
-                if let Ok(meta) = fs::metadata(&dest_path) {
-                    let mut perms = meta.permissions();
-                    if perms.readonly() {
-                        // Su Windows toglie il readonly; su Unix aggiunge solo il bit di scrittura del proprietario evitando world-writable.
-                        #[cfg(windows)]
-                        #[allow(clippy::permissions_set_readonly_false)]
-                        perms.set_readonly(false);
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            let mode = perms.mode();
-                            perms.set_mode(mode | 0o200);
-                        }
-                        let _ = fs::set_permissions(&dest_path, perms);
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 
     #[test]
@@ -1249,21 +1183,7 @@ mod tests {
             return None;
         }
         if rev == "HEAD" {
-            let head_file = dot_git.join("HEAD");
-            let head = fs::read_to_string(head_file).ok()?;
-            let trimmed = head.trim();
-            if trimmed.len() == 40 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
-                return Some(trimmed.to_string());
-            }
-            if let Some(ref_rel) = trimmed.strip_prefix("ref: ") {
-                let ref_path = dot_git.join(ref_rel.trim());
-                if let Ok(c) = fs::read_to_string(ref_path) {
-                    let sha = c.trim();
-                    if sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()) {
-                        return Some(sha.to_string());
-                    }
-                }
-            }
+            return loose_head(&dot_git);
         } else if rev == "origin/main" || rev == "refs/remotes/origin/main" {
             let ref_path = dot_git.join("refs").join("remotes").join("origin").join("main");
             if let Ok(c) = fs::read_to_string(ref_path) {

@@ -7,7 +7,6 @@
 //! cosi' il comando non puo' uscire dalla radice del progetto.
 
 use crate::directives_ops::EphemeralOutcome;
-use std::path::PathBuf;
 use std::time::Duration;
 use tauri::command;
 
@@ -38,7 +37,7 @@ Regole:
 3. Se gli estratti non contengono la risposta, dillo chiaramente in una frase e suggerisci di aggiungerla alle domande aperte. Non inventare.
 4. Nessun preambolo, nessun blocco di codice."#;
 
-fn take_chars(s: &str, max: usize) -> &str {
+pub(crate) fn take_chars(s: &str, max: usize) -> &str {
     s.char_indices().nth(max).map(|(i, _)| &s[..i]).unwrap_or(s)
 }
 
@@ -65,11 +64,7 @@ pub async fn project_docs_ask(
         context_md.push('\n');
     }
 
-    let project = project_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from);
+    let project = crate::directives_ops::project_dir(project_path);
     let resolved_model = crate::directives_ops::resolve_assistant_model_for(
         project.as_deref(),
         model_selector.as_deref(),
@@ -112,6 +107,8 @@ mod tests {
     fn take_chars_respects_utf8() {
         assert_eq!(take_chars("perché", 5), "perch");
         assert_eq!(take_chars("ciao", 10), "ciao");
+        assert_eq!(take_chars("🚀🦀✨💡", 2), "🚀🦀");
+        assert_eq!(take_chars("", 5), "");
     }
 
     #[tokio::test]

@@ -917,19 +917,7 @@ pub fn fingerprint(root: &Path) -> Option<String> {
         collect_files(&dir, &mut files);
         files[start..].sort();
     }
-    let mut text = String::new();
-    for path in files {
-        let meta = std::fs::metadata(&path).ok();
-        let modified = meta
-            .as_ref()
-            .and_then(|meta| meta.modified().ok())
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|since| since.as_nanos())
-            .unwrap_or(0);
-        let len = meta.map(|meta| meta.len()).unwrap_or(0);
-        text.push_str(&format!("{} {modified} {len}\n", path.to_string_lossy()));
-    }
-    Some(fingerprint_of(&text))
+    Some(stamp_files(&files))
 }
 
 /// Impronta dei soli cambi che spostano overview/config/rif: config, rif
@@ -976,9 +964,14 @@ fn refs_fingerprint_with(paths: &GitPaths) -> Option<String> {
         collect_files(&dir, &mut files);
         files[start..].sort();
     }
+    Some(stamp_files(&files))
+}
+
+/// Impronta di data e dimensione dei file, nell'ordine ricevuto.
+fn stamp_files(files: &[PathBuf]) -> String {
     let mut text = String::new();
     for path in files {
-        let meta = std::fs::metadata(&path).ok();
+        let meta = std::fs::metadata(path).ok();
         let modified = meta
             .as_ref()
             .and_then(|meta| meta.modified().ok())
@@ -988,7 +981,7 @@ fn refs_fingerprint_with(paths: &GitPaths) -> Option<String> {
         let len = meta.map(|meta| meta.len()).unwrap_or(0);
         text.push_str(&format!("{} {modified} {len}\n", path.to_string_lossy()));
     }
-    Some(fingerprint_of(&text))
+    fingerprint_of(&text)
 }
 
 fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -1699,15 +1692,8 @@ pub async fn git_state_fingerprints(project_paths: Vec<String>) -> Result<Vec<Fi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fs::git;
     use std::process::Command;
-
-    fn git(dir: &Path, args: &[&str]) {
-        let mut cmd = Command::new("git");
-        cmd.current_dir(dir).args(args).env("GIT_OPTIONAL_LOCKS", "0");
-        crate::git_env::sanitize(&mut cmd);
-        let out = cmd.output().expect("git");
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    }
 
     fn merge_conflict(root: &Path, branch: &str) {
         let mut cmd = Command::new("git");

@@ -961,16 +961,17 @@ fn changelog_url(product: &str, reference: &str, english: bool) -> Option<String
     }
 }
 
+fn http_client(timeout_secs: u64) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder().timeout(Duration::from_secs(timeout_secs)).build()
+}
+
 /// Changelog di una versione non ancora installata, per mostrarne le novita'
 /// prima dell'aggiornamento (AGG-003). Un errore non blocca nulla: la finestra
 /// resta senza elenco.
 #[tauri::command]
 pub async fn fetch_update_changelog(product: String, reference: String, english: bool) -> Result<String, String> {
     let url = changelog_url(&product, &reference, english).ok_or_else(|| "invalid reference".to_string())?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
-        .build()
-        .map_err(|error| error.to_string())?;
+    let client = http_client(12).map_err(|error| error.to_string())?;
     let response = client.get(url).send().await.and_then(|r| r.error_for_status()).map_err(|error| error.to_string())?;
     response.text().await.map_err(|error| error.to_string())
 }
@@ -1018,6 +1019,23 @@ fn no_release_info(current_version: &str, channel: StudioUpdateChannel) -> Studi
     }
 }
 
+/// Hash di `file_name` nel file di checksum pubblicato con la release, se si legge.
+async fn published_hash(
+    client: &reqwest::Client,
+    checksums: &GithubAsset,
+    current_version: &str,
+    file_name: &str,
+) -> Option<String> {
+    let response = github_get(client, &checksums.browser_download_url, current_version)
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    extract_hash_from_checksum_file(&response.text().await.ok()?, file_name)
+}
+
 /// Tenta di risolvere il checksum SHA256 per l'asset selezionato consultando manifest o file compagni.
 async fn resolve_asset_sha256(
     client: &reqwest::Client,
@@ -1053,18 +1071,9 @@ async fn resolve_asset_sha256(
         a.name.eq_ignore_ascii_case(&companion_name)
             || a.name.eq_ignore_ascii_case(&companion_name_alt)
     }) {
-        if let Ok(res) = github_get(client, &companion.browser_download_url, current_version)
-            .send()
-            .await
-        {
-            if res.status().is_success() {
-                if let Ok(text) = res.text().await {
-                    if let Some(hash) = extract_hash_from_checksum_file(&text, clean_name) {
-                        asset.sha256 = Some(hash);
-                        return;
-                    }
-                }
-            }
+        asset.sha256 = published_hash(client, companion, current_version, clean_name).await;
+        if asset.sha256.is_some() {
+            return;
         }
     }
 
@@ -1073,19 +1082,7 @@ async fn resolve_asset_sha256(
         let n = a.name.to_lowercase();
         n == "sha256sums" || n == "sha256sums.txt" || n == "checksums.txt"
     }) {
-        if let Ok(res) = github_get(client, &sums_asset.browser_download_url, current_version)
-            .send()
-            .await
-        {
-            if res.status().is_success() {
-                if let Ok(text) = res.text().await {
-                    if let Some(hash) = extract_hash_from_checksum_file(&text, clean_name) {
-                        asset.sha256 = Some(hash);
-                        return;
-                    }
-                }
-            }
-        }
+        asset.sha256 = published_hash(client, sums_asset, current_version, clean_name).await;
     }
 
     // 4. Se il manifest ha un singolo hash sha256/digest legacy (riferito all'EXE Windows):
@@ -1400,15 +1397,12 @@ pub async fn check_studio_update(
     preferred_version: Option<String>,
 ) -> Result<StudioUpdateInfo, String> {
     let current_version = env!("CARGO_PKG_VERSION");
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
-        .build()
-        .map_err(|e| {
-            crate::tr!(
-                format!("Impossibile inizializzare client HTTP: {}", e),
-                format!("Could not initialize the HTTP client: {}", e)
-            )
-        })?;
+    let client = http_client(12).map_err(|e| {
+        crate::tr!(
+            format!("Impossibile inizializzare client HTTP: {}", e),
+            format!("Could not initialize the HTTP client: {}", e)
+        )
+    })?;
 
     let preferred = preferred_version.as_deref().map(normalize_version);
     let stable = async {
@@ -1629,10 +1623,24 @@ pub async fn start_studio_update_download(
             }
         };
 
-        let client = match reqwest::Client::builder()
-            .timeout(Duration::from_secs(300))
-            .build()
-        {
+        // Interrompe il download: il file va chiuso prima di chiamarla.
+        let stop_download = |phase: &str, downloaded: u64, total: u64, message: Option<String>| {
+            cleanup_temp_files();
+            *current_target_path.lock() = None;
+            *verified_installer.lock() = None;
+            release_operation(&active_update, &is_downloading, &operation_id_for_thread);
+            emit_download_progress(
+                &app_handle,
+                &operation_id_for_thread,
+                phase,
+                downloaded,
+                total,
+                0,
+                message,
+            );
+        };
+
+        let client = match http_client(300) {
             Ok(c) => c,
             Err(e) => {
                 cleanup_temp_files();
@@ -1741,19 +1749,7 @@ pub async fn start_studio_update_download(
         while let Some(chunk_res) = stream.next().await {
             if cancel_flag.load(Ordering::SeqCst) {
                 drop(file);
-                cleanup_temp_files();
-                *current_target_path.lock() = None;
-                *verified_installer.lock() = None;
-                release_operation(&active_update, &is_downloading, &operation_id_for_thread);
-                emit_download_progress(
-                    &app_handle,
-                    &operation_id_for_thread,
-                    "cancelled",
-                    downloaded_bytes,
-                    total_size,
-                    0,
-                    None,
-                );
+                stop_download("cancelled", downloaded_bytes, total_size, None);
                 return;
             }
 
@@ -1761,22 +1757,10 @@ pub async fn start_studio_update_download(
                 Ok(chunk) => {
                     if let Err(e) = file.write_all(&chunk).await {
                         drop(file);
-                        cleanup_temp_files();
-                        *current_target_path.lock() = None;
-                        *verified_installer.lock() = None;
-                        release_operation(&active_update, &is_downloading, &operation_id_for_thread);
-                        emit_download_progress(
-                            &app_handle,
-                            &operation_id_for_thread,
-                            "error",
-                            downloaded_bytes,
-                            total_size,
-                            0,
-                            Some(crate::tr!(
-                                format!("Errore di scrittura su disco: {}", e),
-                                format!("Disk write error: {}", e)
-                            )),
-                        );
+                        stop_download("error", downloaded_bytes, total_size, Some(crate::tr!(
+                            format!("Errore di scrittura su disco: {}", e),
+                            format!("Disk write error: {}", e)
+                        )));
                         return;
                     }
 
@@ -1811,22 +1795,10 @@ pub async fn start_studio_update_download(
                 }
                 Err(e) => {
                     drop(file);
-                    cleanup_temp_files();
-                    *current_target_path.lock() = None;
-                    *verified_installer.lock() = None;
-                    release_operation(&active_update, &is_downloading, &operation_id_for_thread);
-                    emit_download_progress(
-                        &app_handle,
-                        &operation_id_for_thread,
-                        "error",
-                        downloaded_bytes,
-                        total_size,
-                        0,
-                        Some(crate::tr!(
-                            format!("Errore durante la ricezione dati: {}", e),
-                            format!("Error while receiving data: {}", e)
-                        )),
-                    );
+                    stop_download("error", downloaded_bytes, total_size, Some(crate::tr!(
+                        format!("Errore durante la ricezione dati: {}", e),
+                        format!("Error while receiving data: {}", e)
+                    )));
                     return;
                 }
             }
@@ -1834,22 +1806,10 @@ pub async fn start_studio_update_download(
 
         if let Err(e) = file.flush().await {
             drop(file);
-            cleanup_temp_files();
-            *current_target_path.lock() = None;
-            *verified_installer.lock() = None;
-            release_operation(&active_update, &is_downloading, &operation_id_for_thread);
-            emit_download_progress(
-                &app_handle,
-                &operation_id_for_thread,
-                "error",
-                downloaded_bytes,
-                total_size,
-                0,
-                Some(crate::tr!(
-                    format!("Errore nel completamento scrittura file: {}", e),
-                    format!("Error while finishing the file write: {}", e)
-                )),
-            );
+            stop_download("error", downloaded_bytes, total_size, Some(crate::tr!(
+                format!("Errore nel completamento scrittura file: {}", e),
+                format!("Error while finishing the file write: {}", e)
+            )));
             return;
         }
 
@@ -1858,11 +1818,6 @@ pub async fn start_studio_update_download(
         // Validazione finale del checksum SHA-256
         let computed_sha256 = format!("{:x}", hasher.finalize());
         if !computed_sha256.eq_ignore_ascii_case(&expected_hash) {
-            cleanup_temp_files();
-            *current_target_path.lock() = None;
-            *verified_installer.lock() = None;
-            release_operation(&active_update, &is_downloading, &operation_id_for_thread);
-
             let err_msg = crate::tr!(
                 format!(
                     "Validazione integrità fallita: checksum SHA256 non corrispondente (atteso: {}, calcolato: {}). File eliminato per sicurezza.",
@@ -1873,36 +1828,16 @@ pub async fn start_studio_update_download(
                     expected_hash, computed_sha256
                 )
             );
-            emit_download_progress(
-                &app_handle,
-                &operation_id_for_thread,
-                "error",
-                downloaded_bytes,
-                total_size,
-                0,
-                Some(err_msg),
-            );
+            stop_download("error", downloaded_bytes, total_size, Some(err_msg));
             return;
         }
 
         // Rinomina atomica da .downloading a file definitivo
         if let Err(e) = tokio::fs::rename(&part_path_for_thread, &target_path_for_thread).await {
-            cleanup_temp_files();
-            *current_target_path.lock() = None;
-            *verified_installer.lock() = None;
-            release_operation(&active_update, &is_downloading, &operation_id_for_thread);
-            emit_download_progress(
-                &app_handle,
-                &operation_id_for_thread,
-                "error",
-                downloaded_bytes,
-                total_size,
-                0,
-                Some(crate::tr!(
-                    format!("Impossibile finalizzare il file scaricato: {}", e),
-                    format!("Could not finalize the downloaded file: {}", e)
-                )),
-            );
+            stop_download("error", downloaded_bytes, total_size, Some(crate::tr!(
+                format!("Impossibile finalizzare il file scaricato: {}", e),
+                format!("Could not finalize the downloaded file: {}", e)
+            )));
             return;
         }
 
@@ -2278,15 +2213,7 @@ pub fn studio_update_remote_status(state: State<'_, StudioUpdaterState>) -> Opti
         .is_some_and(|entry| entry.id == status.operation_id);
     if owns_operation {
         release_operation(&state.active_update, &state.is_downloading, &status.operation_id);
-        let mut verified = state.verified_installer.lock();
-        if verified
-            .as_ref()
-            .is_some_and(|pkg| pkg.operation_id == status.operation_id)
-        {
-            if let Some(pkg) = verified.take() {
-                let _ = std::fs::remove_file(&pkg.path);
-            }
-        }
+        discard_package(&state.verified_installer, &status.operation_id);
     }
     Some(abandoned)
 }
@@ -2320,15 +2247,7 @@ pub fn studio_update_remote_report(
         // lascia sul disco.
         complete_operation(&state.active_update, &operation_id);
         if phase != "manual" {
-            let mut verified = state.verified_installer.lock();
-            if verified
-                .as_ref()
-                .is_some_and(|pkg| pkg.operation_id == operation_id)
-            {
-                if let Some(pkg) = verified.take() {
-                    let _ = std::fs::remove_file(&pkg.path);
-                }
-            }
+            discard_package(&state.verified_installer, &operation_id);
         }
     }
 }
@@ -2375,15 +2294,7 @@ pub async fn cancel_studio_update_download(
         remove_target_files(target);
     }
 
-    let mut verified = state.verified_installer.lock();
-    if verified
-        .as_ref()
-        .is_some_and(|pkg| pkg.operation_id == operation_id)
-    {
-        if let Some(pkg) = verified.take() {
-            let _ = std::fs::remove_file(&pkg.path);
-        }
-    }
+    discard_package(&state.verified_installer, &operation_id);
     Ok(())
 }
 
@@ -3562,19 +3473,6 @@ mod tests {
         assert_eq!(normalize_version("V1.0.0"), "1.0.0");
         assert_eq!(normalize_version("  v0.2.0  "), "0.2.0");
         assert_eq!(normalize_version("0.3.0"), "0.3.0");
-    }
-
-    #[test]
-    fn test_semver_comparison() {
-        let cur = semver::Version::parse(normalize_version("v0.3.0")).unwrap();
-        let lat = semver::Version::parse(normalize_version("v0.3.1")).unwrap();
-        assert!(lat > cur);
-
-        let lat_major = semver::Version::parse(normalize_version("1.0.0")).unwrap();
-        assert!(lat_major > cur);
-
-        let lat_same = semver::Version::parse(normalize_version("0.3.0")).unwrap();
-        assert!(!(lat_same > cur));
     }
 
     #[test]

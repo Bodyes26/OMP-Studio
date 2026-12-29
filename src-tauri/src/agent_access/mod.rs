@@ -117,6 +117,11 @@ pub struct AccessConfig {
 }
 
 impl AccessConfig {
+    fn client_index(&self, id: &str) -> Result<usize, String> {
+        self.clients.iter().position(|client| client.id == id).ok_or_else(|| {
+            crate::tr!("Client non trovato".to_string(), "Client not found".to_string())
+        })
+    }
     fn fresh() -> Self {
         Self {
             enabled: false,
@@ -424,13 +429,6 @@ pub struct AgentAccess {
     server: Mutex<Option<server::ServerHandle>>,
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -481,7 +479,8 @@ fn hmac_sha256(key: &[u8], message: &[u8]) -> String {
     hex(&outer.finalize())
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+/// Confronto in tempo costante, per non rivelare quanti byte di un token coincidono.
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -640,7 +639,7 @@ impl AgentAccess {
     }
 
     fn note_used(&self, client_id: &str) {
-        let now = now_ms();
+        let now = crate::link::epoch_ms();
         let mut last_used = self.last_used.lock();
         last_used.insert(client_id.to_string(), now);
         let mut saved_at = self.last_used_saved_at.lock();
@@ -740,7 +739,7 @@ impl AgentAccess {
             scopes: scopes.clone(),
             projects: projects.clone(),
             all_projects,
-            created_at: now_ms(),
+            created_at: crate::link::epoch_ms(),
         };
         ensure_private_dir(&self.dir)?;
         ensure_private_dir(&self.dir.join(CLIENTS_DIR))?;
@@ -787,12 +786,7 @@ impl AgentAccess {
         all_projects: bool,
     ) -> Result<(), String> {
         let mut config = self.config.lock();
-        let Some(index) = config.clients.iter().position(|client| client.id == id) else {
-            return Err(crate::tr!(
-                "Client non trovato".to_string(),
-                "Client not found".to_string()
-            ));
-        };
+        let index = config.client_index(id)?;
         let (_, scopes, projects) =
             validate_client_input(&config.clients[index].name.clone(), scopes, projects)?;
         let widened = all_projects && !config.clients[index].all_projects;
@@ -828,12 +822,7 @@ impl AgentAccess {
     /// con quel token rispondono `unauthenticated` (R-AGA-03, R-AGA-07).
     pub fn revoke_client(&self, id: &str) -> Result<(), String> {
         let mut config = self.config.lock();
-        let Some(index) = config.clients.iter().position(|client| client.id == id) else {
-            return Err(crate::tr!(
-                "Client non trovato".to_string(),
-                "Client not found".to_string()
-            ));
-        };
+        let index = config.client_index(id)?;
         let mut next = config.clone();
         let removed = next.clients.remove(index);
         self.save_config(&next)?;

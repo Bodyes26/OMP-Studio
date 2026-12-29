@@ -49,6 +49,15 @@ pub struct TaskDirectiveAiProposal {
     pub reason: Option<String>,
 }
 
+/// Cartella del progetto passata dal frontend; vuota vale assente.
+pub(crate) fn project_dir(project_path: Option<String>) -> Option<PathBuf> {
+    project_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
+
 /// Risolve il selettore del modello da usare per l'assistente effimero.
 /// Priorità: 1. `model_selector` esplicito se fornito; 2. ruolo `free-auto` se
 /// l'utente ha spostato i lavori in background sui modelli gratuiti (FREE-021);
@@ -226,6 +235,21 @@ struct ActiveJobHandle {
     job: Option<Arc<crate::process_tree::WindowsJob>>,
 }
 
+impl ActiveJobHandle {
+    /// Segna il job come annullato e ne abbatte l'albero dei processi.
+    fn terminate(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        #[cfg(target_os = "windows")]
+        crate::process_tree::kill_process_tree(Some(self.pid), self.job.as_deref());
+        #[cfg(not(target_os = "windows"))]
+        crate::process_tree::kill_process_tree(Some(self.pid));
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 static ACTIVE_BACKGROUND_JOBS: LazyLock<Mutex<HashMap<String, ActiveJobHandle>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -256,15 +280,7 @@ pub(crate) fn cancel_background_job(job_id: &str) -> bool {
         map.remove(job_id)
     };
     if let Some(handle) = handle {
-        handle.cancelled.store(true, Ordering::SeqCst);
-        #[cfg(target_os = "windows")]
-        crate::process_tree::kill_process_tree(Some(handle.pid), handle.job.as_deref());
-        #[cfg(not(target_os = "windows"))]
-        crate::process_tree::kill_process_tree(Some(handle.pid));
-        if let Ok(mut child) = handle.child.lock() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        handle.terminate();
         true
     } else {
         let mut pending = PRE_CANCELLED_JOBS
@@ -290,16 +306,22 @@ pub fn cancel_all_background_jobs() {
         map.drain().map(|(_, h)| h).collect()
     };
     for handle in handles {
-        handle.cancelled.store(true, Ordering::SeqCst);
-        #[cfg(target_os = "windows")]
-        crate::process_tree::kill_process_tree(Some(handle.pid), handle.job.as_deref());
-        #[cfg(not(target_os = "windows"))]
-        crate::process_tree::kill_process_tree(Some(handle.pid));
-        if let Ok(mut child) = handle.child.lock() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        handle.terminate();
     }
+}
+
+/// Legge una pipe fino in fondo su un thread dedicato: riempiendosi
+/// bloccherebbe il figlio prima che la sua scadenza possa scattare.
+pub(crate) fn drain_pipe(
+    pipe: Option<impl Read + Send + 'static>,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    })
 }
 
 /// Tempo massimo concesso a una chiamata effimera prima della terminazione forzata.
@@ -530,24 +552,8 @@ fn run_ephemeral_omp_inner(
     #[cfg(target_os = "windows")]
     let job = crate::process_tree::WindowsJob::create_for_process(pid).ok().map(Arc::new);
 
-    // Le pipe si leggono su thread dedicati: riempiendosi bloccherebbero il child
-    // prima ancora che possa terminare, e l'attesa non scadrebbe mai.
-    let mut stdout_pipe = child.stdout.take();
-    let mut stderr_pipe = child.stderr.take();
-    let stdout_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(pipe) = stdout_pipe.as_mut() {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let stderr_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(pipe) = stderr_pipe.as_mut() {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
+    let stdout_reader = drain_pipe(child.stdout.take());
+    let stderr_reader = drain_pipe(child.stderr.take());
 
     let child = Arc::new(Mutex::new(child));
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -787,7 +793,7 @@ Devi rispondere ESCLUSIVAMENTE con un oggetto JSON valido (senza testo introdutt
     };
 
     let resolved_model = resolve_assistant_model(model_selector.as_deref()).await;
-    let raw_response = tokio::task::spawn_blocking(move || {
+    let (raw_response, json_text) = run_for_json(move || {
         run_ephemeral_omp_raw(
             &system_prompt,
             context_payload.as_deref(),
@@ -795,14 +801,7 @@ Devi rispondere ESCLUSIVAMENTE con un oggetto JSON valido (senza testo introdutt
             resolved_model.as_deref(),
         )
     })
-    .await
-    .map_err(|e| {
-        crate::tr!(
-            format!("Task thread interrotto: {}", e),
-            format!("Task thread interrupted: {}", e)
-        )
-    })??;
-    let json_text = extract_json_payload(&raw_response)?;
+    .await?;
     let proposal: TaskDirectiveAiProposal = serde_json::from_str(&json_text).map_err(|e| {
         crate::tr!(
             format!(
@@ -817,6 +816,20 @@ Devi rispondere ESCLUSIVAMENTE con un oggetto JSON valido (senza testo introdutt
     })?;
 
     Ok(proposal)
+}
+
+/// Esegue `run` fuori dal runtime async e restituisce risposta grezza e JSON estratto.
+async fn run_for_json(
+    run: impl FnOnce() -> Result<String, String> + Send + 'static,
+) -> Result<(String, String), String> {
+    let raw = tokio::task::spawn_blocking(run).await.map_err(|e| {
+        crate::tr!(
+            format!("Task thread interrotto: {}", e),
+            format!("Task thread interrupted: {}", e)
+        )
+    })??;
+    let json = extract_json_payload(&raw)?;
+    Ok((raw, json))
 }
 
 /// Raffina o migliora una direttiva esistente applicando feedback o istruzioni di ottimizzazione.
@@ -862,7 +875,7 @@ Devi rispondere ESCLUSIVAMENTE con un oggetto JSON valido con la seguente strutt
     let user_prompt = "Perfeziona la direttiva descritta nel file allegato secondo il feedback fornito e rispondi solo con il JSON richiesto.";
 
     let resolved_model = resolve_assistant_model(model_selector.as_deref()).await;
-    let raw_response = tokio::task::spawn_blocking(move || {
+    let (raw_response, json_text) = run_for_json(move || {
         run_ephemeral_omp_raw(
             &system_prompt,
             Some(&context_md),
@@ -870,14 +883,7 @@ Devi rispondere ESCLUSIVAMENTE con un oggetto JSON valido con la seguente strutt
             resolved_model.as_deref(),
         )
     })
-    .await
-    .map_err(|e| {
-        crate::tr!(
-            format!("Task thread interrotto: {}", e),
-            format!("Task thread interrupted: {}", e)
-        )
-    })??;
-    let json_text = extract_json_payload(&raw_response)?;
+    .await?;
     let mut proposal: TaskDirectiveAiProposal = serde_json::from_str(&json_text).map_err(|e| {
         crate::tr!(
             format!(
@@ -1016,7 +1022,7 @@ Devi rispondere ESCLUSIVAMENTE con un array JSON di proposte (da 0 a 3 elementi)
     let project = PathBuf::from(&project_path);
     let resolved_model =
         resolve_assistant_model_for(Some(&project), model_selector.as_deref()).await;
-    let raw_response = tokio::task::spawn_blocking(move || {
+    let (raw_response, json_text) = run_for_json(move || {
         run_ephemeral_omp_raw_in_project(
             Some(&project),
             &system_prompt,
@@ -1025,14 +1031,7 @@ Devi rispondere ESCLUSIVAMENTE con un array JSON di proposte (da 0 a 3 elementi)
             resolved_model.as_deref(),
         )
     })
-    .await
-    .map_err(|e| {
-        crate::tr!(
-            format!("Task thread interrotto: {}", e),
-            format!("Task thread interrupted: {}", e)
-        )
-    })??;
-    let json_text = extract_json_payload(&raw_response)?;
+    .await?;
     let proposals: Vec<TaskDirectiveAiProposal> =
         serde_json::from_str(&json_text).map_err(|e| {
             crate::tr!(

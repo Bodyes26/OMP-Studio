@@ -57,63 +57,43 @@ macro_rules! read_only {
     };
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectArgs { project_path: String }
+
 fn table() -> &'static HashMap<&'static str, Handler> {
     static TABLE: LazyLock<HashMap<&'static str, Handler>> = LazyLock::new(|| {
         [
             read_only!("git_upstream_status" => |args: Value| async move {
-                #[derive(serde::Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Args { project_path: String }
-                crate::github::sync::git_upstream_status(decode::<Args>(args)?.project_path).await
+                crate::github::sync::git_upstream_status(decode::<ProjectArgs>(args)?.project_path).await
             }),
             read_only!("copy_sync_heads" => |args: Value| async move {
-                #[derive(serde::Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Args { project_path: String }
-                crate::github::copies::copy_sync_heads(decode::<Args>(args)?.project_path).await
+                crate::github::copies::copy_sync_heads(decode::<ProjectArgs>(args)?.project_path).await
             }),
             read_only!("project_git_status" => |args: Value| async move {
-                #[derive(serde::Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Args { project_path: String }
-                crate::projects::project_git_status(decode::<Args>(args)?.project_path).await
+                crate::projects::project_git_status(decode::<ProjectArgs>(args)?.project_path).await
             }),
             read_only!("git_diff_stats" => |args: Value| async move {
-                #[derive(serde::Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Args { project_path: String }
-                crate::projects::git_diff_stats(decode::<Args>(args)?.project_path).await
+                crate::projects::git_diff_stats(decode::<ProjectArgs>(args)?.project_path).await
             }),
             read_only!("project_git_ignored" => |args: Value| async move {
-                #[derive(serde::Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Args { project_path: String }
-                crate::projects::project_git_ignored(decode::<Args>(args)?.project_path).await
+                crate::projects::project_git_ignored(decode::<ProjectArgs>(args)?.project_path).await
             }),
             // PF-G1/PF-L2: lo stato unico del repository e la sua impronta sono
             // le letture che la tessera e il pannello della copia remota fanno
             // appena arriva un annuncio: passare dalla WebView costava piu'
             // del lavoro (PERF-005, PERF-006).
             read_only!("git_state_snapshot" => |args: Value| async move {
-                #[derive(serde::Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Args { project_path: String }
-                crate::git_state::git_state_snapshot(decode::<Args>(args)?.project_path).await
+                crate::git_state::git_state_snapshot(decode::<ProjectArgs>(args)?.project_path).await
             }),
             // Rilettura forzata dello stato unico (controllo di sicurezza,
             // fuoco, gesto manuale): stessa ACL della lettura, cambia solo il
             // fatto che la cache del peer non viene servita (P0-1).
             read_only!("git_state_refresh" => |args: Value| async move {
-                #[derive(serde::Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Args { project_path: String }
-                crate::git_state::git_state_refresh(decode::<Args>(args)?.project_path).await
+                crate::git_state::git_state_refresh(decode::<ProjectArgs>(args)?.project_path).await
             }),
             read_only!("git_state_fingerprint" => |args: Value| async move {
-                #[derive(serde::Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Args { project_path: String }
-                crate::git_state::git_state_fingerprint(decode::<Args>(args)?.project_path).await
+                crate::git_state::git_state_fingerprint(decode::<ProjectArgs>(args)?.project_path).await
             }),
             // `sessions_list` vuole l'`AppHandle` per l'indice delle sessioni:
             // e' l'unica voce che non basta con i soli argomenti.
@@ -221,11 +201,8 @@ mod tests {
     /// letture fallite solo dall'altra macchina.
     #[test]
     fn arguments_use_the_ipc_camel_case_names() {
-        #[derive(serde::Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Args { project_path: String }
-        let decoded = decode::<Args>(serde_json::json!({ "projectPath": "/progetti/uno" })).unwrap();
+        let decoded = decode::<ProjectArgs>(serde_json::json!({ "projectPath": "/progetti/uno" })).unwrap();
         assert_eq!(decoded.project_path, "/progetti/uno");
-        assert!(decode::<Args>(serde_json::json!({ "project_path": "/progetti/uno" })).is_err());
+        assert!(decode::<ProjectArgs>(serde_json::json!({ "project_path": "/progetti/uno" })).is_err());
     }
 }

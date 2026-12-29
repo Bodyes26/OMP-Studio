@@ -36,6 +36,22 @@ use crate::remote::protocol::{
     PROTOCOL_VERSION,
 };
 use crate::remote::RemoteManager;
+
+/// Primo frame del relay finto, con le funzioni che dichiara.
+fn welcome_frame(features: &[&str]) -> serde_json::Value {
+    serde_json::json!({
+        "type": "welcome",
+        "protocol": { "name": "omp-studio-remote", "version": 1 },
+        "relay": {
+            "version": "1.0.0",
+            "protocol": { "name": "omp-studio-remote", "min": 1, "max": 1 }
+        },
+        "features": features,
+        "heartbeatMs": 25000,
+        "clients": []
+    })
+}
+
 #[test]
 fn test_url_validation_and_normalization() {
     let res = validate_and_normalize_relay_url("https://relay.example.com").unwrap();
@@ -450,17 +466,7 @@ async fn test_in_process_local_relay_integration() {
                     }
                 }
 
-                let welcome = serde_json::json!({
-                    "type": "welcome",
-                    "protocol": { "name": "omp-studio-remote", "version": 1 },
-                    "relay": {
-                        "version": "1.0.0",
-                        "protocol": { "name": "omp-studio-remote", "min": 1, "max": 1 }
-                    },
-                    "features": ["respond_ui"],
-                    "heartbeatMs": 25000,
-                    "clients": []
-                });
+                let welcome = welcome_frame(&["respond_ui"]);
                 ws_write
                     .send(Message::Text(welcome.to_string().into()))
                     .await
@@ -519,17 +525,7 @@ async fn test_in_process_local_relay_integration() {
                 // Seconda connessione (riconnessione)
                 let _ = ws_read.next().await;
 
-                let welcome = serde_json::json!({
-                    "type": "welcome",
-                    "protocol": { "name": "omp-studio-remote", "version": 1 },
-                    "relay": {
-                        "version": "1.0.0",
-                        "protocol": { "name": "omp-studio-remote", "min": 1, "max": 1 }
-                    },
-                    "features": ["respond_ui"],
-                    "heartbeatMs": 25000,
-                    "clients": []
-                });
+                let welcome = welcome_frame(&["respond_ui"]);
                 ws_write
                     .send(Message::Text(welcome.to_string().into()))
                     .await
@@ -710,17 +706,7 @@ async fn test_watchdog_fires_with_only_outbound_traffic() {
             if let Ok(ws_stream) = tokio_tungstenite::accept_hdr_async(stream, callback).await {
                 let (mut ws_write, mut ws_read) = ws_stream.split();
                 if let Some(Ok(Message::Text(_))) = ws_read.next().await {
-                    let welcome = serde_json::json!({
-                        "type": "welcome",
-                        "protocol": { "name": "omp-studio-remote", "version": 1 },
-                        "relay": {
-                            "version": "1.0.0",
-                            "protocol": { "name": "omp-studio-remote", "min": 1, "max": 1 }
-                        },
-                        "features": [],
-                        "heartbeatMs": 25000,
-                        "clients": []
-                    });
+                    let welcome = welcome_frame(&[]);
                     let _ = ws_write
                         .send(Message::Text(welcome.to_string().into()))
                         .await;
@@ -812,17 +798,7 @@ async fn test_disable_during_pending_welcome_leaves_disabled_and_no_snapshot() {
                     // Attendi che il client disabiliti la connessione
                     let _ = allow_welcome_rx.await;
 
-                    let welcome = serde_json::json!({
-                        "type": "welcome",
-                        "protocol": { "name": "omp-studio-remote", "version": 1 },
-                        "relay": {
-                            "version": "1.0.0",
-                            "protocol": { "name": "omp-studio-remote", "min": 1, "max": 1 }
-                        },
-                        "features": [],
-                        "heartbeatMs": 25000,
-                        "clients": []
-                    });
+                    let welcome = welcome_frame(&[]);
                     let _ = ws_write
                         .send(Message::Text(welcome.to_string().into()))
                         .await;
@@ -964,17 +940,7 @@ async fn test_command_reaches_test_hook_exactly_once() {
             if let Ok(ws_stream) = tokio_tungstenite::accept_hdr_async(stream, callback).await {
                 let (mut ws_write, mut ws_read) = ws_stream.split();
                 if let Some(Ok(Message::Text(_))) = ws_read.next().await {
-                    let welcome = serde_json::json!({
-                        "type": "welcome",
-                        "protocol": { "name": "omp-studio-remote", "version": 1 },
-                        "relay": {
-                            "version": "1.0.0",
-                            "protocol": { "name": "omp-studio-remote", "min": 1, "max": 1 }
-                        },
-                        "features": [],
-                        "heartbeatMs": 25000,
-                        "clients": []
-                    });
+                    let welcome = welcome_frame(&[]);
                     let _ = ws_write
                         .send(Message::Text(welcome.to_string().into()))
                         .await;

@@ -14,7 +14,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -362,13 +361,6 @@ type RegistryKey = (LaneProcessKind, u64);
 static LANE_PROCESSES: LazyLock<Mutex<HashMap<RegistryKey, LaneProcessEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|delta| delta.as_millis() as u64)
-        .unwrap_or(0)
-}
-
 /// Forma confrontabile di un percorso: niente prefisso verbatim di Windows,
 /// separatori uniformi e confronto senza distinzione di maiuscole dove il
 /// filesystem non la fa.
@@ -448,7 +440,7 @@ pub fn register_lane_process(registration: LaneProcessRegistration) {
         workspace_root: normalize_root(&registration.workspace_root),
         pid: registration.pid,
         label: registration.label,
-        started_at_ms: now_ms(),
+        started_at_ms: crate::link::epoch_ms(),
         control: registration.control,
         draining: false,
     };
@@ -796,7 +788,7 @@ mod tests {
                 workspace_root: root.to_path_buf(),
                 pid: None,
                 label: "Terminale".to_string(),
-                started_at_ms: now_ms(),
+                started_at_ms: crate::link::epoch_ms(),
                 control,
                 draining: false,
             },

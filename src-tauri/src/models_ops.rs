@@ -1,4 +1,5 @@
 use crate::fs_atomic::atomic_write;
+use crate::omp_ops::agent_dir;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -42,16 +43,27 @@ fn new_config_mapping(path: &Path) -> serde_yaml::Mapping {
         .unwrap_or_default()
 }
 
+/// Contenuto del file, o `None` se non esiste.
+fn read_file_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(crate::tr!(
+            format!("Lettura {}: {}", path.display(), error),
+            format!("Reading {}: {}", path.display(), error)
+        )),
+    }
+}
+
+fn write_yaml_mapping(path: &Path, mapping: serde_yaml::Mapping) -> Result<(), String> {
+    let serialized = serde_yaml::to_string(&serde_yaml::Value::Mapping(mapping))
+        .map_err(|error| serialization_error(path.display(), error))?;
+    atomic_write(path, serialized.as_bytes())
+}
+
 pub(crate) fn read_yaml_mapping(path: &Path) -> Result<Option<serde_yaml::Mapping>, String> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(crate::tr!(
-                format!("Lettura {}: {}", path.display(), error),
-                format!("Reading {}: {}", path.display(), error)
-            ));
-        }
+    let Some(bytes) = read_file_optional(path)? else {
+        return Ok(None);
     };
     let value: serde_yaml::Value = serde_yaml::from_slice(&bytes)
         .map_err(|error| {
@@ -71,15 +83,8 @@ pub(crate) fn read_yaml_mapping(path: &Path) -> Result<Option<serde_yaml::Mappin
 fn read_json_mapping(
     path: &Path,
 ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, String> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(crate::tr!(
-                format!("Lettura {}: {}", path.display(), error),
-                format!("Reading {}: {}", path.display(), error)
-            ));
-        }
+    let Some(bytes) = read_file_optional(path)? else {
+        return Ok(None);
     };
     let value: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|error| {
@@ -94,33 +99,6 @@ fn read_json_mapping(
             format!("Invalid structure in {} (expected an object)", path.display())
         )
     })
-}
-
-fn get_user_home() -> Option<String> {
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.is_empty() {
-            return Some(home);
-        }
-    }
-    if let Ok(home) = std::env::var("USERPROFILE") {
-        if !home.is_empty() {
-            return Some(home);
-        }
-    }
-    None
-}
-
-fn agent_dir() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("PI_CODING_AGENT_DIR") {
-        if !dir.is_empty() {
-            return Some(PathBuf::from(dir));
-        }
-    }
-    let home = get_user_home()?;
-    let mut path = PathBuf::from(home);
-    path.push(".omp");
-    path.push("agent");
-    Some(path)
 }
 
 fn get_db_path(db_name: &str) -> Option<PathBuf> {
@@ -1083,9 +1061,7 @@ pub(crate) fn save_project_model_roles_path(
             )
         })?;
     }
-    let serialized = serde_yaml::to_string(&serde_yaml::Value::Mapping(mapping))
-        .map_err(|error| serialization_error(path.display(), error))?;
-    atomic_write(&path, serialized.as_bytes())
+    write_yaml_mapping(&path, mapping)
 }
 
 #[command]
@@ -1310,9 +1286,7 @@ fn save_model_config_locked(path: &Path, config: &ModelConfigDto) -> Result<(), 
         mapping.insert(providers_key, serde_yaml::Value::Mapping(providers_map));
     }
 
-    let serialized = serde_yaml::to_string(&serde_yaml::Value::Mapping(mapping))
-        .map_err(|error| serialization_error(path.display(), error))?;
-    atomic_write(path, serialized.as_bytes())
+    write_yaml_mapping(path, mapping)
 }
 
 pub(crate) fn save_model_config_path(path: &Path, config: &ModelConfigDto) -> Result<(), String> {
@@ -1398,9 +1372,7 @@ pub async fn set_cache_warming_setting(mode: String) -> Result<(), String> {
         };
         providers_map.insert(yaml_key("cacheWarming"), serde_yaml::Value::String(mode));
         mapping.insert(providers_key, serde_yaml::Value::Mapping(providers_map));
-        let serialized = serde_yaml::to_string(&serde_yaml::Value::Mapping(mapping))
-            .map_err(|error| serialization_error(path.display(), error))?;
-        atomic_write(&path, serialized.as_bytes())
+        write_yaml_mapping(&path, mapping)
     })
     .await
     .map_err(|e| task_error("set_cache_warming_setting", e))?
@@ -1427,9 +1399,7 @@ where
     let _guard = mutation_lock()?;
     let mut mapping = read_yaml_mapping(path)?.or(base).unwrap_or_default();
     mutate(&mut mapping);
-    let serialized = serde_yaml::to_string(&serde_yaml::Value::Mapping(mapping))
-        .map_err(|error| serialization_error(path.display(), error))?;
-    atomic_write(path, serialized.as_bytes())
+    write_yaml_mapping(path, mapping)
 }
 
 /// Scrive una chiave stringa di primo livello in `config.yml` solo se manca,
@@ -1453,9 +1423,7 @@ pub(crate) fn insert_config_string_if_absent(
         return Ok(false);
     }
     mapping.insert(yaml_name, serde_yaml::Value::String(value.to_string()));
-    let serialized = serde_yaml::to_string(&serde_yaml::Value::Mapping(mapping))
-        .map_err(|error| serialization_error(path.display(), error))?;
-    atomic_write(path, serialized.as_bytes())?;
+    write_yaml_mapping(path, mapping)?;
     Ok(true)
 }
 
@@ -1564,9 +1532,7 @@ pub fn set_prewalk_settings_path(path: &Path, settings: PrewalkSettingsDto) -> R
         let _ = fs::create_dir_all(parent);
     }
 
-    let serialized = serde_yaml::to_string(&serde_yaml::Value::Mapping(mapping))
-        .map_err(|error| serialization_error(path.display(), error))?;
-    atomic_write(path, serialized.as_bytes())
+    write_yaml_mapping(path, mapping)
 }
 
 #[command]
@@ -1589,6 +1555,28 @@ pub async fn set_prewalk_settings(settings: PrewalkSettingsDto) -> Result<(), St
     .map_err(|e| task_error("set_prewalk_settings", e))?
 }
 
+const CALL_MODEL_MODES: [&str; 3] = ["off", "eval", "on"];
+const EFFORT_LEVELS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// Valore testuale di `key`, solo se e' fra quelli ammessi.
+fn yaml_choice(mapping: &serde_yaml::Mapping, key: &str, allowed: &[&str]) -> Option<String> {
+    let value = mapping.get(yaml_key(key))?.as_str()?.trim();
+    allowed.contains(&value).then(|| value.to_string())
+}
+
+/// Elenco di selettori di `key`, senza vuoti ne' ripetizioni.
+fn yaml_selectors(mapping: &serde_yaml::Mapping, key: &str) -> Option<Vec<String>> {
+    let mut list: Vec<String> = Vec::new();
+    for item in mapping.get(yaml_key(key))?.as_sequence()? {
+        if let Some(selector) = item.as_str().map(str::trim) {
+            if !selector.is_empty() && !list.iter().any(|known| known == selector) {
+                list.push(selector.to_string());
+            }
+        }
+    }
+    Some(list)
+}
+
 pub fn get_subagent_model_settings_path(path: &Path) -> Result<SubagentModelSettingsDto, String> {
     let mapping = match read_yaml_mapping(path)? {
         Some(m) => m,
@@ -1602,91 +1590,25 @@ pub fn get_subagent_model_settings_path(path: &Path) -> Result<SubagentModelSett
         }
     };
 
-    let mut per_call_model = None;
-    let mut per_call_model_allow = None;
-    let mut max_effort = None;
-    let mut cap_effort_at_parent = None;
-
-    if let Some(task_val) = mapping.get(yaml_key("task")) {
-        if let Some(task_map) = task_val.as_mapping() {
-            if let Some(val) = task_map.get(yaml_key("perCallModel")).and_then(|v| v.as_str()) {
-                let trimmed = val.trim();
-                if ["off", "eval", "on"].contains(&trimmed) {
-                    per_call_model = Some(trimmed.to_string());
-                }
-            }
-            if let Some(val) = task_map.get(yaml_key("perCallModelAllow")) {
-                if let Some(seq) = val.as_sequence() {
-                    let mut list = Vec::new();
-                    for item in seq {
-                        if let Some(s) = item.as_str() {
-                            let trimmed = s.trim();
-                            if !trimmed.is_empty() && !list.contains(&trimmed.to_string()) {
-                                list.push(trimmed.to_string());
-                            }
-                        }
-                    }
-                    per_call_model_allow = Some(list);
-                }
-            }
-            if let Some(val) = task_map.get(yaml_key("maxEffort")).and_then(|v| v.as_str()) {
-                let trimmed = val.trim();
-                if ["minimal", "low", "medium", "high", "xhigh", "max"].contains(&trimmed) {
-                    max_effort = Some(trimmed.to_string());
-                }
-            }
-            if let Some(val) = task_map.get(yaml_key("capEffortAtParent")).and_then(|v| v.as_bool()) {
-                cap_effort_at_parent = Some(val);
-            }
-        }
-    }
-
-    if per_call_model.is_none() {
-        if let Some(val) = mapping.get(yaml_key("task.perCallModel")).and_then(|v| v.as_str()) {
-            let trimmed = val.trim();
-            if ["off", "eval", "on"].contains(&trimmed) {
-                per_call_model = Some(trimmed.to_string());
-            }
-        }
-    }
-
-    if per_call_model_allow.is_none() {
-        if let Some(val) = mapping.get(yaml_key("task.perCallModelAllow")) {
-            if let Some(seq) = val.as_sequence() {
-                let mut list = Vec::new();
-                for item in seq {
-                    if let Some(s) = item.as_str() {
-                        let trimmed = s.trim();
-                        if !trimmed.is_empty() && !list.contains(&trimmed.to_string()) {
-                            list.push(trimmed.to_string());
-                        }
-                    }
-                }
-                per_call_model_allow = Some(list);
-            }
-        }
-    }
-
-    if max_effort.is_none() {
-        if let Some(val) = mapping.get(yaml_key("task.maxEffort")).and_then(|v| v.as_str()) {
-            let trimmed = val.trim();
-            if ["minimal", "low", "medium", "high", "xhigh", "max"].contains(&trimmed) {
-                max_effort = Some(trimmed.to_string());
-            }
-        }
-    }
-
-    if cap_effort_at_parent.is_none() {
-        if let Some(val) = mapping.get(yaml_key("task.capEffortAtParent")).and_then(|v| v.as_bool()) {
-            cap_effort_at_parent = Some(val);
-        }
-    }
-
+    // La mappa `task` vince; le chiavi puntate della radice fanno da ripiego.
+    let task = mapping.get(yaml_key("task")).and_then(|value| value.as_mapping());
     Ok(SubagentModelSettingsDto {
-        per_call_model: per_call_model.unwrap_or_else(|| "off".to_string()),
-        per_call_model_allow: per_call_model_allow.unwrap_or_default(),
-        max_effort: max_effort.unwrap_or_else(|| "max".to_string()),
-        cap_effort_at_parent,
+        per_call_model: task
+            .and_then(|task| yaml_choice(task, "perCallModel", &CALL_MODEL_MODES))
+            .or_else(|| yaml_choice(&mapping, "task.perCallModel", &CALL_MODEL_MODES))
+            .unwrap_or_else(|| "off".to_string()),
+        per_call_model_allow: task
+            .and_then(|task| yaml_selectors(task, "perCallModelAllow"))
+            .or_else(|| yaml_selectors(&mapping, "task.perCallModelAllow"))
+            .unwrap_or_default(),
+        max_effort: task
+            .and_then(|task| yaml_choice(task, "maxEffort", &EFFORT_LEVELS))
+            .or_else(|| yaml_choice(&mapping, "task.maxEffort", &EFFORT_LEVELS))
+            .unwrap_or_else(|| "max".to_string()),
+        cap_effort_at_parent: task
+            .and_then(|task| task.get(yaml_key("capEffortAtParent")))
+            .and_then(|value| value.as_bool())
+            .or_else(|| mapping.get(yaml_key("task.capEffortAtParent")).and_then(|value| value.as_bool())),
     })
 }
 
@@ -1794,9 +1716,7 @@ pub fn set_subagent_model_settings_path(
         let _ = fs::create_dir_all(parent);
     }
 
-    let serialized = serde_yaml::to_string(&serde_yaml::Value::Mapping(mapping))
-        .map_err(|error| serialization_error(path.display(), error))?;
-    atomic_write(path, serialized.as_bytes())
+    write_yaml_mapping(path, mapping)
 }
 
 #[command]
@@ -1913,9 +1833,7 @@ pub fn remove_agent_model_override_path(path: &Path, agent: &str) -> Result<(), 
         ));
     }
 
-    let serialized = serde_yaml::to_string(&serde_yaml::Value::Mapping(mapping))
-        .map_err(|error| serialization_error(path.display(), error))?;
-    atomic_write(path, serialized.as_bytes())
+    write_yaml_mapping(path, mapping)
 }
 
 #[command]
@@ -2140,20 +2058,7 @@ fn read_cached_models_catalog_blocking() -> Result<Vec<ModelDto>, String> {
             }
             seen_selectors.insert(selector.clone());
 
-            catalog.push(ModelDto {
-                id: m.id,
-                name: m.name,
-                provider: provider_name.clone(),
-                selector,
-                kind: "chat".to_string(),
-                context_window: m.context_window,
-                max_tokens: m.max_tokens,
-                reasoning: m.reasoning,
-                thinking: None,
-                input: m.input,
-                cost: None,
-                is_custom: true,
-            });
+            catalog.push(custom_model_dto(&provider_name, selector, m));
         }
     }
 
@@ -2206,6 +2111,23 @@ pub async fn get_models_catalog() -> Result<Vec<ModelDto>, String> {
     read_cached_models_catalog().await
 }
 
+fn custom_model_dto(provider: &str, selector: String, model: CustomModelDef) -> ModelDto {
+    ModelDto {
+        id: model.id,
+        name: model.name,
+        provider: provider.to_string(),
+        selector,
+        kind: "chat".to_string(),
+        context_window: model.context_window,
+        max_tokens: model.max_tokens,
+        reasoning: model.reasoning,
+        thinking: None,
+        input: model.input,
+        cost: None,
+        is_custom: true,
+    }
+}
+
 fn parse_available_models(stdout: &[u8]) -> Result<Vec<ModelDto>, String> {
     serde_json::from_slice::<AvailableModelsResponse>(stdout)
         .map(|response| response.models.into_iter().map(ModelDto::from).collect())
@@ -2217,17 +2139,17 @@ fn parse_available_models(stdout: &[u8]) -> Result<Vec<ModelDto>, String> {
         })
 }
 
+/// `omp models --kind all --json`: nessuna rete, legge cache e definizioni locali.
+pub(crate) fn run_omp_models_json() -> io::Result<std::process::Output> {
+    let mut cmd = Command::new(crate::omp_ops::get_omp_binary());
+    cmd.arg("models").arg("--kind").arg("all").arg("--json");
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(0x08000000);
+    crate::omp_ops::omp_capture(cmd)
+}
+
 async fn fetch_available_models_from_omp() -> Result<Vec<ModelDto>, String> {
-    let omp_path = crate::omp_ops::get_omp_binary();
-    let output = tokio::task::spawn_blocking(move || {
-        let mut cmd = Command::new(omp_path);
-        cmd.arg("models").arg("--kind").arg("all").arg("--json");
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(0x08000000);
-        crate::omp_ops::omp_capture(cmd)
-    })
-    .await
-    .map_err(|error| {
+    let output = tokio::task::spawn_blocking(run_omp_models_json).await.map_err(|error| {
         crate::tr!(
             format!("Esecuzione di `omp models --kind all --json` interrotta: {}", error),
             format!("`omp models --kind all --json` execution interrupted: {}", error)
@@ -2725,9 +2647,7 @@ fn remove_custom_provider_paths(
     if let Some(mut root) = yaml_mapping {
         custom_providers_from_yaml(&root, yml_path)?;
         if remove_custom_provider_from_root(&mut root, provider) {
-            let text = serde_yaml::to_string(&serde_yaml::Value::Mapping(root))
-                .map_err(|error| serialization_error(yml_path.display(), error))?;
-            atomic_write(yml_path, text.as_bytes())?;
+            write_yaml_mapping(yml_path, root)?;
         }
     }
     Ok(())
@@ -3155,20 +3075,7 @@ async fn build_provider_catalog() -> Vec<ModelDto> {
                     for model in provider_def.models {
                         let selector = format!("{}/{}", provider_name, model.id);
                         if seen.insert(selector.clone()) {
-                            live.push(ModelDto {
-                                id: model.id,
-                                name: model.name,
-                                provider: provider_name.clone(),
-                                selector,
-                                kind: "chat".to_string(),
-                                context_window: model.context_window,
-                                max_tokens: model.max_tokens,
-                                reasoning: model.reasoning,
-                                thinking: None,
-                                input: model.input,
-                                cost: None,
-                                is_custom: true,
-                            });
+                            live.push(custom_model_dto(&provider_name, selector, model));
                         }
                     }
                 }
@@ -3258,32 +3165,20 @@ fn parse_model_signature(model_id: &str) -> (String, Vec<f64>, Option<u64>) {
 
     // Cerca date nel formato YYYYMMDD o YYYY-MM-DD o @YYYYMMDD
     let mut date_val = None;
-    if let Some(pos) = clean_id.find('@') {
-        let suffix = &clean_id[pos + 1..];
-        let date_digits: String = suffix
+    let date_pos = clean_id
+        .find('@')
+        .or_else(|| clean_id.find("-202"))
+        .or_else(|| clean_id.find("_202"));
+    if let Some(pos) = date_pos {
+        let digits: String = clean_id[pos + 1..]
             .chars()
             .filter(|c| c.is_ascii_digit())
             .take(8)
             .collect();
-        if date_digits.len() == 8 {
-            if let Ok(num) = date_digits.parse::<u64>() {
-                date_val = Some(num);
-            }
+        if digits.len() == 8 {
+            date_val = digits.parse::<u64>().ok();
         }
-        clean_id = clean_id[..pos].to_string();
-    } else if let Some(pos) = clean_id.find("-202").or_else(|| clean_id.find("_202")) {
-        let suffix = &clean_id[pos + 1..];
-        let date_digits: String = suffix
-            .chars()
-            .filter(|c| c.is_ascii_digit())
-            .take(8)
-            .collect();
-        if date_digits.len() == 8 {
-            if let Ok(num) = date_digits.parse::<u64>() {
-                date_val = Some(num);
-            }
-        }
-        clean_id = clean_id[..pos].to_string();
+        clean_id.truncate(pos);
     }
 
     let mut template_parts = Vec::new();
@@ -5149,7 +5044,6 @@ mod tests {
         let (tpl_g38, ver_g38, d_g38) = parse_model_signature("gemini-3.8-flash");
         assert_eq!(tpl_g37, "gemini-{V}-flash");
         assert_eq!(tpl_g38, "gemini-{V}-flash");
-        assert_eq!(tpl_g37, tpl_g38);
         assert_eq!(ver_g37, vec![3.0, 7.0]);
         assert_eq!(ver_g38, vec![3.0, 8.0]);
         assert!(is_version_newer(&ver_g37, d_g37, &ver_g38, d_g38));
@@ -5265,20 +5159,7 @@ mod tests {
 
     /// DTO minimo di catalogo: solo i campi che la valutazione legge.
     fn catalog_model(provider: &str, id: &str, name: &str) -> ModelDto {
-        ModelDto {
-            id: id.to_string(),
-            name: name.to_string(),
-            provider: provider.to_string(),
-            selector: format!("{}/{}", provider, id),
-            kind: "chat".to_string(),
-            context_window: None,
-            max_tokens: None,
-            reasoning: None,
-            thinking: None,
-            input: None,
-            cost: None,
-            is_custom: false,
-        }
+        catalog_model_with_kind(provider, id, name, "chat")
     }
 
     fn catalog_model_with_kind(provider: &str, id: &str, name: &str, kind: &str) -> ModelDto {
@@ -5299,26 +5180,8 @@ mod tests {
     }
 
     fn provider_summary(id: &str, configured: bool, enabled: bool) -> ProviderSummaryDto {
-        ProviderSummaryDto {
-            id: id.to_string(),
-            name: id.to_string(),
-            source: "builtin".to_string(),
-            enabled,
-            configured,
-            auth_origin: None,
-            available_model_count: 0,
-            account_count: 0,
-            has_oauth: false,
-            is_custom: false,
-            authentication: crate::provider_auth::ProviderAuthenticationDto {
-                status: if configured {
-                    "verified".to_string()
-                } else {
-                    "unconfigured".to_string()
-                },
-                checked_at: None,
-            },
-        }
+        let auth_status = if configured { "verified" } else { "unconfigured" };
+        provider_summary_with_auth(id, configured, enabled, auth_status)
     }
 
     fn provider_summary_with_auth(

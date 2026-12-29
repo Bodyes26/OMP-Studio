@@ -26,6 +26,7 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
 
+use crate::remote::phone::remote_manager;
 use crate::remote::config::{
     default_config_path, load_or_create_config, save_config, validate_and_normalize_relay_url,
 };
@@ -293,13 +294,7 @@ pub fn init(app: AppHandle) {
 
 #[tauri::command]
 pub async fn remote_get_status(app: AppHandle) -> Result<RemoteStatus, String> {
-    let manager = app.try_state::<RemoteManager>().ok_or_else(|| {
-        crate::tr!(
-            "Modulo di controllo remoto non inizializzato",
-            "Remote control module not initialized"
-        )
-        .to_string()
-    })?;
+    let manager = remote_manager(&app)?;
     let status = manager.ctx.status.lock().clone();
     Ok(status)
 }
@@ -311,25 +306,13 @@ pub async fn remote_pair(
     code: String,
     machine_name: String,
 ) -> Result<RemoteStatus, String> {
-    let manager = app.try_state::<RemoteManager>().ok_or_else(|| {
-        crate::tr!(
-            "Modulo di controllo remoto non inizializzato",
-            "Remote control module not initialized"
-        )
-        .to_string()
-    })?;
+    let manager = remote_manager(&app)?;
     manager.pair(&relay_url, &code, &machine_name).await
 }
 
 #[tauri::command]
 pub async fn remote_set_enabled(app: AppHandle, enabled: bool) -> Result<RemoteStatus, String> {
-    let manager = app.try_state::<RemoteManager>().ok_or_else(|| {
-        crate::tr!(
-            "Modulo di controllo remoto non inizializzato",
-            "Remote control module not initialized"
-        )
-        .to_string()
-    })?;
+    let manager = remote_manager(&app)?;
     manager.set_enabled(enabled)
 }
 
@@ -338,13 +321,7 @@ pub async fn remote_set_machine_name(
     app: AppHandle,
     machine_name: String,
 ) -> Result<RemoteStatus, String> {
-    let manager = app.try_state::<RemoteManager>().ok_or_else(|| {
-        crate::tr!(
-            "Modulo di controllo remoto non inizializzato",
-            "Remote control module not initialized"
-        )
-        .to_string()
-    })?;
+    let manager = remote_manager(&app)?;
     let trimmed = machine_name.trim().to_string();
     if trimmed.is_empty() {
         return Err(crate::tr!(
@@ -378,25 +355,13 @@ pub async fn remote_set_machine_name(
 
 #[tauri::command]
 pub async fn remote_unpair(app: AppHandle) -> Result<RemoteStatus, String> {
-    let manager = app.try_state::<RemoteManager>().ok_or_else(|| {
-        crate::tr!(
-            "Modulo di controllo remoto non inizializzato",
-            "Remote control module not initialized"
-        )
-        .to_string()
-    })?;
+    let manager = remote_manager(&app)?;
     manager.unpair()
 }
 
 #[tauri::command]
 pub async fn remote_frontend_ready(app: AppHandle) -> Result<(), String> {
-    let manager = app.try_state::<RemoteManager>().ok_or_else(|| {
-        crate::tr!(
-            "Modulo di controllo remoto non inizializzato",
-            "Remote control module not initialized"
-        )
-        .to_string()
-    })?;
+    let manager = remote_manager(&app)?;
     // Il modulo puo' non essere inizializzato (config non leggibile): in quel
     // caso non arrivera' mai un comando e non c'e' nulla da consegnare.
     manager.ctx.mark_frontend_ready();
@@ -405,13 +370,7 @@ pub async fn remote_frontend_ready(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn remote_publish_state(app: AppHandle, state: serde_json::Value) -> Result<(), String> {
-    let manager = app.try_state::<RemoteManager>().ok_or_else(|| {
-        crate::tr!(
-            "Modulo di controllo remoto non inizializzato",
-            "Remote control module not initialized"
-        )
-        .to_string()
-    })?;
+    let manager = remote_manager(&app)?;
     *manager.ctx.latest_state.lock() = Some(state);
     manager.ctx.snapshot_notify.notify_one();
     Ok(())
@@ -425,13 +384,7 @@ pub async fn remote_command_result(
     error: Option<CommandError>,
     data: Option<serde_json::Value>,
 ) -> Result<(), String> {
-    let manager = app.try_state::<RemoteManager>().ok_or_else(|| {
-        crate::tr!(
-            "Modulo di controllo remoto non inizializzato",
-            "Remote control module not initialized"
-        )
-        .to_string()
-    })?;
+    let manager = remote_manager(&app)?;
     manager
         .ctx
         .queue_command_result(command_id, ok, error, data);
@@ -445,13 +398,7 @@ pub async fn remote_publish_chat_event(
     lane_id: String,
     event: serde_json::Value,
 ) -> Result<(), String> {
-    let manager = app.try_state::<RemoteManager>().ok_or_else(|| {
-        crate::tr!(
-            "Modulo di controllo remoto non inizializzato",
-            "Remote control module not initialized"
-        )
-        .to_string()
-    })?;
+    let manager = remote_manager(&app)?;
     manager.ctx.queue_chat_event(project_id, lane_id, event);
     Ok(())
 }

@@ -283,13 +283,8 @@ fn win_clear_overlay_icon(window: &WebviewWindow) {
 /// e vengano integrate correttamente nel Centro Notifiche di Windows.
 #[cfg(target_os = "windows")]
 pub fn init_windows_aumid() {
-    use std::os::windows::ffi::OsStrExt;
-
     const AUMID_STR: &str = "sh.omp.studio";
-    let aumid: Vec<u16> = std::ffi::OsStr::new(AUMID_STR)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
+    let aumid = wide(AUMID_STR);
 
     unsafe {
         let hr =
@@ -305,9 +300,9 @@ pub fn init_windows_aumid() {
     register_aumid_metadata(AUMID_STR);
 }
 
-/// Stringa larga con terminatore nul, come vuole l'API del registro.
+/// Stringa UTF-16 terminata da zero per le API `W` di Win32.
 #[cfg(target_os = "windows")]
-fn wide(value: &str) -> Vec<u16> {
+pub(crate) fn wide(value: &str) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     std::ffi::OsStr::new(value)
         .encode_wide()

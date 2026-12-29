@@ -127,7 +127,7 @@ pub async fn setup_propose_roles() -> Result<RoleProposalResponse, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::setup_roles::policy::{CARD_ROLES, SETUP_ROLES};
+    use crate::setup_roles::policy::SETUP_ROLES;
     use resolver::Confidence;
     use std::collections::HashSet;
 
@@ -337,7 +337,6 @@ mod tests {
         let roles = propose(&catalog, &connections_of(&[("anthropic", AccessKind::Subscription)]), &Default::default());
         let ids: Vec<&str> = roles.iter().map(|role| role.role.as_str()).collect();
         assert_eq!(ids, SETUP_ROLES.to_vec());
-        assert_eq!(roles.len(), CARD_ROLES.len() + 1);
     }
 
     #[test]

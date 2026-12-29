@@ -14,8 +14,8 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::link::epoch_ms;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -371,14 +371,6 @@ fn save_new_file(directory: &Path, file_name: &str, bytes: &[u8]) -> Result<Path
     Ok(target)
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
-        .unwrap_or(0)
-}
-
 static TRAY: LazyLock<Mutex<TrayStore>> = LazyLock::new(|| Mutex::new(TrayStore::default()));
 
 fn emit_changed(app: &AppHandle) {
@@ -397,24 +389,7 @@ fn authenticated_peer(request: &Request<'_>) -> Result<String, String> {
 }
 
 fn percent_decode(raw: &str) -> Result<String, String> {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' {
-            if index + 2 >= bytes.len() {
-                return Err("tray_invalid_header".into());
-            }
-            let high = (bytes[index + 1] as char).to_digit(16).ok_or_else(|| "tray_invalid_header".to_string())?;
-            let low = (bytes[index + 2] as char).to_digit(16).ok_or_else(|| "tray_invalid_header".to_string())?;
-            out.push((high * 16 + low) as u8);
-            index += 3;
-        } else {
-            out.push(bytes[index]);
-            index += 1;
-        }
-    }
-    String::from_utf8(out).map_err(|_| "tray_invalid_header".into())
+    crate::chat_attachments::percent_decode(raw).map_err(|_| "tray_invalid_header".to_string())
 }
 
 fn header_value(request: &Request<'_>, name: &str) -> Result<String, String> {
@@ -468,7 +443,7 @@ pub async fn tray_send(app: AppHandle, request: Request<'_>) -> Result<TrayItemV
     let mime_type = header_value(&request, HEADER_MIME)?;
     let size = bytes.len();
     let id = uuid::Uuid::new_v4().to_string();
-    let now = now_ms();
+    let now = epoch_ms();
 
     // Il controllo locale vale prima della rete; quello dell'arrivo resta
     // l'autorita' sul tetto della macchina destinataria.
@@ -531,7 +506,7 @@ pub async fn tray_put(app: AppHandle, request: Request<'_>) -> Result<TrayItemVi
     }
     let item = {
         let mut store = TRAY.lock();
-        store.put(&sender, id, TrayMetadata { name, kind, mime_type }, bytes, now_ms())?
+        store.put(&sender, id, TrayMetadata { name, kind, mime_type }, bytes, epoch_ms())?
     };
     emit_changed(&app);
     Ok(item)
@@ -546,7 +521,7 @@ pub async fn tray_cancel_incoming(app: AppHandle, request: Request<'_>) -> Resul
     let id = value.get("id").and_then(Value::as_str).ok_or_else(|| "tray_invalid_id".to_string())?;
     {
         let mut store = TRAY.lock();
-        store.cancel_incoming(&sender, id, now_ms())?;
+        store.cancel_incoming(&sender, id, epoch_ms())?;
     }
     emit_changed(&app);
     Ok(())
@@ -562,7 +537,7 @@ pub async fn tray_outcome(app: AppHandle, request: Request<'_>) -> Result<(), St
     let status = value.get("status").and_then(Value::as_str).unwrap_or("taken");
     {
         let mut store = TRAY.lock();
-        store.outcome(&recipient, id, status, now_ms())?;
+        store.outcome(&recipient, id, status, epoch_ms())?;
     }
     emit_changed(&app);
     Ok(())
@@ -572,7 +547,7 @@ pub async fn tray_outcome(app: AppHandle, request: Request<'_>) -> Result<(), St
 #[tauri::command]
 pub fn tray_snapshot() -> TraySnapshot {
     let mut store = TRAY.lock();
-    store.snapshot(now_ms())
+    store.snapshot(epoch_ms())
 }
 
 /// Ritiro locale: restituisce i byte grezzi e segna la voce come `taken`.
@@ -580,7 +555,7 @@ pub fn tray_snapshot() -> TraySnapshot {
 pub async fn tray_take(app: AppHandle, id: String) -> Result<Response, String> {
     let (bytes, view) = {
         let mut store = TRAY.lock();
-        store.take(&id, now_ms())?
+        store.take(&id, epoch_ms())?
     };
     emit_changed(&app);
     // Il mittente sa che il contenuto e' stato ritirato; se non risponde,
@@ -594,7 +569,7 @@ pub async fn tray_take(app: AppHandle, id: String) -> Result<Response, String> {
 /// sovrascrittura, nessuna scrittura nel repository se non la sceglie lui.
 #[tauri::command]
 pub async fn tray_save(app: AppHandle, id: String, directory: String, file_name: String) -> Result<String, String> {
-    let now = now_ms();
+    let now = epoch_ms();
     let (bytes, _default_name) = {
         let mut store = TRAY.lock();
         store.save_source(&id, now)?
@@ -613,27 +588,21 @@ pub async fn tray_save(app: AppHandle, id: String, directory: String, file_name:
 /// esce dal vassoio e il mittente riceve l'esito.
 #[tauri::command]
 pub async fn tray_attached(app: AppHandle, id: String) -> Result<(), String> {
-    let now = now_ms();
-    let (sender, removed) = {
-        let mut store = TRAY.lock();
-        store.remove_incoming(&id, now)?
-    };
+    finish_incoming(app, &id, "attached")
+}
+
+/// Toglie un arrivo dal vassoio e ne comunica l'esito al mittente.
+fn finish_incoming(app: AppHandle, id: &str, status: &'static str) -> Result<(), String> {
+    let (sender, removed) = TRAY.lock().remove_incoming(id, epoch_ms())?;
     emit_changed(&app);
-    spawn_outcome(app, sender, removed.id, "attached");
+    spawn_outcome(app, sender, removed.id, status);
     Ok(())
 }
 
 /// Il destinatario scarta un arrivo (o annulla un ritiro gia' fatto).
 #[tauri::command]
 pub async fn tray_discard(app: AppHandle, id: String) -> Result<(), String> {
-    let now = now_ms();
-    let (sender, removed) = {
-        let mut store = TRAY.lock();
-        store.remove_incoming(&id, now)?
-    };
-    emit_changed(&app);
-    spawn_outcome(app, sender, removed.id, "cancelled");
-    Ok(())
+    finish_incoming(app, &id, "cancelled")
 }
 
 /// Annullamento locale di un proprio invio ancora in attesa. Se l'altra
@@ -642,7 +611,7 @@ pub async fn tray_discard(app: AppHandle, id: String) -> Result<(), String> {
 pub async fn tray_cancel(app: AppHandle, id: String) -> Result<(), String> {
     let recipient = {
         let mut store = TRAY.lock();
-        store.outgoing_target(&id, now_ms())?
+        store.outgoing_target(&id, epoch_ms())?
     };
     match crate::link::call_peer(&app, &recipient, "tray_cancel_incoming", &json!({ "id": id })).await {
         Ok(_) => {}

@@ -596,16 +596,42 @@ fn studio_token_for(repo: &RemoteRepo) -> Option<String> {
 }
 
 fn http_client() -> Result<reqwest::Client, GitOpError> {
-    reqwest::Client::builder()
-        .user_agent("OMP-Studio")
-        .timeout(API_TIMEOUT)
-        .build()
-        .map_err(|e| {
-            GitOpError::new(
-                GitOpErrorCode::Network,
-                crate::tr!(format!("Client HTTP non disponibile: {e}"), format!("HTTP client unavailable: {e}")),
-            )
-        })
+    super::auth::http_client(Some(API_TIMEOUT)).map_err(|e| {
+        GitOpError::new(
+            GitOpErrorCode::Network,
+            crate::tr!(format!("Client HTTP non disponibile: {e}"), format!("HTTP client unavailable: {e}")),
+        )
+    })
+}
+
+/// Slug del repository su cui agisce la PR, o l'errore per la UI.
+fn required_slug(repo: &RemoteRepo) -> Result<String, GitOpError> {
+    repo.slug().ok_or_else(|| {
+        GitOpError::new(
+            GitOpErrorCode::Unsupported,
+            crate::tr!("Nome del repository non riconosciuto", "Repository name not recognized"),
+        )
+    })
+}
+
+/// Esegue un `gh` che crea o unisce una PR, entro `GH_WRITE_TIMEOUT`.
+fn gh_write(cmd: &mut Command) -> Result<Output, GitOpError> {
+    gh_env(cmd);
+    let out = capture_with_timeout(cmd, GH_WRITE_TIMEOUT).map_err(|e| {
+        GitOpError::new(
+            GitOpErrorCode::Git,
+            crate::tr!(format!("Avvio di gh fallito: {e}"), format!("Starting gh failed: {e}")),
+        )
+    })?;
+    out.ok_or_else(|| {
+        GitOpError::new(
+            GitOpErrorCode::Timeout,
+            crate::tr!(
+                "GitHub non ha risposto entro 60 secondi",
+                "GitHub did not answer within 60 seconds"
+            ),
+        )
+    })
 }
 
 fn classify_network_error(stderr: &str) -> GitOpErrorCode {
@@ -1493,12 +1519,7 @@ fn write_body_file(body: &str) -> Result<TempFile, GitOpError> {
 }
 
 fn gh_create(gh: &Path, plan: &CreatePlan) -> Result<PrInfo, GitOpError> {
-    let Some(base_slug) = plan.base_repo.slug() else {
-        return Err(GitOpError::new(
-            GitOpErrorCode::Unsupported,
-            crate::tr!("Nome del repository di base non riconosciuto", "Base repository name not recognized"),
-        ));
-    };
+    let base_slug = required_slug(&plan.base_repo)?;
     let body_file = write_body_file(&plan.body)?;
     let mut cmd = Command::new(gh);
     cmd.current_dir(&plan.target.dir);
@@ -1514,23 +1535,7 @@ fn gh_create(gh: &Path, plan: &CreatePlan) -> Result<PrInfo, GitOpError> {
     if plan.draft {
         cmd.arg("--draft");
     }
-    gh_env(&mut cmd);
-
-    let out = capture_with_timeout(&mut cmd, GH_WRITE_TIMEOUT).map_err(|e| {
-        GitOpError::new(
-            GitOpErrorCode::Git,
-            crate::tr!(format!("Avvio di gh fallito: {e}"), format!("Starting gh failed: {e}")),
-        )
-    })?;
-    let Some(out) = out else {
-        return Err(GitOpError::new(
-            GitOpErrorCode::Timeout,
-            crate::tr!(
-                "GitHub non ha risposto entro 60 secondi",
-                "GitHub did not answer within 60 seconds"
-            ),
-        ));
-    };
+    let out = gh_write(&mut cmd)?;
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if !out.status.success() {
@@ -1593,12 +1598,7 @@ fn parse_pr_url(text: &str) -> Option<(String, u64)> {
 }
 
 async fn rest_create(plan: &CreatePlan, token: &str) -> Result<PrInfo, GitOpError> {
-    let Some(base_slug) = plan.base_repo.slug() else {
-        return Err(GitOpError::new(
-            GitOpErrorCode::Unsupported,
-            crate::tr!("Nome del repository di base non riconosciuto", "Base repository name not recognized"),
-        ));
-    };
+    let base_slug = required_slug(&plan.base_repo)?;
     let client = http_client()?;
     let response = client
         .post(format!("{}/repos/{base_slug}/pulls", api_base(&plan.base_repo)))
@@ -1726,12 +1726,7 @@ fn gh_merge(
     method: &str,
     head_sha: Option<&str>,
 ) -> Result<PrMergeResult, GitOpError> {
-    let Some(slug) = base.slug() else {
-        return Err(GitOpError::new(
-            GitOpErrorCode::Unsupported,
-            crate::tr!("Nome del repository non riconosciuto", "Repository name not recognized"),
-        ));
-    };
+    let slug = required_slug(base)?;
     let mut cmd = Command::new(gh);
     cmd.current_dir(&target.dir);
     let flag = format!("--{method}");
@@ -1744,23 +1739,7 @@ fn gh_merge(
     }
     // Niente `--delete-branch`: Studio chiede subito dopo se eliminare il ramo
     // (locale e, se scelto, remoto).
-    gh_env(&mut cmd);
-
-    let out = capture_with_timeout(&mut cmd, GH_WRITE_TIMEOUT).map_err(|e| {
-        GitOpError::new(
-            GitOpErrorCode::Git,
-            crate::tr!(format!("Avvio di gh fallito: {e}"), format!("Starting gh failed: {e}")),
-        )
-    })?;
-    let Some(out) = out else {
-        return Err(GitOpError::new(
-            GitOpErrorCode::Timeout,
-            crate::tr!(
-                "GitHub non ha risposto entro 60 secondi",
-                "GitHub did not answer within 60 seconds"
-            ),
-        ));
-    };
+    let out = gh_write(&mut cmd)?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if out.status.success() {
@@ -1803,12 +1782,7 @@ async fn rest_merge(
     method: &str,
     head_sha: Option<&str>,
 ) -> Result<PrMergeResult, GitOpError> {
-    let Some(slug) = base.slug() else {
-        return Err(GitOpError::new(
-            GitOpErrorCode::Unsupported,
-            crate::tr!("Nome del repository non riconosciuto", "Repository name not recognized"),
-        ));
-    };
+    let slug = required_slug(base)?;
     let client = http_client()?;
     let mut body = serde_json::json!({ "merge_method": method });
     if let Some(sha) = head_sha {

@@ -277,25 +277,13 @@ fn generate_token_256() -> String {
     hex
 }
 
-/// Confronto in tempo costante di due sequenze di byte per mitigare attacchi di temporizzazione.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
 /// Cerca il proprietario del token confrontando tutti i token attivi in tempo costante.
 fn lookup_token(incoming: &str) -> Option<BridgeOwner> {
     let tokens = TOKENS.lock();
     let incoming_bytes = incoming.as_bytes();
     let mut matched_owner = None;
     for (tok, owner) in tokens.iter() {
-        if constant_time_eq(tok.as_bytes(), incoming_bytes) {
+        if crate::agent_access::constant_time_eq(tok.as_bytes(), incoming_bytes) {
             matched_owner = Some(owner.clone());
         }
     }
@@ -697,35 +685,24 @@ async fn read_request(stream: &mut TcpStream) -> Result<BridgeRequest, Rejection
         body: fields,
     };
 
+    let required_field = match target {
+        BridgeRouteTarget::Corsia(route) => route.required_field(),
+        BridgeRouteTarget::Machine(route) => route.required_field(),
+        BridgeRouteTarget::Automation(_) => None,
+    };
+    if let Some(field) = required_field.filter(|field| request.text(field).is_none()) {
+        return Err(rejection(
+            400,
+            "Bad Request",
+            crate::tr!(
+                format!("Campo '{field}' obbligatorio"),
+                format!("Field '{field}' required")
+            ),
+        ));
+    }
+
     match target {
-        BridgeRouteTarget::Corsia(route) => {
-            if let Some(field) = route.required_field() {
-                if request.text(field).is_none() {
-                    return Err(rejection(
-                        400,
-                        "Bad Request",
-                        crate::tr!(
-                            format!("Campo '{field}' obbligatorio"),
-                            format!("Field '{field}' required")
-                        ),
-                    ));
-                }
-            }
-        }
-        BridgeRouteTarget::Machine(route) => {
-            if let Some(field) = route.required_field() {
-                if request.text(field).is_none() {
-                    return Err(rejection(
-                        400,
-                        "Bad Request",
-                        crate::tr!(
-                            format!("Campo '{field}' obbligatorio"),
-                            format!("Field '{field}' required")
-                        ),
-                    ));
-                }
-            }
-        }
+        BridgeRouteTarget::Corsia(_) | BridgeRouteTarget::Machine(_) => {}
         BridgeRouteTarget::Automation(route) => {
             match route {
                 AutomationRoute::Get => {

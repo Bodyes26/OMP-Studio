@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::net::{SocketAddr, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::sync::LazyLock;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tauri::command;
 
 const HOUR_MS: i64 = 3_600_000;
@@ -381,10 +381,6 @@ fn summarize(
     })
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
-}
-
 /// Riepilogo delle ultime `range_hours` ore. Errori con prefisso stabile per
 /// l'interfaccia: `missing:` (nessun `stats.db`), `schema:` (formato di omp
 /// diverso da quello atteso).
@@ -392,7 +388,8 @@ fn now_ms() -> i64 {
 pub async fn stats_summary(range_hours: u32, project_paths: Vec<String>, end_at_ms: Option<i64>) -> Result<StatsSummary, String> {
     tokio::task::spawn_blocking(move || {
         let conn = open_readonly_db("stats.db").map_err(|e| format!("missing:{e}"))?;
-        let end = end_at_ms.filter(|end| (0..i64::MAX - HOUR_MS).contains(end)).unwrap_or_else(now_ms);
+        let end = end_at_ms.filter(|end| (0..i64::MAX - HOUR_MS).contains(end))
+            .unwrap_or_else(|| crate::link::epoch_ms() as i64);
         summarize(&conn, end, i64::from(range_hours.clamp(1, 24 * 366)), &project_paths)
             .map_err(|e| format!("schema:{e}"))
     })
@@ -584,6 +581,6 @@ mod tests {
     fn schema_diverso_e_un_errore() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE rollup_dirty (bucket INTEGER PRIMARY KEY);").unwrap();
-        assert!(summarize(&conn, now_ms(), 24, &[]).is_err());
+        assert!(summarize(&conn, crate::link::epoch_ms() as i64, 24, &[]).is_err());
     }
 }

@@ -1562,6 +1562,80 @@ fn branch_exists(context: &RepositoryContext, branch: &str) -> Result<bool, Work
     }
 }
 
+/// Cartella di una corsia nuova; errore se la destinazione esiste gia'.
+fn lane_worktree_path(context: &RepositoryContext, lane_id: &str) -> Result<PathBuf, WorktreeError> {
+    let path = context.parent.join(format!(
+        "{}{}-{}",
+        WORKTREE_PREFIX,
+        repository_slug(&context.repository_name),
+        lane_id
+    ));
+    if path.symlink_metadata().is_ok() {
+        return Err(WorktreeError::new(
+            WorktreeErrorCode::PathCollision,
+            crate::tr!(
+                format!("La destinazione '{}' esiste gia'", path_string(&path)?),
+                format!("The destination '{}' already exists", path_string(&path)?)
+            ),
+        ));
+    }
+    Ok(path)
+}
+
+/// Percorso canonico del worktree appena creato. Se non e' dove Studio lo ha
+/// chiesto, `rollback` lo toglie e l'operazione fallisce.
+fn canonical_created_worktree(
+    context: &RepositoryContext,
+    path: &Path,
+    rollback: impl Fn(&Path),
+) -> Result<PathBuf, WorktreeError> {
+    let canonical_path = path.canonicalize().map_err(|error| {
+        rollback(path);
+        WorktreeError::with_detail(
+            WorktreeErrorCode::InvalidPath,
+            crate::tr!("Il worktree creato non e' canonicalizzabile", "The created worktree cannot be canonicalized"),
+            error.to_string(),
+        )
+    })?;
+    if !same_path(canonical_path.parent().unwrap_or(&canonical_path), &context.parent) {
+        rollback(&canonical_path);
+        return Err(WorktreeError::new(
+            WorktreeErrorCode::UnsafeWorktreePath,
+            crate::tr!("Git ha creato il worktree fuori dal parent consentito", "Git created the worktree outside the allowed parent"),
+        ));
+    }
+    Ok(canonical_path)
+}
+
+/// `git worktree remove` senza `--force`, poi la pulizia dei registri; `refusal`
+/// e' il messaggio quando Git rifiuta.
+fn git_remove_worktree(context: &RepositoryContext, path: &Path, refusal: &str) -> Result<(), WorktreeError> {
+    let output = run_git(
+        &context.repository_root,
+        &[
+            OsString::from("worktree"),
+            OsString::from("remove"),
+            OsString::from("--"),
+            git_path_arg(path),
+        ],
+    )?;
+    if !output.status.success() {
+        let detail = output_detail(&output);
+        let lower = detail.to_ascii_lowercase();
+        let code = if lower.contains("lock")
+            || lower.contains("in use")
+            || lower.contains("permission denied")
+            || lower.contains("accesso negato")
+        {
+            WorktreeErrorCode::WorktreeInUse
+        } else {
+            WorktreeErrorCode::GitCommandFailed
+        };
+        return Err(WorktreeError::with_detail(code, refusal, detail));
+    }
+    prune_worktrees(context)
+}
+
 fn rollback_create(context: &RepositoryContext, path: &Path, branch: &str, base_commit: &str) {
     let _ = run_git(
         &context.repository_root,
@@ -1614,21 +1688,7 @@ fn create_sync(args: CreateWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
         crate::tr!("L'identificatore corsia genera un branch Git non valido", "The lane id produces an invalid Git branch"),
     )?;
 
-    let path = context.parent.join(format!(
-        "{}{}-{}",
-        WORKTREE_PREFIX,
-        repository_slug(&context.repository_name),
-        lane_id
-    ));
-    if path.symlink_metadata().is_ok() {
-        return Err(WorktreeError::new(
-            WorktreeErrorCode::PathCollision,
-            crate::tr!(
-                format!("La destinazione '{}' esiste gia'", path_string(&path)?),
-                format!("The destination '{}' already exists", path_string(&path)?)
-            ),
-        ));
-    }
+    let path = lane_worktree_path(&context, &lane_id)?;
     if branch_exists(&context, &branch)? {
         return Err(WorktreeError::new(
             WorktreeErrorCode::BranchCollision,
@@ -1665,27 +1725,9 @@ fn create_sync(args: CreateWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
     )
     .map_err(|error| explain_destination_failure(error, &path))?;
 
-    let canonical_path = match path.canonicalize() {
-        Ok(path) => path,
-        Err(error) => {
-            rollback_create(&context, &path, &branch, &base_commit);
-            return Err(WorktreeError::with_detail(
-                WorktreeErrorCode::InvalidPath,
-                crate::tr!("Il worktree creato non e' canonicalizzabile", "The created worktree cannot be canonicalized"),
-                error.to_string(),
-            ));
-        }
-    };
-    if !same_path(
-        canonical_path.parent().unwrap_or(&canonical_path),
-        &context.parent,
-    ) {
-        rollback_create(&context, &canonical_path, &branch, &base_commit);
-        return Err(WorktreeError::new(
-            WorktreeErrorCode::UnsafeWorktreePath,
-            crate::tr!("Git ha creato il worktree fuori dal parent consentito", "Git created the worktree outside the allowed parent"),
-        ));
-    }
+    let canonical_path = canonical_created_worktree(&context, &path, |path| {
+        rollback_create(&context, path, &branch, &base_commit)
+    })?;
     let workspace_path = canonical_path.join(&context.relative_subpath);
     if !workspace_path.is_dir() {
         rollback_create(&context, &canonical_path, &branch, &base_commit);
@@ -1991,21 +2033,7 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
         })
     } else {
         // Creazione di un nuovo worktree isolato sotto context.parent
-        let path = context.parent.join(format!(
-            "{}{}-{}",
-            WORKTREE_PREFIX,
-            repository_slug(&context.repository_name),
-            lane_id
-        ));
-        if path.symlink_metadata().is_ok() {
-            return Err(WorktreeError::new(
-                WorktreeErrorCode::PathCollision,
-                crate::tr!(
-                format!("La destinazione '{}' esiste gia'", path_string(&path)?),
-                format!("The destination '{}' already exists", path_string(&path)?)
-            ),
-            ));
-        }
+        let path = lane_worktree_path(&context, &lane_id)?;
 
         match args.kind {
             BranchKind::Local => {
@@ -2099,28 +2127,9 @@ fn attach_sync(args: AttachWorktreeArgs) -> Result<WorktreeInfo, WorktreeError> 
             }
         };
 
-        let canonical_path = match path.canonicalize() {
-            Ok(p) => p,
-            Err(error) => {
-                rollback_attach_worktree(&context, &path, created_ref);
-                return Err(WorktreeError::with_detail(
-                    WorktreeErrorCode::InvalidPath,
-                    crate::tr!("Il worktree creato non e' canonicalizzabile", "The created worktree cannot be canonicalized"),
-                    error.to_string(),
-                ));
-            }
-        };
-
-        if !same_path(
-            canonical_path.parent().unwrap_or(&canonical_path),
-            &context.parent,
-        ) {
-            rollback_attach_worktree(&context, &canonical_path, created_ref);
-            return Err(WorktreeError::new(
-                WorktreeErrorCode::UnsafeWorktreePath,
-                crate::tr!("Git ha creato il worktree fuori dal parent consentito", "Git created the worktree outside the allowed parent"),
-            ));
-        }
+        let canonical_path = canonical_created_worktree(&context, &path, |path| {
+            rollback_attach_worktree(&context, path, created_ref)
+        })?;
 
         let workspace_path = canonical_path.join(&context.relative_subpath);
         if !workspace_path.is_dir() {
@@ -2906,34 +2915,11 @@ fn remove_external_worktree(
         // Ricontrolla anche gli ignorati scritti alla chiusura del processo.
         return remove_external_worktree(context, root, entry, false, discard_ignored);
     }
-    let output = run_git(
-        &context.repository_root,
-        &[
-            OsString::from("worktree"),
-            OsString::from("remove"),
-            OsString::from("--"),
-            git_path_arg(&root),
-        ],
-    )?;
-    if !output.status.success() {
-        let detail = output_detail(&output);
-        let lower = detail.to_ascii_lowercase();
-        let code = if lower.contains("lock")
-            || lower.contains("in use")
-            || lower.contains("permission denied")
-            || lower.contains("accesso negato")
-        {
-            WorktreeErrorCode::WorktreeInUse
-        } else {
-            WorktreeErrorCode::GitCommandFailed
-        };
-        return Err(WorktreeError::with_detail(
-            code,
-            crate::tr!("Git ha rifiutato la chiusura sicura del worktree; nessun --force e' stato usato", "Git refused the safe worktree close; no --force was used"),
-            detail,
-        ));
-    }
-    prune_worktrees(context)
+    git_remove_worktree(
+        context,
+        &root,
+        crate::tr!("Git ha rifiutato la chiusura sicura del worktree; nessun --force e' stato usato", "Git refused the safe worktree close; no --force was used"),
+    )
 }
 
 /// Controlla che l'aggiornamento del checkout da `from` a `to` non sovrascriva
@@ -3082,35 +3068,11 @@ fn remove_registered(
         remove_allowlist_copies(&canonical_path, allowlisted)?;
     }
 
-    let output = run_git(
-        &context.repository_root,
-        &[
-            OsString::from("worktree"),
-            OsString::from("remove"),
-            OsString::from("--"),
-            git_path_arg(&canonical_path),
-        ],
-    )?;
-    if !output.status.success() {
-        let detail = output_detail(&output);
-        let lower = detail.to_ascii_lowercase();
-        let code = if lower.contains("lock")
-            || lower.contains("in use")
-            || lower.contains("permission denied")
-            || lower.contains("accesso negato")
-        {
-            WorktreeErrorCode::WorktreeInUse
-        } else {
-            WorktreeErrorCode::GitCommandFailed
-        };
-        return Err(WorktreeError::with_detail(
-            code,
-            crate::tr!("Git ha rifiutato la rimozione sicura del worktree; nessun --force e' stato usato", "Git refused the safe worktree removal; no --force was used"),
-            detail,
-        ));
-    }
-
-    prune_worktrees(context)
+    git_remove_worktree(
+        context,
+        &canonical_path,
+        crate::tr!("Git ha rifiutato la rimozione sicura del worktree; nessun --force e' stato usato", "Git refused the safe worktree removal; no --force was used"),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -4434,6 +4396,7 @@ pub async fn worktree_attach_branch(
 mod tests {
     use super::*;
     use crate::process_tree::LaneProcessControl;
+    use crate::test_fs::{copy_dir_all, loose_head};
     use lane_integrate::WorktreeLandOutcome;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::LazyLock;
@@ -4503,57 +4466,10 @@ mod tests {
         fs::write(&config_path, current).expect("scrittura remote config");
     }
 
-    // Copia ricorsiva indipendente senza hard link o database di oggetti condivisi.
-    fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
-        fs::create_dir_all(dst)?;
-        for entry in fs::read_dir(src)? {
-            let entry = entry?;
-            let file_type = entry.file_type()?;
-            let from = entry.path();
-            let to = dst.join(entry.file_name());
-            if file_type.is_dir() {
-                copy_dir_all(&from, &to)?;
-            } else {
-                fs::copy(&from, &to)?;
-                if let Ok(meta) = fs::metadata(&to) {
-                    let mut perms = meta.permissions();
-                    if perms.readonly() {
-                        // Su Windows toglie il readonly; su Unix aggiunge solo il bit di scrittura del proprietario evitando world-writable.
-                        #[cfg(windows)]
-                        #[allow(clippy::permissions_set_readonly_false)]
-                        perms.set_readonly(false);
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            let mode = perms.mode();
-                            perms.set_mode(mode | 0o200);
-                        }
-                        let _ = fs::set_permissions(&to, perms);
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
     fn fast_rev_parse_head(cwd: &Path) -> Option<String> {
         let dot_git = cwd.join(".git");
         if dot_git.is_dir() {
-            let head_file = dot_git.join("HEAD");
-            let head = fs::read_to_string(head_file).ok()?;
-            let trimmed = head.trim();
-            if trimmed.len() == 40 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
-                return Some(trimmed.to_string());
-            }
-            if let Some(ref_rel) = trimmed.strip_prefix("ref: ") {
-                let ref_path = dot_git.join(ref_rel.trim());
-                if let Ok(content) = fs::read_to_string(ref_path) {
-                    let sha = content.trim();
-                    if sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()) {
-                        return Some(sha.to_string());
-                    }
-                }
-            }
+            return loose_head(&dot_git);
         } else if dot_git.is_file() {
             let content = fs::read_to_string(&dot_git).ok()?;
             if let Some(gd) = content.trim().strip_prefix("gitdir: ") {
@@ -4612,15 +4528,16 @@ mod tests {
         }
     }
 
+    /// Cartella temporanea vuota, riservata a questo processo di test.
+    fn fresh_container(label: &str) -> PathBuf {
+        let container = std::env::temp_dir().join(format!("omp-studio-worktrees-{}-{label}", std::process::id()));
+        let _ = fs::remove_dir_all(&container);
+        fs::create_dir_all(&container).expect("creazione container test");
+        container
+    }
+
     fn create_seed_repository(with_commit: bool) -> SeedRepository {
-        let label = if with_commit { "committed" } else { "unborn" };
-        let seed_container = std::env::temp_dir().join(format!(
-            "omp-studio-worktrees-seed-{}-{}",
-            std::process::id(),
-            label
-        ));
-        let _ = fs::remove_dir_all(&seed_container);
-        fs::create_dir_all(&seed_container).expect("creazione seed container");
+        let seed_container = fresh_container(if with_commit { "seed-committed" } else { "seed-unborn" });
         let root = seed_container.join("Repo Con Spazi");
         fs::create_dir_all(&root).expect("creazione seed root");
         test_git(&root, &["-c", "init.defaultRefFormat=files", "init", "--initial-branch=main", "--object-format=sha1"]);
@@ -4646,12 +4563,7 @@ mod tests {
     }
 
     fn create_seed_repository_with_remote() -> SeedRepository {
-        let seed_container = std::env::temp_dir().join(format!(
-            "omp-studio-worktrees-seed-{}-with-remote",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&seed_container);
-        fs::create_dir_all(&seed_container).expect("creazione seed container with remote");
+        let seed_container = fresh_container("seed-with-remote");
 
         let remote_bare = seed_container.join("bare_remote.git");
         test_git(
@@ -4704,14 +4616,7 @@ mod tests {
 
     fn repository(with_commit: bool) -> TestRepository {
         let seed = get_seed_repository(with_commit);
-        let sequence = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let container = std::env::temp_dir().join(format!(
-            "omp-studio-worktrees-{}-{}",
-            std::process::id(),
-            sequence
-        ));
-        let _ = fs::remove_dir_all(&container);
-        fs::create_dir_all(&container).expect("creazione container test");
+        let container = fresh_container(&TEST_COUNTER.fetch_add(1, Ordering::Relaxed).to_string());
         let root = container.join("Repo Con Spazi");
         copy_dir_all(&seed.root, &root).expect("copia isolata del seed repo");
         let nested = root.join("cartella con spazi");
@@ -4726,14 +4631,7 @@ mod tests {
 
     fn repository_with_remote() -> TestRepository {
         let seed = &*SEED_WITH_REMOTE;
-        let sequence = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let container = std::env::temp_dir().join(format!(
-            "omp-studio-worktrees-{}-{}",
-            std::process::id(),
-            sequence
-        ));
-        let _ = fs::remove_dir_all(&container);
-        fs::create_dir_all(&container).expect("creazione container test with remote");
+        let container = fresh_container(&TEST_COUNTER.fetch_add(1, Ordering::Relaxed).to_string());
 
         let remote_bare = container.join("bare_remote.git");
         copy_dir_all(seed.bare_remote.as_ref().unwrap(), &remote_bare)

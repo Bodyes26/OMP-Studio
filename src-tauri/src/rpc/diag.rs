@@ -17,8 +17,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::link::epoch_ms;
 use parking_lot::Mutex;
 use tauri::ipc::{Channel, InvokeResponseBody};
 
@@ -31,13 +31,6 @@ const TAURI_FETCH_PATH_BYTES: usize = 8192;
 /// Ultimi frame spediti conservati: bastano a vedere cosa e' stato
 /// spedito attorno all'ultimo indice consegnato.
 const RECENT_FRAMES: usize = 48;
-
-pub(super) fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
 
 #[derive(Clone, Copy)]
 struct SentFrame {
@@ -144,7 +137,7 @@ impl SinkStats {
         frame: String,
     ) -> bool {
         let bytes = frame.len();
-        let at_ms = now_ms();
+        let at_ms = epoch_ms();
         let index = self.frames_sent.fetch_add(1, Ordering::Relaxed);
         if bytes >= TAURI_FETCH_PATH_BYTES {
             self.fetch_path_frames.fetch_add(1, Ordering::Relaxed);
@@ -194,7 +187,7 @@ impl RpcStats {
     pub(super) fn stdout_line(&self, bytes: usize) {
         self.stdout_lines.fetch_add(1, Ordering::Relaxed);
         self.stdout_bytes.fetch_add(bytes as u64, Ordering::Relaxed);
-        self.last_stdout_ms.store(now_ms(), Ordering::Relaxed);
+        self.last_stdout_ms.store(epoch_ms(), Ordering::Relaxed);
     }
 
     pub(super) fn reader_exited(&self) {
@@ -202,19 +195,19 @@ impl RpcStats {
     }
 
     pub(super) fn stdin_write_started(&self) {
-        self.stdin_write_since_ms.store(now_ms(), Ordering::Relaxed);
+        self.stdin_write_since_ms.store(epoch_ms(), Ordering::Relaxed);
     }
 
     pub(super) fn stdin_write_finished(&self) {
         self.stdin_write_since_ms.store(0, Ordering::Relaxed);
         self.stdin_writes.fetch_add(1, Ordering::Relaxed);
-        self.last_stdin_ms.store(now_ms(), Ordering::Relaxed);
+        self.last_stdin_ms.store(epoch_ms(), Ordering::Relaxed);
     }
 
     pub(super) fn snapshot(&self) -> serde_json::Value {
         let since = self.stdin_write_since_ms.load(Ordering::Relaxed);
         serde_json::json!({
-            "nowMs": now_ms(),
+            "nowMs": epoch_ms(),
             "stdoutLines": self.stdout_lines.load(Ordering::Relaxed),
             "stdoutBytes": self.stdout_bytes.load(Ordering::Relaxed),
             "lastStdoutMs": self.last_stdout_ms.load(Ordering::Relaxed),
@@ -282,7 +275,7 @@ pub(super) fn write_hang_report(dir: &Path, report: &str) -> Result<PathBuf, Str
     for old in existing.iter().take(excess) {
         let _ = fs::remove_file(old);
     }
-    let path = dir.join(format!("rpc-hang-{}.json", now_ms()));
+    let path = dir.join(format!("rpc-hang-{}.json", epoch_ms()));
     fs::write(&path, report).map_err(|error| {
         crate::tr!(
             format!("Scrittura del rapporto: {}", error),

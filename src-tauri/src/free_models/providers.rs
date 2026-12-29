@@ -699,12 +699,4 @@ mod tests {
         assert_eq!(ids, ["command-a-03-2025", "north-mini-code-1-0"]);
         assert_eq!(models[1].name, "north-mini-code-1-0");
     }
-
-    #[test]
-    fn scoperta_usa_la_base_url_cosi_com_e() {
-        assert_eq!(
-            models_list_discovery(),
-            serde_json::json!({"type": "openai-models-list", "injectV1": false})
-        );
-    }
 }

@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use super::auth::get_saved_token;
+use super::auth::{get_saved_token, http_client};
 
 /// `owner/repo` con i soli caratteri ammessi da GitHub: lo slug arriva da un
 /// indirizzo git e finisce in un URL dell'API.
@@ -27,10 +27,7 @@ fn valid_slug(slug: &str) -> bool {
 #[tauri::command]
 pub async fn github_canonical_repo(slug: String) -> Result<Option<String>, String> {
     if !valid_slug(&slug) { return Ok(None); }
-    let Ok(client) = reqwest::Client::builder()
-        .user_agent("OMP-Studio")
-        .timeout(Duration::from_secs(10))
-        .build() else { return Ok(None) };
+    let Ok(client) = http_client(Some(Duration::from_secs(10))) else { return Ok(None) };
     let mut request = client.get(format!("https://api.github.com/repos/{slug}"));
     if let Some(token) = get_saved_token() { request = request.bearer_auth(token); }
     let Ok(response) = request.send().await else { return Ok(None) };

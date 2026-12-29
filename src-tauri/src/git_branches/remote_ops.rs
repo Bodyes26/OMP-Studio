@@ -8,7 +8,7 @@ use std::path::Path;
 
 use super::error::{network_error, output_detail, GitOpError, GitOpErrorCode};
 use super::{
-    conflict_paths, current_branch, operation_in, ref_exists, repo_root, rev_parse, run_git,
+    conflict_paths, current_branch, operation_in, repo_root, rev_parse, run_git,
     run_git_with_timeout, stdout_text,
 };
 
@@ -234,12 +234,13 @@ pub(crate) fn pull(workspace_path: &str, strategy: PullStrategy) -> Result<PullR
             crate::git_state::invalidate(&root);
             finish(PullOutcome::FastForward, Vec::new())
         }
-        PullStrategy::Rebase => {
-            let output = run_git_with_timeout(
-                workspace,
-                &["rebase", "--autostash", &upstream],
-                crate::git_env::LOCAL_HOOK_TIMEOUT,
-            )?;
+        PullStrategy::Rebase | PullStrategy::Merge => {
+            let (args, outcome): (&[&str], _) = if strategy == PullStrategy::Rebase {
+                (&["rebase", "--autostash", &upstream], PullOutcome::Rebased)
+            } else {
+                (&["merge", "--no-edit", "--autostash", &upstream], PullOutcome::Merged)
+            };
+            let output = run_git_with_timeout(workspace, args, crate::git_env::LOCAL_HOOK_TIMEOUT)?;
             if !output.status.success() {
                 return pull_failure(workspace, &root, &upstream, &output);
             }
@@ -247,24 +248,17 @@ pub(crate) fn pull(workspace_path: &str, strategy: PullStrategy) -> Result<PullR
                 return Ok(result);
             }
             crate::git_state::invalidate(&root);
-            finish(PullOutcome::Rebased, Vec::new())
-        }
-        PullStrategy::Merge => {
-            let output = run_git_with_timeout(
-                workspace,
-                &["merge", "--no-edit", "--autostash", &upstream],
-                crate::git_env::LOCAL_HOOK_TIMEOUT,
-            )?;
-            if !output.status.success() {
-                return pull_failure(workspace, &root, &upstream, &output);
-            }
-            if let Some(result) = autostash_conflict(workspace, &root, &upstream)? {
-                return Ok(result);
-            }
-            crate::git_state::invalidate(&root);
-            finish(PullOutcome::Merged, Vec::new())
+            finish(outcome, Vec::new())
         }
     }
+}
+
+fn autostash_detail() -> String {
+    crate::tr!(
+        "Le modifiche non committate sono nello stash `autostash`: risolvi i conflitti e riapplica lo stash",
+        "Your uncommitted changes are in the `autostash` stash: resolve the conflicts and re-apply the stash"
+    )
+    .to_string()
 }
 
 /// Con `--autostash` un conflitto nel riapplicare le modifiche locali esce con
@@ -285,13 +279,7 @@ fn autostash_conflict(
     Ok(Some(PullResult {
         result: PullOutcome::Conflict,
         conflicts,
-        detail: Some(
-            crate::tr!(
-                "Le modifiche non committate sono nello stash `autostash`: risolvi i conflitti e riapplica lo stash",
-                "Your uncommitted changes are in the `autostash` stash: resolve the conflicts and re-apply the stash"
-            )
-            .to_string(),
-        ),
+        detail: Some(autostash_detail()),
         ahead,
         behind,
     }))
@@ -313,13 +301,7 @@ fn pull_failure(
         let (ahead, behind) = ahead_behind(workspace, upstream)?;
         // Senza operazione in corso il conflitto viene dall'autostash (git
         // esce 0 ma i marcatori restano): l'utente deve sapere dello stash.
-        let detail = operation_in(workspace).is_none().then(|| {
-            crate::tr!(
-                "Le modifiche non committate sono nello stash `autostash`: risolvi i conflitti e riapplica lo stash",
-                "Your uncommitted changes are in the `autostash` stash: resolve the conflicts and re-apply the stash"
-            )
-            .to_string()
-        });
+        let detail = operation_in(workspace).is_none().then(autostash_detail);
         return Ok(PullResult {
             result: PullOutcome::Conflict,
             conflicts,
@@ -403,13 +385,7 @@ pub(crate) fn push(
     let workspace = Path::new(workspace_path);
     let root = repo_root(workspace)?;
     let branch = branch.trim();
-    if !ref_exists(&root, &format!("refs/heads/{branch}")) {
-        return Err(GitOpError::with_detail(
-            GitOpErrorCode::NotFound,
-            crate::tr!("Il ramo non esiste", "The branch does not exist"),
-            branch.to_string(),
-        ));
-    }
+    super::ensure_branch_exists(&root, branch)?;
     let Some(remote) = resolve_push_remote(&root, branch, remote) else {
         return Err(GitOpError::new(
             GitOpErrorCode::NoRemote,

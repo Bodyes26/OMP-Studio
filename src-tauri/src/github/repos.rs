@@ -12,7 +12,8 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 use super::auth::{
-    capture_with_timeout, find_authorized_gh_binary, get_saved_token, run_blocking, GIT_GH_TIMEOUT,
+    api_get, capture_with_timeout, find_authorized_gh_binary, get_saved_token, http_client,
+    run_blocking, GIT_GH_TIMEOUT,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,24 +43,16 @@ pub struct GithubRemoteRepo {
 /// Estrae owner e nome repo da un URL GitHub (HTTPS o SSH).
 pub fn parse_github_url(url: &str) -> Option<(String, String)> {
     let trimmed = url.trim().trim_end_matches(".git");
-    // Formato SSH: git@github.com:owner/repo
-    if let Some(idx) = trimmed.find("github.com:") {
-        let path = &trimmed[idx + 11..];
-        let mut parts = path.split('/');
-        let owner = parts.next()?.trim();
-        let repo = parts.next()?.trim();
-        if !owner.is_empty() && !repo.is_empty() {
-            return Some((owner.to_string(), repo.to_string()));
-        }
-    }
-    // Formato HTTPS/SSH URL: https://github.com/owner/repo o ssh://git@github.com/owner/repo
-    if let Some(idx) = trimmed.find("github.com/") {
-        let path = &trimmed[idx + 11..];
-        let mut parts = path.split('/');
-        let owner = parts.next()?.trim();
-        let repo = parts.next()?.trim();
-        if !owner.is_empty() && !repo.is_empty() {
-            return Some((owner.to_string(), repo.to_string()));
+    // Prima il formato SSH (git@github.com:owner/repo), poi gli URL
+    // (https://github.com/owner/repo o ssh://git@github.com/owner/repo).
+    for marker in ["github.com:", "github.com/"] {
+        if let Some((_, path)) = trimmed.split_once(marker) {
+            let mut parts = path.split('/');
+            let owner = parts.next()?.trim();
+            let repo = parts.next()?.trim();
+            if !owner.is_empty() && !repo.is_empty() {
+                return Some((owner.to_string(), repo.to_string()));
+            }
         }
     }
     None
@@ -204,6 +197,39 @@ struct GhApiRepo {
     updated_at: Option<String>,
 }
 
+impl From<GhCliRepo> for GithubRemoteRepo {
+    fn from(r: GhCliRepo) -> Self {
+        Self {
+            name: r.name,
+            full_name: r.name_with_owner,
+            is_private: r.is_private,
+            description: r.description,
+            url: r.url,
+            ssh_url: r.ssh_url,
+            default_branch: r
+                .default_branch_ref
+                .map(|b| b.name)
+                .unwrap_or_else(|| "main".to_string()),
+            updated_at: r.updated_at.unwrap_or_default(),
+        }
+    }
+}
+
+impl From<GhApiRepo> for GithubRemoteRepo {
+    fn from(r: GhApiRepo) -> Self {
+        Self {
+            name: r.name,
+            full_name: r.full_name,
+            is_private: r.private,
+            description: r.description,
+            url: r.html_url,
+            ssh_url: r.ssh_url,
+            default_branch: r.default_branch.unwrap_or_else(|| "main".to_string()),
+            updated_at: r.updated_at.unwrap_or_default(),
+        }
+    }
+}
+
 /// Recupera l'elenco dei repository GitHub dell'utente.
 #[tauri::command]
 pub async fn github_list_remote_repos(limit: Option<u32>) -> Result<Vec<GithubRemoteRepo>, String> {
@@ -229,24 +255,7 @@ pub async fn github_list_remote_repos(limit: Option<u32>) -> Result<Vec<GithubRe
             return None;
         }
         let items = serde_json::from_slice::<Vec<GhCliRepo>>(&out.stdout).ok()?;
-        Some(
-            items
-                .into_iter()
-                .map(|r| GithubRemoteRepo {
-                    name: r.name,
-                    full_name: r.name_with_owner,
-                    is_private: r.is_private,
-                    description: r.description,
-                    url: r.url,
-                    ssh_url: r.ssh_url,
-                    default_branch: r
-                        .default_branch_ref
-                        .map(|b| b.name)
-                        .unwrap_or_else(|| "main".to_string()),
-                    updated_at: r.updated_at.unwrap_or_default(),
-                })
-                .collect(),
-        )
+        Some(items.into_iter().map(Into::into).collect())
     })
     .await?;
     if let Some(mapped) = from_gh {
@@ -255,26 +264,11 @@ pub async fn github_list_remote_repos(limit: Option<u32>) -> Result<Vec<GithubRe
 
     // 2. Se gh CLI non ha risposto o non è presente, prova con token PAT salvato
     if let Some(token) = get_saved_token() {
-        let client = reqwest::Client::builder()
-            .user_agent("OMP-Studio")
-            .build()
-            .map_err(|e| e.to_string())?;
-
         let url = format!(
             "https://api.github.com/user/repos?per_page={}&sort=updated",
             lim.min(100)
         );
-        let res = client
-            .get(&url)
-            .bearer_auth(token)
-            .send()
-            .await
-            .map_err(|e| {
-                crate::tr!(
-                    format!("Richiesta API GitHub fallita: {e}"),
-                    format!("GitHub API request failed: {e}")
-                )
-            })?;
+        let res = api_get(&url, &token).await?;
 
         if !res.status().is_success() {
             return Err(crate::tr!(
@@ -293,21 +287,7 @@ pub async fn github_list_remote_repos(limit: Option<u32>) -> Result<Vec<GithubRe
                 )
             })?;
 
-        let mapped = items
-            .into_iter()
-            .map(|r| GithubRemoteRepo {
-                name: r.name,
-                full_name: r.full_name,
-                is_private: r.private,
-                description: r.description,
-                url: r.html_url,
-                ssh_url: r.ssh_url,
-                default_branch: r.default_branch.unwrap_or_else(|| "main".to_string()),
-                updated_at: r.updated_at.unwrap_or_default(),
-            })
-            .collect();
-
-        return Ok(mapped);
+        return Ok(items.into_iter().map(Into::into).collect());
     }
 
     Err(crate::tr!(
@@ -653,19 +633,7 @@ fn gh_create_repo(
     if let Ok(Some(info_out)) = capture_with_timeout(&mut info_cmd, GIT_GH_TIMEOUT) {
         if info_out.status.success() {
             if let Ok(r) = serde_json::from_slice::<GhCliRepo>(&info_out.stdout) {
-                return GhCreateOutcome::Created(Ok(GithubRemoteRepo {
-                    name: r.name,
-                    full_name: r.name_with_owner,
-                    is_private: r.is_private,
-                    description: r.description,
-                    url: r.url,
-                    ssh_url: r.ssh_url,
-                    default_branch: r
-                        .default_branch_ref
-                        .map(|b| b.name)
-                        .unwrap_or_else(|| "main".to_string()),
-                    updated_at: String::new(),
-                }));
+                return GhCreateOutcome::Created(Ok(r.into()));
             }
         }
     }
@@ -728,10 +696,7 @@ pub async fn github_create_repo(
         None => message,
     };
 
-    let client = reqwest::Client::builder()
-        .user_agent("OMP-Studio")
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = http_client(None).map_err(|e| e.to_string())?;
 
     let body = serde_json::json!({
         "name": name,
@@ -788,16 +753,7 @@ pub async fn github_create_repo(
             )
         })?;
 
-    Ok(GithubRemoteRepo {
-        name: r.name,
-        full_name: r.full_name,
-        is_private: r.private,
-        description: r.description,
-        url: r.html_url,
-        ssh_url: r.ssh_url,
-        default_branch: r.default_branch.unwrap_or_else(|| "main".to_string()),
-        updated_at: r.updated_at.unwrap_or_default(),
-    })
+    Ok(r.into())
 }
 
 /// Valida il nome di una nuova cartella progetto (e, se serve, di un repo GitHub).

@@ -14,6 +14,7 @@
 #[cfg(target_os = "windows")]
 mod imp {
     use std::sync::atomic::{AtomicU8, Ordering};
+    use crate::alerts::wide;
     use tauri::image::Image;
     use tauri::{Runtime, Window};
 
@@ -33,8 +34,8 @@ mod imp {
         };
 
         let subkey =
-            super::wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
-        let name = super::wide("SystemUsesLightTheme");
+            wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+        let name = wide("SystemUsesLightTheme");
         let mut value: u32 = 0;
         let mut size = std::mem::size_of::<u32>() as u32;
         let status = unsafe {
@@ -68,15 +69,6 @@ mod imp {
             eprintln!("[WindowIcon] set_icon: {err}");
         }
     }
-}
-
-#[cfg(target_os = "windows")]
-fn wide(value: &str) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    std::ffi::OsStr::new(value)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect()
 }
 
 /// Allinea l'icona della finestra principale al colore attuale della taskbar.

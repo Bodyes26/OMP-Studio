@@ -15,9 +15,10 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+
+use crate::link::epoch_ms;
 
 /// Anche una macchina spenta per un po' non deve cambiare l'esito di un invio:
 /// la bozza e la ricevuta si conservano entrambe per 24 ore.
@@ -31,13 +32,6 @@ static DRAFTS_LOCK: Mutex<()> = Mutex::new(());
 
 fn lock(mutex: &Mutex<()>) -> std::sync::MutexGuard<'_, ()> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 /// Radice dei depositi della chat sulla macchina corrente.
@@ -177,10 +171,10 @@ pub(crate) fn record_prompt_response(
     let receipt = AdmissionReceipt {
         delivery_id: delivery_id.to_owned(),
         destination: target.destination(session_id),
-        at: now_ms(),
+        at: epoch_ms(),
         outcome: if success { "admitted" } else { "rejected" }.to_owned(),
     };
-    if let Err(error) = record_receipt_in(&root, receipt, now_ms()) {
+    if let Err(error) = record_receipt_in(&root, receipt, epoch_ms()) {
         crate::studio_log::warn("chat-receipts", format!("scrittura ricevuta fallita: {error}"));
     }
 }
@@ -188,7 +182,7 @@ pub(crate) fn record_prompt_response(
 #[tauri::command]
 pub fn chat_receipt_lookup(delivery_id: String) -> Result<Option<AdmissionReceipt>, String> {
     let Some(root) = root() else { return Ok(None) };
-    lookup_receipt_in(&root, &delivery_id, now_ms())
+    lookup_receipt_in(&root, &delivery_id, epoch_ms())
 }
 
 /// Bozza di un invio in attesa di conferma, solo sulla macchina di invio.
@@ -297,13 +291,13 @@ pub fn chat_draft_save(draft: ChatDraft) -> Result<(), String> {
     let Some(root) = root() else {
         return Err("Deposito delle bozze non inizializzato".to_string());
     };
-    save_draft_in(&root, draft, now_ms())
+    save_draft_in(&root, draft, epoch_ms())
 }
 
 #[tauri::command]
 pub fn chat_draft_list() -> Result<Vec<ChatDraft>, String> {
     let Some(root) = root() else { return Ok(Vec::new()) };
-    Ok(list_drafts_in(&root, now_ms()))
+    Ok(list_drafts_in(&root, epoch_ms()))
 }
 
 #[tauri::command]
@@ -484,7 +478,7 @@ mod tests {
             cwd: "/work/proj".into(),
         };
         record_prompt_response(&target, Some("S1"), "delivery-risposta", true);
-        let receipt = lookup_receipt_in(&root.join("chat-receipts"), "delivery-risposta", now_ms())
+        let receipt = lookup_receipt_in(&root.join("chat-receipts"), "delivery-risposta", epoch_ms())
             .unwrap()
             .expect("la ricevuta deve essere stata scritta");
         assert_eq!(receipt.outcome, "admitted");

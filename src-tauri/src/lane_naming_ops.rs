@@ -9,7 +9,6 @@
 //!    per non disturbare il flusso utente.
 
 use crate::directives_ops::EphemeralOutcome;
-use std::path::PathBuf;
 use std::time::Duration;
 use tauri::command;
 
@@ -196,11 +195,7 @@ pub async fn generate_lane_name(
 
     let user_prompt = "Genera il nome rispettando rigorosamente le regole indicate.";
 
-    let project = project_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from);
+    let project = crate::directives_ops::project_dir(project_path);
     let resolved_model =
         crate::directives_ops::resolve_assistant_model_for(project.as_deref(), None).await;
 

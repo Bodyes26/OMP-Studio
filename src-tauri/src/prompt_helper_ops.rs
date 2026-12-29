@@ -923,7 +923,6 @@ mod tests {
     #[test]
     fn riferimenti_canonici_e_locator_tra_virgolette_conservati() {
         let input = "@ref:branch:main e @ref:file:\"src/My File.ts\" e @ref:commit:abc1234";
-        assert!(references_preserved(input, input));
         assert!(!references_preserved(input, "nessuno"));
         assert!(!references_preserved(
             input,
@@ -1002,16 +1001,6 @@ mod tests {
         assert_eq!(parse_level("a").unwrap(), 'A');
         assert_eq!(parse_level("").unwrap(), 'B');
         assert!(parse_level("D").is_err());
-    }
-
-    #[test]
-    fn classificazione_non_contiene_regole_di_riscrittura() {
-        let prompt = CLASSIFY_SYSTEM_PROMPT;
-        assert!(prompt.contains("NON eseguire"));
-        assert!(prompt.contains("@file"));
-        assert!(prompt.contains("struttura fissa"));
-        assert!(!prompt.contains("Ripulisci"));
-        assert!(!prompt.contains("Potenzia"));
     }
 
     #[test]

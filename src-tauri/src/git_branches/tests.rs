@@ -39,6 +39,34 @@ fn fixture(tag: &str) -> Fixture {
     Fixture { container, root }
 }
 
+/// Repository su `main` con un commit pubblicato sul bare `remote.git`.
+fn origin_fixture(tag: &str, file: &str, content: &str) -> Fixture {
+    let fixture = fixture(tag);
+    let bare = fixture.container.join("remote.git");
+    init_bare(&bare);
+    let root = &fixture.root;
+    init_repo(root, "main");
+    git_in(root, &["remote", "add", "origin", &path_str(&bare)]);
+    write_file(root, file, content);
+    commit_all(root, "base");
+    git_in(root, &["push", "-q", "-u", "origin", "main"]);
+    fixture
+}
+
+/// Repository in checkout su `main`, con `feature` avanti di un commit.
+fn feature_fixture(tag: &str) -> Fixture {
+    let fixture = fixture(tag);
+    let root = &fixture.root;
+    init_repo(root, "main");
+    write_file(root, "file.txt", "base\n");
+    commit_all(root, "base");
+    git_in(root, &["checkout", "-q", "-b", "feature"]);
+    write_file(root, "feature.txt", "f\n");
+    commit_all(root, "feature");
+    git_in(root, &["checkout", "-q", "main"]);
+    fixture
+}
+
 fn git_command(cwd: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command
@@ -176,15 +204,8 @@ fn checkout_esterno_sposta_head_ma_non_il_worktree_delegato() {
 
 #[test]
 fn overview_espone_default_upstream_sparito_e_worktree() {
-    let fixture = fixture("overview");
-    let bare = fixture.container.join("remote.git");
-    init_bare(&bare);
-    init_repo(&fixture.root, "main");
+    let fixture = origin_fixture("overview", "tracked.txt", "contenuto\n");
     let root = &fixture.root;
-    git_in(root, &["remote", "add", "origin", &path_str(&bare)]);
-    write_file(root, "tracked.txt", "contenuto\n");
-    commit_all(root, "commit iniziale");
-    git_in(root, &["push", "-q", "-u", "origin", "main"]);
     git_in(root, &["remote", "set-head", "origin", "-a"]);
 
     git_in(root, &["checkout", "-q", "-b", "feature"]);
@@ -444,15 +465,9 @@ fn creazione_e_rinomina_conservano_la_configurazione_studio() {
 
 #[test]
 fn eliminazione_protegge_default_e_rami_occupati_e_conta_i_commit_non_integrati() {
-    let fixture = fixture("delete");
+    let fixture = origin_fixture("delete", "tracked.txt", "base\n");
     let bare = fixture.container.join("remote.git");
-    init_bare(&bare);
-    init_repo(&fixture.root, "main");
     let root = &fixture.root;
-    git_in(root, &["remote", "add", "origin", &path_str(&bare)]);
-    write_file(root, "tracked.txt", "base\n");
-    commit_all(root, "base");
-    git_in(root, &["push", "-q", "-u", "origin", "main"]);
 
     git_in(root, &["checkout", "-q", "-b", "feature"]);
     write_file(root, "feature.txt", "f\n");
@@ -625,15 +640,9 @@ fn clone_from(bare: &Path, target: &Path) {
 
 #[test]
 fn pull_fast_forward_divergenza_e_conflitto_di_rebase() {
-    let fixture = fixture("pull");
+    let fixture = origin_fixture("pull", "file.txt", "uno\n");
     let bare = fixture.container.join("remote.git");
-    init_bare(&bare);
-    init_repo(&fixture.root, "main");
     let a = &fixture.root;
-    git_in(a, &["remote", "add", "origin", &path_str(&bare)]);
-    write_file(a, "file.txt", "uno\n");
-    commit_all(a, "base");
-    git_in(a, &["push", "-q", "-u", "origin", "main"]);
 
     let b = fixture.container.join("clone-b");
     clone_from(&bare, &b);
@@ -679,15 +688,9 @@ fn pull_fast_forward_divergenza_e_conflitto_di_rebase() {
 
 #[test]
 fn push_pubblica_imposta_upstream_e_riconosce_il_rifiuto_non_ff() {
-    let fixture = fixture("push");
+    let fixture = origin_fixture("push", "file.txt", "base\n");
     let bare = fixture.container.join("remote.git");
-    init_bare(&bare);
-    init_repo(&fixture.root, "main");
     let a = &fixture.root;
-    git_in(a, &["remote", "add", "origin", &path_str(&bare)]);
-    write_file(a, "file.txt", "base\n");
-    commit_all(a, "base");
-    git_in(a, &["push", "-q", "-u", "origin", "main"]);
     git_in(a, &["branch", "pub"]);
 
     let result = remote_ops::push(&path_str(a), "pub", None, true, false).expect("publish");
@@ -835,15 +838,9 @@ fn merge_in_place_lascia_il_conflitto_da_risolvere_e_si_annulla() {
 
 #[test]
 fn track_crea_un_ramo_locale_che_segue_il_remoto() {
-    let fixture = fixture("track");
+    let fixture = origin_fixture("track", "file.txt", "base\n");
     let bare = fixture.container.join("remote.git");
-    init_bare(&bare);
-    init_repo(&fixture.root, "main");
     let a = &fixture.root;
-    git_in(a, &["remote", "add", "origin", &path_str(&bare)]);
-    write_file(a, "file.txt", "base\n");
-    commit_all(a, "base");
-    git_in(a, &["push", "-q", "-u", "origin", "main"]);
 
     let b = fixture.container.join("clone-b");
     clone_from(&bare, &b);
@@ -987,15 +984,8 @@ fn squash_merge_in_place_si_continua_e_si_annulla_conservando_il_lavoro_estraneo
 
 #[test]
 fn merge_into_squash_scrive_la_ricevuta_e_il_ramo_diventa_eliminabile() {
-    let fixture = fixture("receipt");
-    init_repo(&fixture.root, "main");
+    let fixture = feature_fixture("receipt");
     let root = &fixture.root;
-    write_file(root, "file.txt", "base\n");
-    commit_all(root, "base");
-    git_in(root, &["checkout", "-q", "-b", "feature"]);
-    write_file(root, "feature.txt", "f\n");
-    commit_all(root, "feature");
-    git_in(root, &["checkout", "-q", "main"]);
 
     let result = ops::merge_into(&path_str(root), "feature", "main", MergeMode::Squash, None)
         .expect("squash");
@@ -1054,15 +1044,9 @@ fn la_ricevuta_non_autorizza_la_perdita_di_commit_successivi() {
 
 #[test]
 fn pull_rebase_con_autostash_conflittuale_lo_dichiara_e_commit_rifiuta_i_conflitti() {
-    let fixture = fixture("autostash");
+    let fixture = origin_fixture("autostash", "file.txt", "uno\n");
     let bare = fixture.container.join("remote.git");
-    init_bare(&bare);
-    init_repo(&fixture.root, "main");
     let a = &fixture.root;
-    git_in(a, &["remote", "add", "origin", &path_str(&bare)]);
-    write_file(a, "file.txt", "uno\n");
-    commit_all(a, "base");
-    git_in(a, &["push", "-q", "-u", "origin", "main"]);
 
     let b = fixture.container.join("clone-b");
     clone_from(&bare, &b);
@@ -1146,15 +1130,8 @@ fn commit_con_esclusioni_relative_alla_radice_anche_da_una_sottocartella() {
 
 #[test]
 fn merge_into_accetta_una_base_remota_solo_se_il_ramo_locale_esiste() {
-    let fixture = fixture("remote-base");
-    let bare = fixture.container.join("remote.git");
-    init_bare(&bare);
-    init_repo(&fixture.root, "main");
+    let fixture = origin_fixture("remote-base", "file.txt", "base\n");
     let root = &fixture.root;
-    git_in(root, &["remote", "add", "origin", &path_str(&bare)]);
-    write_file(root, "file.txt", "base\n");
-    commit_all(root, "base");
-    git_in(root, &["push", "-q", "-u", "origin", "main"]);
     git_in(root, &["checkout", "-q", "-b", "feature", "origin/main"]);
     write_file(root, "feature.txt", "f\n");
     commit_all(root, "feature");
@@ -1205,15 +1182,8 @@ fn delete_con_un_tag_omonimo_non_crede_integrato_il_ramo() {
 
 #[test]
 fn merge_into_non_e_bloccato_da_file_non_tracciati_nel_checkout() {
-    let fixture = fixture("merge-untracked");
-    init_repo(&fixture.root, "main");
+    let fixture = feature_fixture("merge-untracked");
     let root = &fixture.root;
-    write_file(root, "file.txt", "base\n");
-    commit_all(root, "base");
-    git_in(root, &["checkout", "-q", "-b", "feature"]);
-    write_file(root, "feature.txt", "f\n");
-    commit_all(root, "feature");
-    git_in(root, &["checkout", "-q", "main"]);
     write_file(root, "appunti.txt", "non tracciato\n");
 
     let result = ops::merge_into(&path_str(root), "feature", "main", MergeMode::Ff, None)
@@ -1228,15 +1198,9 @@ fn merge_into_non_e_bloccato_da_file_non_tracciati_nel_checkout() {
 
 #[test]
 fn delete_remoto_usa_il_nome_dell_upstream_dopo_la_rinomina() {
-    let fixture = fixture("remote-delete");
+    let fixture = origin_fixture("remote-delete", "file.txt", "base\n");
     let bare = fixture.container.join("remote.git");
-    init_bare(&bare);
-    init_repo(&fixture.root, "main");
     let root = &fixture.root;
-    git_in(root, &["remote", "add", "origin", &path_str(&bare)]);
-    write_file(root, "file.txt", "base\n");
-    commit_all(root, "base");
-    git_in(root, &["push", "-q", "-u", "origin", "main"]);
     git_in(root, &["branch", "originale"]);
     git_in(root, &["push", "-q", "-u", "origin", "originale"]);
     ops::rename_branch(&path_str(root), "originale", "nuovo").expect("rinomina");
@@ -1269,15 +1233,9 @@ fn squash_senza_modifiche_e_up_to_date_e_non_lascia_lo_stato_aperto() {
 
 #[test]
 fn pull_lo_dice_quando_l_upstream_e_stato_cancellato_dopo_il_fetch() {
-    let fixture = fixture("pull-gone");
+    let fixture = origin_fixture("pull-gone", "file.txt", "base\n");
     let bare = fixture.container.join("remote.git");
-    init_bare(&bare);
-    init_repo(&fixture.root, "main");
     let a = &fixture.root;
-    git_in(a, &["remote", "add", "origin", &path_str(&bare)]);
-    write_file(a, "file.txt", "base\n");
-    commit_all(a, "base");
-    git_in(a, &["push", "-q", "-u", "origin", "main"]);
     git_in(a, &["checkout", "-q", "-b", "temp"]);
     write_file(a, "temp.txt", "t\n");
     commit_all(a, "temp");
@@ -1420,15 +1378,8 @@ fn merge_into_rifiuta_con_un_operazione_git_in_corso() {
 
 #[test]
 fn ricevuta_non_valida_se_il_target_non_contiene_piu_il_commit_integrato() {
-    let fixture = fixture("receipt-reset");
-    init_repo(&fixture.root, "main");
+    let fixture = feature_fixture("receipt-reset");
     let root = &fixture.root;
-    write_file(root, "file.txt", "base\n");
-    commit_all(root, "base");
-    git_in(root, &["checkout", "-q", "-b", "feature"]);
-    write_file(root, "feature.txt", "f\n");
-    commit_all(root, "feature");
-    git_in(root, &["checkout", "-q", "main"]);
     let main_before = branch_tip(root, "main");
     let feature_tip = branch_tip(root, "feature");
 
@@ -1453,15 +1404,8 @@ fn ricevuta_non_valida_se_il_target_non_contiene_piu_il_commit_integrato() {
 
 #[test]
 fn merge_manuale_non_cambia_il_target_registrato_della_corsia() {
-    let fixture = fixture("receipt-target");
-    init_repo(&fixture.root, "main");
+    let fixture = feature_fixture("receipt-target");
     let root = &fixture.root;
-    write_file(root, "file.txt", "base\n");
-    commit_all(root, "base");
-    git_in(root, &["checkout", "-q", "-b", "feature"]);
-    write_file(root, "feature.txt", "f\n");
-    commit_all(root, "feature");
-    git_in(root, &["checkout", "-q", "main"]);
     git_in(root, &["config", "branch.feature.ompStudioTargetBranch", "develop"]);
 
     ops::merge_into(&path_str(root), "feature", "main", MergeMode::Ff, None)

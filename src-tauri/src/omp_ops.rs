@@ -12,7 +12,11 @@ use std::process::Command;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::command;
-fn get_user_home() -> Option<String> {
+
+#[cfg(target_os = "windows")]
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+pub(crate) fn get_user_home() -> Option<String> {
     if let Ok(home) = std::env::var("HOME") {
         if !home.is_empty() {
             return Some(home);
@@ -673,10 +677,7 @@ fn usage_snapshot_sync() -> Result<UsageReport, String> {
     cmd.arg("usage").arg("--json");
 
     #[cfg(target_os = "windows")]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
     let _span = crate::perf_trace::span(
         "poll",
         crate::perf_trace::command_label(&omp_path, ["usage", "--json"]),
@@ -841,7 +842,7 @@ async fn fetch_and_publish_usage_locked() -> Result<UsageReport, String> {
             )
         })??;
     let extra = extra_usage_reports().await;
-    merge_extra_reports(&mut report.raw_json, extra, now_ms());
+    merge_extra_reports(&mut report.raw_json, extra, crate::link::epoch_ms());
     if let Some(obj) = report.raw_json.as_object_mut() {
         obj.insert("resetSettings".to_string(), read_reset_settings_sync());
     }
@@ -1164,10 +1165,7 @@ fn usage_reset_list_sync() -> Result<UsageReport, String> {
     cmd.arg("usage").arg("reset").arg("--json");
 
     #[cfg(target_os = "windows")]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
     let _span = crate::perf_trace::span(
         "poll",
         crate::perf_trace::command_label(&omp_path, ["usage", "reset", "--json"]),
@@ -1249,10 +1247,7 @@ fn usage_reset_redeem_sync(canonical_target: String) -> Result<UsageResetRedeemR
     cmd.arg("usage").arg("reset").arg(&canonical_target);
 
     #[cfg(target_os = "windows")]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
     let _span = crate::perf_trace::span(
         "action",
         crate::perf_trace::command_label(&omp_path, ["usage", "reset", canonical_target.as_str()]),
@@ -1329,13 +1324,6 @@ struct UsageSourceSpec {
 
 fn usage_source_default_enabled() -> bool {
     true
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 fn usage_sources_dir() -> Option<PathBuf> {
@@ -1475,10 +1463,7 @@ async fn run_usage_source(name: &str, spec: &UsageSourceSpec) -> Vec<serde_json:
     }
 
     #[cfg(target_os = "windows")]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
 
     let limit = Duration::from_secs(
         spec.timeout_sec
@@ -2858,10 +2843,7 @@ fn check_omp_update_sync() -> Result<OmpUpdateCheck, String> {
     let mut cmd = Command::new(&omp_path);
     cmd.arg("update").arg("--check");
     #[cfg(target_os = "windows")]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
     let _span = crate::perf_trace::span(
         "boot",
         crate::perf_trace::command_label(&omp_path, ["update", "--check"]),
@@ -2917,10 +2899,7 @@ fn run_omp_update_sync() -> Result<String, String> {
         }
     }
     #[cfg(target_os = "windows")]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
     let _span = crate::perf_trace::span(
         "boot",
         crate::perf_trace::command_label(&omp_path, ["update"]),
@@ -3301,10 +3280,7 @@ fn fetch_omp_changelog_sync() -> Result<String, String> {
     let mut cmd = Command::new(&omp_path);
     cmd.arg("--mode").arg("rpc");
     #[cfg(target_os = "windows")]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());

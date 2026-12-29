@@ -7,7 +7,6 @@
 
 use crate::directives_ops::EphemeralOutcome;
 use crate::lane_naming_ops::{clean_label, clean_short_label};
-use std::path::PathBuf;
 use std::time::Duration;
 use tauri::command;
 
@@ -61,11 +60,7 @@ pub async fn generate_task_title(
     if trimmed.is_empty() {
         return Ok(None);
     }
-    let project = project_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from);
+    let project = crate::directives_ops::project_dir(project_path);
     let mut context_md = String::from("# Testo del task:\n");
     context_md.extend(trimmed.chars().take(TITLE_PROMPT_MAX_CHARS));
 
@@ -93,15 +88,5 @@ pub async fn generate_task_title(
             clean_short_label(&text)
         }),
         _ => Ok(None),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_background_job_cancel_not_found() {
-        assert!(!background_job_cancel("nonexistent_job_123".to_string()));
     }
 }

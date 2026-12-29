@@ -16,6 +16,7 @@
 //! - Intercettazione nativa di `CloseRequested` ed `ExitRequested` prima di qualsiasi cleanup; cancellazione dell'uscita
 //!   non interrompe ne' killa alcun processo; uscita confermata esegue teardown ordinato.
 
+use crate::link::epoch_ms;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -126,7 +127,7 @@ const EXIT_GIVE_UP_MS: u64 = 10_000;
 /// Segna l'uscita in attesa di risposta e ne data l'inizio.
 fn mark_exit_pending() {
     EXIT_PENDING.store(true, Ordering::SeqCst);
-    EXIT_PENDING_SINCE_MS.store(now_epoch_ms(), Ordering::SeqCst);
+    EXIT_PENDING_SINCE_MS.store(epoch_ms(), Ordering::SeqCst);
 }
 
 /// L'uscita e' gia' stata chiesta e la WebView non ha risposto da almeno
@@ -136,14 +137,19 @@ fn exit_response_overdue() -> bool {
         return false;
     }
     let since = EXIT_PENDING_SINCE_MS.load(Ordering::SeqCst);
-    since != 0 && now_epoch_ms().saturating_sub(since) >= EXIT_GIVE_UP_MS
+    since != 0 && epoch_ms().saturating_sub(since) >= EXIT_GIVE_UP_MS
 }
 
-fn now_epoch_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+/// Chiede alla WebView di salvare e confermare l'uscita.
+fn emit_exit_requested(app: &AppHandle, auto: usize, interactive: usize) {
+    let _ = app.emit(
+        "desktop-presence://exit-requested",
+        serde_json::json!({
+            "totalJobs": auto + interactive,
+            "automationJobs": auto,
+            "interactiveJobs": interactive,
+        }),
+    );
 }
 
 fn is_exit_confirmed() -> bool {
@@ -154,7 +160,7 @@ fn is_exit_confirmed() -> bool {
     if expires == 0 {
         return true;
     }
-    if now_epoch_ms() > expires {
+    if epoch_ms() > expires {
         // Permesso scaduto (TTL superato senza che l'uscita o il restart abbiano avuto luogo)
         EXIT_CONFIRMED.store(false, Ordering::SeqCst);
         EXIT_CONFIRMED_EXPIRES_AT_MS.store(0, Ordering::SeqCst);
@@ -557,16 +563,8 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) -> bool {
                     return true;
                 }
                 let (auto, interactive) = get_active_counts();
-                let total = auto + interactive;
                 mark_exit_pending();
-                let _ = window.emit(
-                    "desktop-presence://exit-requested",
-                    serde_json::json!({
-                        "totalJobs": total,
-                        "automationJobs": auto,
-                        "interactiveJobs": interactive,
-                    }),
-                );
+                emit_exit_requested(window.app_handle(), auto, interactive);
                 return true;
             }
 
@@ -619,15 +617,7 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) -> bool {
             mark_exit_pending();
             let _ = show_main_window(app);
             let (auto, interactive) = get_active_counts();
-            let total = auto + interactive;
-            let _ = app.emit(
-                "desktop-presence://exit-requested",
-                serde_json::json!({
-                    "totalJobs": total,
-                    "automationJobs": auto,
-                    "interactiveJobs": interactive,
-                }),
-            );
+            emit_exit_requested(app, auto, interactive);
             true
         }
         // Click sull'icona nel Dock (o riapertura da Finder/Launchpad) con Studio
@@ -723,16 +713,8 @@ fn handle_tray_quit(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
     let (auto, interactive) = get_active_counts();
-    let total = auto + interactive;
     mark_exit_pending();
-    let _ = app.emit(
-        "desktop-presence://exit-requested",
-        serde_json::json!({
-            "totalJobs": total,
-            "automationJobs": auto,
-            "interactiveJobs": interactive,
-        }),
-    );
+    emit_exit_requested(app, auto, interactive);
     Ok(())
 }
 
@@ -890,16 +872,8 @@ pub fn desktop_presence_respond_close(
                 let _ = desktop_presence_update_settings(app.clone(), current);
             }
             let (auto, interactive) = get_active_counts();
-            let total = auto + interactive;
             mark_exit_pending();
-            let _ = app.emit(
-                "desktop-presence://exit-requested",
-                serde_json::json!({
-                    "totalJobs": total,
-                    "automationJobs": auto,
-                    "interactiveJobs": interactive,
-                }),
-            );
+            emit_exit_requested(&app, auto, interactive);
         }
         "cancel" => {
             // L'utente ha annullato la finestra di dialogo: non fare nulla
@@ -921,14 +895,7 @@ pub fn desktop_presence_request_exit(app: AppHandle) -> Result<ExitRequestOutcom
     let requires_confirmation = total > 0;
     if requires_confirmation {
         mark_exit_pending();
-        let _ = app.emit(
-            "desktop-presence://exit-requested",
-            serde_json::json!({
-                "totalJobs": total,
-                "automationJobs": auto,
-                "interactiveJobs": interactive,
-            }),
-        );
+        emit_exit_requested(&app, auto, interactive);
     }
     Ok(ExitRequestOutcome {
         requires_confirmation,
@@ -948,19 +915,12 @@ pub fn desktop_presence_prepare_exit(app: AppHandle) -> Result<ExitRequestOutcom
     let requires_confirmation = total > 0;
     if requires_confirmation {
         mark_exit_pending();
-        let _ = app.emit(
-            "desktop-presence://exit-requested",
-            serde_json::json!({
-                "totalJobs": total,
-                "automationJobs": auto,
-                "interactiveJobs": interactive,
-            }),
-        );
+        emit_exit_requested(&app, auto, interactive);
     } else {
         // Nessun lavoro: pre-autorizziamo l'uscita con TTL di 60 secondi affinche' installer/updater
         // possa procedere senza essere bloccato da on_run_event
         EXIT_CONFIRMED.store(true, Ordering::SeqCst);
-        EXIT_CONFIRMED_EXPIRES_AT_MS.store(now_epoch_ms() + 60_000, Ordering::SeqCst);
+        EXIT_CONFIRMED_EXPIRES_AT_MS.store(epoch_ms() + 60_000, Ordering::SeqCst);
         EXIT_PENDING.store(false, Ordering::SeqCst);
     }
     Ok(ExitRequestOutcome {
@@ -979,7 +939,7 @@ pub fn desktop_presence_prepare_exit(app: AppHandle) -> Result<ExitRequestOutcom
 pub fn desktop_presence_authorize_exit(_app: AppHandle, allow: bool) -> Result<(), String> {
     if allow {
         EXIT_CONFIRMED.store(true, Ordering::SeqCst);
-        EXIT_CONFIRMED_EXPIRES_AT_MS.store(now_epoch_ms() + 60_000, Ordering::SeqCst);
+        EXIT_CONFIRMED_EXPIRES_AT_MS.store(epoch_ms() + 60_000, Ordering::SeqCst);
         EXIT_PENDING.store(false, Ordering::SeqCst);
     } else {
         EXIT_CONFIRMED.store(false, Ordering::SeqCst);

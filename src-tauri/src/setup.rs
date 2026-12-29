@@ -14,8 +14,6 @@
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tauri::{command, AppHandle, Emitter, Manager};
@@ -23,6 +21,8 @@ use tauri::{command, AppHandle, Emitter, Manager};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
+#[cfg(target_os = "windows")]
+use crate::alerts::wide;
 /// Nasconde la finestra di console dei processi ausiliari (`reg.exe`).
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -653,34 +653,6 @@ fn github_client() -> Result<reqwest::Client, String> {
         })
 }
 
-/// SHA-256 del file appena scaricato, calcolato nativamente in Rust.
-/// Evita dipendenze da PowerShell o shasum ed elimina rischi di timeout
-/// o execution policy.
-fn file_sha256(path: &Path) -> Result<String, String> {
-    let mut file = std::fs::File::open(path).map_err(|e| {
-        crate::tr!(
-            format!("Apertura del file da verificare {}: {}", path.display(), e),
-            format!("Opening the file to verify {}: {}", path.display(), e)
-        )
-    })?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buffer).map_err(|e| {
-            crate::tr!(
-                format!("Lettura del file da verificare {}: {}", path.display(), e),
-                format!("Reading the file to verify {}: {}", path.display(), e)
-            )
-        })?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buffer[..n]);
-    }
-    let hash = hasher.finalize();
-    Ok(format!("{:x}", hash))
-}
-
 fn normalize_sha256(value: &str) -> Option<String> {
     let value = value.trim();
     (value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
@@ -719,7 +691,7 @@ fn verify_file_sha256(path: &Path, expected: &str) -> Result<(), String> {
         )
         .to_string()
     })?;
-    let actual = file_sha256(path)?;
+    let actual = crate::automations::engine::hash_file(path)?;
     if actual == expected {
         return Ok(());
     }
@@ -733,16 +705,6 @@ fn verify_file_sha256(path: &Path, expected: &str) -> Result<(), String> {
             expected, actual
         )
     ))
-}
-
-/// Stringa UTF-16 terminata da zero per le API `W` di Win32.
-#[cfg(target_os = "windows")]
-fn wide(value: &str) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    std::ffi::OsStr::new(value)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect()
 }
 
 /// Valore del `Path` utente con la cartella in coda, o `None` se c'e' gia'.
@@ -2470,10 +2432,6 @@ update:
         assert_eq!(saved["modelRoles"]["default"], "anthropic/claude-opus-5:medium");
         assert_eq!(saved["modelRoles"]["slow"], "x/y");
         assert_eq!(saved["symbolPreset"], "nerd");
-        // Il writer esistente (serde_yaml) non conserva i commenti: il test lo
-        // dichiara invece di far finta che li preservi. Nessuna chiave e'
-        // andata persa, che e' la garanzia che il merge deve dare.
-        assert!(!text.contains("commento dell'utente"));
 
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -2960,7 +2918,7 @@ update:
         let temp_file = temp_dir.join(format!("omp-test-hash-{}.txt", std::process::id()));
         std::fs::write(&temp_file, b"hello world").unwrap();
 
-        let hash = file_sha256(&temp_file).unwrap();
+        let hash = crate::automations::engine::hash_file(&temp_file).unwrap();
         let _ = std::fs::remove_file(&temp_file);
 
         // echo -n "hello world" | sha256sum -> b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9

@@ -178,13 +178,7 @@ pub(crate) fn switch_branch(project_path: &str, branch: &str) -> Result<(), GitO
             crate::tr!("Nome del ramo non valido", "Invalid branch name"),
         ));
     }
-    if !ref_exists(&root, &format!("refs/heads/{branch}")) {
-        return Err(GitOpError::with_detail(
-            GitOpErrorCode::NotFound,
-            crate::tr!("Il ramo non esiste", "The branch does not exist"),
-            branch.to_string(),
-        ));
-    }
+    super::ensure_branch_exists(&root, branch)?;
     if current_branch(&primary).as_deref() == Some(branch) {
         return Ok(());
     }
@@ -302,13 +296,7 @@ pub(crate) fn rename_branch(project_path: &str, from: &str, to: &str) -> Result<
     let root = repo_root(Path::new(project_path))?;
     let from = from.trim();
     let to = to.trim();
-    if !ref_exists(&root, &format!("refs/heads/{from}")) {
-        return Err(GitOpError::with_detail(
-            GitOpErrorCode::NotFound,
-            crate::tr!("Il ramo non esiste", "The branch does not exist"),
-            from.to_string(),
-        ));
-    }
+    super::ensure_branch_exists(&root, from)?;
     if stable_name_invalid(&root, to)? {
         return Err(GitOpError::with_detail(
             GitOpErrorCode::InvalidName,
@@ -348,13 +336,7 @@ pub(crate) fn delete_branch(
     let project = Path::new(project_path);
     let root = repo_root(project)?;
     let name = name.trim();
-    if !ref_exists(&root, &format!("refs/heads/{name}")) {
-        return Err(GitOpError::with_detail(
-            GitOpErrorCode::NotFound,
-            crate::tr!("Il ramo non esiste", "The branch does not exist"),
-            name.to_string(),
-        ));
-    }
+    super::ensure_branch_exists(&root, name)?;
     let protected = |reason: &str, detail: Option<String>| {
         GitOpError::with_detail(
             GitOpErrorCode::Protected,
@@ -630,13 +612,7 @@ pub(crate) fn set_base(
 ) -> Result<(), GitOpError> {
     let root = repo_root(Path::new(project_path))?;
     let branch = branch.trim();
-    if !ref_exists(&root, &format!("refs/heads/{branch}")) {
-        return Err(GitOpError::with_detail(
-            GitOpErrorCode::NotFound,
-            crate::tr!("Il ramo non esiste", "The branch does not exist"),
-            branch.to_string(),
-        ));
-    }
+    super::ensure_branch_exists(&root, branch)?;
     let key = format!("branch.{branch}.ompStudioBaseRef");
     match base_ref.map(str::trim).filter(|value| !value.is_empty()) {
         Some(base) => {

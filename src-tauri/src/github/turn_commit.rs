@@ -269,7 +269,7 @@ pub(crate) fn capture_git_with_timeout(
     input: Option<&[u8]>,
     timeout: Duration,
 ) -> std::io::Result<Option<std::process::Output>> {
-    use std::io::{Read, Write};
+    use std::io::Write;
 
     cmd.stdin(if input.is_some() {
         Stdio::piped()
@@ -297,24 +297,8 @@ pub(crate) fn capture_git_with_timeout(
         })
     });
 
-    // Le pipe si drenano su thread dedicati: riempiendosi bloccherebbero il
-    // figlio prima ancora che la scadenza potesse scattare.
-    let mut stdout_pipe = child.stdout.take();
-    let mut stderr_pipe = child.stderr.take();
-    let stdout_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(pipe) = stdout_pipe.as_mut() {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let stderr_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(pipe) = stderr_pipe.as_mut() {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
+    let stdout_reader = crate::directives_ops::drain_pipe(child.stdout.take());
+    let stderr_reader = crate::directives_ops::drain_pipe(child.stderr.take());
 
     let deadline = Instant::now() + timeout;
     #[cfg(target_os = "windows")]
@@ -699,12 +683,18 @@ fn retry_on_lock<T>(mut run: impl FnMut() -> Result<T, String>) -> Result<T, Str
     last
 }
 
-fn add_with_lock_retry(dir: &Path, paths: &[&str]) -> Result<String, String> {
+/// Percorsi separati da NUL per `--pathspec-from-file=- --pathspec-file-nul`.
+fn nul_paths(paths: &[&str]) -> Vec<u8> {
     let mut input = Vec::with_capacity(paths.iter().map(|path| path.len() + 1).sum());
     for path in paths {
         input.extend_from_slice(path.as_bytes());
         input.push(0);
     }
+    input
+}
+
+fn add_with_lock_retry(dir: &Path, paths: &[&str]) -> Result<String, String> {
+    let input = nul_paths(paths);
     // Anche `git add` esegue un hook (`post-index-change`): un progetto puo'
     // metterci codice che legge o muove file mentre il turno sta ancora
     // lavorando, quindi il processo punta `core.hooksPath` a una cartella che
@@ -731,11 +721,7 @@ fn add_with_lock_retry(dir: &Path, paths: &[&str]) -> Result<String, String> {
 /// non esiste (S11-G4). Vale solo per questo processo: i commit espliciti
 /// dell'utente conservano hook e firma.
 fn commit_with_lock_retry(dir: &Path, paths: &[&str], message: &str) -> Result<String, String> {
-    let mut input = Vec::with_capacity(paths.iter().map(|path| path.len() + 1).sum());
-    for path in paths {
-        input.extend_from_slice(path.as_bytes());
-        input.push(0);
-    }
+    let input = nul_paths(paths);
     let hooks = no_hooks_path(dir);
     let args = [
         "-c",
@@ -1048,6 +1034,17 @@ mod tests {
                 std::fs::create_dir_all(parent).unwrap();
             }
             std::fs::write(self.0.join(file), content).unwrap();
+        }
+        /// Installa un hook che lascia un segno in `.git` e rifiuta il commit.
+        fn failing_hook(&self, name: &str) {
+            let hook = self.0.join(".git/hooks").join(name);
+            std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+            std::fs::write(&hook, HOOK_CHE_FALLISCE).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
         }
         fn commit_all(&self, message: &str) {
             self.run(&["add", "-A"]);
@@ -1513,14 +1510,7 @@ mod tests {
         let repo = TempRepo::new();
         repo.write("a.txt", "a");
         repo.commit_all("base");
-        let hook = repo.0.join(".git/hooks/pre-commit");
-        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        std::fs::write(&hook, HOOK_CHE_FALLISCE).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        repo.failing_hook("pre-commit");
         let baseline = snapshot(&repo.0).unwrap();
         repo.write("a.txt", "cambiato");
         let result = blocking_commit(&repo.0, &baseline, "Studio · Mac · chat");
@@ -1547,17 +1537,8 @@ mod tests {
         let repo = TempRepo::new();
         repo.write("a.txt", "a");
         repo.commit_all("base");
-        let hooks = repo.0.join(".git/hooks");
-        std::fs::create_dir_all(&hooks).unwrap();
-        for name in ["pre-commit", "post-commit"] {
-            let hook = hooks.join(name);
-            std::fs::write(&hook, HOOK_CHE_FALLISCE).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
-        }
+        repo.failing_hook("pre-commit");
+        repo.failing_hook("post-commit");
         let baseline = snapshot(&repo.0).unwrap();
         repo.write("a.txt", "cambiato");
         let result = blocking_commit(&repo.0, &baseline, "Studio · Mac · chat");
@@ -1577,14 +1558,7 @@ mod tests {
         let repo = TempRepo::new();
         repo.write("a.txt", "a");
         repo.commit_all("base");
-        let hook = repo.0.join(".git/hooks/pre-commit");
-        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        std::fs::write(&hook, HOOK_CHE_FALLISCE).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        repo.failing_hook("pre-commit");
         repo.write("a.txt", "cambiato");
         repo.run(&["add", "a.txt"]);
         let mut cmd = Command::new("git");
@@ -1608,14 +1582,7 @@ mod tests {
         let repo = TempRepo::new();
         repo.write("a.txt", "a");
         repo.commit_all("base");
-        let hook = repo.0.join(".git/hooks/post-index-change");
-        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        std::fs::write(&hook, HOOK_CHE_FALLISCE).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        repo.failing_hook("post-index-change");
         let baseline = snapshot(&repo.0).unwrap();
         repo.write("nuovo.txt", "nuovo");
         let result = blocking_commit(&repo.0, &baseline, "Studio · Mac · chat");

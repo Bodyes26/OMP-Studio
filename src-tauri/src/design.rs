@@ -90,11 +90,7 @@ fn studio_home() -> Option<PathBuf> {
     if let Ok(home) = std::env::var("OMP_STUDIO_DESIGN_TEST_HOME") {
         return Some(PathBuf::from(home));
     }
-    if cfg!(target_os = "windows") {
-        Some(PathBuf::from(std::env::var("LOCALAPPDATA").ok()?).join("omp-studio"))
-    } else {
-        Some(PathBuf::from(std::env::var("HOME").ok()?).join(".omp-studio"))
-    }
+    crate::previews::studio_home()
 }
 
 /// Repository del progetto: cartella di lavoro, repository comune (le corsie

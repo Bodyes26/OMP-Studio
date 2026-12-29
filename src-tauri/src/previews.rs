@@ -15,15 +15,28 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
+/// Cartella di Studio che contiene gli scambi con le estensioni.
+pub(crate) fn studio_home() -> Option<PathBuf> {
+    if cfg!(target_os = "windows") {
+        Some(PathBuf::from(std::env::var("LOCALAPPDATA").ok()?).join("omp-studio"))
+    } else {
+        Some(PathBuf::from(std::env::var("HOME").ok()?).join(".omp-studio"))
+    }
+}
+
 /// Cartella di scambio condivisa con l'estensione.
 pub fn previews_dir() -> Option<PathBuf> {
-    if cfg!(target_os = "windows") {
-        let local = std::env::var("LOCALAPPDATA").ok()?;
-        Some(PathBuf::from(local).join("omp-studio").join("previews"))
-    } else {
-        let home = std::env::var("HOME").ok()?;
-        Some(PathBuf::from(home).join(".omp-studio").join("previews"))
-    }
+    Some(studio_home()?.join("previews"))
+}
+
+/// Campo di testo di un file di scambio, vuoto se manca.
+pub(crate) fn text_field(value: &serde_json::Value, key: &str) -> String {
+    value.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string()
+}
+
+/// Identificatore facoltativo di un file di scambio: vuoto vale assente.
+pub(crate) fn optional_id(value: &serde_json::Value, key: &str) -> Option<String> {
+    Some(text_field(value, key).trim().to_string()).filter(|id| !id.is_empty())
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -61,11 +74,7 @@ fn read_preview(path: &std::path::Path) -> Option<PreviewPayload> {
         .and_then(|v| v.as_str())
         .unwrap_or_else(|| crate::tr!("Prototipo", "Prototype"))
         .to_string();
-    let file_path = value
-        .get("file_path")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    let file_path = text_field(&value, "file_path");
     let design_id = value
         .get("design_id")
         .and_then(|v| v.as_str())
@@ -77,26 +86,6 @@ fn read_preview(path: &std::path::Path) -> Option<PreviewPayload> {
     if file_path.trim().is_empty() && (design_id.is_none() || render) {
         return None;
     }
-    let cwd = value
-        .get("cwd")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let session_id = value
-        .get("session_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let lane_id = value
-        .get("lane_id")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let project_id = value
-        .get("project_id")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
     let snapshot = value
         .get("snapshot")
         .and_then(|v| v.as_bool())
@@ -105,10 +94,10 @@ fn read_preview(path: &std::path::Path) -> Option<PreviewPayload> {
         id,
         title,
         file_path,
-        cwd,
-        session_id,
-        lane_id,
-        project_id,
+        cwd: text_field(&value, "cwd"),
+        session_id: text_field(&value, "session_id"),
+        lane_id: optional_id(&value, "lane_id"),
+        project_id: optional_id(&value, "project_id"),
         snapshot,
         design_id,
         render,

@@ -2833,12 +2833,11 @@ pub(crate) async fn host_info(client: &reqwest::Client, relay: &str, credential:
     info.iroh_relay.filter(|value| !value.trim().is_empty())
 }
 
-/// Codice per un nuovo telefono (R-REM-25), generato dal desktop con la
-/// credenziale dell'host.
-#[tauri::command]
-pub(crate) async fn remote_create_phone_code(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
-    let remote = app.try_state::<crate::remote::RemoteManager>()
-        .ok_or_else(|| crate::tr!("Modulo di controllo remoto non inizializzato", "Remote control module not initialized").to_string())?;
+/// Controllo remoto con relay e credenziale dell'host, se il computer e' abbinato.
+fn paired_remote(
+    app: &tauri::AppHandle,
+) -> Result<(tauri::State<'_, crate::remote::RemoteManager>, String, String), String> {
+    let remote = crate::remote::phone::remote_manager(app)?;
     let (relay, credential) = {
         let config = remote.ctx.config.lock();
         (config.relay_url.clone(), config.credential.clone())
@@ -2847,6 +2846,14 @@ pub(crate) async fn remote_create_phone_code(app: tauri::AppHandle) -> Result<se
         "Questo computer non e' abbinato a un server di Studio Remote",
         "This computer is not paired with a Studio Remote server"
     ).to_string())?;
+    Ok((remote, relay, credential))
+}
+
+/// Codice per un nuovo telefono (R-REM-25), generato dal desktop con la
+/// credenziale dell'host.
+#[tauri::command]
+pub(crate) async fn remote_create_phone_code(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let (remote, relay, credential) = paired_remote(&app)?;
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Created { code: String, expires_at: Option<u64> }
@@ -2876,16 +2883,7 @@ pub(crate) async fn remote_create_phone_code(app: tauri::AppHandle) -> Result<se
 /// disconnessione»), autenticata con la credenziale dell'host.
 #[tauri::command]
 pub(crate) async fn remote_revoke_device(app: tauri::AppHandle, id: String) -> Result<(), String> {
-    let remote = app.try_state::<crate::remote::RemoteManager>()
-        .ok_or_else(|| crate::tr!("Modulo di controllo remoto non inizializzato", "Remote control module not initialized").to_string())?;
-    let (relay, credential) = {
-        let config = remote.ctx.config.lock();
-        (config.relay_url.clone(), config.credential.clone())
-    };
-    let (relay, credential) = remote_host(credential, relay).ok_or_else(|| crate::tr!(
-        "Questo computer non e' abbinato a un server di Studio Remote",
-        "This computer is not paired with a Studio Remote server"
-    ).to_string())?;
+    let (remote, relay, credential) = paired_remote(&app)?;
     // Gli id dei dispositivi sono UUID generati dal relay: niente caratteri da
     // codificare, e un id che non lo fosse non deve finire nel percorso.
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {

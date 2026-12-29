@@ -208,8 +208,7 @@ pub struct WipSnapshot {
 fn git_raw(dir: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&[u8]>) -> Result<Vec<u8>, String> {
     let out = git_output(dir, args, env, stdin)?;
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(explain_disk_full(if stderr.is_empty() { format!("git {} failed", args.join(" ")) } else { stderr }));
+        return Err(git_failure(args, &out));
     }
     Ok(out.stdout)
 }
@@ -505,7 +504,7 @@ fn open_bundle(dir: &Path, refs: &[String], haves: &[String], kind: BundleKind) 
             "Too much data to transfer between machines at once: align the copies once through origin (push and pull), then syncing continues on its own"
         ).to_string());
     }
-    let sha256 = file_sha256(&file.0)?;
+    let sha256 = crate::automations::engine::hash_file(&file.0)?;
     let id = uuid::Uuid::new_v4().simple().to_string();
     let mut open = OPEN_BUNDLES.lock().map_err(|_| "bundle registry poisoned")?;
     open.retain(|_, bundle| bundle.created.elapsed() < BUNDLE_EXPIRY);
@@ -517,18 +516,6 @@ fn open_bundle(dir: &Path, refs: &[String], haves: &[String], kind: BundleKind) 
     }
     open.insert(id.clone(), OpenBundle { file, size, wip: kind == BundleKind::Wip, created: Instant::now() });
     Ok(BundleTicket { id, size, sha256 })
-}
-
-fn file_sha256(path: &Path) -> Result<String, String> {
-    let mut file = std::fs::File::open(path).map_err(|error| error.to_string())?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0u8; 1024 * 1024];
-    loop {
-        let read = file.read(&mut buffer).map_err(|error| error.to_string())?;
-        if read == 0 { break; }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
 }
 
 /// Un pezzo di un pacchetto aperto. Il permesso del comando deve essere lo
@@ -708,15 +695,7 @@ pub(crate) fn git_path(dir: &Path, name: &str) -> Option<PathBuf> {
 /// Vive qui e non in `turn_commit.rs` perche' la serve a entrambi: la
 /// decisione e' una sola, e due copie divergerebbero.
 pub(crate) fn operation_in_progress(dir: &Path) -> bool {
-    [
-        "MERGE_HEAD",
-        "rebase-merge",
-        "rebase-apply",
-        "CHERRY_PICK_HEAD",
-        "REVERT_HEAD",
-    ]
-    .iter()
-    .any(|name| git_path(dir, name).is_some_and(|path| path.exists()))
+    operation_name(dir).is_some()
 }
 
 /// Il nome dell'operazione in corso, per un messaggio che dice all'utente cosa
@@ -1309,9 +1288,7 @@ pub(crate) fn restore_local_snapshot(dir: &Path, snapshot: &LocalSnapshot) -> Re
 pub(crate) fn write_snapshot_state(dir: &Path, snapshot: &LocalSnapshot) -> Result<(), String> {
     // D-F4: anche il ritorno indietro svuota la cartella. Un percorso che
     // l'utente ha tolto dall'indice e ha lasciato sul disco non si tocca.
-    refuse_index_removals(dir, &snapshot.base)?;
-    git(dir, &["read-tree", "--reset", "-u", &snapshot.base])?;
-    remove_snapshot_additions(dir, &snapshot.base, &snapshot.commit)?;
+    clear_worktree(dir, snapshot)?;
     git(dir, &["read-tree", "-m", "-u", &snapshot.base, &snapshot.commit])?;
     // Solo l'indice: il working tree resta quello appena scritto.
     git(dir, &["read-tree", &snapshot.index_tree])?;
@@ -1824,6 +1801,11 @@ fn merge_tree_from(dir: &Path, base: Option<&str>, ours: &str, theirs: &str) -> 
 /// Windows con `autocrlf=true` bastava quello perche' i blob CRLF differissero
 /// da HEAD anche a cartella perfettamente pulita.
 fn worktree_tree(dir: &Path) -> Result<String, String> {
+    temp_index_tree(dir, true)
+}
+
+/// Albero scritto da una copia dell'indice, con o senza `add -A` prima.
+fn temp_index_tree(dir: &Path, add_all: bool) -> Result<String, String> {
     let index = TempPath::new(".index");
     let index_path = index.0.to_string_lossy().to_string();
     let real_index = index_path_of(dir)?;
@@ -1839,7 +1821,9 @@ fn worktree_tree(dir: &Path) -> Result<String, String> {
         Err(error) => return Err(explain_disk_full(format!("copia dell'indice: {error}"))),
     }
     let env = [("GIT_INDEX_FILE", index_path.as_str())];
-    git_raw(dir, &["add", "-A"], &env, None)?;
+    if add_all {
+        git_raw(dir, &["add", "-A"], &env, None)?;
+    }
     git_raw(dir, &["write-tree"], &env, None).map(|out| String::from_utf8_lossy(&out).trim().to_string())
 }
 
@@ -1863,18 +1847,7 @@ fn copy_index(real: &Path, copy: &Path) -> std::io::Result<()> {
 /// voci non risolte (conflitto aperto) fa fallire `write-tree` con un errore
 /// vero: non e' «cartella pulita» (S11-S1).
 fn index_tree(dir: &Path) -> Result<String, String> {
-    let index = TempPath::new(".index");
-    let index_path = index.0.to_string_lossy().to_string();
-    let real_index = index_path_of(dir)?;
-    match copy_index(&real_index, &index.0) {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            git_raw(dir, &["read-tree", "HEAD"], &[("GIT_INDEX_FILE", index_path.as_str())], None)?;
-        }
-        Err(error) => return Err(explain_disk_full(format!("copia dell'indice: {error}"))),
-    }
-    let env = [("GIT_INDEX_FILE", index_path.as_str())];
-    git_raw(dir, &["write-tree"], &env, None).map(|out| String::from_utf8_lossy(&out).trim().to_string())
+    temp_index_tree(dir, false)
 }
 
 /// Voce di un albero git, come la stampa `ls-tree -r -z`.
@@ -1949,19 +1922,7 @@ fn git_bulk(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, 
     match super::turn_commit::capture_git_with_timeout(&mut cmd, input, SNAPSHOT_READ_TIMEOUT) {
         Ok(Some(out)) if out.status.success() => Ok(out.stdout),
         Ok(Some(out)) => Err(git_failure(args, &out)),
-        Ok(None) => Err(crate::tr!(
-            format!(
-                "git {} non ha risposto entro {} secondi",
-                args.join(" "),
-                SNAPSHOT_READ_TIMEOUT.as_secs()
-            ),
-            format!(
-                "git {} did not answer within {} seconds",
-                args.join(" "),
-                SNAPSHOT_READ_TIMEOUT.as_secs()
-            )
-        )
-        .to_string()),
+        Ok(None) => Err(git_timeout_error(args, SNAPSHOT_READ_TIMEOUT)),
         Err(error) => Err(format!("git {}: {error}", args.join(" "))),
     }
 }
@@ -2803,15 +2764,11 @@ pub async fn git_fast_forward_upstream(project_path: String, busy_paths: Vec<Str
         .map(|branches| FastForwardReport { branches, skipped: None })).await
 }
 
-/// Crea l'istantanea WIP da spostare. `None` significa «cartella pulita:
-/// niente da portare», non un errore (S11-S1): il chiamante prosegue senza
-/// istantanea. Un errore di git resta un errore.
-#[tauri::command]
-pub async fn copy_wip_snapshot(project_path: String) -> Result<Option<WipSnapshot>, String> {
-    // RV-G8: l'istantanea scrive un commit e un ref nel repository, quindi
-    // passa dalla stessa guardia delle altre operazioni che lo muovono. Prima
-    // poteva correre in parallelo con `copy_sync` (o con un commit di fine
-    // turno) e leggere un indice a meta'.
+/// Esegue `job` sulla copia con la `SyncGuard` presa e nessun agente al lavoro.
+async fn with_free_copy<T: Send + 'static>(
+    project_path: String,
+    job: impl FnOnce(&Path) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     let Some(_guard) = SyncGuard::acquire_waiting(&project_path)? else {
         return Err(crate::tr!(
             "Operazione Git già in corso per questo progetto: riprova fra un istante.",
@@ -2830,9 +2787,21 @@ pub async fn copy_wip_snapshot(project_path: String) -> Result<Option<WipSnapsho
             )
             .to_string());
         }
-        snapshot(dir)
+        job(dir)
     })
     .await
+}
+
+/// Crea l'istantanea WIP da spostare. `None` significa «cartella pulita:
+/// niente da portare», non un errore (S11-S1): il chiamante prosegue senza
+/// istantanea. Un errore di git resta un errore.
+#[tauri::command]
+pub async fn copy_wip_snapshot(project_path: String) -> Result<Option<WipSnapshot>, String> {
+    // RV-G8: l'istantanea scrive un commit e un ref nel repository, quindi
+    // passa dalla stessa guardia delle altre operazioni che lo muovono. Prima
+    // poteva correre in parallelo con `copy_sync` (o con un commit di fine
+    // turno) e leggere un indice a meta'.
+    with_free_copy(project_path, snapshot).await
 }
 
 /// Riceve l'istantanea `id` dalla copia di `machine` e la applica qui
@@ -2875,22 +2844,7 @@ pub async fn copy_wip_finish(project_path: String, id: String) -> Result<(), Str
     // RV-G8: `finish_snapshot` confronta il working tree e poi fa un
     // `read-tree --reset -u` distruttivo. Senza guardia una modifica scritta
     // fra il confronto e il reset spariva.
-    let Some(_guard) = SyncGuard::acquire_waiting(&project_path)? else {
-        return Err(crate::tr!(
-            "Operazione Git già in corso per questo progetto: riprova fra un istante.",
-            "Another Git operation is already running for this project: retry in a moment."
-        )
-        .to_string());
-    };
-    blocking(move || {
-        let dir = Path::new(&project_path);
-        if is_busy_in_backend(dir) {
-            return Err(crate::tr!(
-                "La copia è occupata da un agente o un'automazione",
-                "The copy is busy with an agent or an automation"
-            )
-            .to_string());
-        }
+    with_free_copy(project_path, move |dir| {
         // S11-G3: lo svuotamento finale non si sovrappone a un merge, rebase,
         // cherry-pick o revert dell'utente.
         if let Some(refusal) = mutation_refusal(dir) {
@@ -2991,6 +2945,26 @@ mod tests {
             writer.push(&chunk).unwrap();
         }
         writer.finish().unwrap()
+    }
+
+    /// Porta in `target` l'istantanea `id` di `source` e ne restituisce il ref.
+    fn transfer_wip(source: &Path, target: &Path, id: &str) -> String {
+        let reference = format!("refs/studio/wip/{id}");
+        let bundle = transfer(create_wip_bundle(source, std::slice::from_ref(&reference), &local_tips(target).unwrap()).unwrap(), true);
+        fetch_bundle(target, &bundle.0, &[format!("+{reference}:{reference}")]).unwrap();
+        reference
+    }
+
+    fn install_hook(dir: &Path, name: &str) -> PathBuf {
+        let hook = dir.join(".git/hooks").join(name);
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\ntouch hook-ran\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        hook
     }
 
     /// Porta in `target` i commit di `source`, come il giro di rete vero.
@@ -3722,14 +3696,7 @@ mod tests {
         // dell'editor in attesa). L'avanzamento automatico non lo esegue.
         let (_root, mac, win) = pair();
         for dir in [&mac, &win] {
-            let hook = dir.join(".git/hooks/post-merge");
-            std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-            std::fs::write(&hook, "#!/bin/sh\ntouch hook-ran\n").unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            install_hook(dir, "post-merge");
             run(dir, &["checkout", "-q", "-b", "ahead"]);
             commit(dir, "b.txt", "b");
             run(dir, &["checkout", "-q", "main"]);
@@ -3756,14 +3723,7 @@ mod tests {
         // fa da git lento: allo scadere il processo viene abbattuto e il
         // comando risponde con un errore invece di aspettarlo.
         let (_root, mac, _win) = pair();
-        let hook = mac.join(".git/hooks/reference-transaction");
-        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        std::fs::write(&hook, "#!/bin/sh\ntouch hook-ran\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        let hook = install_hook(&mac, "reference-transaction");
         // Controllo: l'hook gira su questa piattaforma. Se non gira (git senza
         // sh, o troppo vecchio per `reference-transaction`) non c'e' un modo
         // portabile di rallentare git qui: il ramo della scadenza resta
@@ -4112,10 +4072,8 @@ mod tests {
 
         let snap = snapshot(&mac).unwrap().expect("c'e' una modifica da portare");
         assert_eq!((snap.branch.as_str(), snap.files), ("main", 3));
-        let reference = format!("refs/studio/wip/{}", snap.id);
         // Il pacchetto WIP esce solo dal comando dedicato (A6).
-        let bundle = transfer(create_wip_bundle(&mac, std::slice::from_ref(&reference), &local_tips(&win).unwrap()).unwrap(), true);
-        fetch_bundle(&win, &bundle.0, &[format!("+{reference}:{reference}")]).unwrap();
+        let reference = transfer_wip(&mac, &win, &snap.id);
         apply_snapshot(&win, &snap.base, &snap.commit).unwrap();
         assert_eq!(std::fs::read_to_string(win.join("a.txt")).unwrap(), "changed");
         assert_eq!(std::fs::read_to_string(win.join("new.txt")).unwrap(), "new");
@@ -4154,9 +4112,7 @@ mod tests {
         assert_ne!(snap.index_tree, run(&mac, &["rev-parse", &format!("{}^{{tree}}", snap.commit)]));
         // Il secondo genitore non cambia la base dichiarata: l'arrivo la
         // verifica e applica solo il working tree.
-        let reference = format!("refs/studio/wip/{}", snap.id);
-        let bundle = transfer(create_wip_bundle(&mac, std::slice::from_ref(&reference), &local_tips(&win).unwrap()).unwrap(), true);
-        fetch_bundle(&win, &bundle.0, &[format!("+{reference}:{reference}")]).unwrap();
+        transfer_wip(&mac, &win, &snap.id);
         apply_snapshot(&win, &snap.base, &snap.commit).unwrap();
         assert_eq!(std::fs::read_to_string(win.join("a.txt")).unwrap(), "su disco");
         assert_eq!(run(&win, &["diff", "--cached", "--name-only"]), "", "l'arrivo resta senza stage");
@@ -4301,9 +4257,7 @@ mod tests {
         let (_root, mac, win) = pair();
         std::fs::write(mac.join("a.txt"), "changed").unwrap();
         let snap = snapshot(&mac).unwrap().expect("c'e' una modifica da portare");
-        let reference = format!("refs/studio/wip/{}", snap.id);
-        let bundle = transfer(create_wip_bundle(&mac, std::slice::from_ref(&reference), &local_tips(&win).unwrap()).unwrap(), true);
-        fetch_bundle(&win, &bundle.0, &[format!("+{reference}:{reference}")]).unwrap();
+        transfer_wip(&mac, &win, &snap.id);
         std::fs::write(win.join("mine.txt"), "mine").unwrap();
         assert!(apply_snapshot(&win, &snap.base, &snap.commit).is_err());
         std::fs::remove_file(win.join("mine.txt")).unwrap();
@@ -4316,9 +4270,7 @@ mod tests {
         let (_root, mac, win) = pair();
         std::fs::write(mac.join("new.txt"), "new").unwrap();
         let snap = snapshot(&mac).unwrap().expect("c'e' una modifica da portare");
-        let reference = format!("refs/studio/wip/{}", snap.id);
-        let bundle = transfer(create_wip_bundle(&mac, std::slice::from_ref(&reference), &local_tips(&win).unwrap()).unwrap(), true);
-        fetch_bundle(&win, &bundle.0, &[format!("+{reference}:{reference}")]).unwrap();
+        transfer_wip(&mac, &win, &snap.id);
         // Un file ignorato dell'utente con lo stesso nome di un file nuovo
         // dell'istantanea, e un indice bloccato: `read-tree` fallisce prima di
         // toccare qualcosa, e il ripristino non deve cancellare quel file.
@@ -4635,9 +4587,7 @@ mod tests {
         let (_root, mac, win) = pair();
         std::fs::write(mac.join("a.txt"), "changed").unwrap();
         let snap = snapshot(&mac).unwrap().expect("c'e' una modifica da portare");
-        let reference = format!("refs/studio/wip/{}", snap.id);
-        let bundle = transfer(create_wip_bundle(&mac, std::slice::from_ref(&reference), &local_tips(&win).unwrap()).unwrap(), true);
-        fetch_bundle(&win, &bundle.0, &[format!("+{reference}:{reference}")]).unwrap();
+        transfer_wip(&mac, &win, &snap.id);
         receive_snapshot(&win, &snap.id, &snap.base, &snap.commit).unwrap();
         // Un secondo tentativo converge senza riapplicare (A3).
         receive_snapshot(&win, &snap.id, &snap.base, &snap.commit).unwrap();
@@ -4654,9 +4604,7 @@ mod tests {
         let (_root, mac, win) = pair();
         std::fs::write(mac.join("a.txt"), "changed").unwrap();
         let snap = snapshot(&mac).unwrap().expect("c'e' una modifica da portare");
-        let reference = format!("refs/studio/wip/{}", snap.id);
-        let bundle = transfer(create_wip_bundle(&mac, std::slice::from_ref(&reference), &local_tips(&win).unwrap()).unwrap(), true);
-        fetch_bundle(&win, &bundle.0, &[format!("+{reference}:{reference}")]).unwrap();
+        transfer_wip(&mac, &win, &snap.id);
         apply_snapshot(&win, &snap.base, &snap.commit).unwrap();
         // Nessun marcatore, ma il working tree coincide con l'istantanea.
         assert!(git(&win, &["rev-parse", "--verify", "-q", &wip_applied_reference(&snap.id)]).is_err());

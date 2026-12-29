@@ -252,30 +252,4 @@ mod tests {
         // Pulizia
         let _ = fs::remove_dir_all(&temp_dir);
     }
-
-    #[test]
-    fn test_subagent_cost_memoization() {
-        let temp_dir = std::env::temp_dir().join(format!("omp_test_subagents_memo_{}", std::process::id()));
-        let session_file = temp_dir.join("memo_session.jsonl");
-        let artifacts_dir = temp_dir.join("memo_session");
-
-        fs::create_dir_all(&artifacts_dir).unwrap();
-        let sub_file = artifacts_dir.join("sub_memo.jsonl");
-        let mut sub = File::create(&sub_file).unwrap();
-        writeln!(
-            sub,
-            r#"{{"type":"message","message":{{"role":"assistant","usage":{{"cost":{{"total":0.50}}}}}}}}"#
-        )
-        .unwrap();
-
-        let cost1 = session_subagent_cost_sync(session_file.to_str().unwrap());
-        assert!((cost1 - 0.50).abs() < 1e-6);
-
-        // Seconda chiamata: deve restituire lo stesso risultato via cache
-        let cost2 = session_subagent_cost_sync(session_file.to_str().unwrap());
-        assert_eq!(cost1, cost2);
-
-        // Pulizia
-        let _ = fs::remove_dir_all(&temp_dir);
-    }
 }

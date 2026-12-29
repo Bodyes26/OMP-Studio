@@ -563,13 +563,23 @@ fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Stri
     Ok(out)
 }
 
+/// Riporta visibile una finestra minimizzata o nascosta: senza superficie non
+/// c'e' nulla da catturare.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn reveal_window(window: &tauri::WebviewWindow) {
+    if window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(true) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        std::thread::sleep(std::time::Duration::from_millis(180));
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod mac_capture {
     use super::*;
     use std::ffi::c_void;
     use std::path::PathBuf;
     use std::process::Command;
-    use std::time::Duration;
 
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
@@ -601,17 +611,9 @@ mod mac_capture {
         let path = temp_path(mode);
         let _cleanup = TempCleanup(path.clone());
 
-        // Catturare Studio quando e' ridotto o nascosto richiede una superficie:
-        // lo si riporta visibile prima di chiedere lo screenshot alla finestra.
         if mode == CaptureMode::Studio {
             if let Some(window) = app.get_webview_window("main") {
-                let minimized = window.is_minimized().unwrap_or(false);
-                let visible = window.is_visible().unwrap_or(true);
-                if minimized || !visible {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    std::thread::sleep(Duration::from_millis(180));
-                }
+                reveal_window(&window);
             }
         }
 
@@ -828,37 +830,10 @@ mod win_capture {
                 format!("Native window unavailable: {error}")
             )
         })?;
-        let image = capture_window_print_only(hwnd.0 as usize)?;
+        let image = capture_window(hwnd.0 as usize)?;
         let rgba = image::RgbaImage::from_raw(image.width, image.height, image.rgba)
             .ok_or_else(|| "invalid capture buffer".to_string())?;
         Ok(image::DynamicImage::ImageRgba8(rgba))
-    }
-
-    fn capture_window_print_only(hwnd_raw: usize) -> Result<RgbaImage, String> {
-        let hwnd = hwnd_raw as HWND;
-        let mut rect = RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        };
-        if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
-            return Err(crate::tr!(
-                "Finestra di destinazione non disponibile",
-                "Target window is not available"
-            )
-            .to_string());
-        }
-        let width = rect.right - rect.left;
-        let height = rect.bottom - rect.top;
-        if width <= 0 || height <= 0 {
-            return Err(crate::tr!(
-                "Finestra di destinazione senza area visibile",
-                "Target window has no visible area"
-            )
-            .to_string());
-        }
-        capture_window_print(hwnd, width, height)
     }
 
     pub(super) fn start(app: &AppHandle, mode: CaptureMode) -> Result<CaptureStart, String> {
@@ -868,16 +843,7 @@ mod win_capture {
                     crate::tr!("Finestra principale non trovata", "Main window not found")
                         .to_string()
                 })?;
-                // Come su macOS: una finestra minimizzata o nascosta va
-                // riportata visibile, altrimenti GetWindowRect/PrintWindow
-                // non hanno una superficie da catturare.
-                let minimized = window.is_minimized().unwrap_or(false);
-                let visible = window.is_visible().unwrap_or(true);
-                if minimized || !visible {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    std::thread::sleep(Duration::from_millis(180));
-                }
+                reveal_window(&window);
                 let hwnd = window.hwnd().map_err(|error| {
                     crate::tr!(
                         format!("Finestra nativa non disponibile: {error}"),

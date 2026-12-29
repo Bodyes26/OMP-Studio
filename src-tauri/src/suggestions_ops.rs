@@ -10,9 +10,9 @@
 //!    invisibili per una funzionalita' accessoria.
 
 use crate::directives_ops::EphemeralOutcome;
+use crate::journal_ops::take_chars;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::time::Duration;
 use tauri::command;
 /// Timeout massimo di sicurezza (secondi) per l'esecuzione del processo omp effimero.
@@ -110,14 +110,6 @@ fn truncate_suffix_chars(s: &str, max_chars: usize) -> &str {
     }
 }
 
-/// Tronca una stringa preservando i primi `max_chars` caratteri (il prefisso) su confini UTF-8 validi.
-fn truncate_prefix_chars(s: &str, max_chars: usize) -> &str {
-    s.char_indices()
-        .nth(max_chars)
-        .map(|(idx, _)| &s[..idx])
-        .unwrap_or(s)
-}
-
 /// Ripulisce e deduplica le stringhe dei suggerimenti.
 fn clean_suggestion_strings(raw_items: Vec<String>, max_items: usize) -> Vec<String> {
     let mut seen = HashSet::new();
@@ -162,7 +154,7 @@ pub(crate) fn parse_and_clean_suggestions(
             if trimmed.is_empty() {
                 None
             } else {
-                Some(truncate_prefix_chars(trimmed, 120).to_string())
+                Some(take_chars(trimmed, 120).to_string())
             }
         });
 
@@ -206,7 +198,7 @@ pub async fn generate_prompt_suggestions(
     // la coda del messaggio dell'agente (dove risiedono domande/richieste di conferma) e la testa del prompt utente.
     let truncated_assistant = truncate_suffix_chars(assistant_trimmed, 2000);
     let user_trimmed = last_user.trim();
-    let truncated_user = truncate_prefix_chars(user_trimmed, 500);
+    let truncated_user = take_chars(user_trimmed, 500);
 
     // Su Windows CreateProcessW ha un limite di 32.767 caratteri: messaggi di testo e trascritti
     // viaggiano all'interno di un file di contesto temporaneo (gestito da run_ephemeral_omp_raw),
@@ -228,11 +220,7 @@ pub async fn generate_prompt_suggestions(
         max_items_clamped
     );
 
-    let project = project_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from);
+    let project = crate::directives_ops::project_dir(project_path);
     let resolved_model =
         crate::directives_ops::resolve_assistant_model_for(project.as_deref(), model_selector.as_deref())
             .await;
@@ -267,15 +255,6 @@ pub async fn generate_prompt_suggestions(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_truncate_prefix_chars() {
-        assert_eq!(truncate_prefix_chars("hello", 3), "hel");
-        assert_eq!(truncate_prefix_chars("hello", 10), "hello");
-        assert_eq!(truncate_prefix_chars("🚀🦀✨💡", 2), "🚀🦀");
-        assert_eq!(truncate_prefix_chars("città", 4), "citt");
-        assert_eq!(truncate_prefix_chars("", 5), "");
-    }
 
     #[test]
     fn test_truncate_suffix_chars() {

@@ -16,7 +16,6 @@ use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::io;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{
     command,
     ipc::{InvokeBody, Request},
@@ -49,13 +48,6 @@ pub struct WrappedSummary {
     pub months: [i64; 12],
     /// Al massimo tre modelli, per richieste decrescenti e poi nome lessicale.
     pub models: Vec<WrappedModel>,
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 fn utc_year(ms: i64) -> i32 {
@@ -185,7 +177,8 @@ pub async fn stats_wrapped(year: Option<i64>) -> Result<WrappedSummary, String> 
     tokio::task::spawn_blocking(move || {
         let mut conn = open_readonly_db("stats.db").map_err(|e| format!("missing:{e}"))?;
         let tx = conn.transaction().map_err(|e| format!("schema:{e}"))?;
-        let summary = wrapped_summary(&tx, year, now_ms()).map_err(|e| format!("schema:{e}"))?;
+        let summary = wrapped_summary(&tx, year, crate::link::epoch_ms() as i64)
+            .map_err(|e| format!("schema:{e}"))?;
         tx.commit().map_err(|e| format!("schema:{e}"))?;
         Ok::<WrappedSummary, String>(summary)
     })

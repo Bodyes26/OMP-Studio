@@ -158,10 +158,7 @@ fn leftovers(dir: &Path) -> Result<Vec<String>, String> {
 /// riferimento ha senso.
 fn worktree_key(dir: &Path) -> Result<String, String> {
     let git_dir = absolute(dir, &copies::git(dir, &["rev-parse", "--absolute-git-dir"])?);
-    let common = absolute(
-        dir,
-        &copies::git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?,
-    );
+    let common = common_dir(dir)?;
     if same_path(&git_dir, &common) {
         return Ok("main".to_owned());
     }
