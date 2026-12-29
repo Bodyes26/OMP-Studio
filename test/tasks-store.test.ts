@@ -484,39 +484,6 @@ describe('Store tasks.json: validazione e parsing', () => {
 			assert.equal(rawPayload.tasks[2].options?.prewalk, undefined);
 		});
 	});
-
-	describe('ripristino e reinserimento task interrotto', () => {
-		it('permette la ricostruzione corretta di un task queued da una origine interrotta', () => {
-			const origin: TaskSessionOrigin = {
-				projectPath: 'c:\\projects\\app',
-				sessionId: 'sess-interrupted',
-				taskId: 't-int',
-				title: 'Task interrotto a metà',
-				prompt: 'Correggi il bug dei task in coda',
-				images: [],
-				options: { role: 'engineer' },
-				launchedAt: 1700000050000
-			};
-
-			// Ricostruisce il task come StudioTask in stato queued
-			const restored: StudioTask = {
-				id: origin.taskId,
-				projectPath: origin.projectPath,
-				prompt: origin.prompt!,
-				images: origin.images ? [...origin.images] : [],
-				options: origin.options ? { ...origin.options } : undefined,
-				position: 0,
-				createdAt: Date.now(),
-				updatedAt: Date.now(),
-				status: 'queued'
-			};
-
-			assert.equal(isStudioTask(restored), true);
-			assert.equal(restored.status, 'queued');
-			assert.equal(restored.prompt, 'Correggi il bug dei task in coda');
-			assert.equal(restored.position, 0);
-		});
-	});
 });
 
 describe('Idratazione delle code di progetto', () => {
@@ -837,7 +804,6 @@ describe('S11-Q2/Q3: formato della coda con metadati e ricevute', () => {
 		assert.match(deliveryTaskId('delivery-1'), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
 	});
 });
-
 
 /**
  * T11-Q1/Q4/Q8: lo store vero, con l'IPC finto. `deliverQueuedTask` scrive

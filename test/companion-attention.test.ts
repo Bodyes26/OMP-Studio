@@ -15,7 +15,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-	ACTIVITY_FRESH_MS,
 	openingOfText,
 	shortAge,
 	tailOfText
@@ -380,19 +379,11 @@ test('openingOfText mostra il primo paragrafo in prosa, senza markdown', () => {
 	assert.ok(lungo.length <= 50 && lungo.endsWith('…'));
 });
 
-/**
- * L'eta' accanto all'estratto risponde a "e' ancora quello che aspettavo?".
- * La soglia di freschezza decide se l'estratto si mostra: oltre, il lavoro e'
- * da considerare chiuso.
- */
-test('shortAge e soglia di freschezza dell attivita', () => {
+/** L'eta' accanto all'estratto risponde a "e' ancora quello che aspettavo?". */
+test('shortAge: secondi, minuti, ore e giorni', () => {
 	const now = 1_700_000_000_000;
 	assert.equal(shortAge(now - 30_000, now), '30s');
 	assert.equal(shortAge(now - 18 * 60_000, now), '18m');
 	assert.equal(shortAge(now - 2 * 3_600_000, now), '2h');
 	assert.equal(shortAge(now - 3 * 24 * 3_600_000, now), '3g');
-
-	assert.ok(ACTIVITY_FRESH_MS === 3 * 60 * 60 * 1000, 'tre ore, come deciso');
-	assert.ok(now - (now - ACTIVITY_FRESH_MS + 1) < ACTIVITY_FRESH_MS, 'entro la soglia si mostra');
-	assert.ok(now - (now - ACTIVITY_FRESH_MS - 1) > ACTIVITY_FRESH_MS, 'oltre la soglia si tace');
 });

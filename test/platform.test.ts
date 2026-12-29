@@ -22,25 +22,11 @@ describe('Piattaforma del guscio', () => {
 		assert.equal(detectShellPlatform(WEBVIEW2_WINDOWS, ''), 'windows');
 	});
 
-	it('non confonde le due piattaforme', () => {
-		assert.notEqual(detectShellPlatform(WK_WEBVIEW_MACOS, 'MacIntel'), 'windows');
-		assert.notEqual(detectShellPlatform(WEBVIEW2_WINDOWS, 'Win32'), 'macos');
-	});
-
 	it('ripiega su other quando la stringa non dice niente', () => {
 		assert.equal(detectShellPlatform('', ''), 'other');
 		assert.equal(
 			detectShellPlatform('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36', 'Linux x86_64'),
 			'other'
-		);
-	});
-
-	it('riserva i controlli finestra custom esclusivamente a Windows', () => {
-		assert.equal(detectShellPlatform(WEBVIEW2_WINDOWS, 'Win32') === 'windows', true);
-		assert.equal(detectShellPlatform(WK_WEBVIEW_MACOS, 'MacIntel') === 'windows', false);
-		assert.equal(
-			detectShellPlatform('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36', 'Linux x86_64') === 'windows',
-			false
 		);
 	});
 });

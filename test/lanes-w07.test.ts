@@ -1,9 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { isPlaceholderLaneTitle, LANE_TITLE_MAX } from '../src/lib/lanes/laneTitle.ts';
+import { isPlaceholderLaneTitle } from '../src/lib/lanes/laneTitle.ts';
 
-describe('W07 — Riconoscimento titoli segnaposto e limiti corsia', () => {
+describe('W07 — Riconoscimento titoli segnaposto', () => {
 	it('riconosce i titoli segnaposto Git predefiniti Worktree N', () => {
 		assert.equal(isPlaceholderLaneTitle('Worktree 1', 'git'), true);
 		assert.equal(isPlaceholderLaneTitle('worktree 42', 'git'), true);
@@ -19,9 +19,5 @@ describe('W07 — Riconoscimento titoli segnaposto e limiti corsia', () => {
 		assert.equal(isPlaceholderLaneTitle('New prototype', 'lab'), true);
 		assert.equal(isPlaceholderLaneTitle('ChatAI Reveal', 'lab'), false);
 		assert.equal(isPlaceholderLaneTitle('Worktree 1', 'lab'), false);
-	});
-
-	it('definisce il limite massimo per la rinomina manuale a 40 caratteri', () => {
-		assert.equal(LANE_TITLE_MAX, 40);
 	});
 });

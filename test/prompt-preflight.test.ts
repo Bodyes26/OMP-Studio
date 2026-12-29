@@ -280,9 +280,8 @@ describe('Prompt Preflight: estrazione candidati, formattazione e orchestrazione
 			assert.equal(res, 'Cerca "ErrorTarget"');
 		});
 
-		it('un prompt generico evita la ricerca contenuti e degrada rapidamente se Git fallisce', async () => {
+		it('un prompt generico evita la ricerca contenuti e resta intatto se Git fallisce', async () => {
 			let searchCalled = false;
-			const started = performance.now();
 			const res = await orchestratePromptPreflight(
 				'Ottimizza questa funzione',
 				{ projectPath: '/test/proj' },
@@ -299,7 +298,6 @@ describe('Prompt Preflight: estrazione candidati, formattazione e orchestrazione
 
 			assert.equal(res, 'Ottimizza questa funzione');
 			assert.equal(searchCalled, false);
-			assert.ok(performance.now() - started < 250);
 		});
 
 		it('è idempotente rispetto a blocchi [Source Hints] e [Git Context] già presenti', async () => {

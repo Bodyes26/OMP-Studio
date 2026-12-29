@@ -173,7 +173,7 @@ describe('Relay Chat Subscriptions e Routing', () => {
 		host.send({
 			type: 'hello',
 			protocol: PROTOCOL,
-			features: ['respond_ui'],
+			features: ['respond_ui', 'run_task'],
 			host: { name: 'NoChatHost', platform: 'macos', appVersion: '1.0.0' }
 		});
 		await host.next((m) => m.type === 'welcome');
@@ -191,14 +191,16 @@ describe('Relay Chat Subscriptions e Routing', () => {
 			laneId: 'main'
 		});
 
-		// Attende brevemente: l'host non deve ricevere chat_watch
-		let receivedChatWatch = false;
-		const checkPromise = host.next((m) => m.type === 'chat_watch').then(() => {
-			receivedChatWatch = true;
+		// Un comando inviato dopo l'iscrizione fa da barriera: se il relay avesse
+		// mandato chat_watch, l'host lo riceverebbe prima del comando.
+		client.send({
+			type: 'command',
+			commandId: 'after-subscribe',
+			hostId: HOST_ID_NO_CHAT,
+			command: { kind: 'run_task', projectId: 'proj-1', taskId: 't1' }
 		});
-
-		await Promise.race([checkPromise, new Promise((r) => setTimeout(r, 200))]);
-		expect(receivedChatWatch).toBe(false);
+		const first = await host.next((m) => m.type === 'chat_watch' || m.type === 'command');
+		expect(first.type).toBe('command');
 
 		client.ws.close();
 		host.ws.close();
@@ -228,7 +230,7 @@ describe('Relay Chat Subscriptions e Routing', () => {
 		host.send({
 			type: 'hello',
 			protocol: PROTOCOL,
-			features: ['chat'],
+			features: ['chat', 'run_task'],
 			host: { name: 'ChatHost', platform: 'macos', appVersion: '1.0.0' }
 		});
 		await host.next((m) => m.type === 'welcome');
@@ -262,12 +264,16 @@ describe('Relay Chat Subscriptions e Routing', () => {
 			laneId: 'lane-5'
 		});
 
-		let got5th = false;
-		const check5 = host.next((m) => m.type === 'chat_watch' && (m.lanes as unknown[]).length === 5).then(() => {
-			got5th = true;
+		client.send({
+			type: 'command',
+			commandId: 'after-fifth',
+			hostId: HOST_ID_CHAT,
+			command: { kind: 'run_task', projectId: 'proj-cap', taskId: 't1' }
 		});
-		await Promise.race([check5, new Promise((r) => setTimeout(r, 200))]);
-		expect(got5th).toBe(false);
+		const next = await host.next(
+			(m) => m.type === 'command' || (m.type === 'chat_watch' && (m.lanes as unknown[]).length === 5)
+		);
+		expect(next.type).toBe('command');
 
 		client.ws.close();
 		host.ws.close();
@@ -388,12 +394,13 @@ describe('Relay Chat Subscriptions e Routing', () => {
 			event: { kind: 'reset' }
 		});
 
-		let droppedReceived = false;
-		const checkDrop = client1.next((m) => m.type === 'chat_event' && m.projectId === 'proj-unwatched').then(() => {
-			droppedReceived = true;
+		// Il primo evento che client1 riceve e' quello seguito, mandato dopo.
+		const event3: RemoteChatEvent = { kind: 'delta', messageId: 'msg-3', text: 'seguito' };
+		host.send({ type: 'chat_event', projectId: 'proj-a', laneId: 'lane-1', event: event3 });
+		expect(await client1.next((m) => m.type === 'chat_event')).toMatchObject({
+			projectId: 'proj-a',
+			event: event3
 		});
-		await Promise.race([checkDrop, new Promise((r) => setTimeout(r, 150))]);
-		expect(droppedReceived).toBe(false);
 
 		// Chiudi client 2: le sottoscrizioni di client 2 devono essere rimosse, resta solo lane-1 di client 1
 		client2.ws.close();

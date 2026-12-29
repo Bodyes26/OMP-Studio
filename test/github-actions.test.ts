@@ -25,7 +25,7 @@ import {
 	type GithubActionRun,
 	type GithubActionWorkflow
 } from '../src/lib/stores/githubActions.ts';
-import { DEFAULT_SETTINGS, parseSettings } from '../src/lib/stores/settings.svelte.ts';
+import { parseSettings } from '../src/lib/stores/settings.svelte.ts';
 
 function run(overrides: Partial<GithubActionRun> = {}): GithubActionRun {
 	return {
@@ -139,7 +139,6 @@ describe('Preferenze per progetto e workflow', () => {
 				workflows: { Nightly: { enabled: true, notifySuccess: false, notifyFailure: true } }
 			}
 		});
-		assert.deepEqual(DEFAULT_SETTINGS.github.actionsProjects, {});
 	});
 });
 

@@ -336,7 +336,6 @@ describe('coda replicata scritta dal peer autenticato (F19, S11-Q2)', () => {
 		assert.deepEqual(queue.removed, { 'task-old': 5 });
 		// Un `local` nella coda migra verso la macchina che l'ha scritta davvero.
 		assert.equal(migrateTaskMachine(queue.tasks[0]!.machineId, queue.writer), 'pc-id');
-		assert.notEqual(migrateTaskMachine(queue.tasks[0]!.machineId, queue.writer), 'mac-id');
 	});
 
 	it('senza id autenticato lascia il writer del payload', async () => {

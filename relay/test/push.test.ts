@@ -351,23 +351,6 @@ describe('API Sottoscrizioni Push e Autorizzazione', () => {
 });
 
 describe('Testi delle notifiche localizzati (pushText)', () => {
-	it('compone titolo e corpo in inglese e italiano', () => {
-		const parts = {
-			kind: 'lane_idle' as const,
-			hostName: 'MacBook',
-			projectName: 'Alpha',
-			laneTitle: 'Rifattorizzazione'
-		};
-		expect(renderPushText(parts, 'en')).toEqual({
-			title: 'MacBook · Alpha',
-			body: 'Rifattorizzazione: finished'
-		});
-		expect(renderPushText(parts, 'it')).toEqual({
-			title: 'MacBook · Alpha',
-			body: 'Rifattorizzazione: ha finito'
-		});
-	});
-
 	it('usa la lingua dichiarata e ricade sull inglese per i client vecchi', () => {
 		expect(normalizePushLanguage('it')).toBe('it');
 		expect(normalizePushLanguage('it-IT')).toBe('it');

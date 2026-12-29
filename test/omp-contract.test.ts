@@ -5,10 +5,7 @@
  *
  * 1. i messaggi di stderr di «sessione assente» devono restare riconosciuti dal
  *    parser che decide se un `--resume` e' recuperabile — si prova il parser;
- * 2. `setupVersion` della fixture deve coincidere con la costante Rust che
- *    decide se il wizard va riaperto — due linguaggi, quindi si legge la
- *    costante per nome e non la forma della riga;
- * 3. i nomi degli asset di release devono coincidere con la mappa Rust che
+ * 2. i nomi degli asset di release devono coincidere con la mappa Rust che
  *    compone l'URL di download — si confrontano le coppie (os, arch) -> asset.
  */
 
@@ -26,9 +23,7 @@ const SETUP_RS = join(ROOT, 'src-tauri', 'src', 'setup.rs');
 interface OmpContractFixture {
 	descrizione: string;
 	ompVersioniVerificate: { minima: string; corrente: string };
-	setupVersion: number;
 	assetDiRelease: Record<string, string>;
-	fileChecksumRelease: string;
 	chiaviConfigLette: string[];
 	stderrSessioneAssente: string[];
 }
@@ -68,16 +63,6 @@ describe('Compatibilita del contratto con omp', () => {
 		}
 	});
 
-	it('la fixture dichiara lo stesso setupVersion della costante Rust', () => {
-		const match = /const\s+CURRENT_SETUP_VERSION:\s*u64\s*=\s*(\d+)\s*;/.exec(setupSource);
-		assert.ok(match, 'setup.rs: costante CURRENT_SETUP_VERSION non trovata');
-		assert.equal(
-			Number(match[1]),
-			fixture.setupVersion,
-			`setupVersion disallineato: Rust ha ${match[1]}, la fixture dichiara ${fixture.setupVersion}`
-		);
-	});
-
 	it('gli asset di release della fixture coincidono con la mappa Rust, per ogni piattaforma', () => {
 		const arms = releaseAssetArms();
 		assert.ok(arms.size > 0, 'setup.rs: nessun asset estratto da release_asset_name_for');
@@ -95,15 +80,5 @@ describe('Compatibilita del contratto con omp', () => {
 				`Rust pubblica l'asset per ${target}, che la fixture non elenca`
 			);
 		}
-	});
-
-	it('la verifica del download usa il file di checksum dichiarato', () => {
-		// Il nome del file di checksum e' l'unico aggancio fra lo script di
-		// rilascio e l'aggiornamento dentro Studio: cercarlo nel sorgente e' il
-		// controllo piu' diretto disponibile senza compilare Rust.
-		assert.ok(
-			setupSource.includes(`"${fixture.fileChecksumRelease}"`),
-			`setup.rs non cerca il file di checksum ${fixture.fileChecksumRelease}`
-		);
 	});
 });

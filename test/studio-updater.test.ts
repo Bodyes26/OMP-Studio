@@ -75,8 +75,6 @@ describe('Normalizzazione e monotonicita build-id (normalizeBuildId)', () => {
 		const seconds = 1740838123;
 		const normalized = normalizeBuildId(seconds);
 		assert.equal(normalized, 1740838123000);
-		// Verifica che sia numericamente superiore a qualsiasi vecchio ID a 10 cifre
-		assert.ok(normalized > seconds);
 	});
 
 	it('preserva timestamp gia espressi in millisecondi (13 cifre)', () => {

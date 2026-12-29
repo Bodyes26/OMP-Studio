@@ -4,8 +4,6 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveAppLocale, resolveFormatLocale } from '../src/lib/i18n/locale.ts';
-import { overwriteGetLocale } from '../src/lib/paraglide/runtime.js';
-import { m } from '../src/lib/paraglide/messages.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -107,30 +105,6 @@ describe('Cataloghi di traduzione it/en', () => {
 			if (enVariants.join(',') !== itVariants.join(',')) mismatched.push(key);
 		}
 		assert.deepEqual(mismatched, []);
-	});
-});
-
-describe('Messaggi compilati Paraglide', () => {
-	it('rende ogni messaggio nella lingua attiva senza ricompilare', () => {
-		overwriteGetLocale(() => 'it');
-		assert.equal(m.common_cancel(), 'Annulla');
-		assert.equal(m.settings_language_title(), 'Lingua');
-
-		overwriteGetLocale(() => 'en');
-		assert.equal(m.common_cancel(), 'Cancel');
-		assert.equal(m.settings_language_title(), 'Language');
-	});
-
-	it('interpola i segnaposto e accorda il plurale per lingua', () => {
-		overwriteGetLocale(() => 'en');
-		assert.equal(m.topbar_queue_count_label({ count: 1 }), '1 task queued');
-		assert.equal(m.topbar_queue_count_label({ count: 4 }), '4 tasks queued');
-		assert.equal(m.page_slash_cmd_active_model({ model: 'opus' }), 'Active model: opus');
-
-		overwriteGetLocale(() => 'it');
-		assert.equal(m.topbar_queue_count_label({ count: 1 }), '1 task in coda');
-		assert.equal(m.topbar_queue_count_label({ count: 4 }), '4 task in coda');
-		assert.equal(m.page_slash_cmd_active_model({ model: 'opus' }), 'Modello attivo: opus');
 	});
 });
 

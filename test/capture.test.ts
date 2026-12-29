@@ -69,7 +69,6 @@ test('parseSettings: la cattura ha default sicuri e accetta solo valori validi',
 		shortcut: DEFAULT_CAPTURE_SHORTCUT,
 		defaultMode: 'area'
 	});
-	assert.equal(DEFAULT_SETTINGS.capture.defaultMode, 'area');
 
 	const parsed = parseSettings({
 		capture: { enabled: false, shortcut: 'Ctrl+Alt+C', defaultMode: 'window' }

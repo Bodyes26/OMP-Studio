@@ -13,7 +13,7 @@ const CLIENT_EXPORTS = {
 	'svelte/reactivity': 'src/reactivity/index-client.js'
 };
 import { compile, compileModule } from 'svelte/compiler';
-import ts from 'typescript';
+import { transpileTs } from './transpile-ts.mjs';
 
 function tryWithExtension(base) {
 	if (existsSync(base) && statSync(base).isFile()) return base;
@@ -67,16 +67,7 @@ export async function load(url, context, nextLoad) {
 		const source = await readFile(filename, 'utf8');
 		let code;
 		if (url.endsWith('.svelte.ts')) {
-			const transpiled = ts.transpileModule(source, {
-				fileName: filename,
-				compilerOptions: {
-					target: ts.ScriptTarget.ESNext,
-					module: ts.ModuleKind.ESNext,
-					verbatimModuleSyntax: true,
-					sourceMap: false
-				}
-			}).outputText;
-			code = compileModule(transpiled, { filename, generate: 'client' }).js.code;
+			code = compileModule(transpileTs(filename, source), { filename, generate: 'client' }).js.code;
 		} else {
 			code = compile(source, {
 				filename,
@@ -91,19 +82,10 @@ export async function load(url, context, nextLoad) {
 		const filename = fileURLToPath(url);
 		const source = await readFile(filename, 'utf8');
 		if (source.includes('import.meta.glob') || source.includes('import.meta.env')) {
-			let transpiled = ts.transpileModule(source, {
-				fileName: filename,
-				compilerOptions: {
-					target: ts.ScriptTarget.ESNext,
-					module: ts.ModuleKind.ESNext,
-					verbatimModuleSyntax: true,
-					sourceMap: false
-				}
-			}).outputText;
-			transpiled = transpiled
+			const code = transpileTs(filename, source)
 				.replaceAll('import.meta.glob', '(() => ({}))')
 				.replaceAll('import.meta.env', '({})');
-			return { format: 'module', shortCircuit: true, source: transpiled };
+			return { format: 'module', shortCircuit: true, source: code };
 		}
 	}
 	return nextLoad(url, context);

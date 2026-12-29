@@ -130,22 +130,4 @@ describe('Riordino progetti (manuale e drag&drop)', () => {
 			['p1', 'p3', 'p2']
 		);
 	});
-
-	it('resistenza al trascinamento: sotto la soglia non avvia il drag, sopra la soglia attiva il drag', () => {
-		const DRAG_RESISTANCE_PX = 6;
-		function shouldStartDrag(startX: number, startY: number, currentX: number, currentY: number): boolean {
-			const dist = Math.hypot(currentX - startX, currentY - startY);
-			return dist >= DRAG_RESISTANCE_PX;
-		}
-
-		// Click o jitter di 2-4 pixel (sotto soglia)
-		assert.equal(shouldStartDrag(100, 50, 102, 51), false);
-		assert.equal(shouldStartDrag(100, 50, 100, 55), false);
-		assert.equal(shouldStartDrag(100, 50, 104, 53), false);
-
-		// Trascinamento intenzionale (>= 6 pixel)
-		assert.equal(shouldStartDrag(100, 50, 106, 50), true);
-		assert.equal(shouldStartDrag(100, 50, 94, 50), true);
-		assert.equal(shouldStartDrag(100, 50, 105, 55), true);
-	});
 });

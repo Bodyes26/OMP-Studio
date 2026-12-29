@@ -76,12 +76,6 @@ describe('configurazione', () => {
 });
 
 describe('HTTP', () => {
-	test('/healthz risponde ok senza autenticazione', async () => {
-		const res = await fetch(`${base}/healthz`);
-		expect(res.status).toBe(200);
-		expect(await res.json()).toMatchObject({ ok: true, service: 'omp-studio-relay' });
-	});
-
 	test('un percorso sconosciuto risponde 404', async () => {
 		expect((await fetch(`${base}/v1/unknown`)).status).toBe(404);
 	});

@@ -335,9 +335,6 @@ describe('PromptBus: Architettura e Resilienza Input Pendenti', () => {
 			});
 			assert.equal(resFromCompanion, true);
 
-			// Attendi ciclo eventi per notifica su Main
-			await new Promise((resolve) => setTimeout(resolve, 10));
-
 			// Main window deve aver ricevuto la risoluzione ed eseguito il suo responder verso OMP
 			assert.equal(mainResponderAnswer, 'true', 'il responder della sessione principale deve essere stato eseguito');
 			assert.equal(mainBus.getRequest('req-cross')?.status, 'resolved');

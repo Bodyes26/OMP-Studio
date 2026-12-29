@@ -4,7 +4,6 @@
     "minima": "17.0.0",
     "corrente": "18.0.4"
   },
-  "setupVersion": 3,
   "assetDiRelease": {
     "windows-x86_64": "omp-windows-x64.exe",
     "macos-aarch64": "omp-darwin-arm64",
@@ -12,7 +11,6 @@
     "linux-aarch64": "omp-linux-arm64",
     "linux-x86_64": "omp-linux-x64"
   },
-  "fileChecksumRelease": "SHA256SUMS.txt",
   "chiaviConfigLette": ["setupVersion", "modelRoles", "theme", "colorBlindMode"],
   "stderrSessioneAssente": [
     "Session \"{id}\" not found.",
