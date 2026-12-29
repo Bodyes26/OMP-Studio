@@ -189,7 +189,8 @@
 	import { listRemoteProjectFolders, openRemoteProject, createRemoteProject } from '#lib/remote/projectCommands.ts';
 	import { createLaneConfigCommands } from '#lib/remote/laneConfigCommands.ts';
 	import { sessionCompletions } from '#lib/agent/completion.svelte.ts';
-	import { listRemoteSessions, remoteSessionHistory } from '#lib/remote/historicalCommands.ts';
+	import { listRemoteSessions, remoteSessionHistory, resumeRemoteSession } from '#lib/remote/historicalCommands.ts';
+	import { remoteDesign } from '#lib/remote/designCommands.ts';
 	import { markRemoteSessionSeen } from '#lib/remote/completion.svelte.ts';
 	import { dispatchConfirmationsStore } from '#lib/lanes/dispatchConfirmations.svelte.ts';
 	import { remoteConfirmations } from '#lib/remote/remoteConfirmations.svelte.ts';
@@ -3124,6 +3125,8 @@
 			setLaneModel: remoteLaneConfig.setRemoteLaneModel,
 			setLaneThinking: remoteLaneConfig.setRemoteLaneThinking,
 			listSessions: listRemoteSessions,
+			resumeSession: resumeRemoteSession,
+			design: remoteDesign,
 			sessionHistory: remoteSessionHistory,
 			markSessionSeen: markRemoteSessionSeen,
 			captureStudioWindow: (device) => remoteStore.captureStudioWindow(device.id)

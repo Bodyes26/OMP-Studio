@@ -53,6 +53,8 @@ describe('remote command handling', () => {
 			compactContext: unused,
 			listSessions: unused,
 			sessionHistory: unused,
+			resumeSession: unused,
+			design: unused,
 			markSessionSeen: unused,
 			...executorOverrides
 		};

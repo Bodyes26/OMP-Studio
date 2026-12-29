@@ -142,6 +142,12 @@ export interface RemoteTaskPatch {
  * `handleRemoteCommand` prima di chiamarle.
  */
 export interface RemoteCommandExecutor {
+	resumeSession: (projectId: string, sessionId: string) => Promise<{ laneId: string }>;
+	design: (
+		path: string,
+		command: Extract<RemoteCommand, { kind: 'list_designs' | 'design_boards' | 'design_html' | 'design_feedback' }>,
+		check: () => Promise<void>
+	) => Promise<RemoteCommandData['list_designs' | 'design_boards' | 'design_html' | 'design_feedback']>;
 	runTask: (
 		projectId: string,
 		taskId: string,
@@ -340,6 +346,11 @@ export function taskBelongsToProject(
 
 // Etichette risolte a ogni uso: la lingua cambia a runtime senza ricaricare la WebView.
 const ACTION_LABEL_KEYS: Record<RemoteCommand['kind'], () => string> = {
+	resume_session: () => m.remote_resumed(),
+	list_designs: () => m.design_title(),
+	design_boards: () => m.design_title(),
+	design_html: () => m.design_title(),
+	design_feedback: () => m.remote_design_feedback(),
 	respond_ui: () => m.l10n_lab_remote_action_respond_ui(),
 	run_task: () => m.l10n_lab_remote_action_run_task(),
 	wait_quota_reset: () => m.l10n_lab_remote_action_wait_quota_reset(),
@@ -378,6 +389,9 @@ const ACTION_LABEL_KEYS: Record<RemoteCommand['kind'], () => string> = {
 
 /** Le letture non lasciano traccia: avvisano solo le azioni che cambiano qualcosa. */
 const SILENT_KINDS: Partial<Record<RemoteCommand['kind'], true>> = {
+	list_designs: true,
+	design_boards: true,
+	design_html: true,
 	chat_history: true,
 	list_project_folders: true,
 	composer_catalog: true,
@@ -500,6 +514,9 @@ async function stillAllowed(ctx: CommandContext, event: RemoteCommandEvent): Pro
 
 /** Letture e trasporto: la PWA e le istanze collegate li mandano da sole (USO-002). */
 const PASSIVE_COMMANDS: Partial<Record<RemoteCommand['kind'], true>> = {
+	list_designs: true,
+	design_boards: true,
+	design_html: true,
 	list_project_folders: true,
 	read_queue: true,
 	write_queue: true,
@@ -924,6 +941,24 @@ export async function handleRemoteCommand(
 				laneId = command.laneId;
 				await ctx.executor.setLaneThinking(command.projectId, command.laneId, command.level);
 				break;
+
+			case 'resume_session':
+			case 'list_designs':
+			case 'design_boards':
+			case 'design_html':
+			case 'design_feedback': {
+				if (ctx.channel === 'desktop' || !project.canonicalProjectPath) {
+					throw new RemoteCommandFailure('unsupported', m.design_chat_unavailable());
+				}
+				await stillAllowed(ctx, event);
+				const result = command.kind === 'resume_session'
+					? await ctx.executor.resumeSession(project.id, command.sessionId)
+					: await ctx.executor.design(project.canonicalProjectPath, command, () => stillAllowed(ctx, event));
+				await stillAllowed(ctx, event);
+				if ('laneId' in result) laneId = result.laneId;
+				data = result;
+				break;
+			}
 
 			case 'list_sessions':
 				data = await ctx.executor.listSessions(

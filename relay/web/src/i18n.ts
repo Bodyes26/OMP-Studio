@@ -25,6 +25,9 @@ const DICT = {
 	it: {
 		offlineBanner: 'Disconnesso dal relay. Riconnessione in corso...',
 		settings: 'Impostazioni',
+		appearance: 'Aspetto',
+		appearanceLight: 'Chiaro',
+		appearanceDark: 'Scuro',
 		refreshApp: 'Aggiorna',
 		refreshing: 'Aggiornamento in corso',
 		close: 'Chiudi',
@@ -397,6 +400,9 @@ const DICT = {
 	en: {
 		offlineBanner: 'Disconnected from relay. Reconnecting...',
 		settings: 'Settings',
+		appearance: 'Appearance',
+		appearanceLight: 'Light',
+		appearanceDark: 'Dark',
 		refreshApp: 'Refresh',
 		refreshing: 'Refreshing',
 		close: 'Close',

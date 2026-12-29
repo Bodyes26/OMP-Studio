@@ -19,6 +19,9 @@
 	import ChatView from './components/chat/ChatView.svelte';
 	import HistoryChatView from './components/chat/HistoryChatView.svelte';
 	import WorkSheet from './components/work/WorkSheet.svelte';
+	import QueueView from './components/QueueView.svelte';
+	import DesignView from './components/DesignView.svelte';
+	import { appearance } from './appearance.svelte.ts';
 	import { initNotificationRouting } from './notificationRouting.ts';
 	import PullToRefresh from './components/PullToRefresh.svelte';
 	import { chatTransition } from './motion.ts';
@@ -36,8 +39,7 @@
 			applyTheme(null);
 			return;
 		}
-		const theme = pickTheme(connection.hosts, connection.hostStates);
-		if (theme) applyTheme(theme);
+		applyTheme(appearance.resolve(pickTheme(connection.hosts, connection.hostStates)));
 	});
 
 	// R-REM-38: una richiesta già risolta altrove non deve restare nella
@@ -134,6 +136,8 @@
 			</div>
 		{/if}
 
+		<QueueView />
+		<DesignView />
 		<WorkSheet />
 	{/if}
 

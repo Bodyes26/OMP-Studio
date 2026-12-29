@@ -29,6 +29,8 @@ pub const FEATURES: &[&str] = &[
     "quota_refresh",
     "task_delivery",
     "phone_capture",
+    "design",
+    "resume_session",
 ];
 
 /// Tetto di un frame JSON (`MAX_FRAME_BYTES` in `protocol.ts`): oltre, il relay chiude la connessione.

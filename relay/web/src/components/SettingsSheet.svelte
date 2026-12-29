@@ -13,6 +13,7 @@
 	import PushNotificationToggle from './PushNotificationToggle.svelte';
 	import StatusMark from './StatusMark.svelte';
 	import { reloadApp } from '../reloadApp.ts';
+	import { appearance } from '../appearance.svelte.ts';
 	import { scrim, responsiveDialog } from '../motion.ts';
 	let { onClose } = $props<{ onClose: () => void }>();
 
@@ -151,6 +152,17 @@
 						{t('relayVersion', { version: connection.relayInfo.version })}
 					</div>
 				{/if}
+			</section>
+
+			<section class="settings-section">
+				<label class="appearance">
+					{t('appearance')}
+					<select class="ui-button ui-button-secondary" bind:value={appearance.mode}>
+						<option value="studio">Studio</option>
+						<option value="light">{t('appearanceLight')}</option>
+						<option value="dark">{t('appearanceDark')}</option>
+					</select>
+				</label>
 			</section>
 
 			<section class="settings-section">
@@ -409,6 +421,17 @@
 		flex-direction: column;
 		gap: var(--space-5);
 		overflow-y: auto;
+	}
+
+	.appearance {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.appearance select {
+		min-height: 44px;
+		font-size: 16px;
 	}
 
 	.settings-section {
