@@ -116,10 +116,11 @@ export function summarize(rows) {
 		.sort((a, b) => b.totalMs - a.totalMs);
 }
 
-export function rates(rows) {
-	if (rows.length < 2) return { minutes: 0, gitPerMinute: 0, linkPerMinute: 0, usagePairsPerHour: 0 };
-	const minutes = (rows[rows.length - 1].at - rows[0].at) / 60_000 || 1;
-	const git = rows.filter((r) => r.origin === 'rust' && r.scope === 'git').length;
+export function rates(rows, start = rows[0]?.at, end = rows.at(-1)?.at) {
+	if (!(end > start)) return { minutes: 0, gitPerMinute: 0, linkPerMinute: 0, usagePairsPerHour: 0 };
+	const minutes = (end - start) / 60_000;
+	// Gli span git-state (cache, lettura e durata complessiva) non avviano processi.
+	const git = rows.filter((r) => r.origin === 'rust' && r.scope === 'git' && r.label.startsWith('git ')).length;
 	// Le richieste partite da qui: una riga `invoke`/`call_peer` per chiamata.
 	const link = rows.filter((r) => r.origin === 'rust' && r.scope === 'link' && /^(invoke|call_peer) /.test(r.label)).length;
 	const usage = rows.filter((r) => r.scope === 'poll' && / usage --json/.test(r.label)).length;
@@ -156,11 +157,12 @@ function main() {
 		console.error('Nessun perf-trace.log trovato: indica il percorso.');
 		process.exit(2);
 	}
-	const rows = files
-		.flatMap((file) => parseLines(readFileSync(file, 'utf8')))
-		.filter((row) => row.at >= since && row.at <= until)
-		.sort((a, b) => a.at - b.at);
-	const report = { files, rows: rows.length, rates: rates(rows), budgets: BUDGETS, groups: summarize(rows), boots: boots(rows) };
+	const trace = files.flatMap((file) => parseLines(readFileSync(file, 'utf8'))).sort((a, b) => a.at - b.at);
+	// Includi il silenzio ai bordi dell'intervallo, ma non il tempo fuori traccia.
+	const start = Math.max(since, trace[0]?.at ?? Infinity);
+	const end = Math.min(until, trace.at(-1)?.at ?? 0);
+	const rows = trace.filter((row) => row.at >= since && row.at < until);
+	const report = { files, rows: rows.length, rates: rates(rows, start, end), budgets: BUDGETS, groups: summarize(rows), boots: boots(rows) };
 	if (check && report.rates.minutes < 59) {
 		console.error('Servono almeno 59 minuti di traccia a riposo per valutare i budget.');
 		process.exitCode = 2;

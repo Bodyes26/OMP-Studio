@@ -257,6 +257,12 @@ class GitStateStore {
 		}
 	}
 
+	/** Un tentativo fallito lascia il percorso tracciato ma senza eventi. */
+	hasLocalWatcher(projectPath: string): boolean {
+		const key = this.keyOf(projectPath, LOCAL_MACHINE);
+		return this.watched.has(key) && !this.degraded.has(key);
+	}
+
 	/** L'albero di lavoro e' oltre il tetto del watcher (D-R5)? */
 	isDegraded(projectPath: string, machine: MachineId = LOCAL_MACHINE): boolean {
 		return this.degraded.has(this.keyOf(projectPath, machine));

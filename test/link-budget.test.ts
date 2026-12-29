@@ -19,6 +19,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
 	CopySyncScheduler,
+	copyStripRefreshDue,
 	FULL_CHECK_MS,
 	fullCheckIntervalMs,
 	type CadenceTimers,
@@ -33,6 +34,20 @@ import { createGitSafetyPoller, GitSafetyRound } from '../src/lib/stores/gitPoll
 /** Budget di PERF-004: richieste al minuto per macchina, battito escluso. */
 const BUDGET_PER_MINUTE = 0.2;
 const T0 = 1_700_000_000_000;
+
+it('la striscia non interroga le copie a ogni riepilogo di 30 s (PERF-004)', () => {
+	for (const announced of [true, false]) {
+		let last = T0;
+		let calls = 0;
+		for (let now = T0 + 30_000; now <= T0 + 3_600_000; now += 30_000) {
+			if (!copyStripRefreshDue(now - last, announced)) continue;
+			last = now;
+			calls++;
+		}
+		if (announced) assert.ok(calls > 0 && calls <= 12, 'solo rete di sicurezza');
+		else assert.equal(calls, 60, 'senza annunci resta il recupero al minuto');
+	}
+});
 
 /** Orologio finto: i timer scattano solo quando il test avanza il tempo. */
 class FakeClock implements CadenceTimers {
