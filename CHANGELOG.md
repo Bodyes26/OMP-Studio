@@ -42,6 +42,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 - **Macchine: Meno richieste a riposo** — Quando le copie di un progetto e le schede aperte non cambiano, Studio evita di ripetere i controlli Git della chat e di reinviare all'altro computer lo stesso elenco di file (PERF-003, PERF-004).
 - **Macchine: Rami chiusi che restavano in barra** — Un ramo chiuso su un computer non compare più nella barra dei rami dell'altro (RAM-005, RAM-017).
+- **Macchine: Falso avviso «un altro processo omp»** — Quando un lavoro parte dall'altro computer in una chat nuova, la chat non dice più che la sessione è occupata e non eredita il titolo di quella precedente. Se apri una conversazione a metà turno, i messaggi precedenti compaiono da soli alla fine (R-MI-07).
 - **Macchine: Conteggi e aperture corretti** — La tessera di un progetto conta i rami di tutti i computer, i file di un ramo chiuso non risultano più «già aperti» altrove e un task programmato presente su due computer conta una volta sola (R-MI-12, R-MI-13, IMP-011).
 - **Macchine: Task al reset segnati come persi** — Un computer non giudica più i task programmati nella coda di un altro usando la propria quota.
 - **Macchine: «Altre macchine» senza doppioni** — Nell'elenco dei rami quel gruppo mostra solo i rami che qui non hai (RAM-017).

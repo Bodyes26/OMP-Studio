@@ -42,6 +42,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 - **Machines: Fewer requests while idle** — When project copies and open tabs stay the same, Studio avoids repeating Git checks in chat and sending the same file list to the other computer (PERF-003, PERF-004).
 - **Machines: Closed branches staying in the bar** — A branch closed on one computer no longer shows up in the other computer's branch bar (RAM-005, RAM-017).
+- **Machines: False “another omp process” notice** — When work starts from the other computer in a new chat, the chat no longer says the session is busy and no longer inherits the previous one's title. If you open a conversation mid-turn, earlier messages appear by themselves when it ends (R-MI-07).
 - **Machines: Correct counts and open items** — A project tile counts the branches of every computer, files of a closed branch no longer show as “already open” elsewhere, and a scheduled task present on two computers counts once (R-MI-12, R-MI-13, IMP-011).
 - **Machines: Reset tasks marked as missed** — A computer no longer judges scheduled tasks in another computer's queue using its own quota.
 - **Machines: “Other machines” without duplicates** — In the branch list, that group only shows branches you don't have here (RAM-017).

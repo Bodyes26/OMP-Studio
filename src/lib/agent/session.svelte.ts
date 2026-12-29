@@ -1201,8 +1201,8 @@ export class AgentSession {
 	private resumedFallbackModel: string | null = null;
 	/** Flag per tentare il fallback automatico su modello default una sola volta */
 	private resumeFallbackAttempted = false;
-	/** Flag per indicare un cambio di sessione intenzionale (new, fork, handoff) */
-	private expectingSessionTransition = false;
+	/** omp ha annunciato che la sessione prosegue in un altro file: il prossimo cambio di id e' quello. */
+	private relocationNotified = false;
 	/**
 	 * Il motore espone `fastModeSupported` (dalla 19.8.3, stessa release di
 	 * `handoff` con `local`): e' la presenza del campo, non il suo valore.
@@ -1498,6 +1498,8 @@ export class AgentSession {
 	private waitContextsRefreshQueued = false;
 	/** Ricostruzione rinviata a fine run (compattazione a run vivo, S4-05). */
 	private rebuildAfterRun = false;
+	/** All'insediamento omp aveva messaggi che questa finestra non ha ricevuto in diretta. */
+	private attachMissesHistory = true;
 	/** Run interrotto dall'utente: un `agent_end` tardivo non e' un turno finito. */
 	private abortedRun = false;
 	/** Turno aperto per il commit di fine turno (R-MI-73): chiuso una volta sola. */
@@ -1997,7 +1999,7 @@ export class AgentSession {
 		this.requestedResume = null;
 		this.sessionId = null;
 		this.sessionFile = null;
-		this.expectingSessionTransition = false;
+		this.relocationNotified = false;
 		this.endAborting();
 		this.failIdleWaiters();
 		// R-MI-73: la chat si chiude a meta' turno, il lavoro resta com'e'.
@@ -2066,6 +2068,10 @@ export class AgentSession {
 			if (state?.isStreaming && typeof state.isSettled !== 'boolean') {
 				this.settle = settleOnAgentStart(this.settle);
 			}
+			// I frame arrivano in ordine: i messaggi conclusi in coda sono quelli
+			// che questa finestra ha gia' visto prima dello snapshot.
+			const seenLive = this.attachEventQueue.filter((event) => event.type === 'message_end').length;
+			this.attachMissesHistory = typeof state?.messageCount !== 'number' || state.messageCount > seenLive;
 			this.applyState(state, revision);
 			if (this.isStreaming) this.markWorking();
 		} catch (error) {
@@ -2758,12 +2764,11 @@ export class AgentSession {
 			typeof state.sessionFile === 'string' &&
 			this.sessionFile !== null &&
 			state.sessionFile !== this.sessionFile;
-		const involuntaryRelocation =
-			!isInitialSession && (sessionIdChanged || sessionFileChanged) && !this.expectingSessionTransition;
-
-		if (this.expectingSessionTransition) {
-			this.expectingSessionTransition = false;
-		}
+		// Un id nuovo da solo non dice nulla: lo cambia anche una nuova chat
+		// aperta da un'altra finestra. Solo omp sa di aver lasciato il file.
+		const conversationMoved = !isInitialSession && (sessionIdChanged || sessionFileChanged);
+		const involuntaryRelocation = conversationMoved && this.relocationNotified;
+		if (conversationMoved) this.relocationNotified = false;
 
 		if (typeof state.sessionId === 'string' && state.sessionId !== this.sessionId) {
 			// Lo storico `/btw` vive accanto al file di sessione: con la sessione cambia.
@@ -2800,6 +2805,14 @@ export class AgentSession {
 				.catch((err) => console.warn('Aggiornamento sessionId corsia fallito:', err));
 		}
 
+		if (conversationMoved && typeof window !== 'undefined') {
+			window.dispatchEvent(
+				new CustomEvent('studio-sessions-refresh', {
+					detail: { projectPath: this.cwd, sessionId: this.sessionId ?? undefined }
+				})
+			);
+		}
+
 		// Quando la sessione e' continuata in un nuovo file perche' un altro processo omp scriveva il file precedente
 		if (involuntaryRelocation && typeof state.sessionId === 'string') {
 			const newSessionId = state.sessionId;
@@ -2819,14 +2832,6 @@ export class AgentSession {
 						if (feedback !== null) machineFeedback.fail(feedback, this.reason(err));
 						console.warn('Copia titolo sessione fallita:', err);
 					});
-			}
-
-			if (typeof window !== 'undefined') {
-				window.dispatchEvent(
-					new CustomEvent('studio-sessions-refresh', {
-						detail: { projectPath: this.cwd, sessionId: newSessionId }
-					})
-				);
 			}
 
 			this.pushNotice(
@@ -3045,6 +3050,8 @@ export class AgentSession {
 		const previous = this.handoffStash ?? this.entries;
 		this.handoffStash = null;
 		this.isRebuildingTranscript = true;
+		/** omp rifiuta lo storico perche' un turno e' in corso, non per un guasto. */
+		let busyRun = false;
 		try {
 			for (let attempt = 1; attempt <= REBUILD_ATTEMPTS; attempt++) {
 				if (seq !== this.viewSeq) return;
@@ -3170,18 +3177,34 @@ export class AgentSession {
 					}
 					return;
 				}
-				if (failed === 'fatal') break;
+				if (failed === 'fatal') {
+					busyRun = false;
+					break;
+				}
+				busyRun = failed === 'session_busy' && this.runAlive;
+				// Tutto cio' che c'e' e' gia' arrivato in diretta: aspettare terrebbe
+				// solo ferma la chat.
+				if (busyRun && progressive && !this.attachMissesHistory) break;
 				const { promise, resolve } = Promise.withResolvers<void>();
 				window.setTimeout(resolve, 400 * attempt);
 				await promise;
 				if (seq !== this.viewSeq) return;
 			}
 			if (seq !== this.viewSeq) return;
+			const missing = !progressive || this.attachMissesHistory;
 			// Storico illeggibile: meglio la conversazione di prima di una parziale.
 			if (progressive) {
 				this.entries = previous;
 				this.dropProvisional();
 				this.indexRunningTools();
+			}
+			// Turno in corso: omp non da' lo storico finche' non finisce. Se la
+			// finestra ha gia' ricevuto tutto in diretta non manca nulla.
+			if (busyRun && !missing) return;
+			if (busyRun) {
+				this.rebuildAfterRun = true;
+				this.pushNotice('info', messages.ui_ts_session_storico_a_fine_turno());
+				return;
 			}
 			this.pushNotice('warning', messages.ui_ts_session_transcript_storico_non_ricostruito_la_sessione_e_1030());
 		} finally {
@@ -3284,7 +3307,16 @@ export class AgentSession {
 		this.restoreQueueToComposer(held.map(({ message, images }) => ({ text: message, images })));
 	}
 
-	/** Run concluso: la ricostruzione rinviata dalla compattazione parte ora. */
+	/** Un turno e' vivo, anche se il suo avvio e' ancora nella coda dell'insediamento. */
+	private get runAlive(): boolean {
+		return (
+			this.isStreaming ||
+			this.settle.running ||
+			this.attachEventQueue.some((event) => event.type === 'agent_start' || event.type === 'turn_start')
+		);
+	}
+
+	/** Run concluso: la ricostruzione rinviata (compattazione, omp occupato) parte ora. */
 	private flushRebuildAfterRun(): void {
 		if (!this.rebuildAfterRun) return;
 		if (this.isStreaming || this.settle.running) return;
@@ -4133,9 +4165,13 @@ export class AgentSession {
 					if (level !== 'info') this.flashNotice(level, text);
 					return;
 				}
-				// Avviso di rilocalizzazione sessione da omp: forza get_state immediato e sopprime il notice inglese grezzo
+				// Avviso di rilocalizzazione sessione da omp: forza get_state immediato e sopprime il notice inglese grezzo.
+				// La stessa sorgente con livello `error` segnala una scrittura fallita, non un cambio di file.
 				if (event.source === 'session-persistence') {
-					void this.refreshState().catch(() => {});
+					if (level === 'warning') this.relocationNotified = true;
+					void this.refreshState()
+						.then(() => { this.relocationNotified = false; })
+						.catch(() => {});
 					return;
 				}
 				const prewalkNotice = parsePrewalkNotice(event.source, event.level, text);
@@ -7706,6 +7742,8 @@ export class AgentSession {
 		// Anche fork e nuova chat riusano il processo: la generazione da sola
 		// non esclude un get_state della conversazione precedente.
 		this.lastSnapshotRevision = ++this.stateRevision;
+		this.relocationNotified = false;
+		this.rebuildAfterRun = false;
 		this.replaceTodos([]);
 		this.lastLocalHandoffRevision = ++this.stateRevision;
 		this.handoffLocalSupported = false;
@@ -7799,7 +7837,6 @@ export class AgentSession {
 	}
 
 	async newSession(): Promise<string | null> {
-		this.expectingSessionTransition = true;
 		await this.resetPrewalkForNewChat();
 		// Il task che aspettava l'insediamento torna in coda (D2): la chat nuova
 		// non lo ricevera'.
@@ -7886,10 +7923,8 @@ export class AgentSession {
 			// Come la nuova chat: con l'overlay prewalk vero il cambio di sessione
 			// riarmerebbe il prewalk in silenzio (DECISIONS, Prewalk).
 			await this.resetPrewalkForNewChat();
-			this.expectingSessionTransition = true;
 			const outcome = await request();
 			if (outcome.kind !== 'done') {
-				this.expectingSessionTransition = false;
 				if (outcome.kind === 'busy') this.flashNotice('warning', messages.branch_busy());
 				else if (outcome.kind === 'cancelled') this.flashNotice('warning', messages.branch_cancelled());
 				else this.flashNotice('error', messages.page_slash_cmd_fork_error({ error: outcome.message }));
@@ -7906,17 +7941,9 @@ export class AgentSession {
 			await this.refreshState();
 			await this.rebuildTranscript();
 			void this.refreshCost();
-			if (typeof window !== 'undefined') {
-				window.dispatchEvent(
-					new CustomEvent('studio-sessions-refresh', {
-						detail: { projectPath: this.cwd, sessionId: this.sessionId ?? undefined }
-					})
-				);
-			}
 			this.flashNotice('info', success);
 			return outcome;
 		} catch (error) {
-			this.expectingSessionTransition = false;
 			this.flashNotice('error', messages.page_slash_cmd_fork_error({ error: this.reason(error) }));
 			return { kind: 'error', message: this.reason(error) };
 		} finally {
@@ -8264,9 +8291,6 @@ export class AgentSession {
 			running: true,
 			startedAt: Date.now()
 		});
-		// Solo la 18.x cambia sessione, ma lo si sa dalla risposta: il flag va
-		// alzato prima, e `refreshState` lo azzera comunque alla prima lettura.
-		this.expectingSessionTransition = true;
 		try {
 			const res = await this.client.send<{ savedPath?: string } | null>({
 				type: 'handoff',
@@ -8302,7 +8326,6 @@ export class AgentSession {
 				return true;
 			}
 
-			this.expectingSessionTransition = false;
 			this.applyCompactResult(entry, this.ownCompactionResult);
 			await this.rebuildTranscript();
 			await this.refreshState();
@@ -8313,7 +8336,6 @@ export class AgentSession {
 			this.pushNotice('info', messages.l10n_agent_handoff_done(), 'studio');
 			return true;
 		} catch (error) {
-			this.expectingSessionTransition = false;
 			this.removeEntry(entryId);
 			if (this.compactionStopped) return false;
 			const errStr = error instanceof Error ? error.message : String(error);

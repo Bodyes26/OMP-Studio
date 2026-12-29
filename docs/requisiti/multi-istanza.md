@@ -1282,5 +1282,6 @@ Fonte: utente, 2026-12-29, dopo «perché vedo questi rami quando sono sul proge
 | R-MI-15, F12 | «Al reset» scaduto prima della consegna resta fermo; «Avvia ora» non viene annullato dalla consegna; stesso percorso su due macchine: la coda è quella locale, senza specchio | `test/remote-queue.test.ts`, `test/multi-instance-state.test.ts` |
 | R-MI-44 | Decisioni «stesso progetto» con un separatore unico; quelle già salvate si convertono | `test/multi-instance-state.test.ts`, `test/link-decisions.test.ts` |
 | F29 | Righe dello storico distinte per macchina e sessione | controllo dei tipi |
+| R-MI-07 | Una chat nuova aperta da un'altra finestra non è più scambiata per una sessione contesa: l'avviso «un altro processo omp» compare solo se lo dichiara omp. A turno in corso lo storico mancante si recupera a fine turno; se non manca nulla, nessun avviso | `test/agent-session-recovery.test.ts` «Chat nuova aperta da un'altra finestra»; non provata fra i due computer |
 
 Limite: se due macchine hanno nello stesso percorso due progetti diversi, la tessera remota mostra la coda locale.

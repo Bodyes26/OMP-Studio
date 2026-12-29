@@ -269,6 +269,111 @@ describe('Ricostruzione del transcript (S4-04)', () => {
 	});
 });
 
+describe('Chat nuova aperta da un\'altra finestra (R-MI-07)', () => {
+	const notices = (session: Session) =>
+		session.entries.flatMap((entry) => (entry.kind === 'notice' ? [entry.source ?? 'avviso'] : []));
+	const prompt = { role: 'user', content: 'lavoro nuovo', timestamp: 5 };
+
+	/** Sessione insediata su `S`; da qui lo stato e le pagine li decide il test. */
+	async function settled(cwd: string) {
+		const opened = openSession(cwd);
+		const { session, client } = opened;
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached, 'la sessione deve insediarsi');
+		const omp: { state: Record<string, unknown>; busy: boolean } = { state: { sessionId: 'S', isStreaming: false }, busy: false };
+		const titles: unknown[] = [];
+		Object.assign(session, {
+			invoke: async (command: string, args: unknown) => {
+				if (command === 'session_title_save') titles.push(args);
+				return null;
+			}
+		});
+		const original = client.send.bind(client);
+		client.send = async <T,>(command: { type: string }): Promise<T> => {
+			if (command.type === 'get_state') return omp.state as T;
+			if (command.type === 'get_messages_page' && omp.busy) {
+				client.sent.push(command.type);
+				throw Object.assign(new Error('busy'), { code: 'session_busy' });
+			}
+			return original<T>(command);
+		};
+		return { ...opened, omp, titles };
+	}
+
+	const startTurn = (client: FakeClient) => {
+		client.emit({ type: 'agent_start' });
+		client.emit({ type: 'message_start', message: prompt } as AgentSessionEvent);
+		client.emit({ type: 'message_end', message: prompt } as AgentSessionEvent);
+	};
+
+	it('con il turno gia\' partito non avvisa e non copia il titolo', async () => {
+		const { session, client, omp, titles } = await settled('/tmp/altra-nuova');
+		session.sessionName = 'Titolo vecchio';
+		omp.state = { sessionId: 'N', isStreaming: true, messageCount: 1 };
+		omp.busy = true;
+		client.emit({ type: 'studio_session_changed', requestId: 'altra-finestra' } as AgentSessionEvent);
+		startTurn(client);
+		await until(() => session.isAttached, 'la chat nuova deve insediarsi senza attese');
+		assert.equal(session.sessionId, 'N');
+		assert.deepEqual(userTexts(session), ['lavoro nuovo']);
+		assert.deepEqual(notices(session), []);
+		assert.deepEqual(titles, []);
+		await session.close();
+	});
+
+	it('se mancano messaggi li recupera a fine turno', async (t) => {
+		const { session, client, omp } = await settled('/tmp/altra-meta-turno');
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		omp.state = { sessionId: 'N', isStreaming: true, messageCount: 9 };
+		omp.busy = true;
+		client.emit({ type: 'studio_session_changed', requestId: 'altra-finestra' } as AgentSessionEvent);
+		startTurn(client);
+		for (let step = 0; step < 20 && !session.isAttached; step++) {
+			await flush();
+			t.mock.timers.tick(1_200);
+		}
+		assert.equal(session.isAttached, true);
+		assert.equal(notices(session).length, 1);
+		omp.busy = false;
+		omp.state = { sessionId: 'N', isStreaming: false, messageCount: 10 };
+		client.pageResponder = async () => ({ messages: [{ role: 'user', content: 'di prima', timestamp: 1 }, prompt] });
+		client.emit({ type: 'agent_end' } as AgentSessionEvent);
+		await until(() => userTexts(session).includes('di prima'), 'lo storico deve arrivare a fine turno');
+		assert.deepEqual(userTexts(session), ['di prima', 'lavoro nuovo']);
+		assert.deepEqual(notices(session), []);
+		await session.close();
+	});
+
+	it('una lettura partita prima della nuova chat locale non fa scattare l\'avviso', async () => {
+		const { session, client, omp } = await settled('/tmp/nuova-locale');
+		const original = client.send.bind(client);
+		client.send = async <T,>(command: { type: string }): Promise<T> => {
+			if (command.type === 'new_session') {
+				await session.refreshState();
+				omp.state = { sessionId: 'N', isStreaming: false };
+			}
+			return original<T>(command);
+		};
+		assert.equal(await session.newSession(), 'N');
+		assert.deepEqual(notices(session), []);
+		await session.close();
+	});
+
+	it('avvisa quando e\' omp a lasciare il file, non per una scrittura fallita', async () => {
+		const { session, client, omp } = await settled('/tmp/file-conteso');
+		const persistence = (level: string) =>
+			client.emit({ type: 'notice', level, message: 'x', source: 'session-persistence' } as AgentSessionEvent);
+		persistence('error');
+		await flush();
+		assert.deepEqual(notices(session), []);
+		omp.state = { sessionId: 'N', isStreaming: false };
+		persistence('warning');
+		await until(() => session.sessionId === 'N', 'lo stato nuovo deve arrivare');
+		assert.deepEqual(notices(session), ['session-persistence']);
+		await session.close();
+	});
+});
+
 describe('Chiusura a meta ricostruzione (S4-04)', () => {
 	it('non rimette il transcript precedente e non avvisa', async () => {
 		const { session, client } = openSession('/tmp/rebuild-chiusa');

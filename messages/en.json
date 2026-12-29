@@ -2742,6 +2742,7 @@
   "ui_ts_session_impossibile_sincronizzare_le_modalita_di_coda_value1_1e87": "Failed to synchronize queue modes: {value1}",
   "ui_ts_session_impossibile_sincronizzare_cache_warming_value1_e82a": "Failed to synchronize cache warming: {value1}",
   "ui_ts_session_transcript_storico_non_ricostruito_la_sessione_e_1030": "Historical transcript not reconstructed: the session is busy",
+  "ui_ts_session_storico_a_fine_turno": "The agent is working: earlier messages appear when the turn ends",
   "ui_ts_session_compattazione_del_contesto_in_corso_845b": "Context compaction in progress",
   "ui_ts_session_nuovo_tentativo_in_corso_7c38": "Retrying",
   "ui_ts_session_tentativi_automatici_di_chiamata_al_modello_esauriti_0155": "Automatic model call retries exhausted",

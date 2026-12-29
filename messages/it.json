@@ -2742,6 +2742,7 @@
   "ui_ts_session_impossibile_sincronizzare_le_modalita_di_coda_value1_1e87": "Impossibile sincronizzare le modalità di coda: {value1}",
   "ui_ts_session_impossibile_sincronizzare_cache_warming_value1_e82a": "Impossibile sincronizzare il riscaldamento della cache: {value1}",
   "ui_ts_session_transcript_storico_non_ricostruito_la_sessione_e_1030": "Transcript storico non ricostruito: la sessione e’ occupata",
+  "ui_ts_session_storico_a_fine_turno": "L'agente sta lavorando: i messaggi precedenti compaiono a fine turno",
   "ui_ts_session_compattazione_del_contesto_in_corso_845b": "Compattazione del contesto in corso",
   "ui_ts_session_nuovo_tentativo_in_corso_7c38": "Nuovo tentativo in corso",
   "ui_ts_session_tentativi_automatici_di_chiamata_al_modello_esauriti_0155": "Tentativi automatici di chiamata al modello esauriti",
