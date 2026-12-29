@@ -125,6 +125,33 @@ describe('Estensione studio_preview: sicurezza, confinamento e I/O atomico', () 
 		assert.match(drawn.content[0].text, /drawn/);
 	});
 
+	it('spiega lo «Script error.» opaco della sandbox e come leggere l errore vero', async () => {
+		const tool = registeredTools.get('studio_preview');
+		assert.ok(tool);
+		const base = join(tempExchangeRoot, process.platform === 'win32' ? 'omp-studio' : '.omp-studio', 'previews');
+		const ctx = { sessionManager: { getCwd: () => tempProjectDir, getSessionId: () => 'test-session-opaque' } };
+		const run = async (error: { message: string; line: number; column: number }) => {
+			const known = new Set(existsSync(base) ? readdirSync(base) : []);
+			// Caso reale del 2026-12-12: pagina con memoria locale, vietata nella sandbox.
+			const code = "<style>p{margin:0}</style><p>Voci</p><script>const s = JSON.parse(localStorage.getItem('k') || '{}');</script>";
+			const result = tool.execute('call-opaque', { title: 'Revisione', code }, undefined, undefined, ctx);
+			const file = readdirSync(base).find((name) => !known.has(name) && name.endsWith('.json'));
+			assert.ok(file);
+			writeFileSync(join(base, file.replace('.json', '.ack.json')), JSON.stringify({ version: 1, id: file.slice(0, -5), ok: false, errors: [error] }));
+			const value = await result;
+			assert.equal(value.isError, true);
+			return value.content[0].text;
+		};
+		const opaque = await run({ message: 'Script error.', line: 0, column: 0 });
+		assert.match(opaque, /localStorage/);
+		assert.match(opaque, /catch \(e\) \{ Promise\.reject\(e\) \}/);
+		assert.doesNotMatch(opaque, /line 0/);
+		// Un errore gia' leggibile resta com'e', senza la spiegazione.
+		const clear = await run({ message: 'x is not defined', line: 12, column: 3 });
+		assert.match(clear, /- x is not defined \(line 12:3\)/);
+		assert.doesNotMatch(clear, /Promise\.reject/);
+	});
+
 	it('rifiuta prototipi con codice vuoto', async () => {
 		const previewTool = registeredTools.get('studio_preview');
 		const ctx = {

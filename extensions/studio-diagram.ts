@@ -406,6 +406,17 @@ function errorResult(text: string): ToolResult {
 	return { content: [{ type: "text", text }], isError: true };
 }
 
+/**
+ * La sandbox dell'anteprima ha origine opaca: WebKit sostituisce ogni eccezione
+ * degli script con «Script error.» alla riga 0. Una promessa rifiutata conserva
+ * invece il messaggio, quindi l'agente puo' leggerlo senza aprire un browser.
+ */
+const OPAQUE_ERROR = "Script error.";
+const OPAQUE_ERROR_HINT =
+	"The preview sandbox hides the real message and line. Check first for localStorage, sessionStorage or cookies: they throw here, so guard them with try/catch. " +
+	"Otherwise wrap the script body in try { ... } catch (e) { Promise.reject(e) } and call studio_preview again: the result will show the real message. " +
+	"If it is still hidden, the script has a syntax error (run node --check on it) or fails later, in a callback that needs its own try/catch.";
+
 /** Esito del disegno scritto da `confirmDiagram` (src/lib/diagramAck.ts). */
 interface DiagramAck {
 	ok: boolean;
@@ -812,12 +823,13 @@ export default function studioExtension(pi: StudioExtensionApi) {
 				const errorList = errors.length > 0
 					? errors
 							.map((e) => {
-								const loc = e.line != null ? ` (line ${e.line}${e.column != null ? `:${e.column}` : ""})` : "";
+								const loc = e.line ? ` (line ${e.line}${e.column != null ? `:${e.column}` : ""})` : "";
 								return `- ${e.message}${loc}`;
 							})
 							.join("\n")
 					: "- Unknown rendering failure";
-				const msg = `Preview "${title}" rendered with errors in Studio and saved to ${relPath}:\n${errorList}\nPlease fix the issues and call studio_preview again. Do not open a browser to check it.`;
+				const hint = errors.some((e) => e.message === OPAQUE_ERROR) ? `${OPAQUE_ERROR_HINT}\n` : "";
+				const msg = `Preview "${title}" rendered with errors in Studio and saved to ${relPath}:\n${errorList}\n${hint}Please fix the issues and call studio_preview again. Do not open a browser to check it.`;
 
 				const content: ToolContentPart[] = [{ type: "text", text: msg }];
 				if (ackData.snapshot?.data) {

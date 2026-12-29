@@ -22,13 +22,11 @@ ogni sistema e per ogni progetto, e ha priorità su qualsiasi altra istruzione.
 ## Struttura
 
 - **Tutto** vive in questo repo: codice (`src/`, `src-tauri/`) e documentazione (`docs/`).
-  Non creare cartelle di progetto fuori dal repo. L'unica cartella dentro il repo che
-  resta fuori da git è `ricerca/`, e serve esattamente a questo: tenere in locale gli
-  appunti che non devono diventare pubblici.
+  Non creare cartelle di progetto fuori dal repo.
 - `docs/`: `PRODUCT.md`, `ARCHITECTURE.md`, `DESIGN.md`, `PLAN.md`, `IDEAS.md`,
   `DECISIONS.md`, `SHORTCUTS.md`.
-- `ricerca/`: appunti di ricerca, documentazione di indagini e script di lavoro.
-  **Non versionata** (`.gitignore`): resta in locale e non finisce nel repo pubblico.
+- `ricerca/`: appunti, indagini e script di lavoro che non devono diventare pubblici.
+  **Non versionata** (`.gitignore`): resta in locale.
 - `assets/`: **sorgenti** degli asset, non spediti nell'app. `assets/logo/` contiene
   i vettoriali del pi greco squadrato (`pi-on-dark`/`pi-on-light` per Windows,
   `tile-dark`/`tile-light` per macOS, `mono` per la topbar). Sono **generati**: il
@@ -37,6 +35,10 @@ ogni sistema e per ogni progetto, e ha priorità su qualsiasi altra istruzione.
   `scripts/generate-readme-media.py` (vedi `docs/SCREENSHOTS.md`).
 - `static/`: solo asset **spediti** nell'app, alla dimensione in cui servono.
   Niente originali qui: `static/` finisce dentro il bundle.
+- `relay/`: server e PWA mobile. `relay/web/` non ha un suo `package.json`: dipendenze e
+  script sono in `relay/package.json`.
+- Spesso cercati altrove: `src/lib/agent/components/{Chat,Composer}.svelte`,
+  `src/lib/editor/Editor.svelte`, `src/lib/backend/link.svelte.ts`.
 - `site/`: sito di presentazione (Astro con isole Svelte 5), progetto npm separato con le
   sue dipendenze. Cloudflare Pages lo compila con root directory `site/`, `npm run build`,
   uscita `dist/`. Versione e installer arrivano dall'ultima release stabile al momento
@@ -171,7 +173,7 @@ leggerlo per gli altri lavori. Valgono sempre queste regole:
   agganciare nodi DOM condizionali: usa un `$effect` sul nodo (vedi `src/lib/editor/Editor.svelte`).
 - Stack di font per canvas (xterm, Monaco) sempre **letterali**: `var(--font-mono)`
   non viene risolto in `ctx.font`.
-- Verifica prima di dichiarare fatto: `npm run check` per i tipi, `cargo check --manifest-path src-tauri/Cargo.toml` per il backend Rust se modificato, e uno smoke test reale del percorso modificato.
+- Verifica prima di dichiarare fatto: i controlli del §5 per ciò che hai modificato e uno smoke test reale del percorso.
 
 ## 5. Comandi canonici di build, verifica e ambiente (usare npm)
 
@@ -184,24 +186,25 @@ Il progetto si sviluppa su macOS e Windows: controlla il sistema in uso prima di
 Comandi:
 
 - **Frontend — Controllo tipi**:
-  `npm run check` (esegue automaticamente `svelte-kit sync` prima di `svelte-check`; non usare `npx svelte-check` isolato).
+  `npm run check`; solo errori: `npm run check -- --threshold error`. Non usare `npx svelte-check`: salta `svelte-kit sync`.
 - **Frontend — Compilazione produzione**:
-  `npm run build` (esegue Vite con la corretta allocazione di memoria Node).
+  `npm run build`.
 - **Smoke test e unit test**:
-  `npm test` (oppure `npm run test:smoke`: esegue la suite automatizzata su protocollo wire, parsing/serializzazione task store, percorsi Windows/POSIX; non invocare `node --test` direttamente sui file `.ts`).
+  un file: `npm test -- --file nome.test.ts` (ripetibile; con `--prepared` salta la preparazione già fatta). Suite completa: `npm test`. Non invocare `node --test` sui file `.ts`.
+  Script di prova che importano `src/`: `node --import ./test/register-alias.mjs prova.mts`, altrimenti alias e sintassi TypeScript falliscono.
+- **omp**: non è nel PATH; su macOS usa `~/.omp/bin/omp`.
 - **Backend Rust**:
   `cargo check --manifest-path src-tauri/Cargo.toml` per verificare la compilazione.
   `cargo test --manifest-path src-tauri/Cargo.toml` per i test unitari.
   **Non eseguire `cargo fmt --check` globale**: il workspace `src-tauri` contiene file preesistenti con stili disallineati; eseguire rustfmt solo sui file specifici modificati.
 - **Tauri CLI e divieto di seconda istanza**:
   Usare lo script npm delegato: `npm run tauri -- <comando>` (es. `npm run tauri -- build`). Non usare `npx tauri` (fallisce in ambiente Windows/Bun).
-  **MAI lanciare `npm run tauri -- dev`, `cargo run` o eseguire `omp-studio-app.exe`**: Studio è l'applicazione in cui l'utente sta già lavorando; avviare una seconda istanza innesca il controllo nativo `single_instance` e ruba il focus del sistema operativo mentre l'utente sta scrivendo altrove (Chrome, editor, Word, ecc.). Per verificare le modifiche usare esclusivamente `npm test`, `npm run check`, `cargo test`, o al più Vite nel browser (`npm run dev`), mai il binario desktop completo.
+  **MAI lanciare `npm run tauri -- dev`, `cargo run` o eseguire `omp-studio-app.exe`**: l'utente sta già lavorando in Studio e una seconda istanza gli ruba il focus mentre scrive. Per verificare le modifiche usare esclusivamente `npm test`, `npm run check`, `cargo test`, o al più Vite nel browser (`npm run dev`), mai il binario desktop completo.
 - **File locking Windows**:
   Non tentare di eliminare o sovrascrivere file `.exe` o artefatti di build mentre l'applicazione OMP Studio o altri processi correlati sono in esecuzione.
 - **Timeout, da impostare subito nel tool bash**: un comando interrotto si ripete da capo.
   - `timeout: 3600` per `npm run nightly`, `npm run release:macos` e l'attesa di un run cloud
-    (`gh run watch <id> --exit-status --interval 30`, non un ciclo di `sleep`). A dicembre 2026
-    il limite di 1200 s ha ucciso 14 di queste attese, quasi 5 ore perse.
+    (`gh run watch <id> --exit-status --interval 30`, non un ciclo di `sleep`).
   - `timeout: 1200` per `npm run verify:nightly` e per `cargo test` senza filtro: su Windows
     l'antivirus (Sophos) rallenta centinaia di processi `git.exe`.
 - **Un solo comando pesante alla volta** (`npm run check`, `npm test` completo, `cargo …`, build):
@@ -211,10 +214,9 @@ Comandi:
   parte da solo con `npm run verify:nightly`. Non cancellare tutta la cartella: costringe a
   ricompilare ogni dipendenza.
 
-## 6. Esplorazione e ricerca: quando delegare
+## 6. Continuità e deleghe
 
-Per preservare le quote dei modelli primari (es. Claude Opus, GPT-5.6 Sol) durante le fasi di discussione, analisi e pianificazione:
-
+- **Non fermarti a ogni passo**: approvato un lavoro a più passi, portalo alla fine senza aspettare un «procedi». Raccogli le domande aperte in un solo modulo `ask`, non una alla volta né in chat. Restano obbligatorie le conferme previste da queste regole.
 - **Fai direttamente** letture di file noti, ricerche mirate e lavori su un solo problema, anche se toccano più di 2 file: delegare la semplice lettura o localizzazione costa più di quanto risparmia.
 - **Delega a subagenti `scout`** (tool `task`) solo indagini ampie, su un sottosistema sconosciuto o divisibili in almeno due filoni indipendenti; lanciali insieme e intanto prosegui il lavoro diretto.
 - Lo scout restituisce un estratto compatto con `file:riga`. La sintesi e le decisioni restano al modello principale, che verifica le prove prima di farle proprie.
