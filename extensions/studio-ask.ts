@@ -722,6 +722,8 @@ async function openForm(html: string, toolCallId: string, ctx: ToolContext, sign
 		...(Object.keys(marks.recommended).length > 0 ? { recommended: marks.recommended } : {}),
 		...(reopened ? { reopened } : {})
 	};
+	// Studio Design toglie «L'agente sta lavorando»: chi aspetta una risposta e' fermo.
+	(globalThis as Record<symbol, (() => void) | undefined>)[Symbol.for("omp-studio.question-open")]?.();
 	for (;;) {
 		const answer = await ctx.ui.editor(`${TITLE_PREFIX}${JSON.stringify({ version: 1, toolCallId })}`, JSON.stringify(request), { signal });
 		if (answer === undefined) return undefined;

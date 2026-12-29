@@ -301,6 +301,10 @@ export default function studioDesignExtension(pi: StudioDesignApi): void {
 			if (ctx?.agent?.kind !== "sub") endWorking();
 		});
 	}
+	// Una domanda aperta non chiude il giro, ma l'agente e' fermo e la versione
+	// si puo' giudicare: il segno se ne va e torna col prossimo salvataggio.
+	// La chiama studio-ask, che e' un'estensione a parte nello stesso processo.
+	(globalThis as Record<symbol, unknown>)[Symbol.for("omp-studio.question-open")] = () => endWorking();
 
 	pi.on?.("tool_call", (event, ctx) => boardInBrowser(event, () => openStore(cwdOf(ctx)).studioDir));
 

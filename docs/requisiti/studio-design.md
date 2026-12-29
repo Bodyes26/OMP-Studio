@@ -40,6 +40,8 @@ Citazioni di Maurizio, 2026-12-21 (sessione di questa chat, moduli `ask`):
 
 - **F28 — Design come dialogo (2026-12-28, chat, dopo il selettore dei modelli):** «mi ha dato molto fastidio che [...] l'agente ha fatto prima tutto per conto suo, verificando il lavoro tra l'altro nel suo browser»; «io voglio che design sia uno strumento di dialogo visivo tra me e l'agente ma non trovo furbo che l'agente faccia il doppio lavoro prima con gli strumenti suoi e poi riporta su design». Proposte approvate lo stesso giorno: «dobbiamo farle queste modifiche, anche a costo di aggiungere tool e strumenti in design per aiutare l'agente [...] l'agente deve poter fare tutto su design e deve preferirlo sia perché è lo strumento che dà feedback immediato a me sia perché dovrebbe essere di pari efficacia al browser o altri tool».
 
+- **F29 — Segno di lavoro durante una domanda (2026-12-29, chat):** «c'è qualche bug sul riconoscimento di quando l'agente sta lavorando su design perché anche se aveva finito e mi chiedeva già altro continua a dire che è in lavorazione». Precisa SD-031: quando l'agente apre una domanda la versione non è più in lavorazione; lo torna al salvataggio successivo.
+
 ## Evidenze
 
 - **Uso reale (60 giorni):** 80 chiamate `studio_preview`, quasi tutte in OMP-Studio; un solo prototipo del Laboratorio (FirstSpark, chiuso il 2026-11-13), nessuna bozza libera.
@@ -204,3 +206,4 @@ Nessun requisito chiuso: manca la prova in Studio installato con un agente vero.
 | SD-040 | Design non ancora in archivio: la tavola si vede mentre arriva, diventa V1 al salvataggio; scrittura interrotta: la scheda si chiude. Superato sulla superficie. L'apertura dalla chat dentro l'app non è provata. | `/design-prova?nuovo`; `test/design-construction.test.ts` |
 | SD-041 | Bozza in cartella temporanea e render fermati, anche con percorso composto; `localhost`, siti e HTML del progetto passano. Superato. | `test/design-trial.test.ts` |
 | SD-037, SD-038 | Regole nella guida, nella descrizione di `publish_boards` e nel suo esito quando pubblica varianti. Dipendono da come l'agente le segue: da osservare nell'uso. | `test/design-trial.test.ts` (solo l'esito) |
+| SD-031 (F29) | Versione pubblicata e modulo `ask` aperto nello stesso giro: il segno sparisce all'apertura, non torna con la risposta, torna col salvataggio successivo. Superato con le estensioni vere e un modulo simulato (2026-12-29). In Studio installato non provato. | `test/design-working.test.ts` |

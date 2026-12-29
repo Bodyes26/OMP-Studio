@@ -14,7 +14,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 ### Added
 
 - **Questions: Answer later** — If you close Studio while a question is waiting, the form reopens by itself when you resume the session. The last unanswered question also has an “Answer now” button (ASK-033, ASK-034).
-- **Design: Watch a board take shape** — While the agent works, the parts still to be written are stone made of characters, in their real position, and are uncovered when they actually arrive. You see which part is being written and when the version is finished; until then it can't be approved (SD-031).
+- **Design: Watch a board take shape** — While the agent works, the parts still to be written are stone made of characters, in their real position, and are uncovered when they actually arrive. You see which part is being written and when the version is finished, even if the agent stops to ask you a question; until then it can't be approved (SD-031).
 - **Design: Several agents on one board** — The agent can hand different boards, or different parts of the same board, to several subagents at once: everything lands in the same version. An agent about to overwrite another's work is stopped (SD-035).
 - **Design: The agent tries boards in Studio** — The agent clicks, types, drags and measures inside the board and captures images of it, even halfway through an animation, without opening its own browser and without taking your keyboard while you type (SD-039, SD-041).
 - **Design: Start over and shortcuts** — “Start over” returns a prototype to its initial state. Ctrl+PageUp and Ctrl+PageDown move between boards even while you type; double-clicking outside the board goes back to all boards (SD-026, SD-034).

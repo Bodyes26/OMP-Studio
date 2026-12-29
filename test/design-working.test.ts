@@ -5,8 +5,21 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { registerHooks } from 'node:module';
 import studioDesign from '../extensions/studio-design.ts';
+import studioAsk from '../extensions/studio-ask.ts';
 import { openStore, studioProjectDir } from '../extensions/design/store.ts';
+
+// Il parser dei moduli vive dentro omp: qui basta un modulo vuoto.
+const FORM_MODULE = `export const parseHtmlForm = () => ({ sections: [], fields: [], cards: [], hidden: [] });
+export const defaultFormData = () => ({});
+export const fieldQuestions = () => new Map();`;
+registerHooks({
+	resolve: (specifier, context, next) =>
+		specifier.startsWith('@oh-my-pi/pi-coding-agent/tools/html-form/')
+			? { url: `data:text/javascript,${encodeURIComponent(FORM_MODULE)}`, shortCircuit: true }
+			: next(specifier, context)
+});
 
 type Tool = { execute: (id: string, params: unknown, signal: undefined, update: undefined, ctx: unknown) => Promise<{ isError?: boolean; content: unknown }> };
 type Handler = (event: unknown, ctx: unknown) => void;
@@ -19,6 +32,7 @@ studioDesign({
 	registerTool: (def: { name: string }) => tools.set(def.name, def as unknown as Tool),
 	on: (event: string, handler: Handler) => handlers.set(event, handler)
 } as never);
+studioAsk({ zod, registerTool: (def: { name: string }) => tools.set(def.name, def as unknown as Tool), on: () => {} } as never);
 
 const saved = new Map<string, string | undefined>();
 let home: string;
@@ -98,6 +112,26 @@ describe('turno al lavoro', () => {
 		await c.publish('chat', 'due');
 		c.shutdown();
 		assert.deepEqual(working(), []);
+	});
+
+	it('una domanda aperta lo toglie a giro in corso; torna solo col salvataggio successivo', async () => {
+		const c = chat('s1');
+		c.ask('uno');
+		await c.publish('chat', 'uno');
+		let whileOpen: string[] | undefined;
+		const ui: Record<string, unknown> = { editor: async () => void (whileOpen = working()) };
+		await tools.get('ask')!.execute('domanda', { html: '<form></form>' }, undefined, undefined, {
+			hasUI: true, agent: { kind: 'main' }, cwd: project, ui,
+			invokeTool: async ({ html }: { html: string }) => {
+				await (ui.formDialog as (html: string) => Promise<unknown>)(html);
+				return { content: [] };
+			}
+		});
+		assert.deepEqual(whileOpen, []);
+		c.answer();
+		assert.deepEqual(working(), []);
+		await c.publish('chat', 'due');
+		assert.deepEqual(working(), ['chat s1:m0']);
 	});
 
 	it('un messaggio nuovo sposta il segno sul turno nuovo', async () => {

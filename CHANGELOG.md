@@ -14,7 +14,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ### Added
 
 - **Domande: Rispondi più tardi** — Se chiudi Studio con una domanda in attesa, alla ripresa della sessione il modulo si riapre da solo. L'ultima domanda rimasta senza risposta ha anche il pulsante «Rispondi ora» (ASK-033, ASK-034).
-- **Design: La tavola si vede nascere** — Mentre l'agente lavora, le parti ancora da scrivere sono pietra in caratteri nella loro posizione vera e si scoprono quando arrivano davvero. Vedi quale parte sta scrivendo e quando la versione è finita; fino ad allora non si può approvare (SD-031).
+- **Design: La tavola si vede nascere** — Mentre l'agente lavora, le parti ancora da scrivere sono pietra in caratteri nella loro posizione vera e si scoprono quando arrivano davvero. Vedi quale parte sta scrivendo e quando la versione è finita, anche se l'agente si ferma a farti una domanda; fino ad allora non si può approvare (SD-031).
 - **Design: Più agenti sulla stessa tavola** — L'agente può affidare tavole diverse, o parti diverse della stessa tavola, a più subagenti insieme: tutto finisce nella stessa versione. Chi scriverebbe sopra il lavoro di un altro viene fermato (SD-035).
 - **Design: L'agente prova le tavole in Studio** — L'agente clicca, scrive, trascina e misura dentro la tavola e ne cattura le immagini, anche a metà di un'animazione, senza aprire il suo browser e senza toglierti la tastiera mentre scrivi (SD-039, SD-041).
 - **Design: Ricomincia e scorciatoie** — «Ricomincia» riporta un prototipo allo stato iniziale. Ctrl+PagSu e Ctrl+PagGiù passano da una tavola all'altra anche mentre scrivi; il doppio clic fuori dalla tavola torna alla lavagna completa (SD-026, SD-034).

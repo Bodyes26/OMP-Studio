@@ -19642,6 +19642,7 @@ function studioDesignExtension(pi) {
       if (ctx?.agent?.kind !== "sub") endWorking();
     });
   }
+  globalThis[/* @__PURE__ */ Symbol.for("omp-studio.question-open")] = () => endWorking();
   pi.on?.("tool_call", (event, ctx) => boardInBrowser(event, () => openStore(cwdOf(ctx)).studioDir));
   registerBoardTools(pi);
   registerTrialTool(pi);
