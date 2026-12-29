@@ -45,7 +45,6 @@ import {
 	pruneProjectMetadata,
 	reorderItemsList,
 	resolveProjectTabInfo,
-	shiftItemList,
 	type ProjectColorMode,
 	type ProjectLayout,
 	type StoredProjectMetadata
@@ -1065,15 +1064,9 @@ class ProjectStore {
 	}
 
 
-	/** Riordino manuale (drag&drop / pointer): `id` prende il posto prima o dopo `targetId`. */
-	moveProject(id: string, targetId: string, position: 'before' | 'after' = 'before') {
-		this.projects = reorderItemsList(this.projects, id, targetId, position);
-		this.save();
-	}
-
-	/** Sposta la tessera di una posizione a sinistra (-1) o a destra (+1). */
-	shiftProject(id: string, delta: number) {
-		this.projects = shiftItemList(this.projects, id, delta);
+	/** Riordino manuale: le copie `ids` vanno prima o dopo quelle di un altro progetto. */
+	moveProjects(ids: readonly string[], targetIds: readonly string[], position: 'before' | 'after') {
+		this.projects = reorderItemsList(this.projects, ids, targetIds, position);
 		this.save();
 	}
 
@@ -1642,7 +1635,16 @@ class ProjectStore {
 		const hidden = this.hiddenRemote.filter((id) => !id.startsWith(`${machine}::`) || present.has(id));
 		if (hidden.length !== this.hiddenRemote.length) this.hiddenRemote = hidden;
 		const kept = this.projects.filter((p) => p.machineId !== machine);
-		this.projects = [...kept, ...next];
+		// Le tessere gia' in barra restano al loro posto: rimetterle in coda a
+		// ogni riepilogo annullava il riordino fatto qui.
+		const incoming = new Map(next.map((project) => [project.id, project]));
+		const placed = this.projects.flatMap((p) => {
+			if (p.machineId !== machine) return [p];
+			const project = incoming.get(p.id);
+			incoming.delete(p.id);
+			return project ? [project] : [];
+		});
+		this.projects = [...placed, ...incoming.values()];
 		// Chiusura remota confermata: il progetto non arriva piu' dal riepilogo,
 		// quindi la tesi non serve piu' e non deve nascondere una riapertura (R-MI-88).
 		const closing = this.closingRemote.filter((id) => this.projects.some((p) => p.id === id));

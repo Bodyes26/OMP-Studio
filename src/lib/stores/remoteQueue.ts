@@ -96,7 +96,17 @@ export function mergeHostQueue<T extends ReplicableTask>(
 
 /** Ciò che serve della programmazione per la regola di consegna. */
 export interface SchedulableTask extends ReplicableTask {
-	schedule?: { kind: 'reset' | 'at'; notBefore?: number; missed?: boolean };
+	schedule?: { kind: 'reset' | 'at'; notBefore?: number; setAt?: number; missed?: boolean };
+}
+
+/**
+ * Il momento scelto e' passato prima della consegna, orario o reset che sia
+ * (F12). Una programmazione riattivata dopo la scadenza («Avvia ora») non
+ * conta: ripartire e' proprio cio' che l'utente ha chiesto.
+ */
+export function overdueAtDelivery(schedule: NonNullable<SchedulableTask['schedule']>, now: number): boolean {
+	return typeof schedule.notBefore === 'number' && schedule.notBefore <= now &&
+		(schedule.setAt ?? 0) < schedule.notBefore;
 }
 
 /**
@@ -113,8 +123,7 @@ export function holdOverdueSchedules<T extends SchedulableTask>(
 ): T[] {
 	return tasks.map((task) => {
 		const schedule = task.schedule;
-		if (!edits.has(task.id) || !schedule || schedule.kind !== 'at' || schedule.missed) return task;
-		if (typeof schedule.notBefore !== 'number' || schedule.notBefore > now) return task;
+		if (!edits.has(task.id) || !schedule || schedule.missed || !overdueAtDelivery(schedule, now)) return task;
 		return { ...task, schedule: { ...schedule, missed: true } };
 	});
 }

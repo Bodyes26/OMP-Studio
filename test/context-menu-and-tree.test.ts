@@ -5,8 +5,7 @@ import {
 	applyTabTrash,
 	isPathUnder,
 	remapPath,
-	reorderItemsList,
-	shiftItemList
+	reorderItemsList
 } from '../src/lib/stores/projectTabHelpers.ts';
 
 describe('Gestione tab e percorsi su rinomina/cestino (ProjectStore tab helpers)', () => {
@@ -64,7 +63,7 @@ describe('Gestione tab e percorsi su rinomina/cestino (ProjectStore tab helpers)
 describe('Riordino progetti (manuale e drag&drop)', () => {
 	it('moveProject riordina spostando il progetto trascinato nella posizione target', () => {
 		const list = [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }, { id: 'p4' }];
-		const res = reorderItemsList(list, 'p3', 'p1');
+		const res = reorderItemsList(list, ['p3'], ['p1']);
 		assert.deepEqual(
 			res.map((p) => p.id),
 			['p3', 'p1', 'p2', 'p4']
@@ -73,7 +72,7 @@ describe('Riordino progetti (manuale e drag&drop)', () => {
 
 	it('moveProject gestisce spostamento da sinistra a destra', () => {
 		const list = [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }, { id: 'p4' }];
-		const res = reorderItemsList(list, 'p1', 'p4');
+		const res = reorderItemsList(list, ['p1'], ['p4']);
 		assert.deepEqual(
 			res.map((p) => p.id),
 			['p2', 'p3', 'p1', 'p4']
@@ -82,13 +81,13 @@ describe('Riordino progetti (manuale e drag&drop)', () => {
 
 	it('moveProject posiziona dopo il target quando position è after', () => {
 		const list = [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }, { id: 'p4' }];
-		const res = reorderItemsList(list, 'p1', 'p4', 'after');
+		const res = reorderItemsList(list, ['p1'], ['p4'], 'after');
 		assert.deepEqual(
 			res.map((p) => p.id),
 			['p2', 'p3', 'p4', 'p1']
 		);
 
-		const res2 = reorderItemsList([{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }], 'p3', 'p1', 'after');
+		const res2 = reorderItemsList([{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }], ['p3'], ['p1'], 'after');
 		assert.deepEqual(
 			res2.map((p) => p.id),
 			['p1', 'p3', 'p2']
@@ -96,38 +95,25 @@ describe('Riordino progetti (manuale e drag&drop)', () => {
 	});
 	it('moveProject ignora spostamenti su se stesso o id inesistenti', () => {
 		const list = [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }];
-		const res1 = reorderItemsList([...list], 'p2', 'p2');
+		const res1 = reorderItemsList([...list], ['p2'], ['p2']);
 		assert.deepEqual(
 			res1.map((p) => p.id),
 			['p1', 'p2', 'p3']
 		);
 
-		const res2 = reorderItemsList([...list], 'pX', 'p2');
+		const res2 = reorderItemsList([...list], ['pX'], ['p2']);
 		assert.deepEqual(
 			res2.map((p) => p.id),
 			['p1', 'p2', 'p3']
 		);
 	});
 
-	it('shiftProject sposta la scheda a sinistra o a destra rispettando i limiti', () => {
-		const list = [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }];
-
-		const res1 = shiftItemList([...list], 'p2', -1);
+	it('sposta insieme tutte le copie di un progetto, anche trascinando quella remota', () => {
+		const list = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'mac::a' }, { id: 'mac::b' }];
+		const res = reorderItemsList(list, ['a', 'mac::a'], ['b', 'mac::b'], 'after');
 		assert.deepEqual(
-			res1.map((p) => p.id),
-			['p2', 'p1', 'p3']
-		);
-
-		const res2 = shiftItemList([...list], 'p1', -1);
-		assert.deepEqual(
-			res2.map((p) => p.id),
-			['p1', 'p2', 'p3']
-		);
-
-		const res3 = shiftItemList([...list], 'p2', +1);
-		assert.deepEqual(
-			res3.map((p) => p.id),
-			['p1', 'p3', 'p2']
+			res.map((p) => p.id),
+			['b', 'a', 'mac::a', 'c', 'mac::b']
 		);
 	});
 });

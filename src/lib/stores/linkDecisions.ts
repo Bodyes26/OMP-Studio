@@ -26,10 +26,15 @@ function split(key: string): [string, string] {
 	return at < 0 ? [key, ''] : [key.slice(0, at), key.slice(at + 2)];
 }
 
-/** `local::p` → `<id>::p`: la forma che capiscono le altre macchine. */
+/**
+ * `local::p` → `<id>::p`: la forma che capiscono le altre macchine. Anche il
+ * separatore e' unico: Windows scriveva `\` pure nei percorsi del Mac, e la
+ * stessa coppia aveva due nomi.
+ */
 export function toPortable(key: string, ownId: string): string {
 	const [machine, path] = split(key);
-	return machine === LOCAL && ownId ? `${ownId}::${path}` : key;
+	const portable = path.replace(/\\/g, '/').replace(/\/+$/, '');
+	return `${machine === LOCAL && ownId ? ownId : machine}::${portable}`;
 }
 
 export function pairId(a: string, b: string): string {
@@ -53,12 +58,14 @@ export function mergeDecisions(
 	let next: Record<string, LinkDecision> | null = null;
 	for (const decision of incoming) {
 		if (!decision || typeof decision.a !== 'string' || typeof decision.b !== 'string' || typeof decision.at !== 'number') continue;
-		const id = pairId(decision.a, decision.b);
+		// Una macchina non aggiornata pubblica ancora i percorsi col suo separatore.
+		const portable = decide(toPortable(decision.a, ''), toPortable(decision.b, ''), decision.root, decision.same, decision.at);
+		const id = pairId(portable.a, portable.b);
 		const known = (next ?? current)[id];
 		const newer = !known || decision.at > known.at || (decision.at === known.at && known.same && !decision.same);
 		if (!newer) continue;
 		next ??= { ...current };
-		next[id] = { ...decision };
+		next[id] = portable;
 	}
 	return next;
 }

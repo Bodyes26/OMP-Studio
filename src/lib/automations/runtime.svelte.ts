@@ -658,11 +658,14 @@ export function createAutomationAgent(options: {
 	readOnly: boolean;
 	maxCostUsd?: number;
 	preventPayg?: boolean;
+	/** Macchina delle cartelle indicate; assente = questa. */
+	machineId?: MachineId;
 }): AgentSession {
 	const primaryPath = options.projectPaths[0] ?? options.cwd;
 
 	return new AgentSession({
 		cwd: options.cwd,
+		machineId: options.machineId,
 		scope: 'main',
 		laneId: options.id ? `helper-${options.id}` : `helper-${crypto.randomUUID()}`,
 		projectKey: primaryPath,

@@ -34,7 +34,7 @@ export interface PeerBranchInput {
 	/** Corsia che materializza il ramo sulla copia peer, quando la si conosce. */
 	projectId?: string | null;
 	laneId?: string | null;
-	/** Vero quando il ramo esiste solo sull'altra copia (`OnlyPeer`). */
+	/** Ramo che esiste solo sull'altra copia e li' non e' in uso (`OnlyPeer`). */
 	onlyPeer?: boolean;
 }
 
@@ -338,7 +338,9 @@ export function buildBranchPills(input: BranchPillInput): BranchPills {
 			kind: 'branch',
 			placement: 'none',
 			peerOnly: true,
-			dismissed: dismissed.has(name),
+			// Se nemmeno di la' e' in uso (mai aperto, o chiuso) sta
+			// nell'elenco completo, non in barra (RAM-005).
+			dismissed: dismissed.has(name) || peers.every((peer) => peer.onlyPeer),
 			isRecent: true,
 			isPinned: prefs[name]?.pinned === true,
 			peers: peers.map(machineOf),

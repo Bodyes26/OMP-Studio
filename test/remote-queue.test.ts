@@ -76,6 +76,15 @@ describe('Coda di un progetto remoto (R-MI-15)', () => {
 		assert.equal(held[2].schedule?.missed, undefined, 'solo i task scritti qui');
 	});
 
+	it('vale anche per un reset gia passato, ma non dopo «Avvia ora» (F12)', () => {
+		const now = 10_000;
+		const missed = task('a', { schedule: { kind: 'reset', notBefore: now - 1, setAt: now - 500 } });
+		const restarted = task('b', { schedule: { kind: 'at', notBefore: now - 100, setAt: now - 1 } });
+		const held = holdOverdueSchedules([missed, restarted], new Set(['a', 'b']), now);
+		assert.equal(held[0].schedule?.missed, true);
+		assert.equal(held[1].schedule?.missed, undefined);
+	});
+
 	it('una consegna fallita si ritenta con attese crescenti (D7)', () => {
 		// Prima era «in attesa di conferma» per sempre: la modifica resta finche'
 		// l'host non la vede, ma i tentativi ripartono da soli.

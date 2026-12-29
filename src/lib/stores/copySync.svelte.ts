@@ -446,6 +446,14 @@ class CopySyncStore {
 		return result;
 	}
 
+	/** Rami che esistono solo sulle gemelle raggiungibili, con la loro macchina (RAM-017). */
+	peerOnlyBranches(local: Project): { branch: string; machineId: string }[] {
+		return this.liveReports(local).flatMap((report) =>
+			report.branches
+				.filter((branch) => branch.state === 'onlyPeer')
+				.map((branch) => ({ branch: branch.name, machineId: report.machine })));
+	}
+
 	/**
 	 * Esiti delle gemelle ancora raggiungibili. Quello di una macchina spenta
 	 * descrive com'era al suo ultimo giro: lasciava accesi «≠» e «da

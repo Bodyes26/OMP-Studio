@@ -9,7 +9,8 @@ import type { AutomationDefinition, PromptAction, ResolvedAutomationTarget } fro
 import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
 import { splitModelSelector } from '#lib/stores/modelSettingsHelpers.ts';
 import { freeModelsStore } from '#lib/freeModels/store.svelte.ts';
-import { FREE_AUTO_ROLE, FREE_ROLE } from '#lib/freeModels/types.ts';
+import { FREE_AUTO_ROLE, FREE_ROLE, type FreeModelsView } from '#lib/freeModels/types.ts';
+import { invoke, LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
 import { t } from './i18n.ts';
 import { canonicalProvider, providersMatchStrict } from '#lib/stores/backgroundJobsHelpers.ts';
 export interface ResolvedModelConfig {
@@ -18,6 +19,48 @@ export interface ResolvedModelConfig {
 	maxCostUsd?: number | null;
 	/** Scelta cambiata per forza: va mostrata nell'esito dell'esecuzione. */
 	notice?: string;
+}
+
+/** Ruoli, catalogo e accessi della macchina su cui l'azione gira. */
+export interface ActionModelSource {
+	role: (name: string) => string | undefined;
+	catalog: readonly { id: string; selector: string; provider: string }[];
+	knownSelectors: ReadonlySet<string>;
+	accounts: readonly { provider: string; credentialType: string }[];
+	freeView: Pick<FreeModelsView, 'managed' | 'pool'> | null;
+}
+
+function localModelSource(): ActionModelSource {
+	return {
+		role: (name) =>
+			modelSettingsStore.config?.modelRoles?.[name] || modelSettingsStore.draftConfig?.modelRoles?.[name],
+		catalog: modelSettingsStore.catalog ?? [],
+		knownSelectors: modelSettingsStore.knownSelectors,
+		accounts: modelSettingsStore.authAccounts ?? [],
+		freeView: freeModelsStore.view
+	};
+}
+
+/** Legge i modelli della macchina indicata: quelli di qui non valgono per un'altra (R-MI-06). */
+export async function modelSourceFor(machine: MachineId): Promise<ActionModelSource> {
+	if (machine === LOCAL_MACHINE) {
+		// La vista dei modelli gratuiti dice se `free-auto` esiste: se manca, la si chiede ora.
+		if (!freeModelsStore.view) await freeModelsStore.load();
+		return localModelSource();
+	}
+	const [, accounts, freeView] = await Promise.all([
+		modelSettingsStore.ensureMachineModels(machine),
+		invoke<{ provider: string; credentialType: string }[]>('get_auth_accounts', { providerId: null }, { machine }),
+		invoke<FreeModelsView>('free_models_state', undefined, { machine })
+	]);
+	const config = modelSettingsStore.configFor(machine);
+	return {
+		role: (name) => config?.modelRoles?.[name],
+		catalog: modelSettingsStore.catalogFor(machine),
+		knownSelectors: modelSettingsStore.knownSelectorsFor(machine),
+		accounts,
+		freeView
+	};
 }
 
 export interface PaygCheckResult {
@@ -35,13 +78,16 @@ export interface PaygCheckResult {
  *   senza pin di enforcement nativo, fail-closed bloccato.
  * - Tutti gli altri provider (OpenRouter, Vertex Cloud, OpenAI API key, ecc.) o ignoti: considerati PAYG (fail-closed).
  */
-export function checkModelPayAsYouGo(modelSelectorOrId: string): PaygCheckResult {
+export function checkModelPayAsYouGo(
+	modelSelectorOrId: string,
+	source: ActionModelSource = localModelSource()
+): PaygCheckResult {
 	const trimmed = modelSelectorOrId.trim();
 	const parts = trimmed.split('/');
 	const rawProvider = (parts.length > 1 ? parts[0] : '').toLowerCase();
 	const modelId = (parts.length > 1 ? parts.slice(1).join('/') : parts[0]).toLowerCase();
 
-	const catalogModel = modelSettingsStore.catalog?.find(
+	const catalogModel = source.catalog.find(
 		(m) =>
 			m.id.toLowerCase() === modelId ||
 			m.selector.toLowerCase() === trimmed.toLowerCase()
@@ -60,7 +106,7 @@ export function checkModelPayAsYouGo(modelSelectorOrId: string): PaygCheckResult
 		return { isPayg: false };
 	}
 
-	const accounts = modelSettingsStore.authAccounts ?? [];
+	const accounts = source.accounts;
 
 	// 2. Provider nativi OAuth-only a tariffa flat documentati (non hanno prodotto API key commerciale)
 	if (
@@ -111,8 +157,8 @@ export function checkModelPayAsYouGo(modelSelectorOrId: string): PaygCheckResult
 }
 
 /** Vieta il ripiego Pay-As-You-Go quando l'automazione non lo consente (AUT-026/ACC-15). */
-function assertNotPayg(model: string): void {
-	const check = checkModelPayAsYouGo(model);
+function assertNotPayg(model: string, source: ActionModelSource): void {
+	const check = checkModelPayAsYouGo(model, source);
 	if (check.isPayg) {
 		throw new Error(
 			t('payg_model_not_allowed', {
@@ -128,14 +174,17 @@ function assertNotPayg(model: string): void {
  * Rispetta la scelta tra 'role' (es. default, smol, fast) e 'model' esplicito,
  * impedendo il fallback a modelli Pay-As-You-Go se non autorizzato (AUT-026/ACC-15).
  */
-export function resolveActionModel(action: PromptAction): ResolvedModelConfig {
+export function resolveActionModel(
+	action: PromptAction,
+	source: ActionModelSource = localModelSource()
+): ResolvedModelConfig {
 	const preventPayg = !action.allowPayAsYouGo;
 	const maxCostUsd = action.maxCostUsd;
 
 	if (action.modelMode === 'role') {
 		const roleName = action.model || 'smol';
 		if (roleName === FREE_AUTO_ROLE || roleName === FREE_ROLE) {
-			const view = freeModelsStore.view;
+			const view = source.freeView;
 			if (view?.managed && view.pool.length > 0) {
 				// Si passa il ruolo, non la lista: la catena (pool + eventuale `tiny`)
 				// la scrive Studio, e sotto è l'unico ripiego che omp applica davvero.
@@ -145,18 +194,14 @@ export function resolveActionModel(action: PromptAction): ResolvedModelConfig {
 			}
 			// Ruolo non gestito (pool vuoto o funzione spenta): si riparte da `tiny`,
 			// che è il ripiego documentato (FREE-021).
-			const tinyRaw =
-				modelSettingsStore.config?.modelRoles?.tiny ||
-				modelSettingsStore.draftConfig?.modelRoles?.tiny ||
-				modelSettingsStore.config?.modelRoles?.smol ||
-				modelSettingsStore.draftConfig?.modelRoles?.smol;
+			const tinyRaw = source.role('tiny') || source.role('smol');
 			const tiny = tinyRaw
-				? splitModelSelector(tinyRaw, modelSettingsStore.knownSelectors).base.trim() || tinyRaw
+				? splitModelSelector(tinyRaw, source.knownSelectors).base.trim() || tinyRaw
 				: '';
 			if (!tiny) {
 				throw new Error(t('runtime_free_unavailable_no_tiny'));
 			}
-			if (preventPayg) assertNotPayg(tiny);
+			if (preventPayg) assertNotPayg(tiny, source);
 			return {
 				model: tiny,
 				preventPayg,
@@ -164,15 +209,12 @@ export function resolveActionModel(action: PromptAction): ResolvedModelConfig {
 				notice: t('runtime_free_unavailable', { model: tiny })
 			};
 		}
-		const raw =
-			modelSettingsStore.config?.modelRoles?.[roleName] ||
-			modelSettingsStore.draftConfig?.modelRoles?.[roleName] ||
-			roleName;
+		const raw = source.role(roleName) || roleName;
 
-		const base = splitModelSelector(raw, modelSettingsStore.knownSelectors).base.trim();
+		const base = splitModelSelector(raw, source.knownSelectors).base.trim();
 		const effectiveModel = base || raw || 'smol';
 
-		if (preventPayg) assertNotPayg(effectiveModel);
+		if (preventPayg) assertNotPayg(effectiveModel, source);
 
 		return {
 			model: effectiveModel,
@@ -183,7 +225,7 @@ export function resolveActionModel(action: PromptAction): ResolvedModelConfig {
 
 	// Modalita' model specifica
 	const modelName = (action.model || 'smol').trim();
-	if (preventPayg) assertNotPayg(modelName);
+	if (preventPayg) assertNotPayg(modelName, source);
 
 	return {
 		model: modelName,

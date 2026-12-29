@@ -222,12 +222,11 @@
 			));
 		}
 		try {
-			for (const branch of copySyncStore.pendingBranches(project)) {
-				if (branch.state !== 'onlyPeer') continue;
+			for (const { branch, machineId } of copySyncStore.peerOnlyBranches(project)) {
 				entries.push({
-					branch: branch.name,
-					machineId: branch.peer,
-					machineName: machineName(branch.peer),
+					branch,
+					machineId,
+					machineName: machineName(machineId),
 					online: true,
 					onlyPeer: true
 				});

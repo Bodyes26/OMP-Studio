@@ -108,10 +108,10 @@ class ProjectLinks {
 				}
 				if (incoming.length === 0) return;
 				let base = this.decisions;
-				// Le chiavi locali appena tradotte lasciano il posto alla forma portabile.
-				if (incoming.some((decision) => !base[pairId(decision.a, decision.b)])) {
-					base = Object.fromEntries(Object.entries(base).filter(([, decision]) => !decision.a.startsWith(`${LOCAL_MACHINE}::`) && !decision.b.startsWith(`${LOCAL_MACHINE}::`)));
-				}
+				// Le chiavi appena tradotte lasciano il posto alla forma portabile.
+				const portable = Object.entries(base).filter(([, decision]) =>
+					toPortable(decision.a, own) === decision.a && toPortable(decision.b, own) === decision.b);
+				if (portable.length !== Object.keys(base).length) base = Object.fromEntries(portable);
 				const merged = mergeDecisions(base, incoming);
 				if (merged || base !== this.decisions) {
 					this.decisions = merged ?? base;

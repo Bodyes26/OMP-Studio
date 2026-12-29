@@ -236,6 +236,12 @@ describe('pill dei rami', () => {
 					branch: 'fix/solo-mac',
 					machineId: 'mac-1',
 					machineName: 'Mac di Tizio',
+					online: true
+				},
+				{
+					branch: 'mai-aperto',
+					machineId: 'mac-1',
+					machineName: 'Mac di Tizio',
 					online: true,
 					onlyPeer: true
 				}
@@ -249,6 +255,9 @@ describe('pill dei rami', () => {
 		assert.equal(peer.placement, 'none');
 		assert.deepEqual(peer.peers.map((entry) => entry.machineName), ['Mac di Tizio']);
 		assert.ok(pills.visible.some((pill) => pill.name === 'fix/solo-mac'));
+		// Non in uso nemmeno di la': solo nell'elenco completo (RAM-005).
+		assert.ok(pills.all.some((pill) => pill.name === 'mai-aperto'));
+		assert.ok(!pills.visible.some((pill) => pill.name === 'mai-aperto'));
 	});
 
 	it('un ramo chiuso o archiviato sull\'altra macchina non compare nella barra di questa', () => {

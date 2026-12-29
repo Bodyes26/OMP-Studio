@@ -352,7 +352,9 @@ export function buildGlobalQueueItems<T extends QueueTask>(
 		reasonBlockedDefault: string;
 	}
 ): GlobalQueueItemState<T>[] {
-	const items: GlobalQueueItemState<T>[] = [];
+	// La replica fra computer usa gli stessi id: una voce per task, della copia
+	// che lo puo' avviare se ce n'e' una (R-MI-13).
+	const byTask = new Map<string, GlobalQueueItemState<T>>();
 
 	for (const project of projects) {
 		const path = project.canonicalProjectPath;
@@ -385,7 +387,9 @@ export function buildGlobalQueueItems<T extends QueueTask>(
 		}
 
 		for (const task of queued) {
-			items.push({
+			const known = byTask.get(task.id);
+			if (known && (known.canRun || !canRun)) continue;
+			byTask.set(task.id, {
 				task,
 				taskId: task.id,
 				taskTitle: titleResolver(task),
@@ -402,6 +406,5 @@ export function buildGlobalQueueItems<T extends QueueTask>(
 	}
 
 	// La coda globale e' una vista in ordine di inserimento, non un esecutore.
-	items.sort((a, b) => a.order - b.order);
-	return items;
+	return [...byTask.values()].sort((a, b) => a.order - b.order);
 }

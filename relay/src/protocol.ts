@@ -561,6 +561,8 @@ export interface RemoteLaneRef {
 export type RemoteLaneAction =
 	| { op: 'create'; title?: string; origin?: string; surface?: 'gui' | 'terminal' }
 	| { op: 'open_branch'; branch: string; branchKind: 'local' | 'remote'; origin?: string; surface?: 'gui' | 'terminal' }
+	/** Apre o riapre la corsia di un prototipo del Laboratorio gia' nell'indice. */
+	| { op: 'open_lab'; prototypeId: string }
 	| { op: 'visibility'; target: string; closed: boolean }
 	| {
 			op: 'delete_worktree';

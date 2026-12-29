@@ -32,11 +32,10 @@ import { laneLanding, type LandCaller } from './laneLanding.svelte';
 import { closeLane, deleteWorktreeLane, inspectUnintegratedWork } from './laneLifecycle';
 import { fetchWorktreeBranches } from './branchFilter';
 import { labApiFor } from '#lib/lab/api.ts';
+import { labLaneFor } from './laneActions';
 import type { LabIndexEntry } from '#lib/lab/types.ts';
 import { peekLabRuntime } from '#lib/lab/runtime.svelte.ts';
 import {
-	laneId as toLaneId,
-	workspacePath,
 	MAIN_LANE_ID,
 	type AgentLane,
 	type LaneId,
@@ -649,8 +648,7 @@ class AgentLaneService {
 		const title = obiettivo.length > 48 ? `${obiettivo.slice(0, 47)}\u2026` : obiettivo;
 		// Il prototipo nasce sulla macchina che possiede il progetto (S3-link-front-05).
 		const entry = await labApiFor(project).createPrototype(project.canonicalProjectPath, title);
-		const record = labLaneRecord(project, entry);
-		await laneStore.upsertLane(record);
+		const record = await labLaneFor(project, entry);
 		try {
 			const session = laneOrchestrator.getOrCreateAgentSession(project, record);
 			await session.ensureOpen(null);
@@ -1381,41 +1379,6 @@ class AgentLaneService {
 		}
 	}
 
-}
-
-/**
- * Record della corsia Lab di progetto per un prototipo appena creato: stessa
- * forma di `openLabEntry`, ma senza spostare la vista dell'utente.
- */
-export function labLaneRecord(project: Project, entry: LabIndexEntry): LaneRecord {
-	return {
-		projectId: project.id as ProjectId,
-		laneId: toLaneId(`lab-${entry.id}`) as LaneId,
-		title: entry.title,
-		workspacePath: workspacePath(entry.workspacePath),
-		branch: null,
-		baseCommit: null,
-		headCommit: null,
-		targetBranch: null,
-		createdAt: Date.now(),
-		status: 'active',
-		origin: 'manual',
-		agentState: 'idle',
-		openFiles: [],
-		activeFile: null,
-		surface: 'gui',
-		sessionId: null,
-		recoveryState: 'registered',
-		archiveReason: null,
-		archivedAt: null,
-		recoveredAt: null,
-		kind: 'lab',
-		labPrototypeId: entry.id,
-		closedAt: null,
-		titleLocked: false,
-		agentSummary: null,
-		agentSummaryAt: null
-	};
 }
 
 export const agentLanes = new AgentLaneService();

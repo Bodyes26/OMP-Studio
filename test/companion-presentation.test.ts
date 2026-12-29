@@ -242,6 +242,21 @@ test('buildGlobalQueueItems includes all queued tasks and computes correct canRu
 	assert.equal(items[2].disabledReason, 'In attesa di risposta');
 });
 
+test('buildGlobalQueueItems shows a replicated task once, on the copy that can run it', () => {
+	const copy = (id: string) => ({ id, name: 'App', hue: 1, canonicalProjectPath: `/${id}`, lane: { agentState: 'idle' } });
+	const task = { id: 't', status: 'queued', prompt: 'Lavoro', createdAt: 1 };
+	const items = buildGlobalQueueItems(
+		[copy('mac'), copy('pc')],
+		{ '/mac': [task], '/pc': [task] },
+		{ pc: { canRunTask: true } },
+		new Set(),
+		new Set(),
+		(t) => t.prompt ?? '',
+		{ question: '', busy: '', unread: '', idle: '', reasonAttention: '', reasonBusy: '', reasonBlockedDefault: '' }
+	);
+	assert.deepEqual(items.map((item) => [item.projectId, item.canRun]), [['pc', true]]);
+});
+
 test('drafts and delivery acknowledgements stay with the read session when a lane changes chat', () => {
 	const state = createInitialPresentationState('portalino');
 	const first: CompanionConversationSnapshot = {

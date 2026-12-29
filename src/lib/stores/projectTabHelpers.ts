@@ -150,39 +150,22 @@ export function applyTabTrash(
 }
 
 /**
- * Riordina un array di elementi spostando l'elemento con id `fromId` alla posizione di `targetId`.
- * Se `position` e' 'after', l'elemento viene inserito subito dopo `targetId`; altrimenti subito prima.
+ * Riordina la barra: gli elementi `fromIds` (le copie di un progetto) vanno
+ * accanto al primo di `targetIds`. Conta il primo perche' la posizione di una
+ * tessera unificata e' quella della sua prima copia.
  */
 export function reorderItemsList<T extends { id: string }>(
 	items: T[],
-	fromId: string,
-	targetId: string,
+	fromIds: readonly string[],
+	targetIds: readonly string[],
 	position: 'before' | 'after' = 'before'
 ): T[] {
-	if (fromId === targetId) return items;
-	const from = items.findIndex((p) => p.id === fromId);
-	const targetIdx = items.findIndex((p) => p.id === targetId);
-	if (from === -1 || targetIdx === -1) return items;
-	const [moved] = items.splice(from, 1);
-	let to = items.findIndex((p) => p.id === targetId);
-	if (position === 'after') {
-		to += 1;
-	}
-	items.splice(to, 0, moved);
-	return items;
-}
-
-/**
- * Sposta un elemento di `delta` posizioni rispettando i limiti della lista.
- */
-export function shiftItemList<T extends { id: string }>(items: T[], id: string, delta: number): T[] {
-	const from = items.findIndex((p) => p.id === id);
-	if (from === -1) return items;
-	const to = Math.max(0, Math.min(items.length - 1, from + delta));
-	if (to === from) return items;
-	const [moved] = items.splice(from, 1);
-	items.splice(to, 0, moved);
-	return items;
+	const moved = items.filter((item) => fromIds.includes(item.id));
+	const rest = items.filter((item) => !fromIds.includes(item.id));
+	const anchor = rest.findIndex((item) => targetIds.includes(item.id));
+	if (moved.length === 0 || anchor === -1) return items;
+	rest.splice(position === 'after' ? anchor + 1 : anchor, 0, ...moved);
+	return rest;
 }
 
 /**

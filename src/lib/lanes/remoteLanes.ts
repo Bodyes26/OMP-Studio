@@ -25,9 +25,10 @@ async function send(project: Project, action: RemoteLaneAction): Promise<RemoteC
 /** Crea o adotta la corsia sull'host e la restituisce con l'id della tessera locale. */
 export async function requestRemoteLane(
 	project: Project,
-	action: Extract<RemoteLaneAction, { op: 'create' | 'open_branch' }>,
+	action: Extract<RemoteLaneAction, { op: 'create' | 'open_branch' | 'open_lab' }>,
 	activate: boolean
 ): Promise<LaneRecord> {
+	if (action.op === 'open_lab') requireLifecycleSupport(project);
 	const data = await send(project, action);
 	if (!data?.lane) throw new Error('The other machine did not return the lane');
 	const lane = projectStore.adoptRemoteLane(project, data.lane as unknown as LaneRecord);

@@ -1,5 +1,6 @@
 import { projectStore, type Project } from './projects.svelte';
 import { laneStore } from './lanes.svelte';
+import { linkStore } from '#lib/backend/link.svelte.ts';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { clientHandlesAttention } from '#lib/agentAccess/control.svelte.ts';
 import type { ProjectId } from '#lib/types/lanes.ts';
@@ -20,9 +21,12 @@ function copyAgentState(p: Project): AgentState {
 	const candidates: AgentState[] = [];
 	if (p.lane.agentState && p.lane.agentState !== 'unknown') candidates.push(p.lane.agentState);
 
+	// Un conflitto su una macchina spenta non si puo' risolvere da qui: torna
+	// a chiedere attenzione quando lei e' di nuovo raggiungibile (R-MI-11).
+	const reachable = !projectStore.isRemote(p) || linkStore.machineFor(p.machineId)?.online === true;
 	for (const lane of laneStore.lanesFor(p.id as ProjectId)) {
 		if (lane.status === 'archived' || lane.status === 'closed') continue;
-		if (lane.status === 'conflict') candidates.push('attention');
+		if (lane.status === 'conflict' && reachable) candidates.push('attention');
 		if (lane.agentState && lane.agentState !== 'unknown') candidates.push(lane.agentState);
 	}
 

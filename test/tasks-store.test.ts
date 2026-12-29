@@ -1057,11 +1057,11 @@ describe('F11-Q1: la consegna in ritardo non timbra i task decisi dall host', ()
 			initializeTaskFields(hostB, 100);
 			taskStore.applyHostQueues('pc-1', [{ key, hostPath: projectPath, tasks: [hostA, hostB] }]);
 
-			// Offline: qui B prende un orario gia' passato.
+			// Offline: l'orario scelto qui per B e' passato prima della consegna.
 			taskStore.setSchedule('b', {
 				kind: 'at',
 				origin: 'user',
-				setAt: Date.now(),
+				setAt: Date.now() - 7_200_000,
 				notBefore: Date.now() - 3_600_000
 			});
 			await taskStore.saveProjectImmediate(projectPath);

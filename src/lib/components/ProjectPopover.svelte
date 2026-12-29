@@ -138,7 +138,7 @@
 	const lanes = $derived(laneStore.lanesFor(project.id as ProjectId).filter(l => l.laneId !== MAIN_LANE_ID && l.status !== 'archived' && l.status !== 'closed'));
 	const attention = $derived(companionStore.attentionRequests.find(r => r.projectId === project.id));
 	const realProjects = $derived(projectStore.projects.filter(p => p.canonicalProjectPath && !p.labDraft && !p.external));
-	const position = $derived(projectOrder.list.findIndex(p => p.id === project.id));
+	const position = $derived(projectOrder.groups.findIndex(group => group.some(p => p.id === project.id)));
 	const manualOrder = $derived(settingsStore.projectBar.order === 'fixed');
 	/** Dove vive il progetto (R-MI-23): macchina in uso e altre copie. */
 	const prov = $derived(provenance(project));
@@ -335,11 +335,11 @@
 		moving = false;
 		bodyEl?.querySelector<HTMLElement>('button:not(:disabled), input')?.focus({ preventScroll: true });
 	}
-	async function shift(delta: number) {
+	async function shift(delta: -1 | 1) {
 		if (!manualOrder || !panelEl) return;
 		const rect = panelEl.getBoundingClientRect();
 		fixedPosition = { left: rect.left, top: rect.top };
-		projectStore.shiftProject(project.id, delta);
+		projectOrder.shift(project.id, delta);
 	}
 	function releasePosition() { fixedPosition = null; }
 	function closePanel() { finishEdit(true); onClose(); }
@@ -633,7 +633,7 @@
 							</button>
 						{/if}
 						<div class="divider"></div>
-						<div class="reorder-row"><span>{m.project_tabs_core_order()}</span><Tooltip text={manualOrder ? m.project_popover_shift_left() : m.project_tabs_core_manual_order()}><button class="icon-button" disabled={!manualOrder || position <= 0} onclick={() => void shift(-1)} aria-label={m.project_popover_shift_left_aria()}><IconArrowLeft /></button></Tooltip><Tooltip text={manualOrder ? m.project_popover_shift_right() : m.project_tabs_core_manual_order()}><button class="icon-button" disabled={!manualOrder || position < 0 || position >= projectOrder.list.length - 1} onclick={() => void shift(1)} aria-label={m.project_popover_shift_right_aria()}><IconArrowRight /></button></Tooltip></div>
+						<div class="reorder-row"><span>{m.project_tabs_core_order()}</span><Tooltip text={manualOrder ? m.project_popover_shift_left() : m.project_tabs_core_manual_order()}><button class="icon-button" disabled={!manualOrder || position <= 0} onclick={() => void shift(-1)} aria-label={m.project_popover_shift_left_aria()}><IconArrowLeft /></button></Tooltip><Tooltip text={manualOrder ? m.project_popover_shift_right() : m.project_tabs_core_manual_order()}><button class="icon-button" disabled={!manualOrder || position < 0 || position >= projectOrder.groups.length - 1} onclick={() => void shift(1)} aria-label={m.project_popover_shift_right_aria()}><IconArrowRight /></button></Tooltip></div>
 						{#if onlyHere || !hasWorkspace}
 							<button class="menu-row danger" onclick={requestCloseProject}><IconClose /><span>{m.project_popover_close_project()}</span></button>
 						{:else}

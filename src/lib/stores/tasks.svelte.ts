@@ -44,7 +44,7 @@ import { m as msg } from '#lib/paraglide/messages.js';
 import { isManualTitle, taskLabel, promptHash } from './taskTitle';
 import { mergedRequestsBlock } from './mergedTasks.ts';
 import type { QueueReplicationBridge, RemoteQueueBridge } from './queueReplicationBridge.ts';
-import { deliveryRetryDelay, holdOverdueSchedules, mergeHostQueue, queueIsOrphaned } from './remoteQueue.ts';
+import { deliveryRetryDelay, holdOverdueSchedules, mergeHostQueue, overdueAtDelivery, queueIsOrphaned } from './remoteQueue.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
 import {
 	mergeQueues,
@@ -477,20 +477,23 @@ class TaskStore {
 		return (await this.hydration.ensure(key, read)) || this.hydration.ensure(key, read);
 	}
 
-	/** La chiave è di un progetto che vive su un'altra macchina. */
+	/**
+	 * La chiave è di un progetto che vive su un'altra macchina. Due macchine
+	 * possono averlo nello stesso percorso: allora la coda è quella di qui, che
+	 * ha un file suo e si replica fra le copie (F19).
+	 */
 	private isRemoteKey(key: string): boolean {
-		if (this.remoteQueues.has(key)) return true;
-		return projectStore.projects.some((project) =>
-			Boolean(project.machineId && project.machineId !== LOCAL_MACHINE &&
-				project.canonicalProjectPath && projectKey(project.canonicalProjectPath) === key)
-		);
+		const owners = projectStore.projects.filter((project) =>
+			project.canonicalProjectPath && projectKey(project.canonicalProjectPath) === key);
+		if (owners.some((project) => !projectStore.isRemote(project))) return false;
+		return owners.length > 0 || this.remoteQueues.has(key);
 	}
 
 	/** Task dei progetti di questa macchina, senza gli specchi delle altre (per il riepilogo dell'host). */
 	get ownTasks(): StudioTask[] {
-		return this.remoteQueues.size === 0
-			? this.tasks
-			: this.tasks.filter((task) => !this.remoteQueues.has(task.projectPath));
+		if (this.remoteQueues.size === 0) return this.tasks;
+		const mirrored = new Set([...this.remoteQueues.keys()].filter((key) => this.isRemoteKey(key)));
+		return this.tasks.filter((task) => !mirrored.has(task.projectPath));
 	}
 
 	/**
@@ -510,6 +513,12 @@ class TaskStore {
 			if (!queue) {
 				queue = { machine, hostPath: entry.hostPath, edits: new Set(), known: new Map(), published: new Set(), dirty: false, sending: null, attempts: 0, retry: null, orphaned: false, lastSent: null };
 				this.remoteQueues.set(entry.key, queue);
+			}
+			if (!this.isRemoteKey(entry.key)) {
+				// Stesso percorso di un progetto di qui: nessuno specchio, o le
+				// modifiche locali partirebbero verso l'altra macchina.
+				this.remoteQueues.delete(entry.key);
+				continue;
 			}
 			queue.machine = machine;
 			queue.hostPath = entry.hostPath;
@@ -575,7 +584,7 @@ class TaskStore {
 	 * scritti qui, ma senza fondere nulla, perché non si sa cosa abbia l'host.
 	 */
 	registerRemoteQueue(key: string, machine: string, hostPath: string): void {
-		if (this.remoteQueues.has(key)) return;
+		if (this.remoteQueues.has(key) || !this.isRemoteKey(key)) return;
 		this.remoteQueues.set(key, { machine, hostPath, edits: new Set(), known: new Map(), published: new Set(), dirty: false, sending: null, attempts: 0, retry: null, orphaned: false, lastSent: null });
 	}
 
@@ -1367,9 +1376,7 @@ class TaskStore {
 	private deliverySchedule(schedule: TaskSchedule | undefined, now: number): TaskSchedule | undefined {
 		if (!schedule) return undefined;
 		const copy: TaskSchedule = { ...schedule };
-		if (copy.kind === 'at' && typeof copy.notBefore === 'number' && copy.notBefore <= now) {
-			copy.missed = true;
-		}
+		if (overdueAtDelivery(copy, now)) copy.missed = true;
 		return copy;
 	}
 
@@ -1703,6 +1710,7 @@ class TaskStore {
 			if (missed) task.schedule.missed = true;
 			else {
 				delete task.schedule.missed;
+				task.schedule.setAt = Date.now();
 				// «Avvia ora» e' la riattivazione esplicita del task fermato.
 				this.dropRelinkFreezeRecords(projectKey(task.projectPath), [task.id], true);
 			}

@@ -9,6 +9,7 @@ import { labApi, labApiFor } from '#lib/lab/api.ts';
 import { trackUsage } from '#lib/usage/track.ts';
 import type { LabIndexEntry } from '#lib/lab/types.ts';
 import { reviewProjectProfile } from './laneProfile';
+import { requestRemoteLane } from './remoteLanes';
 import {
 	laneId,
 	MAIN_LANE_ID,
@@ -78,6 +79,69 @@ export async function startCreateWorktreeFlow(
 }
 
 /**
+ * Corsia di un prototipo Lab, creata o riaperta senza spostare la vista. Il
+ * registro delle corsie e' della macchina che possiede il progetto: per una
+ * copia remota la registra lei (R-MI-06).
+ */
+export async function labLaneFor(project: Project, entry: LabIndexEntry): Promise<LaneRecord> {
+	if (projectStore.isRemote(project)) {
+		return requestRemoteLane(project, { op: 'open_lab', prototypeId: entry.id }, false);
+	}
+	const ownerProjectId = project.id as ProjectId;
+	const targetLaneId = laneId(`lab-${entry.id}`);
+	if (entry.status === 'closed') {
+		try {
+			await labApiFor(project).updateIndex(project.canonicalProjectPath, entry.id, { status: 'active' });
+		} catch (err) {
+			console.warn('Riapertura stato prototipo nell\'indice fallita:', err);
+		}
+	}
+	const existing = laneStore.lanesFor(ownerProjectId).find((l) => l.laneId === targetLaneId);
+	if (existing) {
+		if (existing.status === 'archived' || existing.status === 'closed') {
+			await laneStore.updateLane(ownerProjectId, targetLaneId, {
+				status: 'active',
+				archiveReason: null,
+				archivedAt: null,
+				closedAt: null,
+				title: entry.title
+			});
+		}
+		return existing;
+	}
+	const record: LaneRecord = {
+		projectId: ownerProjectId,
+		laneId: targetLaneId,
+		title: entry.title,
+		workspacePath: workspacePath(entry.workspacePath),
+		branch: null,
+		baseCommit: null,
+		headCommit: null,
+		targetBranch: null,
+		createdAt: Date.now(),
+		status: 'active',
+		origin: 'manual',
+		agentState: 'idle',
+		openFiles: [],
+		activeFile: null,
+		surface: 'gui',
+		sessionId: null,
+		recoveryState: 'registered',
+		archiveReason: null,
+		archivedAt: null,
+		recoveredAt: null,
+		kind: 'lab',
+		labPrototypeId: entry.id,
+		closedAt: null,
+		titleLocked: false,
+		agentSummary: null,
+		agentSummaryAt: null
+	};
+	await laneStore.upsertLane(record);
+	return record;
+}
+
+/**
  * Apre una voce di prototipo Lab:
  * - se ownerProjectId e' null, apre o attiva la tessera bozza libera;
  * - altrimenti crea o attiva la corsia Lab corrispondente nel progetto.
@@ -103,70 +167,9 @@ export async function openLabEntry(
 	const project = projectStore.projects.find((p) => p.id === ownerProjectId);
 	if (!project) return;
 
-	const api = labApiFor(project);
-	const reopenIndexIfClosed = async (): Promise<void> => {
-		if (entry.status !== 'closed') return;
-		try {
-			await api.updateIndex(project.canonicalProjectPath, entry.id, { status: 'active' });
-		} catch (err) {
-			console.warn('Riapertura stato prototipo nell\'indice fallita:', err);
-		}
-	};
-	const targetLaneId = laneId(`lab-${entry.id}`);
 	projectStore.setActive(ownerProjectId);
-
-	const existingLane = laneStore
-		.lanesFor(ownerProjectId as ProjectId)
-		.find((l) => l.laneId === targetLaneId);
-
-	if (existingLane) {
-		if (existingLane.status === 'archived' || existingLane.status === 'closed') {
-			// Riapertura di un prototipo chiuso
-			await reopenIndexIfClosed();
-			await laneStore.updateLane(ownerProjectId as ProjectId, targetLaneId, {
-				status: 'active',
-				archiveReason: null,
-				archivedAt: null,
-				closedAt: null,
-				title: entry.title
-			});
-		}
-		await laneOrchestrator.switchLane(ownerProjectId as ProjectId, targetLaneId);
-		return;
-	}
-
-	// Creazione nuovo record corsia Lab di progetto (contratto §7)
-	const record: LaneRecord = {
-		projectId: ownerProjectId as ProjectId,
-		laneId: targetLaneId,
-		title: entry.title,
-		workspacePath: workspacePath(entry.workspacePath),
-		branch: null,
-		baseCommit: null,
-		headCommit: null,
-		targetBranch: null,
-		createdAt: Date.now(),
-		status: 'active',
-		origin: 'manual',
-		agentState: 'idle',
-		openFiles: [],
-		activeFile: null,
-		surface: 'gui',
-		sessionId: null,
-		recoveryState: 'registered',
-		archiveReason: null,
-		archivedAt: null,
-		recoveredAt: null,
-		kind: 'lab',
-		labPrototypeId: entry.id,
-		closedAt: null,
-		titleLocked: false
-	};
-
-	await reopenIndexIfClosed();
-
-	await laneStore.upsertLane(record);
-	await laneOrchestrator.switchLane(ownerProjectId as ProjectId, targetLaneId);
+	const lane = await labLaneFor(project, entry);
+	await laneOrchestrator.switchLane(ownerProjectId as ProjectId, lane.laneId);
 }
 
 /**

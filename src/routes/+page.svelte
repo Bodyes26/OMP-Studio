@@ -264,9 +264,9 @@
 		sessionOpenItemsTracker,
 		type SessionOpenItems
 	} from '#lib/stores/sessionOpenItems.ts';
-	import { openLabEntry } from '#lib/lanes/laneActions.ts';
+	import { labLaneFor, openLabEntry } from '#lib/lanes/laneActions.ts';
 	import PreviewRenderHost from '#lib/prototype/PreviewRenderHost.svelte';
-	import { labApi } from '#lib/lab/api.ts';
+	import { labApi, labApiFor } from '#lib/lab/api.ts';
 	import type { TerminalSessionInfo } from '#lib/terminal/terminal.ts';
 	import { emit, invoke, listen, routeErrorText } from '#lib/backend/ipc.ts';
 	import { flushSync, onMount, tick, untrack } from 'svelte';
@@ -2106,11 +2106,13 @@
 		});
 		taskStore.setReplication({
 			publish(projectPath: string, tasks: readonly StudioTask[], removed: RemovedTasks) {
-				const project = projectStore.projects.find(
+				const candidates = projectStore.projects.filter(
 					(candidate) => candidate.canonicalProjectPath &&
 						normalizeProjectPath(candidate.canonicalProjectPath).toLowerCase() ===
 						normalizeProjectPath(projectPath).toLowerCase()
 				);
+				// Stesso percorso su due macchine: la coda di qui e' della copia locale.
+				const project = candidates.find((candidate) => !projectStore.isRemote(candidate)) ?? candidates[0];
 				if (!project) return;
 				const copies = projectOrder.copiesOf(project).filter((copy) =>
 					copy.machineId && linkStore.machineFor(copy.machineId)?.online
@@ -3032,7 +3034,9 @@
 				}
 				if (action.op === 'visibility' || action.op === 'delete_worktree') {
 					const lane = laneStore.lanesFor(owner.id as LaneRecord['projectId']).find((row) => row.laneId === action.target);
-					if (!lane || lane.kind !== 'git' || lane.laneId === MAIN_LANE_ID || lane.status === 'archived') {
+					// Un prototipo si chiude da qui; riaprirlo passa da `open_lab`.
+					const closingLab = lane?.kind === 'lab' && action.op === 'visibility' && action.closed === true;
+					if (!lane || (lane.kind !== 'git' && !closingLab) || lane.laneId === MAIN_LANE_ID || lane.status === 'archived') {
 						throw new Error(m.lane_error_not_found());
 					}
 					if (action.op === 'visibility' && action.closed === false) {
@@ -3056,8 +3060,9 @@
 					}
 					return { lane: { ...lane } };
 				}
-				const surface = action.op === 'archive' ? undefined : action.surface;
-				const origin = action.op === 'archive' ? undefined : action.origin as LaneRecord['origin'] | undefined;
+				const creates = action.op === 'create' || action.op === 'open_branch';
+				const surface = creates ? action.surface : undefined;
+				const origin = creates ? action.origin as LaneRecord['origin'] | undefined : undefined;
 				if (action.op === 'create') {
 					const lane = await laneOrchestrator.createNewLane(owner, { title: action.title, origin, surface, activate: false });
 					return { lane: { ...lane } };
@@ -3067,6 +3072,12 @@
 						branch: action.branch, kind: action.branchKind, origin, surface, activate: false
 					});
 					return { lane: { ...lane } };
+				}
+				if (action.op === 'open_lab') {
+					const entry = (await labApiFor(owner).listIndex(owner.canonicalProjectPath))
+						.find((candidate) => candidate.id === action.prototypeId);
+					if (!entry) throw new Error(m.lane_error_not_found());
+					return { lane: { ...await labLaneFor(owner, entry) } };
 				}
 				if (action.op !== 'archive') throw new Error(m.lane_error_not_found());
 				const outcome = await laneOrchestrator.archiveLane(
@@ -7132,7 +7143,7 @@
 			const idx = projects.findIndex(p => p.id === projectStore.activeId);
 			if (idx === -1 || projects.length < 2) return;
 			if (e.shiftKey) {
-				projectStore.shiftProject(projects[idx].id, e.key === 'ArrowRight' ? 1 : -1);
+				projectOrder.shift(projects[idx].id, e.key === 'ArrowRight' ? 1 : -1);
 				return;
 			}
 			projectSettle.hold();

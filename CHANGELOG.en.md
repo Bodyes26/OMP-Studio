@@ -48,6 +48,16 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Machines: No impossible menu actions** — Files on another computer no longer offer “Show in folder” and “Open in terminal”, which acted on this one (R-MI-06).
 - **Machines: History stays current** — While you view a project on the other computer, its new sessions appear in the history by themselves.
 - **Projects: Two folders of the same repository** — When both are in the bar, the project picker now lists both (R-MI-21).
+- **Lab: Prototypes on the other computer** — A prototype created in a project on the other computer opens right away, and closing or reopening it applies to both. Update both computers (R-MI-06).
+- **Agents: Automation assistant on the right computer** — For a project on the other computer, the assistant reads folders, uses models and writes scripts there instead of here (R-MI-06).
+- **Machines: “Same project” across Windows and Mac** — Confirming it on one computer now counts on the other, without asking again. Update both computers (R-MI-44).
+- **Queue: Same tasks everywhere** — The queue in the project popover shows tasks from every computer, and the Companion lists shared ones only once (R-MI-13).
+- **Queue: Resets that passed while disconnected** — An “at reset” task delivered after it was due stays in the queue and waits for your choice, like timed ones. “Start now” also works from the other computer (R-MI-15).
+- **Queue: Same path on two computers** — Two computers with the project in the exact same folder no longer mix up their queues (R-MI-15).
+- **Projects: Reordering tiles** — A tile can be moved even while it shows the other computer's copy, and it stays where you put it (R-MI-12).
+- **Machines: Conflicts on a computer that is off** — They no longer keep the attention signal on: it returns when the computer is reachable again (R-MI-11).
+- **Machines: History after a move** — A session moved to another computer has one row for each, and each row opens its own (F29).
+- **Machines: Branches that exist only elsewhere** — The full branch list also shows those that exist only on the other computer. They appear in the bar only if open there (RAM-005, RAM-017).
 - **Machines: Deleted branches staying in the list** — If the link drops while a branch changes on the other computer, the branch list now updates by itself on reconnection (RAM-005).
 - **Notifications: Toasts that never went away** — After you closed a notice with the X, the following ones could stay on screen forever. The timer now always restarts.
 - **Machines: Readable errors from the other computer** — When an action fails on the other computer you see the reason instead of “[object Object]” (R-MI-79).

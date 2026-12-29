@@ -66,9 +66,13 @@
 		onSessionsLoaded?: (rows: { entry: SessionEntry; machineId: string }[]) => void;
 	} = $props();
 
-	let sessions = $state<SessionEntry[]>([]);
-	/** Sessione -> macchina, per il badge e per riprendere dal posto giusto. */
-	let sessionMachines = $state<Record<string, string>>({});
+	/**
+	 * Riga con la sua macchina, per il badge e per riprendere dal posto giusto.
+	 * Una sessione spostata resta anche dov'era, con lo stesso id (F29): l'id da
+	 * solo non distingue le due righe.
+	 */
+	type HistoryRow = SessionEntry & { machineId: string };
+	let sessions = $state<HistoryRow[]>([]);
 	/** Nome della macchina per il badge; assente = locale. */
 	let machineNames = $state<Record<string, string>>({});
 	/** Filtro dello storico per corsia di esecuzione (Gate R27 / W09). */
@@ -98,12 +102,13 @@
 		const optimistic = taskStore.originsFor(projectPath)
 			.filter((origin) => !known.has(origin.sessionId))
 			.filter((origin) => !normalizedQuery || origin.title.toLocaleLowerCase().includes(normalizedQuery))
-			.map((origin): SessionEntry => {
+			.map((origin): HistoryRow => {
 				const created_at = Math.floor(origin.launchedAt / 1000);
 				// Se il task e' stato lanciato da oltre 15 secondi, non e' piu' in attesa iniziale di sync
 				const isRecent = nowSec - created_at < 15;
 				return {
 					id: origin.sessionId,
+					machineId: backend.machine,
 					title: origin.title,
 					prompt: '',
 					created_at,
@@ -111,7 +116,7 @@
 				};
 			});
 		return [...optimistic, ...sessions]
-			.map((session): SessionEntry => {
+			.map((session): HistoryRow => {
 				// Il record di lancio sopravvive alla corsia: dopo l'integrazione
 				// il worktree sparisce dal disco, il badge resta nello storico.
 				const run = taskStore.taskRunFor(projectPath, session.id);
@@ -152,7 +157,7 @@
 	}
 
 	const groupedSessions = $derived.by(() => {
-		const groups: SessionEntry[][] = GROUP_LABELS.map(() => []);
+		const groups: HistoryRow[][] = GROUP_LABELS.map(() => []);
 		for (const session of displaySessions) groups[groupOf(session.created_at)].push(session);
 		return groups
 			.map((sessions, index) => ({ index, sessions }))
@@ -307,14 +312,11 @@
 			]);
 			const names: Record<string, string> = {};
 			for (const copy of copies) names[copy.machineId] = copy.name;
-			const machines: Record<string, string> = {};
-			for (const row of merged) machines[`${row.machineId}\0${row.entry.id}`] = row.machineId;
-			const result = merged.map((row) => row.entry);
+			const result = merged.map((row): HistoryRow => ({ ...row.entry, machineId: row.machineId }));
 			onSessionsLoaded?.(merged.map((row) => ({ entry: row.entry, machineId: row.machineId })));
 			const fresh = new Set<string>();
 			knownSessions = trackFresh(knownSessions, result.map((s) => s.id), fresh);
 			freshKeys = fresh;
-			sessionMachines = machines;
 			machineNames = names;
 			sessions = result;
 			shownQuery = q;
@@ -479,8 +481,8 @@
 				<section class="group" aria-labelledby="session-group-{group.index}">
 					<h3 class="group-label" id="session-group-{group.index}">{GROUP_LABELS[group.index]()}</h3>
 					<ul class="rows">
-						{#each group.sessions as session (session.id)}
-							{@const isCurrent = session.id === currentSessionId}
+						{#each group.sessions as session (`${session.machineId}\0${session.id}`)}
+							{@const isCurrent = session.id === currentSessionId && session.machineId === backend.machine}
 							{@const primary = session.title || session.prompt || m.session_list_untitled()}
 							{@const showsPrompt = Boolean(session.title && session.prompt)}
 							{@const secondary = showsPrompt
@@ -488,8 +490,7 @@
 								: session.title || session.prompt
 									? originLabel(session)
 									: m.session_list_no_messages()}
-							{@const sessionMachine = sessionMachines[`${backend.machine}\0${session.id}`] ?? Object.entries(sessionMachines).find(([key]) => key.endsWith(`\0${session.id}`))?.[1] ?? backend.machine}
-							{@const showBadge = needsMachineBadge(copies) && sessionMachine && sessionMachine !== backend.machine}
+							{@const showBadge = needsMachineBadge(copies) && session.machineId !== backend.machine}
 							{@const isPending = session.id === pendingSessionId}
 							{@const workTitles = workLabels[session.id.toLowerCase()] ?? workLabels[session.id] ?? []}
 							<li in:chatReveal={{ duration: freshKeys.has(session.id) ? undefined : 0 }}>
@@ -509,7 +510,7 @@
 												? m.session_list_resume_title({ title: primary })
 												: automationReason}
 									aria-label={isCurrent ? m.ui_sessionlist_sessione_attiva_value1_dd4e({ value1: primary }) : m.session_list_resume_aria({ title: primary, age: i18n.formatRelativeSeconds(session.created_at) })}
-									onclick={() => onResume(session.id, sessionMachine ?? backend.machine)}
+									onclick={() => onResume(session.id, session.machineId)}
 								>
 									<span class="line">
 										<span class="title" use:matchBands={session.title || session.prompt ? phraseHits(shownQuery, primary) : []}>{primary}</span>
@@ -530,7 +531,7 @@
 											<span class="mark" title={session.laneTitle ?? m.session_list_lane_filter_worktree()}><IconGitBranch /></span>
 										{/if}
 										{#if showBadge}
-											<span class="mark machine" title={machineNames[sessionMachine] ?? sessionMachine}><IconMonitor /><span class="machine-name">{machineNames[sessionMachine] ?? sessionMachine}</span></span>
+											<span class="mark machine" title={machineNames[session.machineId] ?? session.machineId}><IconMonitor /><span class="machine-name">{machineNames[session.machineId] ?? session.machineId}</span></span>
 										{/if}
 									</span>
 									{#if workTitles.length > 0}

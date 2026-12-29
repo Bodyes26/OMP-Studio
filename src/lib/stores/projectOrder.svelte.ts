@@ -275,6 +275,23 @@ class ProjectOrder {
 		return group ? group.filter((p) => p.id !== project.id) : [];
 	}
 
+	/** Sposta una tessera, con tutte le sue copie, prima o dopo un'altra. */
+	move(id: string, targetId: string, position: 'before' | 'after'): void {
+		const groups = this.groups;
+		const moved = groups.find((group) => group.some((p) => p.id === id));
+		const target = groups.find((group) => group.some((p) => p.id === targetId));
+		if (!moved || !target || moved === target) return;
+		projectStore.moveProjects(moved.map((p) => p.id), target.map((p) => p.id), position);
+	}
+
+	/** Sposta una tessera di un posto a sinistra (-1) o a destra (+1). */
+	shift(id: string, delta: -1 | 1): void {
+		const groups = this.groups;
+		const index = groups.findIndex((group) => group.some((p) => p.id === id));
+		const target = index === -1 ? undefined : groups[index + delta];
+		if (target) this.move(id, target[0].id, delta < 0 ? 'before' : 'after');
+	}
+
 	get list(): Project[] {
 		// Le tessere in chiusura remota restano fuori finche' l'host conferma
 		// (R-MI-88): spariscono al clic e tornano sole se la chiusura fallisce.

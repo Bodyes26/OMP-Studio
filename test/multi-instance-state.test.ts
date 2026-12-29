@@ -10,6 +10,8 @@ import { laneStore } from '../src/lib/stores/lanes.svelte.ts';
 import { collectLocalOpenItems } from '../src/lib/stores/openItemsSnapshot.ts';
 import { projectStore, type Project } from '../src/lib/stores/projects.svelte.ts';
 import { waitingScheduled } from '../src/lib/quota/scheduleQueue.ts';
+import { decide, mergeDecisions, pairId, toPortable } from '../src/lib/stores/linkDecisions.ts';
+import { taskStore, type StudioTask } from '../src/lib/stores/tasks.svelte.ts';
 import { canonicalProjectPath, createMainLane, laneId, projectId } from '../src/lib/types/lanes.ts';
 
 const ID = projectId('mac::p');
@@ -36,6 +38,35 @@ it('lasciare una corsia remota conserva i file aperti qui', async () => {
 	const project = { id: ID, machineId: 'mac', lane: { ...record, openFiles: ['nuovo.ts'], activeFile: 'nuovo.ts' } };
 	await laneOrchestrator.saveLaneSnapshot(project as unknown as Project);
 	assert.deepEqual(laneStore.lanesFor(ID)[0].openFiles, ['nuovo.ts']);
+});
+
+it('con lo stesso percorso su due macchine la coda resta quella di qui', () => {
+	const path = '/repos/app';
+	const task = (id: string) => ({ id, projectPath: path, prompt: id, images: [], status: 'queued', createdAt: 1, position: 0 }) as unknown as StudioTask;
+	const savedProjects = projectStore.projects;
+	const savedTasks = taskStore.tasks;
+	projectStore.projects = [
+		{ id: 'qui', canonicalProjectPath: path, lane: main() },
+		{ id: ID, machineId: 'mac', hostProjectId: 'p', canonicalProjectPath: path, lane: main() }
+	] as unknown as Project[];
+	taskStore.tasks = [task('locale')];
+	try {
+		taskStore.applyHostQueues('mac', [{ key: path, hostPath: path, tasks: [task('altrove')] }]);
+		assert.deepEqual(taskStore.tasksFor(path).map((entry) => entry.id), ['locale']);
+		assert.deepEqual(taskStore.ownTasks.map((entry) => entry.id), ['locale']);
+	} finally {
+		projectStore.projects = savedProjects;
+		taskStore.tasks = savedTasks;
+	}
+});
+
+it('una decisione presa sul Mac vale su Windows anche col separatore diverso', () => {
+	const onMac = decide(toPortable('local::/users/m/sito', 'mac'), toPortable('pc::c:/sito', 'mac'), 'abc', true, 1);
+	const shared = mergeDecisions({}, [onMac]) ?? {};
+	const onPc = pairId(toPortable('local::c:\\sito', 'pc'), toPortable('mac::\\users\\m\\sito', 'pc'));
+	assert.equal(shared[onPc]?.same, true);
+	const fromOldPc = mergeDecisions(shared, [{ a: 'mac::\\users\\m\\sito', b: 'pc::c:\\sito', root: 'abc', same: false, at: 2 }]);
+	assert.equal(fromOldPc?.[onPc]?.same, false);
 });
 
 it('un task programmato replicato su due code conta una volta', () => {

@@ -16,8 +16,7 @@ import type {
 import { newCommandAction } from './types.ts';
 import type { AgentSession } from '#lib/agent/session.svelte.ts';
 import { createAutomationAgent } from './runtime.svelte.ts';
-import { resolveActionModel } from './runtimeHelpers.ts';
-import { freeModelsStore } from '#lib/freeModels/store.svelte.ts';
+import { modelSourceFor, resolveActionModel } from './runtimeHelpers.ts';
 import { automationsStore } from './store.svelte.ts';
 import { t, getLocale } from './i18n.ts';
 
@@ -86,6 +85,9 @@ export class AutomationAssistantController {
 	// Sessione dell'agente omp sottostante
 	session = $state<AgentSession | null>(null);
 
+	/** Macchina delle automazioni aperte: cartelle, modelli e script sono i suoi (R-MI-06). */
+	private readonly machine = automationsStore.machine;
+
 	constructor(draft: AutomationDraft, settings?: AutomationSettings, manualFields?: Set<string>) {
 		this.draft = draft;
 		this.settings = settings ?? null;
@@ -144,9 +146,8 @@ export class AutomationAssistantController {
 			throw new Error(t('assistant_error_scope_required'));
 		}
 
-		// Risoluzione reale del modello assistente (AUT-026/AUT-060). La vista dei
-		// modelli gratuiti dice se `free-auto` esiste: se manca, la si chiede ora.
-		if (!freeModelsStore.view) await freeModelsStore.load();
+		// Risoluzione reale del modello assistente (AUT-026/AUT-060).
+		const source = await modelSourceFor(this.machine);
 		const resolved = resolveActionModel({
 			kind: 'prompt',
 			prompt: '',
@@ -154,7 +155,7 @@ export class AutomationAssistantController {
 			model: this.settings?.assistantModel || 'smol',
 			allowPayAsYouGo: this.settings?.assistantAllowPayAsYouGo ?? false,
 			maxCostUsd: null
-		});
+		}, source);
 
 		const cwd = this.draft.definition.targets.cwd || (this.draft.definition.targets.projectPaths[0] ?? '');
 		const projectPaths = this.draft.definition.targets.projectPaths ?? [cwd];
@@ -162,6 +163,7 @@ export class AutomationAssistantController {
 		const agent = createAutomationAgent({
 			id: `assistant-${this.draft.id}`,
 			cwd,
+			machineId: this.machine,
 			projectPaths,
 			model: resolved.model,
 			readOnly: true,
@@ -576,7 +578,7 @@ ${userText}`;
 				projectPath,
 				rel,
 				content
-			});
+			}, { machine: this.machine });
 
 			if (this.draft.definition.action.kind === 'command') {
 				const cmd = this.draft.definition.action as CommandAction;

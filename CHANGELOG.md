@@ -48,6 +48,16 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Macchine: Menu senza azioni impossibili** — Sui file di un altro computer non compaiono più «Mostra nella cartella» e «Apri nel terminale», che agivano su questo (R-MI-06).
 - **Macchine: Storico aggiornato** — Mentre guardi un progetto sull'altro computer, le sue nuove sessioni compaiono da sole nello storico.
 - **Progetti: Due cartelle dello stesso repository** — Se le hai entrambe in barra, il selettore dei progetti le elenca tutte e due (R-MI-21).
+- **Laboratorio: Prototipi sull'altro computer** — Un prototipo creato in un progetto dell'altro computer si apre subito, e chiuderlo o riaprirlo vale su entrambi. Aggiorna entrambi i computer (R-MI-06).
+- **Agenti: Assistente delle automazioni sul computer giusto** — Per un progetto dell'altro computer l'assistente legge le cartelle, usa i modelli e scrive gli script là, non più qui (R-MI-06).
+- **Macchine: «Stesso progetto» fra Windows e Mac** — La conferma data su un computer vale anche sull'altro, senza ripetere la domanda. Aggiorna entrambi i computer (R-MI-44).
+- **Coda: Stessi task ovunque** — La coda nel popover del progetto mostra i task di tutti i computer e il Companion elenca una volta sola quelli condivisi (R-MI-13).
+- **Coda: Reset passati da scollegato** — Un task «al reset» consegnato dopo la scadenza resta in coda e aspetta la tua scelta, come quelli a orario. «Avvia ora» funziona anche dall'altro computer (R-MI-15).
+- **Coda: Stesso percorso su due computer** — Due computer con il progetto nella stessa identica cartella non confondono più le loro code (R-MI-15).
+- **Progetti: Riordino delle tessere** — Una tessera si sposta anche quando mostra la copia dell'altro computer, e resta dove l'hai messa (R-MI-12).
+- **Macchine: Conflitti su un computer spento** — Non tengono più accesa l'attenzione: il segnale torna quando il computer è di nuovo raggiungibile (R-MI-11).
+- **Macchine: Storico dopo uno spostamento** — Una sessione spostata su un altro computer ha una riga per ciascuno, e ogni riga apre la sua (F29).
+- **Macchine: Rami presenti solo altrove** — L'elenco completo dei rami mostra anche quelli che esistono solo sull'altro computer. In barra compaiono solo se là sono aperti (RAM-005, RAM-017).
 - **Macchine: Rami eliminati che restavano in elenco** — Se il collegamento cade mentre un ramo cambia sull'altro computer, alla riconnessione l'elenco dei rami si aggiorna da solo (RAM-005).
 - **Notifiche: Toast che non sparivano** — Se chiudevi un avviso con la X, quelli dopo potevano restare a schermo per sempre. Ora il tempo riparte sempre.
 - **Macchine: Errori leggibili dall'altro computer** — Quando un'azione non riesce sull'altro computer vedi il motivo, non più «[object Object]» (R-MI-79).

@@ -1017,7 +1017,7 @@
 
 		if (isDraggingProject && draggedProjectId) {
 			if (dragOverProjectId && dragOverProjectId !== draggedProjectId) {
-				projectStore.moveProject(draggedProjectId, dragOverProjectId, dragOverAfter ? 'after' : 'before');
+				projectOrder.move(draggedProjectId, dragOverProjectId, dragOverAfter ? 'after' : 'before');
 			}
 			suppressTabClickUntil = Date.now() + 150;
 		}

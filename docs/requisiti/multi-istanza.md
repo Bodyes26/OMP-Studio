@@ -1268,3 +1268,19 @@ Review statica di `v1.10.0..40cf94ff` e piano `docs/PLAN.md` («quarta review»,
 2026-12-28, «mi conta 7 totali ma lo apro e ci sono solo 4» — R-MI-13, R-MI-15: il chip usa i gruppi del cassetto; un task cancellato in una copia esce dallo specchio dell'altra anche con una modifica in attesa. Sul Mac i tre in più erano S09, S12 e S62, rimossi alle 08:47 e rimasti nello specchio del PC. Prova: `test/notification-presence.test.ts`, `test/task-editor-sync.test.ts`; conteggio nell'app installata da riprovare.
 
 2026-12-24, correzioni prima della 1.12.0 (utente: «correggi pure tutto, non solo i più gravi, ma anche tutti gli altri problemi che hanno trovato») — R-MI-94: una macchina che non può confermare lo stato vale come offline solo per le esecuzioni già note; non blocca ogni invio. Un messaggio iniziale fermato dalla protezione torna nel composer, un task torna in coda. Prova: test Rust e frontend; due computer reali non provati.
+
+## Correzioni del 2026-12-29 (dati dell'altra macchina)
+
+Fonte: utente, 2026-12-29, dopo «perché vedo questi rami quando sono sul progetto da pc windows se sul mac sono chiusi?»: «verifica anche se ci sono altri fix stupidi del genere in progetti multi-istanza», poi scelta di tutti i punti proposti via `ask`.
+
+| Requisiti | Correzione | Prova |
+|---|---|---|
+| R-MI-06 | Un prototipo Lab su una copia remota si apre e si chiude nel registro dell'host (`open_lab`); l'assistente delle automazioni usa cartelle, modelli e disco dell'host; menu Finder e terminale assenti sui file remoti | controllo dei tipi; non provata fra i due computer |
+| R-MI-11 | Un conflitto su una macchina spenta non chiede attenzione | controllo dei tipi |
+| R-MI-12 | Riordino della tessera con tutte le sue copie; posizione conservata ai riepiloghi dell'host | `test/context-menu-and-tree.test.ts`, `test/remote-projects.test.ts` |
+| R-MI-13 | Una voce per task in popover, Companion e conteggio dei programmati | `test/companion-presentation.test.ts`, `test/multi-instance-state.test.ts` |
+| R-MI-15, F12 | «Al reset» scaduto prima della consegna resta fermo; «Avvia ora» non viene annullato dalla consegna; stesso percorso su due macchine: la coda è quella locale, senza specchio | `test/remote-queue.test.ts`, `test/multi-instance-state.test.ts` |
+| R-MI-44 | Decisioni «stesso progetto» con un separatore unico; quelle già salvate si convertono | `test/multi-instance-state.test.ts`, `test/link-decisions.test.ts` |
+| F29 | Righe dello storico distinte per macchina e sessione | controllo dei tipi |
+
+Limite: se due macchine hanno nello stesso percorso due progetti diversi, la tessera remota mostra la coda locale.

@@ -22,7 +22,8 @@
 	import './queueFeedback.css';
 	import { m } from '#lib/paraglide/messages.js';
 	import { taskStore, type StudioTask } from '#lib/stores/tasks.svelte.ts';
-	import type { Project } from '#lib/stores/projects.svelte.ts';
+	import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
+	import { mergeCopyQueues } from '#lib/stores/remoteQueue.ts';
 	import { taskLabel } from '#lib/stores/taskTitle.ts';
 	import { resolveTaskModelBadge } from './taskModelBadge.ts';
 	import { IconGitBranch, IconPencil, IconPlay, IconWarning } from '#lib/icons.ts';
@@ -230,33 +231,36 @@
 	 * attesa. Un task gia' in corso o concluso non si avvia e non si programma,
 	 * e mostrarlo qui con quattro icone spente sarebbe una promessa falsa.
 	 */
-	const tasks = $derived(
-		project.canonicalProjectPath
-			? taskStore.tasksFor(project.canonicalProjectPath).filter((task) => task.status === 'queued')
-			: []
+	const members = $derived([project, ...projectOrder.copiesOf(project)]);
+	/**
+	 * Code di tutte le copie, una voce per task come nel cassetto e nel badge
+	 * (R-MI-13); ogni voce ricorda la copia che la possiede.
+	 */
+	const rows = $derived(
+		mergeCopyQueues(members.map((copy) => copy.canonicalProjectPath
+			? taskStore.tasksFor(copy.canonicalProjectPath).filter((task) => task.status === 'queued')
+			: [])).map(({ task, copy }) => ({ task, owner: members[copy] }))
 	);
-	const ready = $derived(canRunTask?.(project.id) ?? false);
-	const reason = $derived(runReason?.(project.id) ?? '');
+	const tasks = $derived(rows.map((row) => row.task));
 	const waiting = $derived(tasks.length > 0 ? (waitReason?.(project.id) ?? '') : '');
 	/**
 	 * L'host ha chiuso il progetto: la coda resta qui e non parte (S3-06,
 	 * R-MI-15). Mostrato solo quando c'e' davvero una coda in attesa.
 	 */
 	const closedOnHost = $derived.by(() => {
-		if (tasks.length === 0) return '';
-		if (!project.machineId || project.machineId === LOCAL_MACHINE) return '';
-		if (!project.canonicalProjectPath) return '';
-		if (!taskStore.remoteQueueOrphaned(project.canonicalProjectPath)) return '';
+		const orphan = rows.find(({ owner }) => projectStore.isRemote(owner) && owner.canonicalProjectPath &&
+			taskStore.remoteQueueOrphaned(owner.canonicalProjectPath))?.owner;
+		if (!orphan?.machineId) return '';
 		return m.machines_queue_project_closed({
-			machine: linkStore.machineFor(project.machineId)?.name ?? project.machineId
+			machine: linkStore.machineFor(orphan.machineId)?.name ?? orphan.machineId
 		});
 	});
 	const autoDispatchId = $derived(`popover-auto-dispatch-${project.id}`);
 	const autoDispatchLabelId = $derived(`${autoDispatchId}-label`);
 	/** Il task di questa coda attualmente in avvio, se c'e'. */
 	const runningLabel = $derived.by(() => {
-		const running = tasks.find((task) => inFlight.includes(flightKey(project.id, task.id)));
-		return running ? labelOf(running) : '';
+		const running = rows.find(({ task, owner }) => inFlight.includes(flightKey(owner.id, task.id)));
+		return running ? labelOf(running.task) : '';
 	});
 
 	let mountedProjectId: string | null = null;
@@ -302,9 +306,9 @@
 		return Boolean(task.prompt.trim()) || (task.images?.length ?? 0) > 0;
 	}
 
-	function launchDisabled(task: StudioTask): boolean {
+	function launchDisabled(task: StudioTask, owner: Project): boolean {
 		return (
-			inFlight.includes(flightKey(project.id, task.id)) ||
+			inFlight.includes(flightKey(owner.id, task.id)) ||
 			taskStartPending.forTask(task.id) !== null ||
 			!hasContent(task)
 		);
@@ -326,9 +330,10 @@
 	 * stato, quindi nessuna partenza finta e nessun silenzio. `reason` resta nel
 	 * tooltip per dire prima del click cosa sta occupando la corsia.
 	 */
-	async function run(task: StudioTask, follow: boolean, newWorktree: boolean) {
-		if (!onRunTask || launchDisabled(task)) return;
-		const projectId = project.id;
+	async function run(task: StudioTask, owner: Project, follow: boolean, newWorktree: boolean) {
+		if (!onRunTask || launchDisabled(task, owner)) return;
+		const viewedId = project.id;
+		const projectId = owner.id;
 		const taskId = task.id;
 		const key = flightKey(projectId, taskId);
 		inFlight = [...inFlight, key];
@@ -337,7 +342,7 @@
 		try {
 			const started = await onRunTask(projectId, taskId, follow, newWorktree || undefined);
 			if (!started) return;
-			if (project.id !== projectId) return;
+			if (project.id !== viewedId) return;
 			if (follow) {
 				onClose();
 				return;
@@ -348,7 +353,7 @@
 			startedLabel = labelOf(task);
 			startedTimer = setTimeout(() => (startedLabel = ''), 4000);
 		} catch (failure) {
-			if (project.id === projectId) {
+			if (project.id === viewedId) {
 				showError(failure instanceof Error ? failure.message : String(failure));
 			}
 		} finally {
@@ -357,11 +362,11 @@
 	}
 
 	/** Modifica apre progetto e task nell'editor esistente e chiude la card. */
-	function edit(task: StudioTask) {
+	function edit(task: StudioTask, owner: Project) {
 		if (!onEditTask) return;
-		const projectId = project.id;
-		onEditTask(projectId, task.id);
-		if (project.id === projectId) onClose();
+		const viewedId = project.id;
+		onEditTask(owner.id, task.id);
+		if (project.id === viewedId) onClose();
 	}
 
 	/** Una sola riga di stato: esito, avvio in corso. Niente spiegazioni fisse. */
@@ -369,11 +374,11 @@
 		Boolean((error && errorProjectId === project.id) || startedLabel || runningLabel)
 	);
 
-	function runTitle(task: StudioTask): string {
+	function runTitle(task: StudioTask, owner: Project): string {
 		if (!hasContent(task)) return m.agent_panel_empty_prompt();
-		return ready
+		return canRunTask?.(owner.id)
 			? m.ui_projectpopover_avvia_in_background_ctrl_click_avvia_e_6a02()
-			: reason || m.topbar_queue_not_runnable();
+			: runReason?.(owner.id) || m.topbar_queue_not_runnable();
 	}
 </script>
 
@@ -411,17 +416,17 @@
 		<p class="empty">{m.project_tabs_queue_empty()}</p>
 	{:else}
 		<ul class="task-list" aria-label={m.queue_drawer_project_tasks_aria({ project: project.name })}>
-			{#each tasks as task (task.id)}
+			{#each rows as { task, owner } (task.id)}
 				{@const badge = resolveTaskModelBadge(task)}
 				{@const label = labelOf(task)}
-				{@const disabled = launchDisabled(task)}
+				{@const disabled = launchDisabled(task, owner)}
 				{@const startPending = taskStartPending.forTask(task.id)}
 				{@const feedback = scheduleFeedback[task.id]}
 				{@const preparation = taskPreparation.state(task)?.status}
 				<!-- Modifica e' anche un pulsante raggiungibile da tastiera. -->
 				<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 				<li class="task" class:editable={!!onEditTask} onclick={(event) => {
-					if (taskRowClick(event) === 'edit') edit(task);
+					if (taskRowClick(event) === 'edit') edit(task, owner);
 				}}>
 					<div class="task-head">
 						<span class="task-title" title={label}>{label}</span>
@@ -445,13 +450,13 @@
 						</Tooltip>
 					</div>
 					<div class="actions">
-						<Tooltip text={runTitle(task)} placement="top" offset={6}>
+						<Tooltip text={runTitle(task, owner)} placement="top" offset={6}>
 							<button
 								type="button"
 								class="action ui-press"
 								{disabled}
 								aria-label={m.project_tabs_queue_run_aria({ task: label })}
-								onclick={(event) => void run(task, event.ctrlKey || event.metaKey, false)}
+								onclick={(event) => void run(task, owner, event.ctrlKey || event.metaKey, false)}
 							>
 								<IconPlay />
 								<span class="action-label" aria-hidden="true">{m.queue_drawer_run_btn()}</span>
@@ -463,7 +468,7 @@
 								class="action ui-press"
 								{disabled}
 								aria-label={m.project_tabs_queue_worktree_aria({ task: label })}
-								onclick={(event) => void run(task, event.ctrlKey || event.metaKey, true)}
+								onclick={(event) => void run(task, owner, event.ctrlKey || event.metaKey, true)}
 							>
 								<IconGitBranch />
 								<span class="action-label" aria-hidden="true">{m.project_tabs_queue_worktree()}</span>
@@ -475,7 +480,7 @@
 								class="action ui-press"
 								disabled={!onEditTask}
 								aria-label={m.project_popover_edit_task_aria({ task: label })}
-								onclick={() => edit(task)}
+								onclick={() => edit(task, owner)}
 							>
 								<IconPencil />
 								<span class="action-label" aria-hidden="true">{m.queue_drawer_edit_btn()}</span>

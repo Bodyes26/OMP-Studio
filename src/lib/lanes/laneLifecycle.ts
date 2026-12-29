@@ -201,7 +201,9 @@ async function closeLaneNow(
 	// processi ne' riscrive lo stato.
 	if (lane.status === 'closed') return { kind: 'closed' };
 
-	if (lane.kind === 'git' && project && projectStore.isRemote(project)) {
+	if (project && projectStore.isRemote(project)) {
+		// Il runtime dell'anteprima di un prototipo gira qui anche se la corsia e' altrove.
+		if (lane.kind === 'lab') await stopLabWatch(projectId, targetLaneId);
 		try {
 			await setRemoteLaneClosed(project, targetLaneId, true);
 		} catch (error) {
