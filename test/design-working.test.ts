@@ -32,6 +32,8 @@ studioDesign({
 	registerTool: (def: { name: string }) => tools.set(def.name, def as unknown as Tool),
 	on: (event: string, handler: Handler) => handlers.set(event, handler)
 } as never);
+// Studio la imposta nei processi che apre: fuori da Studio `ask` non si registra.
+process.env.OMP_STUDIO_ASK = '1';
 studioAsk({ zod, registerTool: (def: { name: string }) => tools.set(def.name, def as unknown as Tool), on: () => {} } as never);
 
 const saved = new Map<string, string | undefined>();
