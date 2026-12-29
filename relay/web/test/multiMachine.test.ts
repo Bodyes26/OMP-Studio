@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'bun:test';
 import type { HostState, HostSummary, RemoteLane, RemoteProject, RemoteTask } from '../../src/protocol.ts';
+import { host, project } from './fixtures.ts';
 import {
+	type ProjectGroup,
 	decideGroupOpenTarget,
 	deferredEntries,
 	editTaskCopy,
@@ -16,18 +18,12 @@ import {
 	runTaskTarget
 } from '../src/multiMachine.ts';
 
-function project(patch: Partial<RemoteProject> & { id: string }): RemoteProject {
+function withAuto(shared: ProjectGroup): ProjectGroup {
 	return {
-		name: patch.id,
-		hue: 200,
-		active: true,
-		lanes: [],
-		attention: [],
-		tasks: [],
-		autoDispatch: false,
-		canRunTask: true,
-		runBlockReason: null,
-		...patch
+		...shared,
+		copies: shared.copies.map((copy) =>
+			copy.hostId === 'h-mac' ? { ...copy, project: { ...copy.project, autoDispatch: true } } : copy
+		)
 	};
 }
 
@@ -58,19 +54,6 @@ function task(patch: Partial<RemoteTask> & { id: string }): RemoteTask {
 		schedule: null,
 		next: false,
 		...patch
-	};
-}
-
-function host(id: string, online: boolean, name = id): HostSummary {
-	return {
-		id,
-		name,
-		platform: 'macos',
-		appVersion: '1.0.0',
-		features: [],
-		online,
-		pairedAt: 0,
-		lastSeenAt: null
 	};
 }
 
@@ -233,13 +216,7 @@ describe('R-REM-19: coda unica con la macchina del lavoro', () => {
 		// D-T1 manda il lavoro non assegnato sulla copia in linea.
 		expect(runsOn(shared, noMachine)).toBe('h-mac');
 
-		const withAuto = {
-			...shared,
-			copies: shared.copies.map((copy) =>
-				copy.hostId === 'h-mac' ? { ...copy, project: { ...copy.project, autoDispatch: true } } : copy
-			)
-		};
-		expect(runsOn(withAuto, noMachine)).toBe('h-mac');
+		expect(runsOn(withAuto(shared), noMachine)).toBe('h-mac');
 	});
 
 	it('modifiche ed eliminazioni preferiscono la macchina del lavoro raggiungibile', () => {
@@ -362,13 +339,7 @@ describe('S11-Q2: «Avvia» usa l’assegnazione appena confermata', () => {
 
 	it('una macchina assegnata e in linea vince sull’auto-avvio', () => {
 		const shared = groupProjects(both, hostStates).find((group) => group.isShared)!;
-		const withAuto = {
-			...shared,
-			copies: shared.copies.map((copy) =>
-				copy.hostId === 'h-mac' ? { ...copy, project: { ...copy.project, autoDispatch: true } } : copy
-			)
-		};
-		const target = runTaskTarget(withAuto, { ...task({ id: 't1' }), machineId: 'pc-machine' });
+		const target = runTaskTarget(withAuto(shared), { ...task({ id: 't1' }), machineId: 'pc-machine' });
 		expect(target.kind).toBe('copy');
 		expect(target.kind === 'copy' ? target.copy.hostId : '').toBe('h-pc');
 	});
@@ -397,13 +368,7 @@ describe('S11-Q2: «Avvia» usa l’assegnazione appena confermata', () => {
 
 	it('senza assegnazione parte dove è acceso l’auto-avvio', () => {
 		const shared = groupProjects(both, hostStates).find((group) => group.isShared)!;
-		const withAuto = {
-			...shared,
-			copies: shared.copies.map((copy) =>
-				copy.hostId === 'h-mac' ? { ...copy, project: { ...copy.project, autoDispatch: true } } : copy
-			)
-		};
-		const target = runTaskTarget(withAuto, { ...task({ id: 't1' }), machineId: null });
+		const target = runTaskTarget(withAuto(shared), { ...task({ id: 't1' }), machineId: null });
 		expect(target.kind === 'copy' ? target.copy.hostId : '').toBe('h-mac');
 	});
 

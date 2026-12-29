@@ -12,11 +12,11 @@
 <script lang="ts">
 	import type { RemoteComposerCatalog, RemoteSlashCommand } from '../../../../src/protocol.ts';
 	import type { RemoteAttachmentTransport } from '../../chat/remoteAttachments.svelte.ts';
+	import { suggestKeyAction } from '#lib/agent/suggestItems.ts';
 	import { t } from '../../i18n.ts';
 	import { IconArrowUp, IconChevronRight, IconStop } from '../../icons.ts';
 	import {
 		commandSuggestions,
-		suggestKeyAction,
 		type CommandSuggestionItem
 	} from '../../chat/suggest.ts';
 	import {

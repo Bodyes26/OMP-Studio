@@ -11,11 +11,9 @@ import type {
 	RemoteChatPage,
 	RemoteLaneRef
 } from '$remote-protocol';
-import { projectStore } from '#lib/stores/projects.svelte.ts';
-import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { remoteBridge } from './bridge';
-import { RemoteCommandFailure } from './commands';
+import { RemoteCommandFailure, resolveRemoteLaneTarget } from './commands';
 import { remoteStore } from './remoteStore.svelte';
 import { entryToRemoteMessage, remoteMessageId } from './chatProjection';
 import { fullArtifactForToolEntry } from './artifacts';
@@ -246,26 +244,7 @@ export async function initRemoteChat(): Promise<() => void> {
  * esistenza e di superficie per storico e anteprime.
  */
 function resolveLaneSession(projectId: string, laneId: string | null) {
-	const project = projectStore.projects.find((p) => !p.external && p.id === projectId);
-	if (!project) {
-		throw new RemoteCommandFailure('not_found', m.l10n_lab_remote_project_not_found({ project: projectId }));
-	}
-
-	const isMain = !laneId || laneId === 'main';
-	const effectiveLaneId = isMain ? 'main' : laneId;
-
-	// Risolvi corsia e superficie in modo canonico (#3)
-	const lane = laneOrchestrator.laneRecord(project, effectiveLaneId);
-	if (!lane && !isMain) {
-		throw new RemoteCommandFailure(
-			'not_found',
-			m.l10n_lab_remote_lane_not_found({ lane: laneId ?? 'main', project: projectId })
-		);
-	}
-
-	const surface = (project.lane.laneId === effectiveLaneId)
-		? project.lane.surface
-		: (lane?.surface ?? 'gui');
+	const { isMain, effectiveLaneId, surface } = resolveRemoteLaneTarget(projectId, laneId, { includeExternal: false });
 
 	if (surface === 'terminal') {
 		throw new RemoteCommandFailure(

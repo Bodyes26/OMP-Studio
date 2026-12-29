@@ -375,66 +375,44 @@
 									<Markdown tokens={throttledTokens || lexMarkdown(block.text)} />
 								</div>
 							{:else if scheduler.parsed}
-								<div class="markdown-wrap">
+								<div class="markdown-wrap markdown-lists">
 									{#each revealSegments as seg (seg.kind === 'list' ? `list-${seg.key}` : seg.key)}
 										{#if seg.kind === 'list'}
 											{@const visibleItems = seg.items.filter(({ block }) =>
 												block.units.some((u) => u.index < scheduler.revealedCount)
 											)}
 											{#if visibleItems.length > 0}
-												{#if seg.ordered}
-													<ol start={seg.start} class="list ordered">
-														{#each visibleItems as { block, meta } (meta.index)}
-															{@const vis = block.units.filter(
-																(u) => u.index < scheduler.revealedCount
-															)}
-															<li
-																class="list-item"
-																class:task-item={meta.task}
-																data-num={`${seg.start + meta.index}.`}
-															>
-																{#if meta.task}
-																	<input
-																		type="checkbox"
-																		checked={meta.checked}
-																		disabled
-																		class="task-checkbox"
-																	/>
-																{/if}
-																<div class="item-content">
-																	{#each vis as u, ui (u.index)}
-																		{#if ui > 0}{' '}{/if}
-																		<span class:rv-blur={u.index >= staticUnits}><MarkdownInline tokens={inlineTokens(u.text)} /></span>
-																	{/each}
-																</div>
-															</li>
-														{/each}
-													</ol>
-												{:else}
-													<ul class="list unordered">
-														{#each visibleItems as { block, meta } (meta.index)}
-															{@const vis = block.units.filter(
-																(u) => u.index < scheduler.revealedCount
-															)}
-															<li class="list-item" class:task-item={meta.task}>
-																{#if meta.task}
-																	<input
-																		type="checkbox"
-																		checked={meta.checked}
-																		disabled
-																		class="task-checkbox"
-																	/>
-																{/if}
-																<div class="item-content">
-																	{#each vis as u, ui (u.index)}
-																		{#if ui > 0}{' '}{/if}
-																		<span class:rv-blur={u.index >= staticUnits}><MarkdownInline tokens={inlineTokens(u.text)} /></span>
-																	{/each}
-																</div>
-															</li>
-														{/each}
-													</ul>
-												{/if}
+												<svelte:element
+													this={seg.ordered ? 'ol' : 'ul'}
+													start={seg.ordered ? seg.start : undefined}
+													class={seg.ordered ? 'list ordered' : 'list unordered'}
+												>
+													{#each visibleItems as { block, meta } (meta.index)}
+														{@const vis = block.units.filter(
+															(u) => u.index < scheduler.revealedCount
+														)}
+														<li
+															class="list-item"
+															class:task-item={meta.task}
+															data-num={seg.ordered ? `${seg.start + meta.index}.` : undefined}
+														>
+															{#if meta.task}
+																<input
+																	type="checkbox"
+																	checked={meta.checked}
+																	disabled
+																	class="task-checkbox"
+																/>
+															{/if}
+															<div class="item-content">
+																{#each vis as u, ui (u.index)}
+																	{#if ui > 0}{' '}{/if}
+																	<span class:rv-blur={u.index >= staticUnits}><MarkdownInline tokens={inlineTokens(u.text)} /></span>
+																{/each}
+															</div>
+														</li>
+													{/each}
+												</svelte:element>
 											{/if}
 										{:else if seg.block.kind === 'code'}
 											{#if seg.block.units[0].index < scheduler.revealedCount}
@@ -586,69 +564,6 @@
 	.heading.h4,
 	.heading.h5,
 	.heading.h6 { font-size: var(--text-prose-h3); font-weight: 600; line-height: 28px; }
-	/* Stesse regole di Markdown.svelte: elenchi e voci hanno la stessa
-	   geometria in rivelazione e a testo assestato (D087). */
-	.list {
-		margin: 0 0 var(--space-2) 0;
-		padding-left: 0;
-		list-style: none;
-		line-height: inherit;
-	}
-
-	.list:last-child {
-		margin-bottom: 0;
-	}
-
-	.list-item {
-		display: flex;
-		align-items: baseline;
-		gap: var(--space-2);
-		margin: var(--space-1) 0;
-		min-width: 0;
-	}
-
-	.unordered > .list-item::before {
-		content: '';
-		flex: none;
-		width: 5px;
-		height: 5px;
-		border-radius: var(--radius-full);
-		background: var(--ink-faint);
-		/* Sulla prima riga anche quando la voce va a capo: centrato su un
-		   elemento di piu' righe il punto finiva a meta' paragrafo. */
-		align-self: flex-start;
-		margin-top: calc(0.5lh - 2.5px);
-	}
-
-	.ordered > .list-item::before {
-		content: attr(data-num);
-		flex: none;
-		min-width: 1.5rem;
-		text-align: right;
-		font-family: var(--font-mono);
-		font-size: var(--text-mono);
-		color: var(--ink-faint);
-	}
-
-	.list-item.task-item {
-		align-items: flex-start;
-	}
-
-	.list-item.task-item::before {
-		content: none;
-	}
-
-	.task-checkbox {
-		margin: var(--space-1) 0 0 0;
-		accent-color: var(--brand);
-		cursor: default;
-	}
-
-	.item-content {
-		flex: 1;
-		min-width: 0;
-	}
-
 	.ghost-wrap {
 		display: flex;
 		flex-direction: column;

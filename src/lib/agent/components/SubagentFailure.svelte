@@ -11,7 +11,7 @@
 	import type { JobResult } from '../notices';
 	import type { FailureCause, FailureGroup, SubagentTraceEvidence } from '../subagentFailure';
 	import { formatDuration } from '../tools/types';
-	import { shortPath } from '../turnHeadsUp';
+	import { baseName } from '#lib/git/branchDiffTree.ts';
 	import OutputBlock from '../tools/parts/OutputBlock.svelte';
 
 	let { group, stoppedAt }: { group: FailureGroup; stoppedAt?: number } = $props();
@@ -85,7 +85,7 @@
 						<p class="files">
 							<span>{m.subagent_failure_files({ count: trace.files.length })}</span>
 							{#each trace.files as file (file)}
-								<button type="button" class="link" title={file} onclick={() => (hooks.openDiff ?? hooks.openFile)(file)}>{shortPath(file)}</button>
+								<button type="button" class="link" title={file} onclick={() => (hooks.openDiff ?? hooks.openFile)(file)}>{baseName(file)}</button>
 							{/each}
 						</p>
 					{:else if trace.lastTool}

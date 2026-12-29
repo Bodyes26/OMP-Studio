@@ -11,6 +11,7 @@
 	import { IconChevronRight, IconClose, IconSparkles } from '#lib/icons.ts';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import type { GitOperation } from '#lib/git/api.ts';
+	import { operationLabel } from '#lib/git/operationLabel.ts';
 
 	let {
 		operation,
@@ -34,14 +35,6 @@
 		onAskAgent: () => void;
 		onOpenFile: (path: string) => void;
 	} = $props();
-
-	function operationLabel(op: GitOperation): string {
-		if (op === 'rebase') return m.gitcol_operation_rebase();
-		if (op === 'cherry-pick') return m.gitcol_operation_cherry_pick();
-		if (op === 'revert') return m.gitcol_operation_revert();
-		if (op === 'bisect') return m.gitcol_operation_bisect();
-		return m.gitcol_operation_merge();
-	}
 </script>
 
 <div class="operation-banner" role="status">

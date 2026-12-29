@@ -9,7 +9,7 @@
 	// Le opzioni inviano al click: non c'e' una scelta da confermare, quindi
 	// niente radio; l'indice e' un dato, non una scorciatoia.
 	import { m } from '#lib/paraglide/messages.js';
-	import { askKey } from './companionAsk.ts';
+	import { askKey, type CompanionAskHandlers } from './companionAsk.ts';
 	import { tick } from 'svelte';
 	import { askQuestionText, parseAskTitle, sanitizeAskDetail } from '#lib/agent/askTitle.ts';
 	import { cleanOptionLabel, isOtherOption } from '#lib/agent/askAnswers.ts';
@@ -62,25 +62,14 @@
 		onFormDraft,
 		getFormDraft,
 		onOpenImage
-	} = $props<{
-		req: AttentionRequest;
-		customReplyOpen?: boolean;
-		onCustomReplyToggle: (key: string, open: boolean) => void;
-		onReplyDraftChange: (key: string, value: string) => void;
-		onQuickReplySelect: (projectId: string, value: string, laneId?: string | null, requestId?: string | null, note?: string) => void | Promise<void>;
-		onQuickReplyConfirm: (projectId: string, confirmed: boolean, laneId?: string | null, requestId?: string | null) => void | Promise<void>;
-		onQuickReplyCancel: (projectId: string, laneId?: string | null, requestId?: string | null) => void | Promise<void>;
-		onQuickReplyText: (projectId: string, laneId?: string | null, requestId?: string | null, note?: string) => void | Promise<void>;
-		onResolveQuotaBlocked: (projectId: string, selector: string, laneId?: string | null) => void | Promise<void>;
-		onDismissQuotaBlocked: (projectId: string, laneId?: string | null) => void | Promise<void>;
-		onWaitQuotaReset: (projectId: string, laneId?: string | null) => void | Promise<void>;
-		draft: string;
-		wantsText: (pending: AttentionRequest['pendingUi']) => boolean;
-		onFormSubmit?: (projectId: string, submission: AskFormSubmission, laneId?: string | null, requestId?: string | null) => Promise<boolean>;
-		onFormDraft?: (requestId: string, draft: AskFormDraft) => void;
-		getFormDraft?: (requestId: string) => AskFormDraft | undefined;
-		onOpenImage: (src: string) => void;
-	}>();
+	} = $props<
+		Omit<CompanionAskHandlers, 'customReplies' | 'draftFor'> & {
+			req: AttentionRequest;
+			customReplyOpen?: boolean;
+			draft: string;
+			onOpenImage: (src: string) => void;
+		}
+	>();
 
 	const parsed = $derived(parseAskTitle(req.pendingUi.title));
 	const detail = $derived(

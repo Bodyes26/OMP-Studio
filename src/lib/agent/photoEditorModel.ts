@@ -176,14 +176,7 @@ export function remapAnnotationToCrop(a: PhotoAnnotation, crop: NormRect): Photo
 			return { ...a, x: mx(a.x), y: my(a.y) };
 		}
 		case 'rect':
-		case 'ellipse': {
-			const x1 = mx(a.x);
-			const y1 = my(a.y);
-			const x2 = mx(a.x + a.width);
-			const y2 = my(a.y + a.height);
-			if (x2 - x1 <= 0 || y2 - y1 <= 0) return null;
-			return { ...a, x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
-		}
+		case 'ellipse':
 		case 'blackout': {
 			const x1 = mx(a.x);
 			const y1 = my(a.y);

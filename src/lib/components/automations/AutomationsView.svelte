@@ -6,6 +6,7 @@
 	import { t, formatDateTime } from '#lib/automations/i18n.ts';
 	import { chatReveal } from '#lib/agent/motion.ts';
 	import AutomationDetail from './AutomationDetail.svelte';
+	import { nextTabKey } from './tabKeys.ts';
 	import AutomationTitlesView from './AutomationTitlesView.svelte';
 	import AutomationSettingsModal from './AutomationSettingsModal.svelte';
 	import AutomationImportExportModal from './AutomationImportExportModal.svelte';
@@ -52,17 +53,8 @@
 	// cambiano vista, come il Segmented condiviso. Invio e Spazio restano
 	// affidati al comportamento nativo del bottone.
 	function handleMainTabKeyDown(event: KeyboardEvent) {
-		if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-		if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-		event.preventDefault();
-		const index = MAIN_TABS.indexOf(activeMainTab);
-		const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
-		const next: MainTab =
-			event.key === 'Home'
-				? MAIN_TABS[0]
-				: event.key === 'End'
-					? MAIN_TABS[MAIN_TABS.length - 1]
-					: MAIN_TABS[(index + step + MAIN_TABS.length) % MAIN_TABS.length];
+		const next = nextTabKey(event, MAIN_TABS, activeMainTab);
+		if (!next) return;
 		activeMainTab = next;
 		document.getElementById(`automations-tab-${next}`)?.focus();
 	}

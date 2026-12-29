@@ -22,7 +22,7 @@
 	} from '#lib/icons.ts';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
-	import { chatReveal } from '#lib/agent/motion.ts';
+	import { chatReveal, trackFresh } from '#lib/agent/motion.ts';
 	import { rulesStore, type ContextRuleItem, type RuleSuggestion, type SkillItem } from '#lib/stores/rules.svelte.ts';
 
 	let {
@@ -43,17 +43,8 @@
 	const projectSkills = $derived(context.skills.filter((skill) => skill.scope === 'project'));
 	const globalSkills = $derived(context.skills.filter((skill) => skill.scope !== 'project'));
 	const busy = $derived(rulesStore.isLoading(projectPath) || rulesStore.isAnalyzing(projectPath));
-	// Righe nuove: chatReveal solo per le chiavi comparse dopo la prima lettura.
-	// Montaggio, cambio scheda e ricaricamento restano fermi (Still-Room Rule).
 	let knownRules: Set<string> | null = null;
 	let freshKeys = $state(new Set<string>());
-
-	function trackFresh(known: Set<string> | null, keys: string[], fresh: Set<string>): Set<string> {
-		if (known) {
-			for (const key of keys) if (!known.has(key)) fresh.add(key);
-		}
-		return new Set(keys);
-	}
 
 	$effect(() => {
 		const allKeys = [

@@ -9,6 +9,8 @@
  * ricevuta mancante non e' un rifiuto e non autorizza un nuovo invio.
  */
 
+import { randomUUID } from '../utils/randomId.ts';
+import { clipLine } from '../utils/format.ts';
 export const CHAT_RECEIPT_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 export type ChatDraftStatus = 'sending' | 'uncertain' | 'rejected';
@@ -61,10 +63,7 @@ export interface ChatReceiptsService {
 
 /** Identificativo unico dell'invio (o di due testi uguali inviati a mano). */
 export function createDeliveryId(): string {
-	if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-		return crypto.randomUUID();
-	}
-	return `chat-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+	return randomUUID() ?? `chat-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
 export function isDraftExpired(draft: Pick<ChatDraft, 'createdAt'>, now: number = Date.now()): boolean {
@@ -138,7 +137,5 @@ export function isUnknownDeliveryError(error: unknown): boolean {
 }
 
 export function draftPreview(draft: ChatDraft, limit = 120): string {
-	const text = draft.message.replace(/\s+/g, ' ').trim();
-	if (text.length <= limit) return text;
-	return `${text.slice(0, limit - 1)}…`;
+	return clipLine(draft.message, limit);
 }

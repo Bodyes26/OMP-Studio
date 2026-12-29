@@ -11,6 +11,7 @@
 	// a `progress`: `events` inoltra ogni evento annidato di ogni subagent ed e'
 	// costoso durante un fan-out a 32 worker.
 	import { untrack } from 'svelte';
+	import { textOf } from '../tools/types';
 	import type { AgentSession, SystemChipEntry } from '../session.svelte';
 	import type { AgentMessage, AgentProgress } from '../wire';
 	import { IconSubagents, IconClose } from '#lib/icons.ts';
@@ -107,15 +108,6 @@
 			event.preventDefault();
 			void handleSteer();
 		}
-	}
-	function textOf(content: AgentMessage['content']): string {
-		if (!content) return '';
-		if (typeof content === 'string') return content;
-		if (!Array.isArray(content)) return '';
-		return content
-			.filter((block) => block.type === 'text' && typeof block.text === 'string')
-			.map((block) => block.text ?? '')
-			.join('\n');
 	}
 
 	type DrawerItem =

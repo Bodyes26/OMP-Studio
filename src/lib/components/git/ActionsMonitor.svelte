@@ -171,7 +171,7 @@
 </script>
 
 {#if isGithubRepo || loading}
-<div class="actions-card">
+<div class="actions-card ui-card">
 	<div class="actions-head">
 		<button
 			type="button"
@@ -493,16 +493,6 @@
 {/if}
 
 <style>
-	.actions-card {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-1);
-		margin: var(--space-1) var(--space-2);
-		padding: var(--space-2);
-		background: var(--bg-raised);
-		border: 1px solid var(--line);
-		border-radius: var(--radius-lg);
-	}
 
 	.actions-head {
 		display: flex;

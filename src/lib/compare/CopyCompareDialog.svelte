@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Dialog from '#lib/ui/Dialog.svelte';
+	import { formatBytes } from '#lib/formatBytes.ts';
 	import { m } from '#lib/paraglide/messages.js';
 	import { copyCompare } from './copyCompare.svelte.ts';
 	import { variantChoices, type CompareSide } from './copyCompare.ts';
@@ -15,13 +16,6 @@
 	const plan = $derived(copyCompare.plan);
 	const result = $derived(copyCompare.result);
 	const loading = $derived(copyCompare.loading || copyCompare.comparing);
-
-	function formatSize(bytes: number | null): string {
-		if (bytes === null) return '';
-		if (bytes < 1024) return `${bytes} B`;
-		if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-		return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-	}
 
 	function statusText(side: CompareSide): string {
 		const machine = side.copy.name;
@@ -143,7 +137,7 @@
 				<p class="compare-hint">{m.compare_variant_hint()}</p>
 			{/if}
 		{:else if side.size !== null}
-			<div class="compare-side-size">{formatSize(side.size)}</div>
+			<div class="compare-side-size">{side.size === null ? '' : formatBytes(side.size)}</div>
 		{/if}
 	</div>
 {/snippet}
@@ -156,7 +150,7 @@
 		<span class="compare-result-path" title={side.resolved ?? side.requestedRel}>
 			{side.resolved ?? side.requestedRel}
 		</span>
-		<span class="compare-result-size">{formatSize(side.size)}</span>
+		<span class="compare-result-size">{side.size === null ? '' : formatBytes(side.size)}</span>
 		{#if side.dirty}
 			<span class="compare-result-dirty" title={m.compare_dirty()}>{m.compare_dirty_short()}</span>
 		{/if}
@@ -246,7 +240,7 @@
 							<div class="compare-diff-loading" role="status">{m.compare_loading_diff()}</div>
 						{/if}
 						{#if diffError}
-							<p class="compare-error compare-diff-error" role="alert">{m.compare_diff_failed({ error: diffError })}</p>
+							<p class="ui-error-note compare-error compare-diff-error" role="alert">{m.compare_diff_failed({ error: diffError })}</p>
 						{/if}
 						<div class="compare-diff-host" bind:this={diffHost}></div>
 					</div>
@@ -442,16 +436,6 @@
 		margin: 0;
 		color: var(--ink-muted);
 		font-size: var(--text-body);
-	}
-	.compare-error {
-		margin: 0;
-		padding: 7px 9px;
-		border: 1px solid color-mix(in oklch, var(--danger) 35%, var(--line));
-		border-radius: var(--radius-md);
-		background: color-mix(in oklch, var(--danger) 9%, var(--bg-raised));
-		color: var(--ink);
-		font-size: var(--text-caption);
-		line-height: 1.45;
 	}
 	.compare-result {
 		flex: 1;

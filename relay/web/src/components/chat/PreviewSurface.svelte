@@ -216,6 +216,57 @@
 	}
 </script>
 
+{#snippet previewState(store: PreviewStore)}
+	{#if store.isLoading}
+		<div class="loading-state">
+			<span class="spinner" aria-hidden="true"></span>
+			<p>{t('previewLoading')}</p>
+		</div>
+	{:else if store.error}
+		<div class="error-state">
+			<span class="error-icon"><IconWarning /></span>
+			<p class="error-msg">{store.error}</p>
+			<button type="button" class="retry-btn ui-press" onclick={handleRetry}>
+				<IconRefresh />
+				<span>{t('retry')}</span>
+			</button>
+		</div>
+	{:else if store.showSource}
+		<div class="source-viewport">
+			<pre class="source-code font-mono"><code>{content}</code></pre>
+		</div>
+	{/if}
+{/snippet}
+
+{#snippet mobileZoom()}
+	<div class="mobile-floating-zoom">
+		<button
+			type="button"
+			class="floating-zoom-btn ui-press"
+			onclick={() => panZoomRef?.zoomIn()}
+			aria-label={t('previewZoomIn')}
+		>
+			<IconZoomIn />
+		</button>
+		<button
+			type="button"
+			class="floating-zoom-btn ui-press"
+			onclick={() => panZoomRef?.zoomOut()}
+			aria-label={t('previewZoomOut')}
+		>
+			<IconZoomOut />
+		</button>
+		<button
+			type="button"
+			class="floating-zoom-btn ui-press"
+			onclick={() => panZoomRef?.reset()}
+			aria-label={t('previewResetZoom')}
+		>
+			<IconReset />
+		</button>
+	</div>
+{/snippet}
+
 <svelte:window onkeydown={handleKeyDown} />
 
 <!-- Resta montata anche da chiusa: l'iframe conserva lo stato del prototipo fino a
@@ -347,8 +398,8 @@
 							type="button"
 							class="tool-btn copy-btn ui-press"
 							onclick={copySource}
-							title={copied ? t('previewCopied') : t('previewCopySource')}
-							aria-label={copied ? t('previewCopied') : t('previewCopySource')}
+							title={copied ? t('copied') : t('previewCopySource')}
+							aria-label={copied ? t('copied') : t('previewCopySource')}
 						>
 							{#if copied}
 								<IconCheck />
@@ -386,24 +437,8 @@
 			</header>
 
 			<div class="preview-body">
-				{#if store.isLoading}
-					<div class="loading-state">
-						<span class="spinner" aria-hidden="true"></span>
-						<p>{t('previewLoading')}</p>
-					</div>
-				{:else if store.error}
-					<div class="error-state">
-						<span class="error-icon"><IconWarning /></span>
-						<p class="error-msg">{store.error}</p>
-						<button type="button" class="retry-btn ui-press" onclick={handleRetry}>
-							<IconRefresh />
-							<span>{t('previewRetry')}</span>
-						</button>
-					</div>
-				{:else if store.showSource}
-					<div class="source-viewport">
-						<pre class="source-code font-mono"><code>{content}</code></pre>
-					</div>
+				{#if store.isLoading || store.error || store.showSource}
+					{@render previewState(store)}
 				{:else}
 					{#if kind === 'mermaid'}
 						<div class="canvas-wrap">
@@ -501,8 +536,8 @@
 							type="button"
 							class="mobile-action-btn ui-press"
 							onclick={copySource}
-							title={copied ? t('previewCopied') : t('previewCopySource')}
-							aria-label={copied ? t('previewCopied') : t('previewCopySource')}
+							title={copied ? t('copied') : t('previewCopySource')}
+							aria-label={copied ? t('copied') : t('previewCopySource')}
 						>
 							{#if copied}
 								<IconCheck />
@@ -515,24 +550,8 @@
 			</header>
 
 			<div class="mobile-body">
-				{#if store.isLoading}
-					<div class="loading-state">
-						<span class="spinner" aria-hidden="true"></span>
-						<p>{t('previewLoading')}</p>
-					</div>
-				{:else if store.error}
-					<div class="error-state">
-						<span class="error-icon"><IconWarning /></span>
-						<p class="error-msg">{store.error}</p>
-						<button type="button" class="retry-btn ui-press" onclick={handleRetry}>
-							<IconRefresh />
-							<span>{t('previewRetry')}</span>
-						</button>
-					</div>
-				{:else if store.showSource}
-					<div class="source-viewport">
-						<pre class="source-code font-mono"><code>{content}</code></pre>
-					</div>
+				{#if store.isLoading || store.error || store.showSource}
+					{@render previewState(store)}
 				{:else}
 					{#if kind === 'mermaid'}
 						<div class="canvas-wrap mobile-canvas">
@@ -552,32 +571,7 @@
 								</div>
 							{/if}
 
-							<div class="mobile-floating-zoom">
-								<button
-									type="button"
-									class="floating-zoom-btn ui-press"
-									onclick={() => panZoomRef?.zoomIn()}
-									aria-label={t('previewZoomIn')}
-								>
-									<IconZoomIn />
-								</button>
-								<button
-									type="button"
-									class="floating-zoom-btn ui-press"
-									onclick={() => panZoomRef?.zoomOut()}
-									aria-label={t('previewZoomOut')}
-								>
-									<IconZoomOut />
-								</button>
-								<button
-									type="button"
-									class="floating-zoom-btn ui-press"
-									onclick={() => panZoomRef?.reset()}
-									aria-label={t('previewResetZoom')}
-								>
-									<IconReset />
-								</button>
-							</div>
+							{@render mobileZoom()}
 						</div>
 					{:else if kind === 'svg'}
 						<div class="canvas-wrap mobile-canvas">
@@ -592,32 +586,7 @@
 								</div>
 							</PanZoom>
 
-							<div class="mobile-floating-zoom">
-								<button
-									type="button"
-									class="floating-zoom-btn ui-press"
-									onclick={() => panZoomRef?.zoomIn()}
-									aria-label={t('previewZoomIn')}
-								>
-									<IconZoomIn />
-								</button>
-								<button
-									type="button"
-									class="floating-zoom-btn ui-press"
-									onclick={() => panZoomRef?.zoomOut()}
-									aria-label={t('previewZoomOut')}
-								>
-									<IconZoomOut />
-								</button>
-								<button
-									type="button"
-									class="floating-zoom-btn ui-press"
-									onclick={() => panZoomRef?.reset()}
-									aria-label={t('previewResetZoom')}
-								>
-									<IconReset />
-								</button>
-							</div>
+							{@render mobileZoom()}
 						</div>
 					{:else if kind === 'html'}
 						<div class="mobile-html-container">

@@ -15,10 +15,7 @@ import type {
 } from '$remote-protocol';
 import { settingsStore } from '#lib/stores/settings.svelte.ts';
 import { directiveDisplayName, directiveDisplayDescription } from '#lib/stores/taskDirectives.ts';
-import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
 import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
-import type { LaneRecord } from '#lib/stores/lanes.svelte.ts';
-import type { AgentLane } from '#lib/types/lanes.ts';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { m } from '#lib/paraglide/messages.js';
 import {
@@ -26,6 +23,7 @@ import {
 	resolveCatalogModel,
 	supportedThinkingLevels,
 	STANDARD_ROLE_METAS,
+	THINKING_LEVELS,
 	type ModelDto
 } from '#lib/stores/modelSettingsHelpers.ts';
 import type { ThinkingLevel } from '#lib/agent/wire.ts';
@@ -34,49 +32,9 @@ import { isSkillName } from '#lib/agent/suggestItems.ts';
 import { routeComposerSubmit } from '#lib/agent/composerSubmit.ts';
 import { applyRoleToSession, RoleApplyError, type RoleSettingsContext } from '#lib/agent/laneRole.ts';
 import type { MachineId } from '#lib/backend/ipc.ts';
-import { RemoteCommandFailure } from './commands';
+import { RemoteCommandFailure, resolveRemoteLaneTarget } from './commands';
 
-const DEFAULT_THINKING_LEVELS = [
-	'off',
-	'minimal',
-	'low',
-	'medium',
-	'high',
-	'xhigh',
-	'max'
-];
-
-interface TargetLaneResolution {
-	project: Project;
-	lane: AgentLane | LaneRecord | undefined;
-	isMain: boolean;
-	effectiveLaneId: string;
-	surface: 'gui' | 'terminal';
-}
-
-function resolveTargetLane(projectId: string, laneId: string | null): TargetLaneResolution {
-	const project = projectStore.projects.find((p) => p.id === projectId);
-	if (!project) {
-		throw new RemoteCommandFailure('not_found', m.l10n_lab_remote_project_not_found({ project: projectId }));
-	}
-
-	const isMain = !laneId || laneId === 'main';
-	const effectiveLaneId = isMain ? 'main' : laneId;
-
-	const lane = laneOrchestrator.laneRecord(project, effectiveLaneId);
-	if (!lane && !isMain) {
-		throw new RemoteCommandFailure(
-			'not_found',
-			m.l10n_lab_remote_lane_not_found({ lane: laneId ?? 'main', project: projectId })
-		);
-	}
-
-	const surface = (project.lane.laneId === effectiveLaneId)
-		? project.lane.surface
-		: (lane?.surface ?? 'gui');
-
-	return { project, lane, isMain, effectiveLaneId, surface };
-}
+const DEFAULT_THINKING_LEVELS = THINKING_LEVELS.filter((level) => level !== 'auto');
 
 /** `machine` e' la macchina che esegue la sessione: ruoli e catalogo sono i suoi (R-MI-06). */
 export interface LaneConfigDeps {
@@ -97,12 +55,38 @@ export function createLaneConfigCommands(deps: LaneConfigDeps) {
 		};
 	}
 
+	async function resolveOpenSession(
+		projectId: string,
+		target: ReturnType<typeof resolveRemoteLaneTarget>
+	) {
+		const { project, lane, isMain, effectiveLaneId } = target;
+		let session = isMain
+			? sessionRegistry.getMainSession(projectId)
+			: sessionRegistry.getLaneSession(projectId, effectiveLaneId);
+
+		if (!session) {
+			session = laneOrchestrator.getOrCreateAgentSession(project, lane ?? project.lane);
+		}
+
+		if (!session.isOpen) {
+			if (lane?.kind === 'lab') {
+				throw new RemoteCommandFailure(
+					'rejected',
+					m.l10n_lab_remote_lab_lane_not_open()
+				);
+			}
+			await session.open(null);
+		}
+
+		return session;
+	}
+
 
 	async function getRemoteComposerCatalog(
 		projectId: string,
 		laneId: string | null
 	): Promise<RemoteComposerCatalog> {
-		const { project, lane, isMain, effectiveLaneId, surface } = resolveTargetLane(projectId, laneId);
+		const { project, lane, isMain, effectiveLaneId, surface } = resolveRemoteLaneTarget(projectId, laneId);
 
 		if (surface === 'terminal') {
 			throw new RemoteCommandFailure(
@@ -206,32 +190,16 @@ export function createLaneConfigCommands(deps: LaneConfigDeps) {
 		laneId: string | null,
 		roleId: string
 	): Promise<void> {
-		const { project, lane, isMain, effectiveLaneId, surface } = resolveTargetLane(projectId, laneId);
+		const target = resolveRemoteLaneTarget(projectId, laneId);
 
-		if (surface === 'terminal') {
+		if (target.surface === 'terminal') {
 			throw new RemoteCommandFailure(
 				'unsupported',
 				m.l10n_lab_remote_role_config_terminal_unavailable()
 			);
 		}
 
-		let session = isMain
-			? sessionRegistry.getMainSession(projectId)
-			: sessionRegistry.getLaneSession(projectId, effectiveLaneId);
-
-		if (!session) {
-			session = laneOrchestrator.getOrCreateAgentSession(project, lane ?? project.lane);
-		}
-
-		if (!session.isOpen) {
-			if (lane?.kind === 'lab') {
-				throw new RemoteCommandFailure(
-					'rejected',
-					m.l10n_lab_remote_lab_lane_not_open()
-				);
-			}
-			await session.open(null);
-		}
+		const session = await resolveOpenSession(projectId, target);
 
 		try {
 			await applyRoleToSession(session, roleId, roleContextFor(session.machineId));
@@ -247,32 +215,16 @@ export function createLaneConfigCommands(deps: LaneConfigDeps) {
 		provider: string,
 		modelId: string
 	): Promise<void> {
-		const { project, lane, isMain, effectiveLaneId, surface } = resolveTargetLane(projectId, laneId);
+		const target = resolveRemoteLaneTarget(projectId, laneId);
 
-		if (surface === 'terminal') {
+		if (target.surface === 'terminal') {
 			throw new RemoteCommandFailure(
 				'unsupported',
 				m.l10n_lab_remote_model_config_terminal_unavailable()
 			);
 		}
 
-		let session = isMain
-			? sessionRegistry.getMainSession(projectId)
-			: sessionRegistry.getLaneSession(projectId, effectiveLaneId);
-
-		if (!session) {
-			session = laneOrchestrator.getOrCreateAgentSession(project, lane ?? project.lane);
-		}
-
-		if (!session.isOpen) {
-			if (lane?.kind === 'lab') {
-				throw new RemoteCommandFailure(
-					'rejected',
-					m.l10n_lab_remote_lab_lane_not_open()
-				);
-			}
-			await session.open(null);
-		}
+		const session = await resolveOpenSession(projectId, target);
 
 		await deps.ensureLoaded(session.machineId);
 		const assignable = deps.getAssignableCatalog(session.machineId) ?? [];
@@ -302,32 +254,16 @@ export function createLaneConfigCommands(deps: LaneConfigDeps) {
 		laneId: string | null,
 		level: string
 	): Promise<void> {
-		const { project, lane, isMain, effectiveLaneId, surface } = resolveTargetLane(projectId, laneId);
+		const target = resolveRemoteLaneTarget(projectId, laneId);
 
-		if (surface === 'terminal') {
+		if (target.surface === 'terminal') {
 			throw new RemoteCommandFailure(
 				'unsupported',
 				m.l10n_lab_remote_thinking_config_terminal_unavailable()
 			);
 		}
 
-		let session = isMain
-			? sessionRegistry.getMainSession(projectId)
-			: sessionRegistry.getLaneSession(projectId, effectiveLaneId);
-
-		if (!session) {
-			session = laneOrchestrator.getOrCreateAgentSession(project, lane ?? project.lane);
-		}
-
-		if (!session.isOpen) {
-			if (lane?.kind === 'lab') {
-				throw new RemoteCommandFailure(
-					'rejected',
-					m.l10n_lab_remote_lab_lane_not_open()
-				);
-			}
-			await session.open(null);
-		}
+		const session = await resolveOpenSession(projectId, target);
 
 		const supported = supportedThinkingLevels(session.model) ?? DEFAULT_THINKING_LEVELS;
 		if (!(supported as readonly string[]).includes(level)) {

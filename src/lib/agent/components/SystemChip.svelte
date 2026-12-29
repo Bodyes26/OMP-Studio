@@ -18,7 +18,7 @@
 </script>
 
 <div
-	class="system-chip-row"
+	class="system-chip-row agent-trace-row"
 	class:rv-blur={fresh}
 	class:internal={entry.internal}
 	style={fresh ? '--dur: 400ms; --blur: 4px;' : undefined}
@@ -26,12 +26,12 @@
 	{#if hasBody}
 		<button
 			type="button"
-			class="chip-toggle"
+			class="chip-toggle agent-trace-btn"
 			aria-expanded={expanded}
 			onclick={() => (expanded = !expanded)}
 			title={expanded ? m.ui_systemchip_comprimi_messaggio_di_sistema_175d() : m.ui_systemchip_espandi_messaggio_di_sistema_b95f()}
 		>
-			<span class="chevron" class:expanded aria-hidden="true">
+			<span class="chevron agent-trace-chevron" class:expanded aria-hidden="true">
 				<IconChevronRight />
 			</span>
 			<span class="title" title={entry.title}>{entry.title}</span>
@@ -43,8 +43,8 @@
 			{/if}
 		</button>
 	{:else}
-		<div class="chip-static">
-			<span class="static-icon" aria-hidden="true">
+		<div class="chip-static agent-trace-static">
+			<span class="static-icon agent-trace-icon" aria-hidden="true">
 				<IconInfo />
 			</span>
 			<span class="title" title={entry.title}>{entry.title}</span>
@@ -62,80 +62,9 @@
 </div>
 
 <style>
-	.system-chip-row {
-		width: 100%;
-		padding: 2px 0;
-		font-size: var(--text-trace);
-		line-height: 1.5;
-		color: var(--ink-muted);
-		display: flex;
-		flex-direction: column;
-		gap: 3px;
-	}
-
 	.chip-toggle {
 		display: flex;
-		align-items: center;
-		gap: 6px;
-		background: transparent;
-		border: none;
-		padding: 2px 4px;
-		margin-left: -4px;
-		border-radius: var(--radius-sm);
-		cursor: pointer;
-		text-align: left;
-		font-size: var(--text-trace);
-		line-height: 1.4;
-		color: var(--ink-muted);
 		width: 100%;
-		min-width: 0;
-		transition: background-color var(--dur-fast), color var(--dur-fast);
-	}
-
-	.chip-toggle:hover {
-		color: var(--ink);
-		background: var(--bg-hover);
-	}
-
-	.chip-static {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		padding: 2px 0;
-		font-size: var(--text-trace);
-		line-height: 1.4;
-		color: var(--ink-muted);
-	}
-
-	.chevron {
-		--icon-size: 14px;
-		width: 14px;
-		height: 14px;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		transition: transform var(--dur-fast) var(--ease-out);
-		color: var(--ink-faint);
-		flex-shrink: 0;
-	}
-
-	.chip-toggle:hover .chevron {
-		color: var(--ink-muted);
-	}
-
-	.chevron.expanded {
-		transform: rotate(90deg);
-	}
-
-	.static-icon {
-		--icon-size: 14px;
-		width: 14px;
-		height: 14px;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		color: var(--ink-faint);
-		flex-shrink: 0;
 	}
 
 	.title {

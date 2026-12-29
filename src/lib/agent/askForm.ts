@@ -1,5 +1,6 @@
 // Il runtime OMP interpreta l'HTML; le superfici Studio condividono soltanto
 // il modello risultante e la busta di risposta, senza un secondo parser HTML.
+import { isRecord } from '../utils/records.ts';
 import type { ImageContent } from './wire';
 
 export interface FormSpan {
@@ -112,20 +113,16 @@ export interface AskFormRequest {
 export const ASK_FORM_TITLE_PREFIX = 'studio-ask-form:';
 export const ASK_FORM_IMAGE_BUDGET = 700_000;
 
-function record(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 function spans(value: unknown): value is FormSpan[] {
-	return Array.isArray(value) && value.every((span) => record(span) && typeof span.text === 'string' &&
+	return Array.isArray(value) && value.every((span) => isRecord(span) && typeof span.text === 'string' &&
 		(span.style === undefined || span.style === 'code' || span.style === 'strong' || span.style === 'em'));
 }
 
 function field(value: unknown): value is FormField {
-	if (!record(value) || typeof value.name !== 'string' || !spans(value.label) || typeof value.required !== 'boolean') return false;
+	if (!isRecord(value) || typeof value.name !== 'string' || !spans(value.label) || typeof value.required !== 'boolean') return false;
 	if (value.kind === 'choice') {
 		return typeof value.multi === 'boolean' && typeof value.select === 'boolean' && typeof value.other === 'boolean' &&
-			Array.isArray(value.options) && value.options.every((option) => record(option) && typeof option.value === 'string' &&
+			Array.isArray(value.options) && value.options.every((option) => isRecord(option) && typeof option.value === 'string' &&
 				spans(option.label) && typeof option.checked === 'boolean' && typeof option.disabled === 'boolean');
 	}
 	if (value.kind !== 'text' || typeof value.type !== 'string' || typeof value.multiline !== 'boolean' ||
@@ -136,7 +133,7 @@ function field(value: unknown): value is FormField {
 }
 
 function block(value: unknown): value is FormBlock {
-	if (!record(value)) return false;
+	if (!isRecord(value)) return false;
 	switch (value.kind) {
 		case 'text': return spans(value.spans) && typeof value.heading === 'boolean';
 		case 'list': return Array.isArray(value.items) && value.items.every(spans) && typeof value.ordered === 'boolean';
@@ -153,12 +150,12 @@ function block(value: unknown): value is FormBlock {
 }
 
 function card(value: unknown): value is FormCard {
-	return record(value) && typeof value.name === 'string' && Array.isArray(value.blocks) && value.blocks.every(block) &&
+	return isRecord(value) && typeof value.name === 'string' && Array.isArray(value.blocks) && value.blocks.every(block) &&
 		typeof value.yes === 'string' && typeof value.no === 'string';
 }
 
 function data(value: unknown): value is AskFormData {
-	return record(value) && Object.values(value).every((entry) => typeof entry === 'string' || typeof entry === 'boolean' ||
+	return isRecord(value) && Object.values(value).every((entry) => typeof entry === 'string' || typeof entry === 'boolean' ||
 		(typeof entry === 'number' && Number.isFinite(entry)) ||
 		(Array.isArray(entry) && entry.every((item) => typeof item === 'string')));
 }
@@ -174,13 +171,13 @@ export function isAskImageData(data: string): boolean {
 }
 
 export function isAskFormImage(value: unknown): value is ImageContent {
-	return record(value) && value.type === 'image' && typeof value.data === 'string' &&
+	return isRecord(value) && value.type === 'image' && typeof value.data === 'string' &&
 		isAskImageData(value.data) &&
 		typeof value.mimeType === 'string' && /^image\/(?:png|jpeg|webp|gif)$/i.test(value.mimeType);
 }
 
 function stringMap(value: unknown): value is Record<string, string> {
-	return record(value) && Object.entries(value).every(([key, entry]) => key.length > 0 && typeof entry === 'string');
+	return isRecord(value) && Object.entries(value).every(([key, entry]) => key.length > 0 && typeof entry === 'string');
 }
 
 function nonEmptyStringMap(value: unknown): value is Record<string, string> {
@@ -192,8 +189,8 @@ function skippedList(value: unknown): value is string[] {
 }
 
 export function isAskFormSubmission(value: unknown): value is AskFormSubmission {
-	return record(value) && (value.action === 'submit' || value.action === 'delegate') && data(value.data) &&
-		Array.isArray(value.annotations) && value.annotations.every((annotation) => record(annotation) &&
+	return isRecord(value) && (value.action === 'submit' || value.action === 'delegate') && data(value.data) &&
+		Array.isArray(value.annotations) && value.annotations.every((annotation) => isRecord(annotation) &&
 			typeof annotation.field === 'string' && typeof annotation.note === 'string' &&
 			Array.isArray(annotation.images) && annotation.images.every(isAskFormImage)) &&
 		(value.clarifications === undefined || nonEmptyStringMap(value.clarifications)) &&
@@ -201,11 +198,11 @@ export function isAskFormSubmission(value: unknown): value is AskFormSubmission 
 }
 
 export function isAskFormDraft(value: unknown): value is AskFormDraft {
-	return record(value) && data(value.data) && isAskFormSubmission({ action: 'submit', data: value.data, annotations: value.annotations }) &&
-		record(value.other) && Object.values(value.other).every((entry) => record(entry) &&
+	return isRecord(value) && data(value.data) && isAskFormSubmission({ action: 'submit', data: value.data, annotations: value.annotations }) &&
+		isRecord(value.other) && Object.values(value.other).every((entry) => isRecord(entry) &&
 			typeof entry.enabled === 'boolean' && typeof entry.text === 'string') &&
-		(value.media === undefined || (record(value.media) && typeof value.media.pending === 'number' &&
-			Number.isInteger(value.media.pending) && value.media.pending >= 0 && record(value.media.errors) &&
+		(value.media === undefined || (isRecord(value.media) && typeof value.media.pending === 'number' &&
+			Number.isInteger(value.media.pending) && value.media.pending >= 0 && isRecord(value.media.errors) &&
 			Object.values(value.media.errors).every((error) => typeof error === 'string'))) &&
 		(value.skipped === undefined || skippedList(value.skipped)) &&
 		(value.clarifications === undefined || stringMap(value.clarifications));
@@ -217,16 +214,16 @@ export function parseAskFormRequest(title: unknown, prefill: unknown): AskFormRe
 	try {
 		const meta: unknown = JSON.parse(title.slice(ASK_FORM_TITLE_PREFIX.length));
 		const value: unknown = JSON.parse(prefill);
-		if (!record(meta) || meta.version !== 1 || typeof meta.toolCallId !== 'string' || !record(value) ||
+		if (!isRecord(meta) || meta.version !== 1 || typeof meta.toolCallId !== 'string' || !isRecord(value) ||
 			value.version !== 1 || value.toolCallId !== meta.toolCallId || !value.toolCallId ||
-			typeof value.title !== 'string' || typeof value.html !== 'string' || !data(value.defaults) || !record(value.form)) return null;
+			typeof value.title !== 'string' || typeof value.html !== 'string' || !data(value.defaults) || !isRecord(value.form)) return null;
 		const form = value.form;
 		const cards = form.cards ?? [];
 		if (!Array.isArray(form.fields) || !form.fields.every(field) || !Array.isArray(form.sections) ||
-			!form.sections.every((section) => record(section) && spans(section.title) && Array.isArray(section.blocks) && section.blocks.every(block)) ||
+			!form.sections.every((section) => isRecord(section) && spans(section.title) && Array.isArray(section.blocks) && section.blocks.every(block)) ||
 			!Array.isArray(cards) || !cards.every(card) ||
 			!Array.isArray(form.hidden) || !form.hidden.every((pair) => Array.isArray(pair) && pair.length === 2 && pair.every((part) => typeof part === 'string')) ||
-			!record(form.questions) || !Object.values(form.questions).every((question) => typeof question === 'string') ||
+			!isRecord(form.questions) || !Object.values(form.questions).every((question) => typeof question === 'string') ||
 			(value.draft !== undefined && !isAskFormDraft(value.draft)) ||
 			(value.error !== undefined && typeof value.error !== 'string')) return null;
 		const singleChoices = new Map(form.fields

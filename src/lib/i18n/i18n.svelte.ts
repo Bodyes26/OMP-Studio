@@ -49,6 +49,16 @@ class I18nStore {
 		return new Intl.RelativeTimeFormat(this.formatLocale, { numeric: 'auto' }).format(value, unit);
 	}
 
+	/** Secondi Unix trascorsi: scala condivisa da storico Git e sessioni. */
+	formatRelativeSeconds(seconds: number, dateOptions?: Intl.DateTimeFormatOptions): string {
+		const delta = Math.max(0, Math.floor(Date.now() / 1000) - seconds);
+		if (delta < 60) return this.formatRelativeTime(0, 'second');
+		if (delta < 3600) return this.formatRelativeTime(-Math.floor(delta / 60), 'minute');
+		if (delta < 86400) return this.formatRelativeTime(-Math.floor(delta / 3600), 'hour');
+		if (delta < 604800) return this.formatRelativeTime(-Math.floor(delta / 86400), 'day');
+		return this.formatDate(seconds * 1000, dateOptions);
+	}
+
 	private handleSystemLanguageChange = () => {
 		if (this.preference === 'system') this.refresh();
 	};

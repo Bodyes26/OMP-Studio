@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { formatContextTokens } from './modelPicker.ts';
 	import { m } from '#lib/paraglide/messages.js';
 	import { onMount } from 'svelte';
 	import { freeModelsStore } from '#lib/freeModels/store.svelte.ts';
@@ -299,13 +300,6 @@
 		modelSettingsStore.removeExtraContextFile(index);
 		extraContextFileError = null;
 	}
-	function formatContextTokens(tokens?: number) {
-		if (!tokens) return '';
-		if (tokens >= 1_000_000) return `${Math.round(tokens / 1_000_000)}M ctx`;
-		if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k ctx`;
-		return `${tokens} ctx`;
-	}
-
 	// Scorciatoia Ctrl+P per togglare il pannello ciclo rapido.
 	// Confinata al modale aperto e con il fuoco al suo interno, ignora i campi testo esterni.
 	function handleKeydown(e: KeyboardEvent) {
@@ -701,7 +695,7 @@
 							<Tooltip text={m.roles_tab_context_window_tooltip({ tokens: selectedRoleModelDto.contextWindow.toLocaleString() })}>
 								<span class="ui-cap ctx">
 									<IconContextWindow />
-									<small>{formatContextTokens(selectedRoleModelDto.contextWindow)}</small>
+									<small>{formatContextTokens(selectedRoleModelDto.contextWindow)} ctx</small>
 								</span>
 							</Tooltip>
 						{/if}

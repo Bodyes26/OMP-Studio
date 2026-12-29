@@ -21,79 +21,17 @@ export interface ReceiverKeyPair extends ReceiverPushKeys {
 	privateKey: string; // Base64url scalare privato P-256 (32 byte)
 }
 
+function decodeKey(value: string | Uint8Array) {
+	return typeof value === 'string' ? Buffer.from(value.replace(/\s+/g, ''), 'base64url') : Buffer.from(value);
+}
 
-/**
- * Cifra un payload arbitrario (testo o buffer) per una sottoscrizione Web Push.
- * Restituisce il corpo HTTP binario conforme a RFC 8291.
- */
-export async function encryptPushPayload(
-	payload: string | Uint8Array,
-	receiver: ReceiverPushKeys,
-	options?: {
-		salt?: Uint8Array;
-		senderKeyPair?: { publicKey: Uint8Array; privateKeyJwk: JsonWebKey };
-	}
-): Promise<Buffer> {
-	const uaPublic = typeof receiver.p256dh === 'string'
-		? Buffer.from(receiver.p256dh.replace(/\s+/g, ''), 'base64url')
-		: Buffer.from(receiver.p256dh);
-	const authSecret = typeof receiver.auth === 'string'
-		? Buffer.from(receiver.auth.replace(/\s+/g, ''), 'base64url')
-		: Buffer.from(receiver.auth);
-
-	if (uaPublic.length !== 65 || uaPublic[0] !== 0x04) {
-		throw new Error(`Chiave pubblica ricevitore non valida: attesi 65 byte con prefisso 0x04, ricevuti ${uaPublic.length}`);
-	}
-	if (authSecret.length !== 16) {
-		throw new Error(`Segreto auth ricevitore non valido: attesi 16 byte, ricevuti ${authSecret.length}`);
-	}
-
-	const plaintextBuf = typeof payload === 'string' ? Buffer.from(payload, 'utf8') : Buffer.from(payload);
-	if (plaintextBuf.length > DEFAULT_RECORD_SIZE - HEADER_TOTAL_LEN - 1 - 16) {
-		throw new Error(`Payload troppo grande per singolo record Web Push (max ~3993 byte, ricevuti ${plaintextBuf.length})`);
-	}
-
-	// 1. Chiave effimera del mittente (o fornita per test deterministici)
-	let asPublic: Buffer;
-	let asPrivSubtle: CryptoKey;
-
-	if (options?.senderKeyPair) {
-		asPublic = Buffer.from(options.senderKeyPair.publicKey);
-		asPrivSubtle = await crypto.subtle.importKey(
-			'jwk',
-			options.senderKeyPair.privateKeyJwk,
-			{ name: 'ECDH', namedCurve: 'P-256' },
-			false,
-			['deriveBits']
-		);
-	} else {
-		const senderEc = await crypto.subtle.generateKey(
-			{ name: 'ECDH', namedCurve: 'P-256' },
-			true,
-			['deriveBits']
-		);
-		asPublic = Buffer.from(await crypto.subtle.exportKey('raw', senderEc.publicKey));
-		asPrivSubtle = senderEc.privateKey;
-	}
-
-	// 2. Salt di 16 byte (casuale o passato per test)
-	const salt = options?.salt ? Buffer.from(options.salt) : Buffer.from(crypto.getRandomValues(new Uint8Array(16)));
-	if (salt.length !== 16) {
-		throw new Error('Salt deve essere di 16 byte');
-	}
-
-	// 3. ECDH: ecdh_secret = ECDH(as_private, ua_public)
-	const uaPubSubtle = await crypto.subtle.importKey(
-		'raw',
-		uaPublic,
-		{ name: 'ECDH', namedCurve: 'P-256' },
-		false,
-		[]
-	);
-	const ecdhSecret = Buffer.from(
-		await crypto.subtle.deriveBits({ name: 'ECDH', public: uaPubSubtle }, asPrivSubtle, 256)
-	);
-
+async function deriveRecordKeys(
+	ecdhSecret: Buffer<ArrayBuffer>,
+	authSecret: Buffer<ArrayBuffer>,
+	uaPublic: Buffer,
+	asPublic: Buffer,
+	salt: Buffer<ArrayBuffer>
+) {
 	// 4. PRK_key = HMAC-SHA-256(auth_secret, ecdh_secret)
 	const hmacKeyAuth = await crypto.subtle.importKey(
 		'raw',
@@ -160,6 +98,79 @@ export async function encryptPushPayload(
 	);
 	const nonce = nonceFull.subarray(0, 12);
 
+	return { cek, nonce };
+}
+
+/**
+ * Cifra un payload arbitrario (testo o buffer) per una sottoscrizione Web Push.
+ * Restituisce il corpo HTTP binario conforme a RFC 8291.
+ */
+export async function encryptPushPayload(
+	payload: string | Uint8Array,
+	receiver: ReceiverPushKeys,
+	options?: {
+		salt?: Uint8Array;
+		senderKeyPair?: { publicKey: Uint8Array; privateKeyJwk: JsonWebKey };
+	}
+): Promise<Buffer> {
+	const uaPublic = decodeKey(receiver.p256dh);
+	const authSecret = decodeKey(receiver.auth);
+
+	if (uaPublic.length !== 65 || uaPublic[0] !== 0x04) {
+		throw new Error(`Chiave pubblica ricevitore non valida: attesi 65 byte con prefisso 0x04, ricevuti ${uaPublic.length}`);
+	}
+	if (authSecret.length !== 16) {
+		throw new Error(`Segreto auth ricevitore non valido: attesi 16 byte, ricevuti ${authSecret.length}`);
+	}
+
+	const plaintextBuf = typeof payload === 'string' ? Buffer.from(payload, 'utf8') : Buffer.from(payload);
+	if (plaintextBuf.length > DEFAULT_RECORD_SIZE - HEADER_TOTAL_LEN - 1 - 16) {
+		throw new Error(`Payload troppo grande per singolo record Web Push (max ~3993 byte, ricevuti ${plaintextBuf.length})`);
+	}
+
+	// 1. Chiave effimera del mittente (o fornita per test deterministici)
+	let asPublic: Buffer;
+	let asPrivSubtle: CryptoKey;
+
+	if (options?.senderKeyPair) {
+		asPublic = Buffer.from(options.senderKeyPair.publicKey);
+		asPrivSubtle = await crypto.subtle.importKey(
+			'jwk',
+			options.senderKeyPair.privateKeyJwk,
+			{ name: 'ECDH', namedCurve: 'P-256' },
+			false,
+			['deriveBits']
+		);
+	} else {
+		const senderEc = await crypto.subtle.generateKey(
+			{ name: 'ECDH', namedCurve: 'P-256' },
+			true,
+			['deriveBits']
+		);
+		asPublic = Buffer.from(await crypto.subtle.exportKey('raw', senderEc.publicKey));
+		asPrivSubtle = senderEc.privateKey;
+	}
+
+	// 2. Salt di 16 byte (casuale o passato per test)
+	const salt = options?.salt ? Buffer.from(options.salt) : Buffer.from(crypto.getRandomValues(new Uint8Array(16)));
+	if (salt.length !== 16) {
+		throw new Error('Salt deve essere di 16 byte');
+	}
+
+	// 3. ECDH: ecdh_secret = ECDH(as_private, ua_public)
+	const uaPubSubtle = await crypto.subtle.importKey(
+		'raw',
+		uaPublic,
+		{ name: 'ECDH', namedCurve: 'P-256' },
+		false,
+		[]
+	);
+	const ecdhSecret = Buffer.from(
+		await crypto.subtle.deriveBits({ name: 'ECDH', public: uaPubSubtle }, asPrivSubtle, 256)
+	);
+
+	const { cek, nonce } = await deriveRecordKeys(ecdhSecret, authSecret, uaPublic, asPublic, salt);
+
 	// 10. Padding: delimiter 0x02 alla fine del record
 	const plaintextWithPadding = Buffer.concat([plaintextBuf, Buffer.from([0x02])]);
 
@@ -200,15 +211,9 @@ export async function decryptPushPayload(
 	const asPublic = bodyBuf.subarray(21, 21 + idlen);
 	const ciphertext = bodyBuf.subarray(21 + idlen);
 
-	const uaPublic = typeof receiver.p256dh === 'string'
-		? Buffer.from(receiver.p256dh.replace(/\s+/g, ''), 'base64url')
-		: Buffer.from(receiver.p256dh);
-	const authSecret = typeof receiver.auth === 'string'
-		? Buffer.from(receiver.auth.replace(/\s+/g, ''), 'base64url')
-		: Buffer.from(receiver.auth);
-	const uaPrivate = typeof receiver.privateKey === 'string'
-		? Buffer.from(receiver.privateKey.replace(/\s+/g, ''), 'base64url')
-		: Buffer.from(receiver.privateKey);
+	const uaPublic = decodeKey(receiver.p256dh);
+	const authSecret = decodeKey(receiver.auth);
+	const uaPrivate = decodeKey(receiver.privateKey);
 
 	// Ricostruisce chiave privata JWK
 	const uaPrivJwk: JsonWebKey = {
@@ -240,70 +245,7 @@ export async function decryptPushPayload(
 		await crypto.subtle.deriveBits({ name: 'ECDH', public: asPubSubtle }, uaPrivSubtle, 256)
 	);
 
-	// PRK_key = HMAC-SHA-256(auth_secret, ecdh_secret)
-	const hmacKeyAuth = await crypto.subtle.importKey(
-		'raw',
-		authSecret,
-		{ name: 'HMAC', hash: 'SHA-256' },
-		false,
-		['sign']
-	);
-	const prkKey = Buffer.from(await crypto.subtle.sign('HMAC', hmacKeyAuth, ecdhSecret));
-
-	// key_info = "WebPush: info\0" || ua_public || as_public
-	const keyInfo = Buffer.concat([
-		Buffer.from('WebPush: info\0', 'utf8'),
-		uaPublic,
-		asPublic
-	]);
-
-	// IKM
-	const hmacKeyPrk = await crypto.subtle.importKey(
-		'raw',
-		prkKey,
-		{ name: 'HMAC', hash: 'SHA-256' },
-		false,
-		['sign']
-	);
-	const ikm = Buffer.from(
-		await crypto.subtle.sign('HMAC', hmacKeyPrk, Buffer.concat([keyInfo, Buffer.from([1])]))
-	);
-
-	// PRK
-	const hmacKeySalt = await crypto.subtle.importKey(
-		'raw',
-		salt,
-		{ name: 'HMAC', hash: 'SHA-256' },
-		false,
-		['sign']
-	);
-	const prk = Buffer.from(await crypto.subtle.sign('HMAC', hmacKeySalt, ikm));
-
-	// CEK & NONCE
-	const hmacKeyPrk2 = await crypto.subtle.importKey(
-		'raw',
-		prk,
-		{ name: 'HMAC', hash: 'SHA-256' },
-		false,
-		['sign']
-	);
-	const cekFull = Buffer.from(
-		await crypto.subtle.sign(
-			'HMAC',
-			hmacKeyPrk2,
-			Buffer.from('Content-Encoding: aes128gcm\0\x01', 'utf8')
-		)
-	);
-	const cek = cekFull.subarray(0, 16);
-
-	const nonceFull = Buffer.from(
-		await crypto.subtle.sign(
-			'HMAC',
-			hmacKeyPrk2,
-			Buffer.from('Content-Encoding: nonce\0\x01', 'utf8')
-		)
-	);
-	const nonce = nonceFull.subarray(0, 12);
+	const { cek, nonce } = await deriveRecordKeys(ecdhSecret, authSecret, uaPublic, asPublic, salt);
 
 	// Decifra
 	const aesKey = await crypto.subtle.importKey('raw', cek, { name: 'AES-GCM' }, false, ['decrypt']);

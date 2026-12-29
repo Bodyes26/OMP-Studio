@@ -431,7 +431,7 @@
 	}
 </script>
 
-<div class="settings-section">
+<div class="settings-section settings-shared settings-tasks">
 	<div class="section-block">
 		<div class="block-header-row">
 			<span class="block-title">{m.settings_tasks_scope_title()}</span>
@@ -1023,41 +1023,6 @@
 </div>
 
 <style>
-	.settings-section {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-4);
-		padding: var(--space-3) var(--space-4);
-	}
-
-	.section-block {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-2);
-	}
-
-	.block-header-row {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: var(--space-2);
-	}
-
-	.block-title {
-		font-size: var(--text-label);
-		font-weight: 600;
-		color: var(--ink);
-		text-transform: none;
-		letter-spacing: normal;
-	}
-
-	.section-subtitle {
-		margin: 2px 0 0 0;
-		font-size: var(--text-caption);
-		color: var(--ink-muted);
-		line-height: 1.4;
-	}
-
 	.scope-indicator-row {
 		display: flex;
 		align-items: center;
@@ -1104,17 +1069,6 @@
 		padding: var(--space-2) var(--space-3);
 		border-bottom: 1px solid var(--line);
 		gap: var(--space-3);
-	}
-
-	.form-row:last-child {
-		border-bottom: none;
-	}
-
-	.form-row-copy {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		min-width: 0;
 	}
 
 	.form-row-label {

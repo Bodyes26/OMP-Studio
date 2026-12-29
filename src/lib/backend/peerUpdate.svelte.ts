@@ -1,3 +1,4 @@
+import { sleep } from '../utils/sleep.ts';
 import { invoke, isTauri, listen, LOCAL_MACHINE, routeErrorText, type MachineId } from './ipc.ts';
 import { linkStore } from './link.svelte.ts';
 import { remoteJobs } from './remoteJobs.svelte.ts';
@@ -96,11 +97,6 @@ export async function currentWaitReasons(): Promise<WaitReason[]> {
 	});
 }
 
-const sleep = (ms: number) => {
-	const { promise, resolve } = Promise.withResolvers<void>();
-	setTimeout(resolve, ms);
-	return promise;
-};
 /** Durante lo scarico la percentuale si rilegge piu' spesso delle altre fasi. */
 const DOWNLOAD_INTERVAL_MS = 1000;
 /** Silenzio massimo: senza riscontri la riga non resta «in corso» per sempre. */

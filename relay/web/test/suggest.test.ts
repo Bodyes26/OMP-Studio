@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import type { RemoteSlashCommand } from '../../src/protocol.ts';
-import {
-	commandSuggestions,
-	suggestKeyAction
-} from '../src/chat/suggest.ts';
+import { suggestKeyAction } from '../../../src/lib/agent/suggestItems.ts';
+import { commandSuggestions } from '../src/chat/suggest.ts';
 
 const MOCK_COMMANDS: RemoteSlashCommand[] = [
 	{ name: 'compact', kind: 'command', description: 'Compatta il contesto', hint: null },

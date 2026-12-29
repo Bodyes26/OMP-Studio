@@ -51,6 +51,7 @@
 	import { SUGGEST_WIDTH, commandSuggestions, suggestKeyAction } from '#lib/agent/suggestItems.ts';
 	import { matchesLooseQuery } from '#lib/looseSearch.ts';
 	import { resolvePastedTokens } from '#lib/companion/pasteTokens.ts';
+	import { fileDrop } from '#lib/ui/fileDrop.ts';
 	import type { ComposerSegment } from '#lib/agent/composerDoc.ts';
 	import { badgeReveal, chatReveal, trayFold } from '#lib/agent/motion.ts';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
@@ -137,6 +138,7 @@
 	let shellEl = $state<HTMLDivElement | null>(null);
 	let windowHeight = $state(typeof window !== 'undefined' ? window.innerHeight : 800);
 	let isDragging = $state(false);
+	const dropHandlers = fileDrop((files) => onFilesAdd(files), (active) => (isDragging = active));
 	let currentTrigger = $state<ComposerTrigger | null>(null);
 	let suggestItems = $state<SuggestionItem[]>([]);
 	let suggestIndex = $state(0);
@@ -367,23 +369,7 @@
 		class="composer-area"
 		role="group"
 		aria-label={m.companion_composer_aria()}
-		ondragover={(e) => {
-			if (e.dataTransfer?.types.includes('Files')) {
-				e.preventDefault();
-				isDragging = true;
-			}
-		}}
-		ondragleave={(e) => {
-			if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-			isDragging = false;
-		}}
-		ondrop={(e) => {
-			if (e.dataTransfer?.files.length) {
-				e.preventDefault();
-				isDragging = false;
-				onFilesAdd(e.dataTransfer.files);
-			}
-		}}
+		{...dropHandlers}
 	>
 		{#if panelVisible && currentTrigger}
 			<SuggestPanel

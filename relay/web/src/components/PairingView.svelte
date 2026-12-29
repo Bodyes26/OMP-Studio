@@ -8,7 +8,7 @@
 	import { normalizePairingCode } from '../../../src/protocol.ts';
 	import { detectDefaultDeviceName } from '../deviceDetect.ts';
 	import { connection } from '../connection.svelte.ts';
-	import BrandMark from './BrandMark.svelte';
+	import BrandMark from '#lib/ui/BrandMark.svelte';
 
 	let deviceName = $state(detectDefaultDeviceName());
 	let useSecret = $state(false);

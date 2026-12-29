@@ -19,6 +19,7 @@
 	 * prompt: quelle azioni restano dove sono sempre state (TPR-017).
 	 */
 	import { untrack } from 'svelte';
+	import './queueFeedback.css';
 	import { m } from '#lib/paraglide/messages.js';
 	import { taskStore, type StudioTask } from '#lib/stores/tasks.svelte.ts';
 	import type { Project } from '#lib/stores/projects.svelte.ts';
@@ -33,19 +34,15 @@
 	import { projectOrder } from '#lib/stores/projectOrder.svelte.ts';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
-	import type { DispatchCopy } from '#lib/stores/autoDispatchOwner.ts';
+	import { dispatchOwner } from '#lib/stores/autoDispatchOwner.ts';
+	import { startCopiesForProject } from '#lib/stores/startTargets.ts';
 	import { applyAutoDispatch } from '#lib/stores/autoDispatchSwitch.ts';
 	import { autoDispatchRow } from '#lib/stores/autoDispatchPlan.ts';
 	import { taskStartPending } from '#lib/stores/taskStartPending.svelte.ts';
 	import { taskPreparation } from '#lib/stores/taskPreparation.svelte.ts';
 	import { scheduleStore } from '#lib/stores/schedule.svelte.ts';
-	import {
-		createScheduleUndoRecord,
-		resolveScheduleUndo,
-		sameSchedule,
-		taskRowClick,
-		type ScheduleUndoRecord
-	} from '#lib/agent/homeRow.ts';
+	import { resolveScheduleUndo, taskRowClick, type ScheduleUndoRecord } from '#lib/agent/homeRow.ts';
+	import { scheduleFeedbackFor } from '#lib/components/schedule/scheduleFeedback.ts';
 	import { motionReduced, TRAY_EXIT_MS } from '#lib/agent/motionState.svelte.ts';
 
 	interface Props {
@@ -83,34 +80,21 @@
 	 * qui, altrove, o spento ovunque — senza questa etichetta l'interruttore
 	 * spento sembra un errore invece di una scelta.
 	 */
-	const ownerCopies = $derived<DispatchCopy[]>([project, ...projectOrder.copiesOf(project)].map((copy) => ({
-		machineId: copy.machineId ?? LOCAL_MACHINE,
-		name: copy.machineId && copy.machineId !== LOCAL_MACHINE
-			? (linkStore.machineFor(copy.machineId)?.name ?? copy.machineId)
-			: (linkStore.status.name || m.machine_indicator_this_device()),
-		online: copy.machineId && copy.machineId !== LOCAL_MACHINE
-			? (linkStore.machineFor(copy.machineId)?.online ?? false)
-			: true,
-		autoDispatch: copy.autoDispatch,
-		enabledAt: copy.autoDispatchAt ?? null,
-		lastUsed: copy.lastOpened ?? null
-	})));
+	const ownerCopies = $derived(startCopiesForProject(project));
 
 	const ownerHint = $derived.by(() => {
 		// Ricalcolato qui invece che passando un secondo stato: la riga deve
 		// seguire gli stessi dati dell'interruttore, o si contraddicono.
 		const copies = ownerCopies;
-		const enabled = copies.filter((copy) => copy.autoDispatch);
 		if (copies.length <= 1) return '';
-		if (enabled.length === 0) return m.project_tabs_queue_owner_none();
-		if (enabled.length > 1) return m.project_tabs_queue_owner_conflict();
-		const owner = enabled[0];
-		if (owner.machineId !== LOCAL_MACHINE) {
-			return owner.online
-				? m.project_tabs_queue_owner_elsewhere({ name: owner.name })
-				: m.project_tabs_queue_owner_offline({ name: owner.name });
-		}
-		return '';
+		const owner = dispatchOwner(copies);
+		if (!owner.machineId) return m.project_tabs_queue_owner_none();
+		if (owner.conflict) return m.project_tabs_queue_owner_conflict();
+		if (owner.machineId === LOCAL_MACHINE) return '';
+		const name = owner.name ?? owner.machineId;
+		return owner.offline
+			? m.project_tabs_queue_owner_offline({ name })
+			: m.project_tabs_queue_owner_elsewhere({ name });
 	});
 
 	/**
@@ -211,22 +195,10 @@
 	}
 
 	function scheduleChanged(task: StudioTask, previous: StudioTask['schedule']) {
-		const after = task.schedule;
-		if (sameSchedule(previous, after)) return;
-		const record = createScheduleUndoRecord(task, previous, after);
-		let message = m.home_row_schedule_removed();
-		if (after) {
-			const appliedLabel = scheduleStore.labelFor({
-				options: task.options,
-				schedule: after,
-				resume: task.resume
-			});
-			message = appliedLabel
-				? m.home_row_scheduled({ when: appliedLabel.text })
-				: m.home_row_scheduled_generic();
-		}
+		const next = scheduleFeedbackFor(task, previous, task.schedule);
+		if (!next) return;
 		cancelFeedbackTimers(task.id);
-		setFeedback(task.id, { record, message, leaving: false });
+		setFeedback(task.id, { ...next, leaving: false });
 		feedbackTimers.set(
 			task.id,
 			setTimeout(() => {
@@ -660,34 +632,6 @@
 		gap: var(--space-2);
 		min-width: 0;
 		padding: 0 2px 2px;
-	}
-
-	.feedback-text {
-		min-width: 0;
-		color: var(--ink-muted);
-		font-size: var(--text-caption);
-		line-height: 1.4;
-		overflow-wrap: anywhere;
-	}
-
-	.feedback-undo {
-		flex: none;
-		display: inline-flex;
-		align-items: center;
-		min-height: 24px;
-		padding: 2px 6px;
-		border: 0;
-		border-radius: var(--radius-sm);
-		background: transparent;
-		color: var(--brand-ink);
-		font: inherit;
-		font-size: var(--text-caption);
-		font-weight: 600;
-		cursor: pointer;
-	}
-
-	.feedback-undo:hover {
-		background: var(--bg-hover);
 	}
 
 	.task + .task {

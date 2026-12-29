@@ -82,7 +82,7 @@
 					/>
 				</div>
 			</div>
-			{#if error}<p class="tray-error" role="alert">{error}</p>{/if}
+			{#if error}<p class="ui-error-note tray-error" role="alert">{error}</p>{/if}
 		{/if}
 	{/snippet}
 	{#snippet footer()}
@@ -137,13 +137,6 @@
 		background: var(--bg-raised);
 	}
 	.tray-error {
-		margin: 0;
 		padding: 6px 8px;
-		border: 1px solid color-mix(in oklch, var(--danger) 35%, var(--line));
-		border-radius: var(--radius-md);
-		background: color-mix(in oklch, var(--danger) 9%, var(--bg-raised));
-		color: var(--ink);
-		font-size: var(--text-caption);
-		line-height: 1.45;
 	}
 </style>

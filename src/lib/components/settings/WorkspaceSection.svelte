@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
 	import {
+		clamp,
 		settingsStore,
 		EDITOR_FONT_SIZE_RANGE,
 		TERMINAL_FONT_SIZE_RANGE,
@@ -9,17 +10,9 @@
 	} from '#lib/stores/settings.svelte.ts';
 	import { i18n } from '#lib/i18n/i18n.svelte.ts';
 	import Switch from '#lib/ui/Switch.svelte';
-
-	// L'input numero permette di digitare fuori range mentre si scrive: il
-	// valore va riportato dentro i limiti solo al commit, non a ogni tasto.
-	function clamp(raw: string, min: number, max: number, fallback: number): number {
-		const value = raw.trim() === '' ? NaN : Number(raw);
-		if (!Number.isFinite(value)) return fallback;
-		return Math.min(max, Math.max(min, Math.round(value)));
-	}
 </script>
 
-<div class="settings-section">
+<div class="settings-section settings-shared settings-workspace">
 	<div class="section-header">
 		<h4>{m.ui_settingsmodal_editor_terminale_8f5d()}</h4>
 		<button type="button" class="ui-button ui-button-secondary" onclick={() => settingsStore.reset('workspace')}>{m.settings_section_reset()}</button>
@@ -227,87 +220,6 @@
 </div>
 
 <style>
-	.settings-section {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-4);
-		padding: var(--space-3) var(--space-4);
-	}
-
-	.section-header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		padding-bottom: var(--space-2);
-		border-bottom: 1px solid var(--line);
-	}
-
-	.section-header h4 {
-		margin: 0;
-		font-size: var(--text-base);
-		font-weight: 600;
-		color: var(--ink);
-	}
-
-	.section-block {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-2);
-	}
-
-	.block-title {
-		font-size: var(--text-label);
-		font-weight: 600;
-		color: var(--ink);
-		text-transform: none;
-		letter-spacing: normal;
-	}
-
-	.section-group {
-		display: flex;
-		flex-direction: column;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		background: var(--bg-raised);
-		overflow: hidden;
-	}
-
-	.form-row {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: var(--space-4);
-		padding: var(--space-3);
-		border-bottom: 1px solid var(--line);
-	}
-
-	.form-row:last-child {
-		border-bottom: none;
-	}
-
-	.form-row-copy {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		min-width: 0;
-	}
-
-	.form-row-label {
-		font-size: var(--text-label);
-		font-weight: 500;
-		color: var(--ink);
-	}
-
-	.form-row-desc {
-		font-size: var(--text-caption);
-		color: var(--ink-muted);
-		line-height: 1.4;
-	}
-
-	.form-row-control {
-		flex-shrink: 0;
-	}
-
 	.input-number {
 		width: 90px;
 		font-variant-numeric: tabular-nums;

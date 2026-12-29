@@ -33,6 +33,17 @@ export interface AgentAccessStatus {
 
 export const AGENT_SCOPES: readonly AgentScope[] = ['read', 'queue', 'start', 'answer', 'present', 'manage'];
 
+export function canConverse(status: AgentAccessStatus | null, clientId: string, projectId: string): boolean {
+	if (!status?.enabled || status.listening === false) return false;
+	const client = status.clients.find((candidate) => candidate.id === clientId);
+	return Boolean(
+		client &&
+		client.scopes.includes('read') &&
+		client.scopes.includes('answer') &&
+		(client.allProjects || client.projects.includes(projectId))
+	);
+}
+
 /**
  * Toglie la conduzione a chi non puo' piu' leggere le domande e rispondere:
  * accesso spento o non in ascolto, client revocato, senza `read` o `answer`,
@@ -40,21 +51,11 @@ export const AGENT_SCOPES: readonly AgentScope[] = ['read', 'queue', 'start', 'a
  * verifiche azzerano il segno dei lavori che non sono ancora partiti.
  */
 export function releaseUnreachable(status: AgentAccessStatus): void {
-	const reachable = (clientId: string, projectId: string | null): boolean => {
-		if (!status.enabled || status.listening === false || !projectId) return false;
-		const client = status.clients.find((candidate) => candidate.id === clientId);
-		return Boolean(
-			client &&
-			client.scopes.includes('read') &&
-			client.scopes.includes('answer') &&
-			(client.allProjects || client.projects.includes(projectId))
-		);
-	};
 	for (const entry of agentControl.ownedEntries()) {
-		if (!reachable(entry.clientId, entry.projectId)) agentControl.takeByUser(entry.sessionId);
+		if (!entry.projectId || !canConverse(status, entry.clientId, entry.projectId)) agentControl.takeByUser(entry.sessionId);
 	}
 	for (const record of agentJobRecords.list()) {
-		if (record.converses && !reachable(record.clientId, record.projectId)) {
+		if (record.converses && (!record.projectId || !canConverse(status, record.clientId, record.projectId))) {
 			agentJobRecords.put({ ...record, converses: false, confirmationRequester: null, confirmationAttempt: null });
 		}
 	}

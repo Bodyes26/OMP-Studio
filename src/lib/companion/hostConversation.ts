@@ -118,15 +118,7 @@ function assertLiveConversation(
 	}
 }
 
-/**
- * Legge lo snapshot della conversazione per una specifica corsia/progetto direttamente
- * dal registro delle sessioni attivo nella finestra principale di Studio.
- */
-export async function readConversationSnapshot(
-	projectId: string,
-	laneId: string = 'main',
-	registry: SessionRegistry = sessionRegistry
-): Promise<CompanionConversationSnapshot> {
+function resolveConversationLane(projectId: string, laneId: string) {
 	const project = projectStore.projects.find((p) => !p.external && p.id.toLowerCase() === projectId.toLowerCase());
 	if (!project) {
 		throw new CompanionConversationError('not_found', m.l10n_lab_remote_project_not_found({ project: projectId }));
@@ -144,6 +136,20 @@ export async function readConversationSnapshot(
 	}
 
 	const surface = project.lane.laneId === effectiveLaneId ? project.lane.surface : (lane?.surface ?? 'gui');
+
+	return { project, effectiveLaneId, lane, surface };
+}
+
+/**
+ * Legge lo snapshot della conversazione per una specifica corsia/progetto direttamente
+ * dal registro delle sessioni attivo nella finestra principale di Studio.
+ */
+export async function readConversationSnapshot(
+	projectId: string,
+	laneId: string = 'main',
+	registry: SessionRegistry = sessionRegistry
+): Promise<CompanionConversationSnapshot> {
+	const { project, effectiveLaneId, surface } = resolveConversationLane(projectId, laneId);
 
 	const session = registry.getLaneSession(project.id, effectiveLaneId);
 	const sessionId = session?.sessionId ?? null;
@@ -195,23 +201,7 @@ export async function sendConversationToSession(
 		throw new CompanionConversationError('failed', m.l10n_lab_remote_message_empty());
 	}
 
-	const project = projectStore.projects.find((p) => !p.external && p.id.toLowerCase() === target.projectId.toLowerCase());
-	if (!project) {
-		throw new CompanionConversationError('not_found', m.l10n_lab_remote_project_not_found({ project: target.projectId }));
-	}
-
-	const isMain = !target.laneId || target.laneId.toLowerCase() === 'main';
-	const effectiveLaneId = isMain ? 'main' : target.laneId;
-
-	const lane = laneOrchestrator.laneRecord(project, effectiveLaneId);
-	if (!lane && !isMain) {
-		throw new CompanionConversationError(
-			'not_found',
-			m.l10n_lab_remote_lane_not_found({ lane: target.laneId, project: project.id })
-		);
-	}
-
-	const surface = project.lane.laneId === effectiveLaneId ? project.lane.surface : (lane?.surface ?? 'gui');
+	const { project, effectiveLaneId, lane, surface } = resolveConversationLane(target.projectId, target.laneId);
 	if (surface === 'terminal') {
 		throw new CompanionConversationError('unavailable', m.l10n_lab_remote_send_terminal_unavailable());
 	}

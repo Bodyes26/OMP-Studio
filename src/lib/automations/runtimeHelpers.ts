@@ -110,6 +110,19 @@ export function checkModelPayAsYouGo(modelSelectorOrId: string): PaygCheckResult
 	};
 }
 
+/** Vieta il ripiego Pay-As-You-Go quando l'automazione non lo consente (AUT-026/ACC-15). */
+function assertNotPayg(model: string): void {
+	const check = checkModelPayAsYouGo(model);
+	if (check.isPayg) {
+		throw new Error(
+			t('payg_model_not_allowed', {
+				model,
+				reason: check.reason || t('payg_default_reason')
+			})
+		);
+	}
+}
+
 /**
  * Risolve il modello effettivo da utilizzare per l'automazione.
  * Rispetta la scelta tra 'role' (es. default, smol, fast) e 'model' esplicito,
@@ -143,17 +156,7 @@ export function resolveActionModel(action: PromptAction): ResolvedModelConfig {
 			if (!tiny) {
 				throw new Error(t('runtime_free_unavailable_no_tiny'));
 			}
-			if (preventPayg) {
-				const check = checkModelPayAsYouGo(tiny);
-				if (check.isPayg) {
-					throw new Error(
-						t('payg_model_not_allowed', {
-							model: tiny,
-							reason: check.reason || t('payg_default_reason')
-						})
-					);
-				}
-			}
+			if (preventPayg) assertNotPayg(tiny);
 			return {
 				model: tiny,
 				preventPayg,
@@ -169,17 +172,7 @@ export function resolveActionModel(action: PromptAction): ResolvedModelConfig {
 		const base = splitModelSelector(raw, modelSettingsStore.knownSelectors).base.trim();
 		const effectiveModel = base || raw || 'smol';
 
-		if (preventPayg) {
-			const check = checkModelPayAsYouGo(effectiveModel);
-			if (check.isPayg) {
-				throw new Error(
-					t('payg_model_not_allowed', {
-						model: effectiveModel,
-						reason: check.reason || t('payg_default_reason')
-					})
-				);
-			}
-		}
+		if (preventPayg) assertNotPayg(effectiveModel);
 
 		return {
 			model: effectiveModel,
@@ -190,17 +183,7 @@ export function resolveActionModel(action: PromptAction): ResolvedModelConfig {
 
 	// Modalita' model specifica
 	const modelName = (action.model || 'smol').trim();
-	if (preventPayg) {
-		const check = checkModelPayAsYouGo(modelName);
-		if (check.isPayg) {
-			throw new Error(
-				t('payg_model_not_allowed', {
-					model: modelName,
-					reason: check.reason || t('payg_default_reason')
-				})
-			);
-		}
-	}
+	if (preventPayg) assertNotPayg(modelName);
 
 	return {
 		model: modelName,

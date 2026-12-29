@@ -9,9 +9,9 @@
 	import KeyValue from '../parts/KeyValue.svelte';
 	import OutputBlock from '../parts/OutputBlock.svelte';
 	import ToolFileHeader from '../parts/ToolFileHeader.svelte';
+	import { formatFileSize } from '../categories';
 	import {
 		asRecord,
-		formatDecimal,
 		num,
 		resultText,
 		str,
@@ -47,13 +47,6 @@
 
 	const displayContent = $derived(asRecord(details?.displayContent));
 	const contentText = $derived(str(displayContent?.text) ?? resultText(result));
-
-	function formatFileSize(bytes: number | undefined): string | undefined {
-		if (bytes === undefined) return undefined;
-		if (bytes < 1024) return `${bytes} B`;
-		if (bytes < 1024 * 1024) return `${formatDecimal(bytes / 1024, 1)} KB`;
-		return `${formatDecimal(bytes / (1024 * 1024), 1)} MB`;
-	}
 
 	const sizeFormatted = $derived(formatFileSize(fileSize));
 

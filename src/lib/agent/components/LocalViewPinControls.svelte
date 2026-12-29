@@ -12,7 +12,7 @@
 	import { localViewPinStore, type PendingSurface } from '#lib/stores/localViewPin.svelte.ts';
 	import { laneSurfaceStore } from '#lib/stores/laneSurfaces.svelte.ts';
 	import { anchoredPopover } from '#lib/anchoredPopover.ts';
-	import { escapeDismiss } from '#lib/ui/escapeDismiss.ts';
+	import { escapeDismiss, outsideDismiss } from '#lib/ui/escapeDismiss.ts';
 	import OriginSeal from '#lib/ui/OriginSeal.svelte';
 	import { projectStore } from '#lib/stores/projects.svelte.ts';
 	import { provenance } from '#lib/stores/projectMachines.svelte.ts';
@@ -39,12 +39,7 @@
 	let moreEl = $state<HTMLButtonElement | null>(null);
 
 	$effect(() => {
-		if (!openList) return;
-		function onPointerDown(event: PointerEvent) {
-			if (root && event.target instanceof Node && !root.contains(event.target)) openList = false;
-		}
-		document.addEventListener('pointerdown', onPointerDown);
-		return () => document.removeEventListener('pointerdown', onPointerDown);
+		if (openList && root) return outsideDismiss(root, () => (openList = false));
 	});
 
 	$effect(() => {
@@ -173,7 +168,7 @@
 		</div>
 		{#if openList && pending.length > 0}
 			<div
-				class="menu rv-lift"
+				class="menu composer-popover rv-lift"
 				role="menu"
 				aria-label={m.local_pin_previous()}
 				popover="manual"
@@ -304,25 +299,7 @@
 		color: var(--brand-ink);
 	}
 	.menu {
-		--dur: var(--dur-menu, 150ms);
-		--blur: 3px;
-		position: fixed;
-		inset: auto;
-		margin: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 1px;
-		min-width: 200px;
 		max-width: min(340px, calc(100vw - 24px));
-		max-height: min(var(--anchored-space, calc(100vh - 24px)), 320px);
-		overflow-x: hidden;
-		overflow-y: auto;
-		padding: 4px;
-		border: 1px solid var(--line-strong);
-		border-radius: var(--radius-lg);
-		background: var(--bg-raised);
-		box-shadow: var(--shadow-overlay);
-		z-index: var(--z-overlay);
 	}
 	.menu-row {
 		display: flex;

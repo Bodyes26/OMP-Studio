@@ -14,7 +14,7 @@
 
 import { findFileMentions } from '../agent/fileMentionSyntax.ts';
 import type { ComposerSegment, ComposerTriggerKind } from '../agent/composerDoc.ts';
-import { findProjectTokens, type LocalProjectRef } from './quickTaskLocal.ts';
+import { cleanTag, findProjectTokens, matchDirective, normalizeTokenKey, type LocalProjectRef } from './quickTaskLocal.ts';
 
 export interface PasteProjectSource {
 	name: string;
@@ -103,28 +103,8 @@ const DIRECTIVE_RE = /(?:^|\s)(\/([\w.\-]+))/g;
 const ROLE_RE = /(?:^|\s)(!([\w.\-/:]+))/g;
 const SENTINEL = '\uE000';
 
-function normalizeTokenKey(value: string): string {
-	return value.toLowerCase().replace(/[\s\-_]+/g, '');
-}
-
 function enabled(options: ResolvePasteOptions, kind: ComposerTriggerKind): boolean {
 	return options.triggers.includes(kind);
-}
-
-function cleanTag(tag: string | undefined): string {
-	if (!tag) return '';
-	return tag.startsWith('/') ? tag.slice(1) : tag;
-}
-
-function matchDirective(token: string, directives: PasteDirectiveSource[]): PasteDirectiveSource | null {
-	const norm = normalizeTokenKey(token);
-	if (!norm) return null;
-	const byTag = directives.find((d) => {
-		const tag = cleanTag(d.tag);
-		return tag.length > 0 && normalizeTokenKey(tag) === norm;
-	});
-	if (byTag) return byTag;
-	return directives.find((d) => normalizeTokenKey(d.name) === norm) ?? null;
 }
 
 function matchCommand(token: string, commands: PasteCommandSource[]): PasteCommandSource | null {

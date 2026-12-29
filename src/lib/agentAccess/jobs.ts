@@ -8,6 +8,7 @@
  * richieste aperte e completamento.
  */
 
+import { asRecord } from '../agent/tools/types.ts';
 import type { TranscriptEntry, ToolEntry, AssistantEntry } from '#lib/agent/session.svelte.ts';
 import { editedPaths } from '#lib/agent/turnHeadsUp.ts';
 import { questionContext, questionFields, type QuestionSource } from './questions.ts';
@@ -163,10 +164,6 @@ function where(projectName: string, laneTitle: string | null): string {
 		: `OMP Studio → project "${projectName}" → task queue`;
 }
 
-function recordOf(value: unknown): Record<string, unknown> | null {
-	return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-}
-
 /** Una chiamata `studio_preview` come la registra omp: argomenti ed esito dell'estensione. */
 interface PreviewCall {
 	previewId: string;
@@ -190,24 +187,24 @@ function previewCalls(entry: ToolEntry): PreviewCall[] {
 			{
 				previewId: entry.toolCallId,
 				args: entry.args ?? {},
-				details: recordOf(entry.result?.details),
+				details: asRecord(entry.result?.details),
 				running: entry.running,
 				isError: entry.result?.isError === true
 			}
 		];
 	}
 	if (entry.toolName !== 'bash' || entry.running) return [];
-	const commands = recordOf(entry.result?.details)?.toolCommands;
+	const commands = asRecord(entry.result?.details)?.toolCommands;
 	if (!Array.isArray(commands)) return [];
 	const calls: PreviewCall[] = [];
 	commands.forEach((value, index) => {
-		const command = recordOf(value);
+		const command = asRecord(value);
 		if (command?.tool !== PREVIEW_TOOL || command.mode !== 'execute') return;
 		calls.push({
 			// L'indice nell'elenco dei comandi rende l'id stabile anche con piu' anteprime nello stesso bash.
 			previewId: `${entry.toolCallId}:${index}`,
-			args: recordOf(command.args) ?? {},
-			details: recordOf(command.inner),
+			args: asRecord(command.args) ?? {},
+			details: asRecord(command.inner),
 			running: false,
 			isError: typeof command.exitCode === 'number' && command.exitCode !== 0
 		});

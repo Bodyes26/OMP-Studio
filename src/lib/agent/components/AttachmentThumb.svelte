@@ -18,6 +18,8 @@
 </script>
 
 <script lang="ts">
+	import { formatFileSize } from '../../formatBytes.ts';
+
 	/**
 	 * Miniatura di un allegato (immagine, video o file generico) nella barra del composer.
 	 */
@@ -44,12 +46,6 @@
 		if (sec === undefined || !Number.isFinite(sec)) return '';
 		const total = Math.round(sec);
 		return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
-	}
-
-	function formatFileSize(bytes: number): string {
-		if (bytes < 1024) return `${bytes} B`;
-		if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-		return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 	}
 
 	const fileExtension = $derived.by(() => {

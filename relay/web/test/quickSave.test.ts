@@ -2,51 +2,27 @@ import './setup.ts';
 import { afterEach, beforeEach, expect, it } from 'bun:test';
 import { connection } from '../src/connection.svelte.ts';
 import { workSheet } from '../src/work.svelte.ts';
-import type { HostSummary, RemoteProject, RemoteTask } from '../../src/protocol.ts';
+import { host, project } from './fixtures.ts';
+import type { RemoteTask } from '../../src/protocol.ts';
 
 const original = { hosts: connection.hosts, hostStates: connection.hostStates, sendCommand: connection.sendCommand };
 
-function project(id: string, name: string, lastUsedAt: number): RemoteProject {
-	return {
-		id,
-		name,
-		identity: 'origin:acme/shared',
-		hue: 0,
-		active: true,
-		lanes: [],
-		attention: [],
-		tasks: [],
-		autoDispatch: false,
-		canRunTask: true,
-		runBlockReason: null,
-		lastUsedAt
-	};
-}
-
-function host(id: string, name: string): HostSummary {
-	return {
-		id,
-		name,
-		online: true,
-		platform: 'macos',
-		appVersion: '1.0.0',
-		features: ['task_edit', 'task_options', 'run_task'],
-		pairedAt: 0,
-		lastSeenAt: null
-	};
+function sharedProject(id: string, lastUsedAt: number) {
+	return project({ id, name: 'Progetto condiviso', identity: 'origin:acme/shared', hue: 0, lastUsedAt });
 }
 
 beforeEach(() => {
 	connection.hosts = [
-		host('mac', 'Mac'),
-		host('pc', 'PC')
+		host('mac', true, 'Mac'),
+		host('pc', true, 'PC')
 	];
+	for (const machine of connection.hosts) machine.features = ['task_edit', 'task_options', 'run_task'];
 	connection.hostStates = {
 		mac: {
 			seq: 1,
 			receivedAt: 0,
 			state: {
-				projects: [project('p-mac', 'Progetto condiviso', 100)],
+				projects: [sharedProject('p-mac', 100)],
 				quota: null,
 				linkMachineId: 'machine-mac',
 				linkPeerIds: ['machine-pc']
@@ -56,7 +32,7 @@ beforeEach(() => {
 			seq: 1,
 			receivedAt: 0,
 			state: {
-				projects: [project('p-pc', 'Progetto condiviso', 900)],
+				projects: [sharedProject('p-pc', 900)],
 				quota: null,
 				linkMachineId: 'machine-pc',
 				linkPeerIds: ['machine-mac']

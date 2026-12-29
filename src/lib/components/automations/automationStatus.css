@@ -1,0 +1,6 @@
+.automation-state.status-pill.status-completed { background: color-mix(in srgb, var(--success) 15%, transparent); color: var(--success); }
+.automation-state.status-pill.status-running { background: color-mix(in srgb, var(--brand) 18%, transparent); color: var(--brand-ink); }
+.automation-state.status-pill.status-error,
+.automation-state.status-pill.status-timeout { background: color-mix(in srgb, var(--danger) 15%, transparent); color: var(--danger); }
+.automation-state.status-pill.status-needsInput { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
+.automation-state.status-pill.status-waiting { background: color-mix(in srgb, var(--ink-muted) 15%, transparent); color: var(--ink-muted); }

@@ -259,24 +259,7 @@ export function activeHistoryPaths(
 	projectPath: string,
 	records: readonly RelinkRecord[]
 ): string[] {
-	const startKey = relinkPathKey(projectPath);
-	if (!startKey) return [];
-	const out: string[] = [projectPath];
-	const seen = new Set<string>([startKey]);
-	const pending: string[] = [startKey];
-	while (pending.length > 0) {
-		const current = pending.shift()!;
-		for (const record of records) {
-			if (!record.active || !record.scopes.history) continue;
-			if (relinkPathKey(record.newPath) !== current) continue;
-			const oldKey = relinkPathKey(record.oldPath);
-			if (!oldKey || seen.has(oldKey)) continue;
-			seen.add(oldKey);
-			out.push(record.oldPath);
-			pending.push(oldKey);
-		}
-	}
-	return out;
+	return activeRelinkPaths(projectPath, records, 'history');
 }
 
 /**
@@ -287,16 +270,24 @@ export function activeQueueAliases(
 	projectPath: string,
 	records: readonly RelinkRecord[]
 ): string[] {
+	return activeRelinkPaths(projectPath, records, 'queue');
+}
+
+function activeRelinkPaths(
+	projectPath: string,
+	records: readonly RelinkRecord[],
+	scope: 'history' | 'queue'
+): string[] {
 	const startKey = relinkPathKey(projectPath);
 	if (!startKey) return [];
-	const out: string[] = [];
+	const out: string[] = scope === 'history' ? [projectPath] : [];
 	const seen = new Set<string>([startKey]);
 	const pending: string[] = [startKey];
-	const newestFirst = [...records].reverse();
+	const ordered = scope === 'queue' ? [...records].reverse() : records;
 	while (pending.length > 0) {
 		const current = pending.shift()!;
-		for (const record of newestFirst) {
-			if (!record.active || !record.scopes.queue) continue;
+		for (const record of ordered) {
+			if (!record.active || !record.scopes[scope]) continue;
 			if (relinkPathKey(record.newPath) !== current) continue;
 			const oldKey = relinkPathKey(record.oldPath);
 			if (!oldKey || seen.has(oldKey)) continue;

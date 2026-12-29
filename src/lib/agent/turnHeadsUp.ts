@@ -17,6 +17,7 @@
  * localizzati dall'esterno, cosi' il modulo non dipende da Paraglide.
  */
 
+import { isRecord } from '../utils/records.ts';
 import type { TranscriptEntry, ToolEntry } from './session.svelte';
 
 /** Nome del tool registrato dall'estensione `studio-headsup.ts`. */
@@ -74,10 +75,6 @@ function str(value: unknown): string | undefined {
 	return typeof value === 'string' && value.trim().length > 0 ? value : undefined;
 }
 
-function rec(value: unknown): Record<string, unknown> | null {
-	return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-}
-
 function canonical(toolName: string): string {
 	return (toolName || '').toLowerCase().trim();
 }
@@ -95,8 +92,9 @@ export function commandOf(entry: ToolEntry): string | undefined {
 function bashFailed(entry: ToolEntry): boolean | null {
 	if (entry.running || !entry.result) return null;
 	if (entry.result.isError) return true;
-	const details = rec(entry.result.details);
-	const exit = details?.exitCode ?? details?.code;
+	const details = entry.result.details;
+	if (!isRecord(details)) return false;
+	const exit = details.exitCode ?? details.code;
 	return typeof exit === 'number' && exit !== 0;
 }
 
@@ -162,7 +160,7 @@ const EDIT_TOOLS = new Set(['edit', 'write', 'ast_edit', 'astedit', 'ast-edit'])
 export function editedPaths(entry: ToolEntry): string[] {
 	if (!EDIT_TOOLS.has(canonical(entry.toolName))) return [];
 	const args = entry.args ?? {};
-	const details = rec(entry.result?.details);
+	const details = isRecord(entry.result?.details) ? entry.result.details : null;
 	const out: string[] = [];
 	const push = (value: unknown) => {
 		const path = str(value);
@@ -183,19 +181,14 @@ export function editedPaths(entry: ToolEntry): string[] {
 	return out;
 }
 
-/** Nome breve di un file: l'ultimo segmento. */
-export function shortPath(path: string): string {
-	const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '');
-	return normalized.slice(normalized.lastIndexOf('/') + 1) || normalized;
-}
-
 /** Vero se una chiamata `ask` e' scaduta e omp ha risposto da se' al default. */
 function askTimedOut(entry: ToolEntry): boolean {
 	if (canonical(entry.toolName) !== 'ask' || !entry.result) return false;
-	const details = rec(entry.result.details);
+	const details = entry.result.details;
+	if (!isRecord(details)) return false;
 	if (details?.timedOut === true) return true;
 	if (Array.isArray(details?.results)) {
-		return details.results.some((r) => rec(r)?.timedOut === true);
+		return details.results.some((r) => isRecord(r) && r.timedOut === true);
 	}
 	return false;
 }
@@ -242,7 +235,8 @@ function shellHeadsUp(command: string): string | undefined {
 	const value = match[2][0] === '"' ? raw.replace(/\\(["\\$`])/g, '$1') : raw;
 	if (match[1] !== '--json' && match[1] !== '-j') return str(value);
 	try {
-		return str(rec(JSON.parse(value))?.text);
+		const parsed: unknown = JSON.parse(value);
+		return isRecord(parsed) ? str(parsed.text) : undefined;
 	} catch {
 		return undefined;
 	}

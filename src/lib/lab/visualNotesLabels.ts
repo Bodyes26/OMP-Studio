@@ -1,6 +1,6 @@
 // Etichette localizzate del pacchetto note visive (Gate R42).
 import { m } from '#lib/paraglide/messages.js';
-import type { LabNotesLabels } from './visualNotes';
+import { shortTargetLabel, type LabNote, type LabNotesLabels } from './visualNotes';
 
 export function labNotesLabels(): LabNotesLabels {
 	return {
@@ -22,4 +22,10 @@ export function labNotesLabels(): LabNotesLabels {
 		text: m.lab_pkg_text(),
 		frame: m.lab_pkg_frame()
 	};
+}
+
+export function labNoteLabel(note: LabNote): string {
+	if (note.kind === 'area') return m.lab_note_area_label({ count: String(note.total ?? note.targets.length) });
+	if (note.targets.length > 1) return m.lab_note_elements_label({ count: String(note.targets.length) });
+	return note.targets[0] ? shortTargetLabel(note.targets[0]) : '';
 }

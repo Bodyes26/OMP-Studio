@@ -19,7 +19,7 @@
 		laneLabel
 	} from '../projectHelpers.ts';
 	import { scrim, bottomSheet } from '../motion.ts';
-	import MachineGlyph from './MachineGlyph.svelte';
+	import MachineGlyph from '#lib/ui/MachineGlyph.svelte';
 	import type { QuotaSection } from '../multiMachine.ts';
 
 	let {
@@ -148,7 +148,7 @@
 				{@const providers = sortedProviders(section)}
 				<div class="machine-section" data-testid={`quota-section-${section.hostId}`}>
 					<div class="machine-head">
-						<MachineGlyph glyph={{ kind: section.online ? 'remote' : 'offline' }} size={12} />
+						<MachineGlyph kind={section.online ? 'remote' : 'offline'} size={12} />
 						<span class="machine-name">{section.hostName}</span>
 						{#if !section.online}
 							<span class="machine-offline">{t('offline')}</span>

@@ -214,3 +214,11 @@ export function badgeReveal(
 		`
 	};
 }
+
+/** Solo le chiavi comparse dopo la prima lettura ricevono chatReveal. */
+export function trackFresh(known: Set<string> | null, keys: string[], fresh: Set<string>): Set<string> {
+	if (known) {
+		for (const key of keys) if (!known.has(key)) fresh.add(key);
+	}
+	return new Set(keys);
+}

@@ -6,6 +6,7 @@
 
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import './queueFeedback.css';
 	import { m } from '#lib/paraglide/messages.js';
 	import { taskStore, type StudioTask } from '#lib/stores/tasks.svelte.ts';
 	import { queueDeleteConfirm } from '#lib/stores/queueDeleteConfirm.svelte.ts';
@@ -41,13 +42,8 @@
 	import { taskStartPending } from '#lib/stores/taskStartPending.svelte.ts';
 	import { taskPreparation } from '#lib/stores/taskPreparation.svelte.ts';
 	import { scheduleStore } from '#lib/stores/schedule.svelte.ts';
-	import {
-		createScheduleUndoRecord,
-		resolveScheduleUndo,
-		sameSchedule,
-		taskRowClick,
-		type ScheduleUndoRecord
-	} from '#lib/agent/homeRow.ts';
+	import { resolveScheduleUndo, taskRowClick } from '#lib/agent/homeRow.ts';
+	import { scheduleFeedbackFor, type ScheduleFeedback } from '#lib/components/schedule/scheduleFeedback.ts';
 	import { Lingering } from '#lib/agent/motionState.svelte.ts';
 	import { queueRowMeasure } from './queueRowMeasure.ts';
 
@@ -98,11 +94,6 @@
 	} = $props();
 
 	const SCHEDULE_FEEDBACK_MS = 8000;
-
-	interface ScheduleFeedbackState {
-		record: ScheduleUndoRecord;
-		message: string;
-	}
 
 	let expanded = $state(false);
 	let overflowing = $state(false);
@@ -219,9 +210,9 @@
 		return () => queueDeleteConfirm.close(confirmKey);
 	});
 
-	let scheduleFeedback = $state<ScheduleFeedbackState | null>(null);
+	let scheduleFeedback = $state<ScheduleFeedback | null>(null);
 	let scheduleFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
-	const scheduleFeedbackLinger = new Lingering<ScheduleFeedbackState>();
+	const scheduleFeedbackLinger = new Lingering<ScheduleFeedback>();
 
 	$effect(() => {
 		scheduleFeedbackLinger.update(scheduleFeedback ?? undefined);
@@ -244,22 +235,10 @@
 	}
 
 	function scheduleChanged(previous: StudioTask['schedule']) {
-		const after = task.schedule;
-		if (sameSchedule(previous, after)) return;
-		const record = createScheduleUndoRecord(task, previous, after);
-		let message = m.home_row_schedule_removed();
-		if (after) {
-			const appliedLabel = scheduleStore.labelFor({
-				options: task.options,
-				schedule: after,
-				resume: task.resume
-			});
-			message = appliedLabel
-				? m.home_row_scheduled({ when: appliedLabel.text })
-				: m.home_row_scheduled_generic();
-		}
+		const next = scheduleFeedbackFor(task, previous, task.schedule);
+		if (!next) return;
 		clearScheduleFeedback();
-		scheduleFeedback = { record, message };
+		scheduleFeedback = next;
 		scheduleFeedbackTimer = setTimeout(() => {
 			scheduleFeedbackTimer = null;
 			scheduleFeedback = null;
@@ -1059,34 +1038,6 @@
 
 	.queue-task.cards .feedback-inner {
 		padding-left: 0;
-	}
-
-	.feedback-text {
-		min-width: 0;
-		color: var(--ink-muted);
-		font-size: var(--text-caption);
-		line-height: 1.4;
-		overflow-wrap: anywhere;
-	}
-
-	.feedback-undo {
-		flex: none;
-		display: inline-flex;
-		align-items: center;
-		min-height: 24px;
-		padding: 2px 6px;
-		border: 0;
-		border-radius: var(--radius-sm);
-		background: transparent;
-		color: var(--brand-ink);
-		font: inherit;
-		font-size: var(--text-caption);
-		font-weight: 600;
-		cursor: pointer;
-	}
-
-	.feedback-undo:hover {
-		background: var(--bg-hover);
 	}
 
 	.chips {

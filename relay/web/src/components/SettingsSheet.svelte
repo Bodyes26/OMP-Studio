@@ -118,7 +118,7 @@
 	>
 		<div class="remote-grip" aria-hidden="true"></div>
 		<div class="sheet-header">
-			<h2 class="sheet-title">{t('settingsTitle')}</h2>
+			<h2 class="sheet-title">{t('settings')}</h2>
 			<button
 				type="button"
 				class="ui-button ui-button-ghost close-icon-btn"

@@ -312,7 +312,7 @@
 				{#if content.loading}
 					<p class="tray-muted" role="status">{m.tray_loading_source()}</p>
 				{:else if content.error}
-					<p class="tray-error" role="alert">{content.error}</p>
+					<p class="ui-error-note tray-error" role="alert">{content.error}</p>
 				{:else if content.bytes}
 					<div class="tray-picked">
 						<span class="tray-picked-name" title={content.name}>{content.name}</span>
@@ -334,7 +334,7 @@
 					placeholder={m.tray_snippet_placeholder()}
 					aria-label={m.tray_snippet_label()}
 				></textarea>
-				{#if sourceError}<p class="tray-error" role="alert">{sourceError}</p>{/if}
+				{#if sourceError}<p class="ui-error-note tray-error" role="alert">{sourceError}</p>{/if}
 			{:else}
 				<div class="tray-source-head">
 					<span class="tray-source-title">{m.tray_kind_photo()}</span>
@@ -364,7 +364,7 @@
 						<span class="tray-muted">{m.tray_paste_hint()}</span>
 					</div>
 				{/if}
-				{#if sourceError}<p class="tray-error" role="alert">{sourceError}</p>{/if}
+				{#if sourceError}<p class="ui-error-note tray-error" role="alert">{sourceError}</p>{/if}
 			{/if}
 		</div>
 
@@ -382,7 +382,7 @@
 			</span>
 			<span class="tray-limit">{m.tray_send_limits()}</span>
 		</div>
-		{#if sendError}<p class="tray-error" role="alert">{sendError}</p>{/if}
+		{#if sendError}<p class="ui-error-note tray-error" role="alert">{sendError}</p>{/if}
 	{/snippet}
 	{#snippet footer()}
 		<button type="button" class="ui-button ui-button-ghost" disabled={sending} onclick={() => trayUI.closeSend()}>
@@ -480,14 +480,7 @@
 		line-height: 1.45;
 	}
 	.tray-error {
-		margin: 0;
 		padding: 6px 8px;
-		border: 1px solid color-mix(in oklch, var(--danger) 35%, var(--line));
-		border-radius: var(--radius-md);
-		background: color-mix(in oklch, var(--danger) 9%, var(--bg-raised));
-		color: var(--ink);
-		font-size: var(--text-caption);
-		line-height: 1.45;
 	}
 	.tray-snippet {
 		width: 100%;

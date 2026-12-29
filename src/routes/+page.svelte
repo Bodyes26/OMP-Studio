@@ -117,6 +117,7 @@
 	import { projectOrder } from '#lib/stores/projectOrder.svelte.ts';
 	import { secondaryCopyIds, startupRemoteLane } from '#lib/stores/projectCopies.ts';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
+	import { workingMachines } from '#lib/stores/workingMachines.ts';
 	import { machineAlertFeed } from '#lib/stores/machineAlertFeed.svelte.ts';
 	import { notifyTaskStartOutcome } from '#lib/stores/taskStartNotice.ts';
 	import { machineFeedback } from '#lib/stores/machineFeedback.svelte.ts';
@@ -129,7 +130,7 @@
 	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import { machineChoices, type MachineChoice, type MachineCopy } from '#lib/agent/machineChoice.ts';
 	import type { SessionCopy } from '#lib/agent/sessionCopies.ts';
-	import { dispatchOwner, type DispatchCopy } from '#lib/stores/autoDispatchOwner.ts';
+	import { dispatchOwner } from '#lib/stores/autoDispatchOwner.ts';
 	import { autoDispatchGate, chooseTaskStart, runsTaskHere, type StartCopy, type TaskStartDecision } from '#lib/stores/autoDispatchGate.ts';
 	import { notificationManager, idleSecondsOn } from '#lib/stores/notifications.svelte.ts';
 	import { remoteHeadsUpCandidates } from '#lib/stores/projectActivity.ts';
@@ -480,17 +481,7 @@
 	// (una macchina va giu', una sessione entra o esce dal lavoro): senza di
 	// esse l'effetto rileggeva lo stato di ogni sessione a ogni token di
 	// streaming, per tutte le sessioni aperte.
-	const workingMachinesKey = $derived.by(() => {
-		const ids = new Set<string>();
-		for (const session of sessionRegistry.getAllSessions()) {
-			if (session.machineId && (session.isStreaming || session.agentState === 'working')) ids.add(session.machineId);
-		}
-		for (const lane of linkStore.activity.lanes) {
-			if (!lane.working || !lane.peerIds) continue;
-			for (const id of lane.peerIds) ids.add(id);
-		}
-		return [...ids].sort().join(',');
-	});
+	const workingMachinesKey = $derived([...workingMachines()].sort().join(','));
 	$effect(() => {
 		if (!projectStore.ready) return;
 		const peers = linkStore.status.peers.map((peer) => ({ id: peer.id, name: peer.name, online: peer.online }));
@@ -4614,19 +4605,7 @@
 	 * l'azione esplicita") aggirando la regola.
 	 */
 	function dispatchOwnerFor(project: Project) {
-		const copies: DispatchCopy[] = [project, ...projectOrder.copiesOf(project)].map((copy) => ({
-			machineId: copy.machineId ?? LOCAL_MACHINE,
-			name: copy.machineId && copy.machineId !== LOCAL_MACHINE
-				? (linkStore.machineFor(copy.machineId)?.name ?? copy.machineId)
-				: (linkStore.status.name || m.machine_indicator_this_device()),
-			online: copy.machineId && copy.machineId !== LOCAL_MACHINE
-				? (linkStore.machineFor(copy.machineId)?.online ?? false)
-				: true,
-			autoDispatch: copy.autoDispatch,
-			enabledAt: copy.autoDispatchAt ?? null,
-			lastUsed: copy.lastOpened ?? null
-		}));
-		return dispatchOwner(copies);
+		return dispatchOwner(startCopiesForProject(project));
 	}
 
 	/**

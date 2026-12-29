@@ -3,6 +3,7 @@ import type {
 	CommandError,
 	DeviceInfo,
 	HostState,
+	HandoffCreateResponse,
 	RemoteChatEvent,
 	HostDeviceItem,
 	RemoteCaptureResult,
@@ -10,12 +11,6 @@ import type {
 	RemoteLaneRef,
 	RemoteTaskDelivery
 } from '$remote-protocol';
-
-export interface HandoffCode {
-	token: string;
-	url: string;
-	expiresAt: number;
-}
 
 export interface HostPhone extends HostDeviceItem {
 	captureAllowed: boolean;
@@ -115,7 +110,7 @@ export const remoteBridge = {
 		listen<{ lanes: RemoteLaneRef[] }>(REMOTE_CHAT_WATCH_EVENT, (event) => handler(event.payload)),
 	/** R-REM-37: QR monouso per il punto della chat. */
 	createHandoff: (projectId: string, laneId: string, messageId: string) =>
-		invoke<HandoffCode>('remote_create_handoff', { projectId, laneId, messageId }),
+		invoke<HandoffCreateResponse>('remote_create_handoff', { projectId, laneId, messageId }),
 	/** R-REM-39: telefoni abbinati a questo host con il permesso di cattura locale. */
 	listPhones: () => invoke<HostPhone[]>('remote_list_phones'),
 	setCapturePermission: (deviceId: string, allowed: boolean) =>

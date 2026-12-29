@@ -442,6 +442,7 @@ export interface ModelConfigDto {
 	fallbackOn?: FallbackOnMode;
 	extraContextFiles?: string[];
 	defaultThinkingLevel?: string;
+	cacheWarming?: string;
 	/** Preset di avvio configurato (`modelPreset` globale). */
 	modelPreset?: string;
 	/** Preset di avvio che esiste davvero dopo progetto/globale. */

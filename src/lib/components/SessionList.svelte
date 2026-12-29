@@ -23,7 +23,7 @@
 	import { IconGitBranch, IconListTodo, IconNote, IconSearch } from '#lib/icons.ts';
 	import Segmented, { type SegmentedOption } from '#lib/ui/Segmented.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
-	import { chatReveal } from '#lib/agent/motion.ts';
+	import { chatReveal, trackFresh } from '#lib/agent/motion.ts';
 	import { matchBands } from '#lib/matchBands.ts';
 	import { phraseHits } from '#lib/textHits.ts';
 
@@ -88,17 +88,9 @@
 		{ value: 'worktree', label: m.session_list_lane_filter_worktree() }
 	]);
 
-	// Righe nuove: chatReveal solo per le chiavi comparse dopo la prima lettura.
-	// Montaggio, cambio scheda e ricaricamento restano fermi (Still-Room Rule).
 	let knownSessions: Set<string> | null = null;
 	let freshKeys = $state(new Set<string>());
 
-	function trackFresh(known: Set<string> | null, keys: string[], fresh: Set<string>): Set<string> {
-		if (known) {
-			for (const key of keys) if (!known.has(key)) fresh.add(key);
-		}
-		return new Set(keys);
-	}
 	const displaySessions = $derived.by(() => {
 		const known = new Set(sessions.map((session) => session.id));
 		const normalizedQuery = query.trim().toLocaleLowerCase();
@@ -336,15 +328,6 @@
 		}
 	}
 
-	function formatRelative(seconds: number) {
-		const delta = Math.max(0, Math.floor(Date.now() / 1000) - seconds);
-		if (delta < 60) return i18n.formatRelativeTime(0, 'second');
-		if (delta < 3600) return i18n.formatRelativeTime(-Math.floor(delta / 60), 'minute');
-		if (delta < 86400) return i18n.formatRelativeTime(-Math.floor(delta / 3600), 'hour');
-		if (delta < 604800) return i18n.formatRelativeTime(-Math.floor(delta / 86400), 'day');
-		return i18n.formatDate(seconds * 1000);
-	}
-
 	function handleQueryInput(event: Event) {
 		query = (event.target as HTMLInputElement).value;
 	}
@@ -525,7 +508,7 @@
 											: canAutomate
 												? m.session_list_resume_title({ title: primary })
 												: automationReason}
-									aria-label={isCurrent ? m.ui_sessionlist_sessione_attiva_value1_dd4e({ value1: primary }) : m.session_list_resume_aria({ title: primary, age: formatRelative(session.created_at) })}
+									aria-label={isCurrent ? m.ui_sessionlist_sessione_attiva_value1_dd4e({ value1: primary }) : m.session_list_resume_aria({ title: primary, age: i18n.formatRelativeSeconds(session.created_at) })}
 									onclick={() => onResume(session.id, sessionMachine ?? backend.machine)}
 								>
 									<span class="line">

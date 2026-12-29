@@ -217,11 +217,10 @@
 	const hasQueue = $derived(queue !== undefined && queueCount > 0);
 	const asking = $derived(questionOpen || questionMinimized !== undefined);
 	let quotaDetailsOpen = $state(false);
-	const hasSections = $derived(hasTodo || hasSubs || hasQueue);
 	const hasSurfaces = $derived(hasTodo || hasSubs || hasQueue);
 	// Compatto solo a scheda aperta: ridotta, la domanda e' gia' una riga
 	// d'attenzione e le superfici tornano consultabili.
-	const compactForAsk = $derived(questionOpen && questionMinimized === undefined && hasSections);
+	const compactForAsk = $derived(questionOpen && questionMinimized === undefined && hasSurfaces);
 	const compactSummaryText = $derived.by(() => {
 		const parts: string[] = [];
 		if (hasSubs) {
@@ -710,7 +709,7 @@
 														<Tooltip text={m.subagent_action_stop()} placement="top" offset={4}>
 															<button
 																type="button"
-																class="agent-stop-btn"
+																class="agent-stop-btn subagent-stop"
 																aria-label={m.subagent_action_stop()}
 																onclick={(e) => {
 																	e.stopPropagation();
@@ -1146,23 +1145,10 @@
 		font-variant-numeric: tabular-nums;
 	}
 	.agent-stop-btn {
-		--icon-size: 11px;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: 18px;
-		height: 18px;
-		padding: 0;
-		background: transparent;
-		color: var(--danger);
 		border: none;
-		border-radius: var(--radius-sm);
-		cursor: pointer;
-		flex-shrink: 0;
-		transition: background-color var(--dur-fast), color var(--dur-fast), border-color var(--dur-fast);
 	}
-	.agent-stop-btn:hover {
-		background: color-mix(in srgb, var(--danger) 20%, transparent);
+	.agent-stop-btn:not(:hover) {
+		background: transparent;
 	}
 	.quota-attention-row {
 		padding: var(--space-2) var(--space-3);

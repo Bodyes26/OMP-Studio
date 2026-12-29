@@ -3,8 +3,9 @@
 // La card del progetto ospita la domanda ma non la risolve: le risposte
 // viaggiano verso la finestra principale attraverso lo store, e i loro
 // gestori vivono nella vista. Raccoglierli in un tipo solo evita quindici
-// prop ripetute su due componenti, e li tiene tipizzati (un `Record` di
-// callback avrebbe perso proprio cio' che serve a non sbagliare argomento).
+// prop ripetute su due componenti (CompanionAskBody deriva da qui le sue con
+// `Omit`), e li tiene tipizzati (un `Record` di callback avrebbe perso proprio
+// cio' che serve a non sbagliare argomento).
 
 import type { AttentionRequest } from '#lib/stores/companion.svelte.ts';
 import type { AskFormDraft, AskFormSubmission } from '#lib/agent/askForm.ts';

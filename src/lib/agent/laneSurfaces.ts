@@ -275,28 +275,36 @@ export class LaneSurfaceManager {
 		});
 	}
 
-	routeDiagramEvent(
-		payload: LaneDiagramPayload,
-		context: LaneResolutionContext,
-		origin?: string | null
-	): { handled: boolean; targetProjectId?: string; targetLaneId?: string; isAmbiguous?: boolean } {
+	private routeLaneEventTarget(
+		payload: LaneDiagramPayload | LanePreviewPayload,
+		context: LaneResolutionContext
+	): { ok: true; projectId: string; laneId: string } | { ok: false; isAmbiguous?: boolean } {
 		const target: LaneEventTarget = {
 			projectId: payload.project_id ?? null,
 			laneId: payload.lane_id ?? null,
 			cwd: payload.cwd || null,
 			sessionId: payload.session_id || null
 		};
-
 		const resolution: LaneResolutionResult = resolveTargetLane(target, context);
 		if (!resolution.matched || !resolution.projectId || !resolution.laneId) {
-			return { handled: false, isAmbiguous: resolution.isAmbiguous };
+			return { ok: false, isAmbiguous: resolution.isAmbiguous };
 		}
+		return { ok: true, projectId: resolution.projectId, laneId: resolution.laneId };
+	}
 
-		this.setLaneDiagram(resolution.projectId, resolution.laneId, payload, origin);
+	routeDiagramEvent(
+		payload: LaneDiagramPayload,
+		context: LaneResolutionContext,
+		origin?: string | null
+	): { handled: boolean; targetProjectId?: string; targetLaneId?: string; isAmbiguous?: boolean } {
+		const resolved = this.routeLaneEventTarget(payload, context);
+		if (!resolved.ok) return { handled: false, isAmbiguous: resolved.isAmbiguous };
+
+		this.setLaneDiagram(resolved.projectId, resolved.laneId, payload, origin);
 		return {
 			handled: true,
-			targetProjectId: resolution.projectId,
-			targetLaneId: resolution.laneId
+			targetProjectId: resolved.projectId,
+			targetLaneId: resolved.laneId
 		};
 	}
 
@@ -305,30 +313,21 @@ export class LaneSurfaceManager {
 		context: LaneResolutionContext,
 		origin?: string | null
 	): { handled: boolean; targetProjectId?: string; targetLaneId?: string; isAmbiguous?: boolean } {
-		const target: LaneEventTarget = {
-			projectId: payload.project_id ?? null,
-			laneId: payload.lane_id ?? null,
-			cwd: payload.cwd || null,
-			sessionId: payload.session_id || null
-		};
-
-		const resolution: LaneResolutionResult = resolveTargetLane(target, context);
-		if (!resolution.matched || !resolution.projectId || !resolution.laneId) {
-			return { handled: false, isAmbiguous: resolution.isAmbiguous };
-		}
+		const resolved = this.routeLaneEventTarget(payload, context);
+		if (!resolved.ok) return { handled: false, isAmbiguous: resolved.isAmbiguous };
 
 		if (payload.design_id) {
-			this.setLaneDesign(resolution.projectId, resolution.laneId, payload.design_id, payload.title);
+			this.setLaneDesign(resolved.projectId, resolved.laneId, payload.design_id, payload.title);
 		} else {
-			this.setLanePreview(resolution.projectId, resolution.laneId, payload.file_path, {
+			this.setLanePreview(resolved.projectId, resolved.laneId, payload.file_path, {
 				title: payload.title ?? null,
 				origin: origin ?? null
 			});
 		}
 		return {
 			handled: true,
-			targetProjectId: resolution.projectId,
-			targetLaneId: resolution.laneId
+			targetProjectId: resolved.projectId,
+			targetLaneId: resolved.laneId
 		};
 	}
 }

@@ -18,7 +18,8 @@
 		IconEditor
 	} from '#lib/icons.ts';
 	import { agentUiHooks, hasAgentUiHooks } from '../ui-context';
-	import { basenameOfPath, fileReferenceRangeLabel, type InlineReference, type SettingsSectionId } from '../markdownReferences';
+	import { baseName } from '#lib/git/branchDiffTree.ts';
+	import { fileReferenceRangeLabel, type InlineReference, type SettingsSectionId } from '../markdownReferences';
 	import { openReference, resolvePreviewFilePath } from '../referenceNavigation';
 	import type { ReferenceKind as CanonicalReferenceKind } from '../referenceSyntax';
 
@@ -164,10 +165,10 @@
 		switch (reference.kind) {
 			case 'file':
 			case 'symbol':
-				return basenameOfPath(reference.path);
+				return baseName(reference.path);
 			case 'preview': {
 				const resolved = reference.path ?? resolvePreviewFilePath(reference);
-				if (resolved) return basenameOfPath(resolved);
+				if (resolved) return baseName(resolved);
 				return reference.previewId
 					? `${m.replies_ref_preview_untitled()} · ${shortIdentifier(reference.previewId)}`
 					: m.replies_ref_preview_untitled();

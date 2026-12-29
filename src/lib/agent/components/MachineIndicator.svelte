@@ -15,7 +15,7 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { IconCheck, IconMonitor } from '#lib/icons.ts';
 	import { anchoredPopover } from '#lib/anchoredPopover.ts';
-	import { escapeDismiss } from '#lib/ui/escapeDismiss.ts';
+	import { escapeDismiss, outsideDismiss } from '#lib/ui/escapeDismiss.ts';
 	import type { MachineChoice } from '../machineChoice.ts';
 	import EnvironmentDialog from '#lib/components/machines/EnvironmentDialog.svelte';
 	let compare = $state(false);
@@ -46,12 +46,7 @@
 	const visible = $derived(machines.length > 1);
 
 	$effect(() => {
-		if (!open) return;
-		function onPointerDown(event: PointerEvent) {
-			if (root && event.target instanceof Node && !root.contains(event.target)) open = false;
-		}
-		document.addEventListener('pointerdown', onPointerDown);
-		return () => document.removeEventListener('pointerdown', onPointerDown);
+		if (open && root) return outsideDismiss(root, () => (open = false));
 	});
 
 	function pick(machine: MachineChoice): void {
@@ -79,7 +74,7 @@
 			<!-- Nel top layer nativo il menu non viene tagliato dagli overflow del
 			     piede e anchoredPopover lo ribalta se sopra manca spazio. -->
 			<div
-				class="menu rv-lift"
+				class="menu composer-popover rv-lift"
 				role="menu"
 				aria-label={m.machine_indicator_menu()}
 				popover="manual"
@@ -166,26 +161,8 @@
 		line-height: 1.5;
 	}
 	.menu {
-		--dur: var(--dur-menu, 150ms);
-		--blur: 3px;
-		position: fixed;
-		inset: auto;
-		margin: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 1px;
-		min-width: 200px;
 		max-width: min(320px, calc(100vw - 24px));
-		max-height: min(var(--anchored-space, calc(100vh - 24px)), 320px);
-		overflow-x: hidden;
-		overflow-y: auto;
 		overscroll-behavior: contain;
-		padding: 4px;
-		border: 1px solid var(--line-strong);
-		border-radius: var(--radius-lg);
-		background: var(--bg-raised);
-		box-shadow: var(--shadow-overlay);
-		z-index: var(--z-overlay);
 	}
 	.row {
 		display: flex;

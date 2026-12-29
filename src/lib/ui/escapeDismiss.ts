@@ -14,3 +14,11 @@ export function escapeDismiss(node: HTMLElement, callback?: () => void) {
 		destroy() { node.removeEventListener('keydown', onKeydown, true); }
 	};
 }
+
+export function outsideDismiss(node: HTMLElement, dismiss: () => void) {
+	function onPointerDown(event: PointerEvent) {
+		if (event.target instanceof Node && !node.contains(event.target)) dismiss();
+	}
+	document.addEventListener('pointerdown', onPointerDown);
+	return () => document.removeEventListener('pointerdown', onPointerDown);
+}

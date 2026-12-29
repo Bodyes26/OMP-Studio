@@ -34,7 +34,7 @@
 	import ContextControl from './ContextControl.svelte';
 	import QuotaSheet from '../QuotaSheet.svelte';
 	import ProjectHistorySheet from '../ProjectHistorySheet.svelte';
-	import MachineGlyph from '../MachineGlyph.svelte';
+	import MachineGlyph from '#lib/ui/MachineGlyph.svelte';
 	import QuotaStrip from '../QuotaStrip.svelte';
 	import { groupForProject, quotaSections as quotaSectionsOf, type ProjectCopy, type ProjectGroup } from '../../multiMachine.ts';
 	import { IconClose, IconMore, IconChevronDown, IconArrowUp, IconArrowDown } from '../../icons.ts';
@@ -775,13 +775,13 @@
 
 	const menuItems = $derived.by(() => {
 		const items: Array<{ id: 'new' | 'branches' | 'history' | 'quota' | 'capture'; label: string }> = [];
-		if (project && hostFeatures.includes('task_edit')) items.push({ id: 'new', label: t('chatMenuNewWork') });
+		if (project && hostFeatures.includes('task_edit')) items.push({ id: 'new', label: t('projectActionNewWork') });
 		if (hasOtherLanes) items.push({ id: 'branches', label: t('chatMenuBranches') });
 		const canHistory = (chatGroup?.copies ?? []).some((copy: ProjectCopy) =>
 			(connection.hosts.find((candidate) => candidate.id === copy.hostId)?.features ?? []).includes('fleet')
 		);
 		if (viewProject && canHistory) items.push({ id: 'history', label: t('chatMenuHistory') });
-		if (hostState?.quota) items.push({ id: 'quota', label: t('chatMenuQuota') });
+		if (hostState?.quota) items.push({ id: 'quota', label: t('quotaSheetTitle') });
 		if (hostFeatures.includes('phone_capture') && hostOnline) {
 			items.push({ id: 'capture', label: t('chatMenuCapture') });
 		}
@@ -826,8 +826,8 @@
 			type="button"
 			class="icon-btn ui-press"
 			onclick={() => navigation.closeChat()}
-			aria-label={t('chatClose')}
-			title={t('chatClose')}
+			aria-label={t('close')}
+			title={t('close')}
 			data-testid="back-home"
 		>
 			<IconClose />
@@ -855,7 +855,7 @@
 			<!-- La macchina del ramo (R-REM-18, R-REM-23): solo quando il progetto vive altrove -->
 			{#if chatGroup?.isShared}
 				<span class="bar-machine" title={hostName} data-testid="chat-machine">
-					<MachineGlyph glyph={{ kind: hostOnline ? 'remote' : 'offline' }} size={11} />
+					<MachineGlyph kind={hostOnline ? 'remote' : 'offline'} size={11} />
 					<span class="bar-machine-name">{hostName}</span>
 				</span>
 			{/if}

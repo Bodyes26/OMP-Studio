@@ -8,7 +8,7 @@
 import type { QuotaLimit, QuotaReport } from './quota.svelte';
 export type { QuotaLimit, QuotaReport };
 import { dedupeSharedLimits, familyLimits, modelFamilyFor, remainingFractionOf } from '../quota/resolve';
-import { splitModelSelector } from './modelSettingsHelpers';
+import { parseRoleSelector } from './modelSettingsHelpers';
 
 /**
  * Normalizza alias canonici documentati per il confronto dei provider.
@@ -174,20 +174,12 @@ export function evaluateQuotaGate(input: QuotaGateInput): QuotaGateResult {
 		return { paused: false, quota: null };
 	}
 
-	const { base } = splitModelSelector(full, knownSelectors);
-	let provider = '';
-	let modelId = '';
-	const slash = base.indexOf('/');
-	if (slash >= 0) {
-		provider = base.slice(0, slash);
-		modelId = base.slice(slash + 1);
-	} else {
-		const cat = catalog?.find((m) => m.selector === base || m.id === base);
+	let { provider, modelId } = parseRoleSelector(full, knownSelectors);
+	if (!provider && !full.includes('/')) {
+		const cat = catalog?.find((m) => m.selector === modelId || m.id === modelId);
 		if (cat?.provider) {
 			provider = cat.provider;
-			modelId = cat.id || base;
-		} else {
-			modelId = base;
+			modelId = cat.id || modelId;
 		}
 	}
 

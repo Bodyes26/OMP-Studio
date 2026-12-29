@@ -7,20 +7,14 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { IconClose, IconWarning, IconInspect } from '#lib/icons.ts';
 	import type { LabVisualNotes } from './visualNotesStore.svelte';
-	import { formatLabNote, shortTargetLabel, type LabNote } from './visualNotes';
-	import { labNotesLabels } from './visualNotesLabels';
+	import { formatLabNote, type LabNote } from './visualNotes';
+	import { labNoteLabel, labNotesLabels } from './visualNotesLabels';
 
 	let { notes } = $props<{ notes: LabVisualNotes }>();
 
 	let openId = $state<string | null>(null);
 	const openNote = $derived(notes.notes.find((n: LabNote) => n.id === openId) ?? null);
 	const labels = $derived(labNotesLabels());
-
-	function chipLabel(note: LabNote): string {
-		if (note.kind === 'area') return m.lab_note_area_label({ count: String(note.total ?? note.targets.length) });
-		if (note.targets.length > 1) return m.lab_note_elements_label({ count: String(note.targets.length) });
-		return note.targets[0] ? shortTargetLabel(note.targets[0]) : '';
-	}
 
 	function toggle(note: LabNote): void {
 		openId = openId === note.id ? null : note.id;
@@ -75,7 +69,7 @@
 				>
 					<span class="vn-num" class:is-stale={note.stale}>{note.n}</span>
 					<span class="vn-body">
-						<span class="vn-label">{chipLabel(note)}</span>
+						<span class="vn-label">{labNoteLabel(note)}</span>
 						<span class="vn-text" class:is-empty={!note.text.trim()}>
 							{note.text.trim() || m.lab_notes_empty_note()}
 						</span>

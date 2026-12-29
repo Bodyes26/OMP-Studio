@@ -2149,6 +2149,24 @@ $effect(() => {
 				</button>
 			{/if}
 		{/snippet}
+
+		{#snippet toolbarPinnedItem(pin: PinnedCommand)}
+			{@const entry = manifestMap.get(pin.id)}
+			{#if entry}
+				<ComposerPinnedItem
+					{entry}
+					form={pin.form}
+					zone="toolbar"
+					disabled={isPinnedCommandDisabled(entry)}
+					disabledReason={entry.id === 'fast' ? (fastDisabledText() ?? '') : ''}
+					active={entry.id === 'fast' && fastControl.on}
+					pressed={entry.id === 'fast' ? fastControl.pressed : false}
+					paused={entry.id === 'fast' && fastControl.paused}
+					tooltipText={entry.id === 'fast' ? fastTooltipText() : undefined}
+					onActivate={handlePinnedCommand}
+				/>
+			{/if}
+		{/snippet}
 		<div class="composer-toolbar" bind:this={toolbarEl} data-fit={toolbarFit}>
 			<div class="toolbar-left">
 				{#if standardChat}
@@ -2219,21 +2237,7 @@ $effect(() => {
 								</button>
 							</Tooltip>
 						{:else}
-							{@const entry = manifestMap.get(pin.id)}
-							{#if entry}
-								<ComposerPinnedItem
-									{entry}
-									form={pin.form}
-									zone="toolbar"
-									disabled={isPinnedCommandDisabled(entry)}
-									disabledReason={entry.id === 'fast' ? (fastDisabledText() ?? '') : ''}
-									active={entry.id === 'fast' && fastControl.on}
-									pressed={entry.id === 'fast' ? fastControl.pressed : false}
-									paused={entry.id === 'fast' && fastControl.paused}
-									tooltipText={entry.id === 'fast' ? fastTooltipText() : undefined}
-									onActivate={handlePinnedCommand}
-								/>
-							{/if}
+							{@render toolbarPinnedItem(pin)}
 						{/if}
 					</span>
 				{/each}
@@ -2423,21 +2427,7 @@ $effect(() => {
 								{/snippet}
 							</MenuButton>
 						{:else}
-							{@const entry = manifestMap.get(pin.id)}
-							{#if entry}
-								<ComposerPinnedItem
-									{entry}
-									form={pin.form}
-									zone="toolbar"
-									disabled={isPinnedCommandDisabled(entry)}
-									disabledReason={entry.id === 'fast' ? (fastDisabledText() ?? '') : ''}
-									active={entry.id === 'fast' && fastControl.on}
-									pressed={entry.id === 'fast' ? fastControl.pressed : false}
-									paused={entry.id === 'fast' && fastControl.paused}
-									tooltipText={entry.id === 'fast' ? fastTooltipText() : undefined}
-									onActivate={handlePinnedCommand}
-								/>
-							{/if}
+							{@render toolbarPinnedItem(pin)}
 						{/if}
 					</span>
 				{/each}

@@ -7,6 +7,7 @@
 // L'organizzazione di debounce, riuso e scarto delle analisi superate resta al
 // chiamante, che annulla il proprio AbortController.
 
+import { randomUUID } from '../utils/randomId.ts';
 import { invoke, LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
 import { assistantSettings } from '#lib/stores/composerAssistant.svelte.ts';
 
@@ -42,10 +43,7 @@ function abortError(): DOMException {
 
 function newJobId(): string {
 	jobCounter += 1;
-	const random =
-		typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-			? crypto.randomUUID()
-			: Math.random().toString(36).slice(2);
+	const random = randomUUID() ?? Math.random().toString(36).slice(2);
 	return `prompt-helper-${Date.now().toString(36)}-${jobCounter}-${random}`;
 }
 

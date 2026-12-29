@@ -14,6 +14,7 @@
 	 * in coda e nessuno l'ha modificato dopo; non riarma programmazioni
 	 * scadute e non tocca ripresa o gate manuale.
 	 */
+	import '../../components/queueFeedback.css';
 	import { m } from '#lib/paraglide/messages.js';
 	import { taskStore, type StudioTask } from '#lib/stores/tasks.svelte.ts';
 	import { taskStartPending } from '#lib/stores/taskStartPending.svelte.ts';
@@ -33,15 +34,14 @@
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import { IconPlay } from '#lib/icons.ts';
 	import {
-		createScheduleUndoRecord,
 		homeRowDirectives,
 		homeRowText,
 		homeRowThumbnails,
 		resolveScheduleUndo,
-		sameSchedule,
 		taskRowClick,
 		type ScheduleUndoRecord
 	} from '../homeRow.ts';
+	import { scheduleFeedbackFor } from '#lib/components/schedule/scheduleFeedback.ts';
 	import { Lingering } from '../motionState.svelte';
 
 	let {
@@ -191,23 +191,10 @@
 	}
 
 	function scheduleChanged(before: StudioTask['schedule']) {
-		const after = task.schedule;
-		if (sameSchedule(before, after)) return;
-
-		const record = createScheduleUndoRecord(task, before, after);
-		let message = m.home_row_schedule_removed();
-		if (after) {
-			const appliedLabel = scheduleStore.labelFor({
-				options: task.options,
-				schedule: after,
-				resume: task.resume
-			});
-			message = appliedLabel
-				? m.home_row_scheduled({ when: appliedLabel.text })
-				: m.home_row_scheduled_generic();
-		}
+		const next = scheduleFeedbackFor(task, before, task.schedule);
+		if (!next) return;
 		clearFeedback();
-		feedback = { record, message };
+		feedback = next;
 		feedbackTimer = setTimeout(() => {
 			feedbackTimer = null;
 			feedback = null;
@@ -375,7 +362,7 @@
 				<div class="feedback-inner">
 					<span class="feedback-text">{shownFeedback.message}</span>
 					{#if undoAllowed}
-						<button type="button" class="undo ui-press" onclick={undoFeedback}>
+						<button type="button" class="feedback-undo ui-press" onclick={undoFeedback}>
 							{m.home_row_undo()}
 						</button>
 					{/if}
@@ -485,7 +472,7 @@
 
 	.text:focus-visible,
 	.thumb:focus-visible,
-	.undo:focus-visible,
+	.feedback-undo:focus-visible,
 	.play:focus-visible,
 	.schedule-slot :global(.schedule-trigger:focus-visible) {
 		box-shadow: var(--focus-wash);
@@ -712,34 +699,6 @@
 		gap: var(--space-2);
 		min-width: 0;
 		padding: 0 2px 5px;
-	}
-
-	.feedback-text {
-		min-width: 0;
-		color: var(--ink-muted);
-		font-size: var(--text-caption);
-		line-height: 1.4;
-		overflow-wrap: anywhere;
-	}
-
-	.undo {
-		flex: none;
-		display: inline-flex;
-		align-items: center;
-		min-height: 24px;
-		padding: 2px 6px;
-		border: 0;
-		border-radius: var(--radius-sm);
-		background: transparent;
-		color: var(--brand-ink);
-		font: inherit;
-		font-size: var(--text-caption);
-		font-weight: 600;
-		cursor: pointer;
-	}
-
-	.undo:hover {
-		background: var(--bg-hover);
 	}
 
 	.sr-only {

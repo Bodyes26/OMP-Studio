@@ -12,7 +12,7 @@
 	import { navigation } from '../navigation.svelte.ts';
 	import { IconClose, IconSearch, IconChevronRight } from '../icons.ts';
 	import { scrim, bottomSheet } from '../motion.ts';
-	import MachineGlyph from './MachineGlyph.svelte';
+	import MachineGlyph from '#lib/ui/MachineGlyph.svelte';
 	import { reachableCopies, type ProjectGroup } from '../multiMachine.ts';
 	import { matchBands } from '#lib/matchBands.ts';
 	import { phraseHits } from '#lib/textHits.ts';
@@ -200,12 +200,12 @@
 />
 
 <div class="remote-backdrop backdrop" transition:scrim onclick={(e) => { if (e.target === e.currentTarget) onClose(); }} role="presentation">
-	<div class="remote-sheet sheet" transition:bottomSheet role="dialog" aria-modal="true" aria-label={t('projectHistoryTitle')}>
+	<div class="remote-sheet sheet" transition:bottomSheet role="dialog" aria-modal="true" aria-label={t('chatMenuHistory')}>
 		<div class="remote-grip" aria-hidden="true"></div>
 
 		<div class="sheet-head">
 			<div class="head-titles">
-				<h2>{t('projectHistoryTitle')}</h2>
+				<h2>{t('chatMenuHistory')}</h2>
 				<p class="sub">{group.primary.project.name}</p>
 			</div>
 			<button
@@ -256,7 +256,7 @@
 							<div class="session-info">
 								<span class="session-title" use:matchBands={phraseHits(searchQuery, title)}>{title}</span>
 								<span class="session-meta">
-									<MachineGlyph glyph={{ kind: 'remote' }} size={10} />
+									<MachineGlyph kind="remote" size={10} />
 									<span class="session-machine">{row.hostName}</span>
 									<span class="sep">·</span>
 									<span class="session-date">{formatDate(s.createdAt)}</span>

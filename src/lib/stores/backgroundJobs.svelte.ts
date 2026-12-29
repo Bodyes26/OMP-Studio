@@ -513,6 +513,49 @@ function getQuotaGate(jobId: BackgroundJobId): QuotaGateResult {
 	});
 }
 
+async function runTitleGeneration(options: {
+	prompt: string;
+	model: string | undefined;
+	jobId: string;
+	projectPath: string | null;
+	claimId: string;
+	logMessage: string;
+	merged?: boolean;
+}): Promise<{ title: string | null; wasCancelled: boolean }> {
+	currentJobId = options.jobId;
+	currentCancelFn = () => {
+		void invoke('background_job_cancel', { jobId: options.jobId });
+	};
+
+	let title: string | null = null;
+	let wasCancelled = false;
+	try {
+		title = await invoke<string | null>('generate_task_title', {
+			prompt: options.prompt,
+			model: options.model || null,
+			jobId: options.jobId,
+			projectPath: options.projectPath,
+			...(options.merged !== undefined ? { merged: options.merged } : {})
+		});
+	} catch (err) {
+		if (String(err).toLowerCase().includes('cancel')) {
+			wasCancelled = true;
+		} else {
+			console.warn(options.logMessage, err);
+		}
+	} finally {
+		currentJobId = null;
+		currentCancelFn = null;
+		try {
+			await invoke('automations_title_release', { id: options.claimId });
+		} catch {
+			// rilascio non bloccante
+		}
+	}
+
+	return { title, wasCancelled };
+}
+
 async function executeTaskTitles(): Promise<boolean> {
 	const key = taskTitlesQueue[0];
 	if (!key) return true;
@@ -569,38 +612,15 @@ async function executeTaskTitles(): Promise<boolean> {
 	syncGeneratingState();
 
 	const jobModel = settingsStore.backgroundJobs.jobs.taskTitles.model.trim();
-	const modelSelector = jobModel || undefined;
-	const jobId = `task_title_${taskId}_${Date.now()}`;
-	currentJobId = jobId;
-	currentCancelFn = () => {
-		void invoke('background_job_cancel', { jobId });
-	};
-
-	let title: string | null = null;
-	let wasCancelled = false;
-	try {
-		title = await invoke<string | null>('generate_task_title', {
-			prompt,
-			model: modelSelector || null,
-			jobId,
-			projectPath: projectForTitle,
-			merged: !!task.mergedFrom
-		});
-	} catch (err) {
-		if (String(err).toLowerCase().includes('cancel')) {
-			wasCancelled = true;
-		} else {
-			console.warn('Titolo del task non generato:', err);
-		}
-	} finally {
-		currentJobId = null;
-		currentCancelFn = null;
-		try {
-			await invoke('automations_title_release', { id: claimId });
-		} catch {
-			// rilascio non bloccante
-		}
-	}
+	const { title, wasCancelled } = await runTitleGeneration({
+		prompt,
+		model: jobModel || undefined,
+		jobId: `task_title_${taskId}_${Date.now()}`,
+		projectPath: projectForTitle,
+		claimId,
+		logMessage: 'Titolo del task non generato:',
+		merged: !!task.mergedFrom
+	});
 
 	runningTask = null;
 	runningJobId = null;
@@ -666,37 +686,14 @@ async function executeSessionTitles(): Promise<boolean> {
 	};
 
 	const jobModel = settingsStore.backgroundJobs.jobs.sessionTitles.model.trim();
-	const modelSelector = jobModel || undefined;
-	const jobId = `session_title_${item.sessionId}_${Date.now()}`;
-	currentJobId = jobId;
-	currentCancelFn = () => {
-		void invoke('background_job_cancel', { jobId });
-	};
-
-	let title: string | null = null;
-	let wasCancelled = false;
-	try {
-		title = await invoke<string | null>('generate_task_title', {
-			prompt,
-			model: modelSelector || null,
-			jobId,
-			projectPath: item.projectPath ?? null
-		});
-	} catch (err) {
-		if (String(err).toLowerCase().includes('cancel')) {
-			wasCancelled = true;
-		} else {
-			console.warn('Titolo della sessione non generato:', err);
-		}
-	} finally {
-		currentJobId = null;
-		currentCancelFn = null;
-		try {
-			await invoke('automations_title_release', { id: claimId });
-		} catch {
-			// rilascio non bloccante
-		}
-	}
+	const { title, wasCancelled } = await runTitleGeneration({
+		prompt,
+		model: jobModel || undefined,
+		jobId: `session_title_${item.sessionId}_${Date.now()}`,
+		projectPath: item.projectPath ?? null,
+		claimId,
+		logMessage: 'Titolo della sessione non generato:'
+	});
 
 	runningSession = null;
 	runningJobId = null;

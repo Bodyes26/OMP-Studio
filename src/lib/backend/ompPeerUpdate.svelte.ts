@@ -1,3 +1,4 @@
+import { sleep } from '../utils/sleep.ts';
 import { untrack } from 'svelte';
 import { invoke, isTauri, listen, LOCAL_MACHINE, routeErrorText, type MachineId } from './ipc.ts';
 import { linkStore } from './link.svelte.ts';
@@ -49,12 +50,6 @@ export interface OmpRemoteStatus {
 const FOLLOW_INTERVAL_MS = 3000;
 /** Oltre questo tempo si smette di seguire: la macchina e' rimasta spenta. */
 const FOLLOW_LIMIT_MS = 2 * 60 * 60_000;
-
-function sleep(ms: number): Promise<void> {
-	const { promise, resolve } = Promise.withResolvers<void>();
-	setTimeout(resolve, ms);
-	return promise;
-}
 
 /**
  * Attesa a macchina occupata (R-MI-69): il battito `waiting` si manda a ogni

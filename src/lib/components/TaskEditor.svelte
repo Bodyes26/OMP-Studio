@@ -72,6 +72,7 @@
 		suggestKeyAction
 	} from '#lib/agent/suggestItems.ts';
 	import { rvLift } from '#lib/agent/motion.ts';
+	import { fileDrop } from '#lib/ui/fileDrop.ts';
 	import { resolveContextWindow } from '#lib/agent/contextReport.ts';
 	import { projectStore, pathKey, type Project } from '#lib/stores/projects.svelte.ts';
 	import { branchStore } from '#lib/stores/branches.svelte.ts';
@@ -267,6 +268,7 @@
 	let composerEl = $state<HTMLElement | null>(null);
 	let fileInputEl = $state<HTMLInputElement | null>(null);
 	let isDragging = $state(false);
+	const dropHandlers = fileDrop((files) => addFiles(files), (active) => (isDragging = active));
 	let activeMenu = $state<'run' | null>(null);
 
 	let currentTrigger = $state<ComposerTrigger | null>(null);
@@ -1735,23 +1737,7 @@
 		class="task-composer"
 		role="group"
 		aria-label={m.task_editor_prompt_area_aria()}
-		ondragover={(e) => {
-			if (e.dataTransfer?.types.includes('Files')) {
-				e.preventDefault();
-				isDragging = true;
-			}
-		}}
-		ondragleave={(e) => {
-			if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-			isDragging = false;
-		}}
-		ondrop={(e) => {
-			if (e.dataTransfer?.files.length) {
-				e.preventDefault();
-				isDragging = false;
-				void addFiles(e.dataTransfer.files);
-			}
-		}}
+		{...dropHandlers}
 	>
 		{#if currentTrigger && suggestItems.length > 0}
 			<SuggestPanel

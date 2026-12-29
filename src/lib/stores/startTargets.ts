@@ -14,6 +14,7 @@ import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
 import { projectOrder } from './projectOrder.svelte.ts';
 import type { Project } from './projects.svelte.ts';
+import type { DispatchCopy } from './autoDispatchOwner.ts';
 import { startTargetFor, type StartCopy, type StartTarget } from './autoDispatchGate.ts';
 
 /**
@@ -21,7 +22,7 @@ import { startTargetFor, type StartCopy, type StartTarget } from './autoDispatch
  * forma della decisione condivisa con la PWA. La copia di questa finestra
  * risponde sia a `local` sia all'id assoluto del collegamento.
  */
-export function startCopiesForProject(project: Project): StartCopy[] {
+export function startCopiesForProject(project: Project): (StartCopy & DispatchCopy)[] {
 	return [project, ...projectOrder.copiesOf(project)].map((copy) => {
 		const remote = Boolean(copy.machineId && copy.machineId !== LOCAL_MACHINE);
 		const machine = remote && copy.machineId ? linkStore.machineFor(copy.machineId) : undefined;

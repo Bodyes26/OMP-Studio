@@ -10,7 +10,8 @@
 	import { agentUiHooks } from '../../ui-context';
 	import KeyValue from '../parts/KeyValue.svelte';
 	import OutputBlock from '../parts/OutputBlock.svelte';
-	import StatusMark, { type StatusMarkType } from '#lib/ui/StatusMark.svelte';
+	import StatusMark from '#lib/ui/StatusMark.svelte';
+	import { toStatusMarkStatus } from '../../taskRow';
 	import {
 		asRecord,
 		formatDuration,
@@ -89,29 +90,6 @@
 		if (item.label) parts.push(item.label);
 		if (item.model) parts.push(`[${item.model}]`);
 		return parts.join(' ');
-	}
-
-	function toStatusMarkStatus(status?: string): StatusMarkType {
-		switch (status?.toLowerCase()) {
-			case 'completed':
-			case 'success':
-			case 'done':
-				return 'completed';
-			case 'failed':
-			case 'error':
-				return 'failed';
-			case 'running':
-			case 'in_progress':
-				return 'running';
-			case 'blocked':
-				return 'blocked';
-			case 'aborted':
-			case 'cancelled':
-			case 'abandoned':
-				return 'aborted';
-			default:
-				return 'pending';
-		}
 	}
 
 	const argRows = $derived.by(() => {

@@ -171,6 +171,43 @@
 	const dialogTitle = $derived(m.shortcuts_dialog_title());
 </script>
 
+{#snippet categoryColumn(categories: ShortcutCategory[])}
+	<div class="shortcuts-column">
+		{#each categories as cat (cat.id)}
+			<section class="category-section" aria-labelledby="cat-{cat.id}">
+				<h3 id="cat-{cat.id}" class="category-title">{cat.title}</h3>
+				<div class="shortcuts-list">
+					{#each cat.items as item (item.keys.join('|'))}
+						<div class="shortcut-row">
+							<div class="desc-wrap">
+								<span class="desc-text" use:matchBands={phraseHits(searchQuery, item.description)}>{item.description}</span>
+								{#if item.note}
+									<span class="desc-note" use:matchBands={phraseHits(searchQuery, item.note)}>{item.note}</span>
+								{/if}
+							</div>
+							<div class="keys-wrap">
+								{#each item.keys as key, ki (key)}
+									{#if ki > 0}
+										<span class="keys-or">{m.shortcuts_footer_hint_or()}</span>
+									{/if}
+									<span class="key-combo">
+										{#each key.split('+') as part, pi (part)}
+											{#if pi > 0}
+												<span class="key-plus">+</span>
+											{/if}
+											<kbd class="ui-kbd">{part}</kbd>
+										{/each}
+									</span>
+								{/each}
+							</div>
+						</div>
+					{/each}
+				</div>
+			</section>
+		{/each}
+	</div>
+{/snippet}
+
 <Dialog
 	open={isOpen}
 	title={dialogTitle}
@@ -232,78 +269,12 @@
 		>
 			<!-- Colonna 1: Modelli & Ruoli, Composer & Scrittura -->
 			{#if column1Categories.length > 0}
-			<div class="shortcuts-column">
-				{#each column1Categories as cat (cat.id)}
-					<section class="category-section" aria-labelledby="cat-{cat.id}">
-						<h3 id="cat-{cat.id}" class="category-title">{cat.title}</h3>
-						<div class="shortcuts-list">
-							{#each cat.items as item (item.keys.join('|'))}
-								<div class="shortcut-row">
-									<div class="desc-wrap">
-										<span class="desc-text" use:matchBands={phraseHits(searchQuery, item.description)}>{item.description}</span>
-										{#if item.note}
-											<span class="desc-note" use:matchBands={phraseHits(searchQuery, item.note)}>{item.note}</span>
-										{/if}
-									</div>
-									<div class="keys-wrap">
-										{#each item.keys as key, ki (key)}
-											{#if ki > 0}
-												<span class="keys-or">{m.shortcuts_footer_hint_or()}</span>
-											{/if}
-											<span class="key-combo">
-												{#each key.split('+') as part, pi (part)}
-													{#if pi > 0}
-														<span class="key-plus">+</span>
-													{/if}
-													<kbd class="ui-kbd">{part}</kbd>
-												{/each}
-											</span>
-										{/each}
-									</div>
-								</div>
-							{/each}
-						</div>
-					</section>
-				{/each}
-			</div>
+				{@render categoryColumn(column1Categories)}
 			{/if}
 
 			<!-- Colonna 2: Guscio & Finestra, Editor & File -->
 			{#if column2Categories.length > 0}
-			<div class="shortcuts-column">
-				{#each column2Categories as cat (cat.id)}
-					<section class="category-section" aria-labelledby="cat-{cat.id}">
-						<h3 id="cat-{cat.id}" class="category-title">{cat.title}</h3>
-						<div class="shortcuts-list">
-							{#each cat.items as item (item.keys.join('|'))}
-								<div class="shortcut-row">
-									<div class="desc-wrap">
-										<span class="desc-text" use:matchBands={phraseHits(searchQuery, item.description)}>{item.description}</span>
-										{#if item.note}
-											<span class="desc-note" use:matchBands={phraseHits(searchQuery, item.note)}>{item.note}</span>
-										{/if}
-									</div>
-									<div class="keys-wrap">
-										{#each item.keys as key, ki (key)}
-											{#if ki > 0}
-												<span class="keys-or">{m.shortcuts_footer_hint_or()}</span>
-											{/if}
-											<span class="key-combo">
-												{#each key.split('+') as part, pi (part)}
-													{#if pi > 0}
-														<span class="key-plus">+</span>
-													{/if}
-													<kbd class="ui-kbd">{part}</kbd>
-												{/each}
-											</span>
-										{/each}
-									</div>
-								</div>
-							{/each}
-						</div>
-					</section>
-				{/each}
-			</div>
+				{@render categoryColumn(column2Categories)}
 			{/if}
 		</div>
 	{/if}

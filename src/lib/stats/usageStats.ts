@@ -66,13 +66,7 @@ export type StatsMetric = 'requests' | 'tokens' | 'cost';
 
 export const RANGE_HOURS: Record<StatsRange, number> = { '24h': 24, '7d': 24 * 7, '30d': 24 * 30 };
 
-export interface StatsBucket {
-	start: number;
-	requests: number;
-	failed: number;
-	tokens: number;
-	cost: number;
-}
+export type StatsBucket = StatsHour;
 
 function localDayStart(ms: number): number {
 	const d = new Date(ms);

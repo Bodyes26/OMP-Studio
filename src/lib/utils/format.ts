@@ -8,3 +8,14 @@ export function formatTokens(count?: number): string {
 	if (count >= 1_000) return `${(count / 1_000).toFixed(1)}k`;
 	return String(count);
 }
+
+export function compactText(text: string): string {
+	return text.replace(/\s+/g, ' ').trim();
+}
+
+export function clipLine(text: string, max: number, trimCut = false): string {
+	const compact = compactText(text);
+	if (compact.length <= max) return compact;
+	const prefix = compact.slice(0, max - 1);
+	return `${trimCut ? prefix.trimEnd() : prefix}…`;
+}

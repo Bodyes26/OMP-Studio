@@ -82,7 +82,7 @@ export function thinkingTitle(model: SharedModelItem): string {
 		: m.model_picker_thinking_supported();
 }
 
-export function formatContextTokens(tokens?: number): string {
+export function formatContextTokens(tokens?: number | null): string {
 	if (!tokens) return '';
 	if (tokens >= 1_000_000) return `${Math.round(tokens / 1_000_000)}M`;
 	if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
