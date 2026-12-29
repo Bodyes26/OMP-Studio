@@ -383,6 +383,19 @@ jobs:
         with:
           toolchain: "1.100.0"
 
+      - name: Seleziona un SDK con Foundation Models
+        if: runner.os == 'macOS'
+        run: |
+          if [[ "$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1)" -lt 26 ]]; then
+            for xcode in /Applications/Xcode_26*.app; do
+              [[ -d "$xcode" ]] || continue
+              export DEVELOPER_DIR="$xcode/Contents/Developer"
+              echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+              break
+            done
+          fi
+          test -d "$(xcrun --sdk macosx --show-sdk-path)/System/Library/Frameworks/FoundationModels.framework"
+
       - name: Installa dipendenze di sistema Linux
         if: runner.os == 'Linux'
         run: |

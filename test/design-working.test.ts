@@ -71,6 +71,7 @@ function chat(sessionId: string, kind?: 'sub') {
 			const result = await tools.get('publish_boards')!.execute('call', params, undefined, undefined, ctx);
 			assert.ok(!result.isError, JSON.stringify(result.content));
 		},
+		submit: () => branch.push({ type: 'message', id: `m${branch.length}`, message: { role: 'toolResult', toolName: 'ask', details: { answers: [], delegated: true } } }),
 		answer: () => emit('message_start', { message: { role: 'assistant' } }),
 		end: (willContinue = false, stopReason = 'stop') => emit('agent_end', { willContinue, messages: [{ role: 'assistant', stopReason }] }),
 		shutdown: () => emit('session_shutdown')
@@ -130,10 +131,11 @@ describe('turno al lavoro', () => {
 			}
 		});
 		assert.deepEqual(whileOpen, []);
+		c.submit();
 		c.answer();
 		assert.deepEqual(working(), []);
 		await c.publish('chat', 'due');
-		assert.deepEqual(working(), ['chat s1:m0']);
+		assert.deepEqual(working(), ['chat s1:m1']);
 	});
 
 	it('un messaggio nuovo sposta il segno sul turno nuovo', async () => {

@@ -17,6 +17,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Git: Merge into main in one click** — When the work is done the chat asks whether to merge. If main is working or waiting for your answer, Studio merges as soon as it can, before the next queued task and even with the window hidden (RAM-033, RAM-034).
 - **Git: Undo and restore branches** — “Undo” brings main, branch and folder back as they were. “All branches” keeps the recently closed ones for 30 days, merged or deleted, with their local files (RAM-036, RAM-037, RAM-038).
 - **Git: Conflicts resolved in the branch** — If main changed the same lines, the branch agent combines both versions and runs the tests again without touching main. Then you choose whether to discuss it with main or merge as is (RAM-035).
+- **Settings: Local intelligence on Mac** — On compatible Macs, use Apple Intelligence for lane and prototype names, task and session titles, and chat classification and rewriting. Choose Automatic, omp only or Local only under Background jobs (LOC-001…003). <!-- mostra: settings/backgroundJobs -->
+
 - **Questions: Answer later** — If you close Studio while a question is waiting, the form reopens by itself when you resume the session. The last unanswered question also has an “Answer now” button (ASK-033, ASK-034).
 - **Design: Watch a board take shape** — While the agent works, the parts still to be written are stone made of characters, in their real position, and are uncovered when they actually arrive. You see which part is being written and when the version is finished, even if the agent stops to ask you a question; until then it can't be approved (SD-031).
 - **Design: Several agents on one board** — The agent can hand different boards, or different parts of the same board, to several subagents at once: everything lands in the same version. An agent about to overwrite another's work is stopped (SD-035).
@@ -49,6 +51,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- **Design: New version after an answer** — When you answer the agent’s question, even after reopening Studio, the first change to the boards creates a new version instead of updating the previous one (SD-017).
 - **Agents: Plan and /loop after /reload** — With omp 19.8.15 and later, `/reload` no longer takes away the agent's tool for submitting the plan, and a `/loop` run stays paused without sending another round (OMP-03).
 - **Models: Images in custom models** — Models you add to a provider and free models found by Studio are no longer marked “text only”: omp decides, or you choose next to each model. Switch the ones you had added by hand to “Images: auto”.
 - **Models: StepFun logo** — StepFun and Step Plan providers have their logo.

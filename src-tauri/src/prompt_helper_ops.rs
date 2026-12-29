@@ -449,7 +449,13 @@ fn collect_reference_counts_with_spelling(text: &str, exact: bool) -> BTreeMap<S
     counts
 }
 
-fn references_preserved(input: &str, output: &str) -> bool {
+pub(crate) fn reference_len(text: &str) -> Option<usize> {
+    match_reference_at(text, true)
+        .or_else(|| match_file_mention_at(text))
+        .map(|(_, len)| len)
+}
+
+pub(crate) fn references_preserved(input: &str, output: &str) -> bool {
     collect_reference_counts(input) == collect_reference_counts(output)
 }
 

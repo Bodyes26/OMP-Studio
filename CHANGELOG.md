@@ -17,6 +17,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Git: Unisci in main con un clic** — A lavoro finito la chat ti chiede se unire. Se main sta lavorando o aspetta una tua risposta, Studio unisce appena può, prima del prossimo task in coda e anche con la finestra nascosta (RAM-033, RAM-034).
 - **Git: Annulla e ripristina i rami** — «Annulla» riporta main, ramo e cartella com'erano. In «Tutti i rami» trovi per 30 giorni quelli chiusi di recente, uniti o eliminati, con i loro file locali (RAM-036, RAM-037, RAM-038).
 - **Git: Conflitti risolti nel ramo** — Se main ha cambiato le stesse righe, l'agente del ramo mette insieme le due versioni e rifà i test senza toccare main. Poi scegli tu se parlarne con main o unire così (RAM-035).
+- **Impostazioni: Intelligenza locale sul Mac** — Sui Mac compatibili puoi usare Apple Intelligence per nomi di corsie e prototipi, titoli di task e sessioni, classificazione e riscrittura in chat. Scegli Automatica, Solo omp o Solo locale in Processi in background (LOC-001…003). <!-- mostra: settings/backgroundJobs -->
+
 - **Domande: Rispondi più tardi** — Se chiudi Studio con una domanda in attesa, alla ripresa della sessione il modulo si riapre da solo. L'ultima domanda rimasta senza risposta ha anche il pulsante «Rispondi ora» (ASK-033, ASK-034).
 - **Design: La tavola si vede nascere** — Mentre l'agente lavora, le parti ancora da scrivere sono pietra in caratteri nella loro posizione vera e si scoprono quando arrivano davvero. Vedi quale parte sta scrivendo e quando la versione è finita, anche se l'agente si ferma a farti una domanda; fino ad allora non si può approvare (SD-031).
 - **Design: Più agenti sulla stessa tavola** — L'agente può affidare tavole diverse, o parti diverse della stessa tavola, a più subagenti insieme: tutto finisce nella stessa versione. Chi scriverebbe sopra il lavoro di un altro viene fermato (SD-035).
@@ -49,6 +51,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- **Design: Nuova versione dopo una risposta** — Quando rispondi a una domanda dell’agente, anche dopo aver riaperto Studio, la prima modifica alle tavole crea una nuova versione invece di aggiornare la precedente (SD-017).
 - **Agenti: Piano e /loop dopo /reload** — Con omp 19.8.15 e successivi `/reload` non toglie più all'agente lo strumento per inviare il piano, e un ciclo `/loop` resta in pausa senza inviare un altro giro (OMP-03).
 - **Modelli: Immagini nei modelli personalizzati** — I modelli che aggiungi a un provider e quelli gratuiti trovati da Studio non sono più segnati «solo testo»: decide omp, oppure scegli tu accanto a ogni modello. Quelli che avevi aggiunto a mano vanno portati su «Immagini: auto».
 - **Modelli: Logo StepFun** — I provider StepFun e Step Plan hanno il loro logo.

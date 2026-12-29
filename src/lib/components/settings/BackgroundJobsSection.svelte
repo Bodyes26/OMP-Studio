@@ -19,6 +19,7 @@
 	import Switch from '#lib/ui/Switch.svelte';
 	import Slider from '#lib/ui/Slider.svelte';
 	import ModelField from '#lib/components/models/ModelField.svelte';
+	import LocalIntelligenceSettings from './LocalIntelligenceSettings.svelte';
 
 	// Assicura il caricamento del catalogo dei modelli all'apertura della sezione
 	$effect(() => {
@@ -107,6 +108,8 @@
 			{m.settings_section_reset()}
 		</button>
 	</div>
+
+	<LocalIntelligenceSettings />
 
 	<!-- Interruttore generale titoli AI -->
 	<div class="section-group">

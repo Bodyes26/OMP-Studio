@@ -9,6 +9,7 @@
 //    sintetizzati una tantum a partire dal summary all'apertura della corsia.
 
 import { invoke } from '#lib/backend/ipc.ts';
+import { localIntelligence } from '#lib/stores/localIntelligence.svelte.ts';
 import { projectStore } from '#lib/stores/projects.svelte.ts';
 import { laneStore } from '#lib/stores/lanes.svelte.ts';
 import { labApiFor } from '#lib/lab/api.ts';
@@ -23,6 +24,12 @@ const inFlightNaming = new Set<string>();
 
 /** Set di prototipi gia' verificati per il troncamento dei titoli lunghi all'apertura. */
 const checkedLongPrototypes = new Set<string>();
+
+async function generateName(kind: 'git' | 'lab', prompt: string, existingNames: string[], projectPath: string | null) {
+	const local = await localIntelligence.generate({ kind, prompt, existingNames });
+	if (local !== undefined) return local;
+	return invoke<string | null>('generate_lane_name', { kind, prompt, existingNames, projectPath });
+}
 
 /**
  * Genera un nome sintetico tramite modello smol al primo prompt dell'utente
@@ -77,12 +84,7 @@ export function nameLaneFromPrompt(projectId: string, laneId: string, prompt: st
 				}
 			}
 
-			const generatedName = await invoke<string | null>('generate_lane_name', {
-				kind,
-				prompt: text,
-				existingNames,
-				projectPath: project?.canonicalProjectPath ?? null
-			});
+			const generatedName = await generateName(kind, text, existingNames, project?.canonicalProjectPath ?? null);
 
 			if (!generatedName) return;
 
@@ -164,12 +166,7 @@ export async function nameExistingPrototypeIfLong(
 			.map((e) => e.title.trim())
 			.filter(Boolean);
 
-		const generatedName = await invoke<string | null>('generate_lane_name', {
-			kind: 'lab',
-			prompt,
-			existingNames,
-			projectPath: project?.canonicalProjectPath ?? null
-		});
+		const generatedName = await generateName('lab', prompt, existingNames, project?.canonicalProjectPath ?? null);
 
 		if (generatedName) {
 			const freshIndex = await labApiFor(project).listIndex(project?.canonicalProjectPath ?? null);
