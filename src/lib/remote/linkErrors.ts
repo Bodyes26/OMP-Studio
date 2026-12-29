@@ -36,10 +36,15 @@ function routeReason(error: unknown): string | null {
 		: null;
 }
 
-/** Testo grezzo di un rifiuto: stringa del backend, `Error` o valore JSON. */
+/**
+ * Testo grezzo di un rifiuto: stringa del backend, `Error` o il
+ * `{ code, message }` con cui l'host risponde a un comando fallito.
+ */
 function rawText(error: unknown): string {
-	if (error instanceof Error) return error.message;
 	if (typeof error === 'string') return error;
+	if (error && typeof error === 'object') {
+		return 'message' in error && typeof error.message === 'string' ? error.message : '';
+	}
 	return String(error ?? '');
 }
 

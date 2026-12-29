@@ -39,6 +39,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ### Fixed
 
 - **Macchine: Meno richieste a riposo** — Quando le copie di un progetto e le schede aperte non cambiano, Studio evita di ripetere i controlli Git della chat e di reinviare all'altro computer lo stesso elenco di file (PERF-003, PERF-004).
+- **Macchine: Rami eliminati che restavano in elenco** — Se il collegamento cade mentre un ramo cambia sull'altro computer, alla riconnessione l'elenco dei rami si aggiorna da solo (RAM-005).
+- **Macchine: Errori leggibili dall'altro computer** — Quando un'azione non riesce sull'altro computer vedi il motivo, non più «[object Object]» (R-MI-79).
 - **Companion: Ogni progetto una volta sola** — Con `#` un progetto presente su più computer compare una volta, come nella barra, e il task va nella copia di questo computer. Le cartelle spostate o cancellate non compaiono più fra i progetti chiusi (CPN-009).
 - **Companion: Task per l'altro computer** — Un task per un progetto che hai solo sull'altro computer collegato arriva nella sua coda, invece di dare errore (CPN-010).
 - **Design: Margini simmetrici nei tooltip** — Tooltip, menu e liste compatte non lasciano più spazio vuoto a destra quando la barra di scorrimento non serve (D8).

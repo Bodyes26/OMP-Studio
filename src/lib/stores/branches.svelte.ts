@@ -288,7 +288,26 @@ class BranchStore {
 				force: detail.fresh !== true
 			});
 		});
+		// Gli eventi `git://state` di una gemella si perdono se il collegamento
+		// cade in quel momento: il battito segnala l'impronta cambiata.
+		void listen<{ machine: string; root: string }>('link:git-state-beat', (event) => {
+			void this.onRemoteBeat(event.payload.root, event.payload.machine as MachineId);
+		});
 		this.syncRemoteListeners();
+	}
+
+	/** Rilegge lo stato e lascia alla firma decidere se serve l'overview: di
+	 * solito l'evento e' gia' arrivato e il battito non costa altro (PERF-020). */
+	private async onRemoteBeat(root: string, machine: MachineId): Promise<void> {
+		const rootKey = entryKey(root, machine);
+		const followed = Object.values(this.entries).some((entry) =>
+			entry.paths.some((path) => entryKey(path, entry.machine) === rootKey)
+		);
+		if (!followed) return;
+		const snapshot = await gitStateStore.load(root, { machine, background: true, changed: true });
+		// Una lettura fallita restituisce lo snapshot vecchio: non fa fede.
+		const fresh = snapshot !== null && gitStateStore.wasReadRecently(root, undefined, machine);
+		this.onRepositoryEvent(root, machine, { root, fresh, force: !fresh });
 	}
 
 	private syncRemoteListeners(): void {

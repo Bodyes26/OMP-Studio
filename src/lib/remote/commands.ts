@@ -35,6 +35,7 @@ import { remoteStore } from './remoteStore.svelte';
 import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
 import { taskStore } from '#lib/stores/tasks.svelte.ts';
 import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
+import { worktreeErrorMessage } from '#lib/lanes/laneCleanup.ts';
 import type { LaneRecord } from '#lib/stores/lanes.svelte.ts';
 import type { AgentLane } from '#lib/types/lanes.ts';
 import { promptBus } from '#lib/agent/promptBus.ts';
@@ -415,7 +416,8 @@ export function notifyRemoteCommandExecuted(
 
 function toCommandError(err: unknown): CommandError {
 	if (err instanceof RemoteCommandFailure) return { code: err.code, message: err.message };
-	return { code: 'failed', message: err instanceof Error ? err.message : String(err) };
+	// I comandi nativi rifiutano con `{ code, message }`, non con un `Error`.
+	return { code: 'failed', message: worktreeErrorMessage(err, String(err)) };
 }
 
 /**

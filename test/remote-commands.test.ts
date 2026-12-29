@@ -242,6 +242,21 @@ describe('remote command handling', () => {
 		assert.match(results[0].error?.message ?? '', /Disk full/);
 	});
 
+	it('reports the message of a native error object', async () => {
+		const { ctx, results } = createContext({
+			executor: {
+				runTask: () => Promise.reject({ code: 'branch_not_found', message: 'Ramo non trovato' }),
+				waitQuotaReset: async () => {},
+				dismissQuotaBlocked: async () => {}
+			}
+		});
+		await handleRemoteCommand(
+			{ commandId: 'cmd-native', device: dummyDevice, command: { kind: 'run_task', projectId: 'p1', taskId: 't1' } },
+			ctx
+		);
+		assert.deepEqual(results[0].error, { code: 'failed', message: 'Ramo non trovato' });
+	});
+
 	it('rejects run_task with not_found when task belongs to another project and does not dispatch', async () => {
 		let runTaskCalled = false;
 		const { ctx, results } = createContext({

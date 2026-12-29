@@ -43,6 +43,12 @@ describe('Errori del collegamento tradotti (R-MI-79)', () => {
 		}
 	});
 
+	it('un comando fallito sull altra macchina mostra il suo messaggio', () => {
+		overwriteGetLocale(() => 'it');
+		assert.equal(linkErrorText({ code: 'failed', message: 'Ramo non trovato' }, 'Mac'), 'Ramo non trovato');
+		assert.doesNotMatch(linkErrorText({ code: 'failed' }, 'Mac'), /object Object/);
+	});
+
 	it('versione incompatibile e macchina spenta sono due frasi diverse', () => {
 		overwriteGetLocale(() => 'it');
 		const incompatible = linkErrorText('version_incompatible', 'Mac');
