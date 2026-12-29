@@ -19,7 +19,7 @@
 
 import { m } from '#lib/paraglide/messages.js';
 import { MAIN_LANE_ID } from '#lib/types/lanes.ts';
-import type { Project } from './projects.svelte';
+import { projectStore, type Project } from './projects.svelte';
 import { quotaStore } from './quota.svelte';
 import { taskStore, type StudioTask, type TaskSchedule } from './tasks.svelte';
 import { scheduleStore } from './schedule.svelte';
@@ -97,7 +97,9 @@ class ScheduleRunner {
 				const completions: Array<{ id: string; schedule: TaskSchedule }> = [];
 				const before = this.seen.size;
 				for (const project of projects()) {
-					if (!project.canonicalProjectPath) continue;
+					// La coda di un'altra macchina la giudica lei: quota, ruoli e ora
+					// di avvio di questa la segnerebbero «persa» per errore.
+					if (!project.canonicalProjectPath || projectStore.isRemote(project)) continue;
 					const tasks = taskStore.tasksFor(project.canonicalProjectPath);
 					if (!tasks.some((task) => task.schedule)) continue;
 					for (const task of tasks) {

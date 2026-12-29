@@ -127,12 +127,20 @@ export function missedTasks<T extends QueueTask>(tasks: readonly T[]): T[] {
 	return tasks.filter((task) => task.status === 'queued' && task.schedule?.missed === true);
 }
 
-/** Task che aspettano il loro momento (per i conteggi su chip e popover). */
+/**
+ * Task che aspettano il loro momento (per i conteggi su chip e popover). La
+ * replica usa gli stessi id nelle code di tutte le copie: contano una volta
+ * (R-MI-13).
+ */
 export function waitingScheduled<T extends QueueTask>(
 	tasks: readonly T[],
 	stateOf: (task: T) => ScheduleState
 ): T[] {
-	return tasks.filter(
-		(task) => task.status === 'queued' && task.schedule && !task.schedule.missed && stateOf(task) !== 'due'
-	);
+	const seen = new Set<string>();
+	return tasks.filter((task) => {
+		if (task.status !== 'queued' || !task.schedule || task.schedule.missed || seen.has(task.id)) return false;
+		if (stateOf(task) === 'due') return false;
+		seen.add(task.id);
+		return true;
+	});
 }

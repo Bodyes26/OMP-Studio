@@ -201,7 +201,7 @@ export async function renameLane(
 
 	const project = projectStore.projects.find((p) => p.id === projectId);
 	const lane =
-		laneStore.lanes.find((l) => l.projectId === projectId && l.laneId === laneId) ??
+		laneStore.lanesFor(projectId).find((l) => l.laneId === laneId) ??
 		(project?.lane.laneId === laneId ? project.lane : null);
 
 	const isLab = lane?.kind === 'lab' || Boolean(project?.labDraft);

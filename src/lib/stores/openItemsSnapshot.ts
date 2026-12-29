@@ -24,12 +24,16 @@ export function collectLocalOpenItems(projects: Project[]): OpenItemsProject[] {
 			// Senza record nel registro (progetto mai passato dalle corsie) vale
 			// la corsia mostrata: è l'unica di cui si sa qualcosa.
 			const lanes = stored.length > 0 || !project ? stored : [project.lane];
-			return lanes.map((lane) => ({
-				laneId: lane.laneId,
-				title: lane.title,
-				openFiles: lane.openFiles,
-				activeFile: lane.activeFile
-			}));
+			// Chiudere una corsia conserva i suoi file nel record per la
+			// riapertura: finche' e' chiusa non sono «gia' aperti» per nessuno.
+			return lanes
+				.filter((lane) => lane.status !== 'closed' && lane.status !== 'archived')
+				.map((lane) => ({
+					laneId: lane.laneId,
+					title: lane.title,
+					openFiles: lane.openFiles,
+					activeFile: lane.activeFile
+				}));
 		},
 		activeLaneFor: (projectId) => {
 			const project = projects.find((candidate) => candidate.id === projectId);

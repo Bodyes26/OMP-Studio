@@ -99,9 +99,12 @@
 	});
 
 	const peerGroups = $derived.by(() => {
+		// Il gruppo elenca i rami presenti solo altrove: quelli che ci sono
+		// anche qui stanno gia' nell'elenco locale.
+		const here = new Set((overview?.branches ?? []).map((branch) => branch.name));
 		const byBranch = new Map<string, PeerBranchInput[]>();
 		for (const peer of peers) {
-			if (!matches(peer.branch, null)) continue;
+			if (here.has(peer.branch) || !matches(peer.branch, null)) continue;
 			const list = byBranch.get(peer.branch);
 			if (list) list.push(peer);
 			else byBranch.set(peer.branch, [peer]);

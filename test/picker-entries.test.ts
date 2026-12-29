@@ -42,6 +42,14 @@ describe('Elenco unico del selettore (R-MI-21)', () => {
 		assert.equal(entries[0].copies.length, 2);
 	});
 
+	it('due cloni dello stesso repository in barra restano due voci (RV-F2)', () => {
+		const key = pickerKey('maurizio/sito', 'sito');
+		const tile = (id: string) => ({ id, key, name: id, label: null, hue: null, diverged: false, copies: [copy('local', 'open')] });
+		const entries = buildPickerEntries([tile('t1'), tile('t2')], [], []);
+		assert.deepEqual(entries.map((entry) => entry.tileId), ['t1', 't2']);
+		assert.equal(new Set(entries.map((entry) => entry.key)).size, 2);
+	});
+
 	it('la stessa macchina non compare due volte', () => {
 		const key = pickerKey(null, 'x');
 		const entries = buildPickerEntries(

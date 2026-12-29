@@ -65,8 +65,11 @@ export function buildPickerEntries(
 ): PickerEntry[] {
 	const byKey = new Map<string, PickerEntry>();
 	for (const tile of tiles) {
-		byKey.set(tile.key, {
-			key: tile.key,
+		// Due cloni dello stesso repository sulla stessa macchina sono due
+		// tessere (RV-F2): la seconda non deve coprire la prima.
+		const key = byKey.has(tile.key) ? `${tile.key}#${tile.id}` : tile.key;
+		byKey.set(key, {
+			key,
 			name: tile.name,
 			label: tile.label,
 			hue: tile.hue,

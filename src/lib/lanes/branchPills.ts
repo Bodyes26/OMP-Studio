@@ -38,6 +38,22 @@ export interface PeerBranchInput {
 	onlyPeer?: boolean;
 }
 
+/**
+ * Rami in uso sulla copia di un'altra macchina. Il registro dell'host porta
+ * anche le corsie chiuse: di la' non sono piu' in barra e qui non devono
+ * tornarci come rami solo-peer (RAM-005, RAM-017).
+ */
+export function peerLaneBranches(
+	copy: { machineId: string; machineName: string; online: boolean; projectId: string },
+	lanes: readonly Pick<PillLaneInput, 'laneId' | 'branch' | 'status'>[]
+): PeerBranchInput[] {
+	return lanes.flatMap((lane) =>
+		!lane.branch || lane.status === 'archived' || lane.status === 'closed'
+			? []
+			: [{ ...copy, branch: lane.branch, laneId: lane.laneId }]
+	);
+}
+
 export interface BranchPrefInput {
 	pinned?: boolean;
 	pinOrder?: number;

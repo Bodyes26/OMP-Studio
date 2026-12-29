@@ -237,8 +237,8 @@ export class LaneOrchestrator {
 	 * `handleTerminalState`, per corsia.
 	 */
 	async saveLaneSnapshot(project: Project): Promise<void> {
-		const existing = laneStore.lanes.find(
-			(l) => l.projectId === project.id && l.laneId === project.lane.laneId
+		const existing = laneStore.lanesFor(project.id as ProjectId).find(
+			(l) => l.laneId === project.lane.laneId
 		);
 		if (existing) {
 			// PERF-020: un cambio corsia senza modifiche a tab e superficie non

@@ -633,6 +633,10 @@
 		}
 	}
 
+	/** Finder e terminale di sistema vedono solo questo disco (R-MI-06, F16). */
+	const localOnly = (items: ContextMenuEntry[]): ContextMenuEntry[] =>
+		backend.machine === LOCAL_MACHINE ? items : [];
+
 	function revealPath(targetRel: string) {
 		const full = joinProjectPath(projectPath, targetRel);
 		void revealItemInDir(full);
@@ -915,12 +919,12 @@
 				icon: IconCopy,
 				run: () => void copyText(fullPath)
 			},
-			{
+			...localOnly([{
 				kind: 'item',
 				label: revealLabel,
 				icon: revealIcon,
 				run: () => revealPath(path)
-			}
+			}])
 		];
 	}
 
@@ -1008,12 +1012,12 @@
 				icon: IconRefresh,
 				run: () => void loadEntries(true)
 			},
-			{
+			...localOnly([{
 				kind: 'item',
 				label: m.file_tree_menu_open_terminal(),
 				icon: IconTerminal,
 				run: () => void openInTerminal(relPath)
-			},
+			}]),
 			{ kind: 'separator' },
 			...pathCopyItems(relPath, fullPath, IconFolderOpen),
 			...renameTrashItems()
@@ -1044,18 +1048,20 @@
 				icon: IconCopy,
 				run: () => void copyText(projectPath)
 			},
-			{
-				kind: 'item',
-				label: revealLabel,
-				icon: IconFolderOpen,
-				run: () => revealPath('')
-			},
-			{
-				kind: 'item',
-				label: m.file_tree_menu_open_terminal(),
-				icon: IconTerminal,
-				run: () => void openInTerminal('')
-			}
+			...localOnly([
+				{
+					kind: 'item',
+					label: revealLabel,
+					icon: IconFolderOpen,
+					run: () => revealPath('')
+				},
+				{
+					kind: 'item',
+					label: m.file_tree_menu_open_terminal(),
+					icon: IconTerminal,
+					run: () => void openInTerminal('')
+				}
+			])
 		];
 
 		contextMenu.open(event, {
@@ -1373,12 +1379,12 @@
 		);
 
 		if (res.is_dir) {
-			items.push({
+			items.push(...localOnly([{
 				kind: 'item',
 				label: m.file_tree_menu_open_terminal(),
 				icon: IconTerminal,
 				run: () => void openInTerminal(res.path)
-			});
+			}]));
 		}
 
 		contextMenu.open(event, {

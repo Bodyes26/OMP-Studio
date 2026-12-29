@@ -1241,9 +1241,7 @@
 			<!-- Con una tessera sola, le corsie da contare sono quelle di tutte le
 			     copie: la locale dal `laneStore`, le remote dallo snapshot della
 			     loro macchina (R-MI-12). -->
-			{@const copyLanes = [p, ...otherCopies].flatMap((copy) => copy === p
-				? laneStore.lanesFor(p.id as ProjectId)
-				: (linkStore.hosts[copy.machineId ?? '']?.lanes ?? []).filter((lane) => lane.projectId === copy.hostProjectId))}
+			{@const copyLanes = [p, ...otherCopies].flatMap((copy) => laneStore.lanesFor(copy.id as ProjectId))}
 			{@const secondaryLanes = copyLanes.filter((l) => l.laneId !== MAIN_LANE_ID && l.status !== 'archived' && l.status !== 'closed')}
 			{@const gitLanesCount = secondaryLanes.filter((l) => l.kind !== 'lab').length}
 			{@const labLanesCount = secondaryLanes.filter((l) => l.kind === 'lab').length}

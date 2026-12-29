@@ -17,7 +17,7 @@
 	import { gitApiFor, isGitOpError } from '#lib/git/api.ts';
 	import { deleteBranchFlow } from '#lib/git/branchDelete.ts';
 	import { checkBranchDeleteConsent } from '#lib/git/branchDeleteGuard.ts';
-	import { buildBranchPills, type BranchPill, type PeerBranchInput } from '#lib/lanes/branchPills.ts';
+	import { buildBranchPills, peerLaneBranches, type BranchPill, type PeerBranchInput } from '#lib/lanes/branchPills.ts';
 	import { gitStateStore } from '#lib/stores/gitState.svelte.ts';
 	import { copySyncStore } from '#lib/stores/copySync.svelte.ts';
 	import { machineName, provenance } from '#lib/stores/projectMachines.svelte.ts';
@@ -216,17 +216,10 @@
 		const entries: PeerBranchInput[] = [];
 		for (const copy of copies) {
 			if (copy.project.id === project.id) continue;
-			for (const lane of laneStore.lanesFor(copy.project.id as ProjectId)) {
-				if (!lane.branch || lane.status === 'archived') continue;
-				entries.push({
-					branch: lane.branch,
-					machineId: copy.machineId,
-					machineName: copy.name,
-					online: copy.online,
-					projectId: copy.project.id,
-					laneId: lane.laneId
-				});
-			}
+			entries.push(...peerLaneBranches(
+				{ machineId: copy.machineId, machineName: copy.name, online: copy.online, projectId: copy.project.id },
+				laneStore.lanesFor(copy.project.id as ProjectId)
+			));
 		}
 		try {
 			for (const branch of copySyncStore.pendingBranches(project)) {

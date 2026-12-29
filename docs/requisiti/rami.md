@@ -84,6 +84,7 @@ Utente, 2026-12-13, domanda dedicata via `ask` (punto 8), tutte confermate:
 
 | Data | Requisiti | Scenario | Esito | Prova |
 |---|---|---|---|
+| 2026-12-29 | RAM-005, RAM-017 | Ramo chiuso o archiviato sul Mac: nella barra del PC resta solo il ramo ancora aperto | superata nella logica; non provata fra i due computer | `test/branch-pills.test.ts` |
 | 2026-12-29 | RAM-005 | Ramo eliminato sul Mac mentre cade il collegamento con il PC: alla riconnessione l'elenco sul PC non lo mostra più | superata con IPC simulato; non provata fra i due computer | `test/branch-link-recovery.test.ts` |
 | 2026-12-28 | RAM-028 | Push su un progetto, passaggio a un altro e ritorno: pulsanti fermi e «Push in corso», poi esito; push concluso altrove; pull fallito con dettaglio | superata nel browser con IPC simulato; non eseguito un push reale | App su Vite, `gitWork.svelte.ts`, `GitActivity.svelte`. |
 | 2026-12-25 | RAM-015, RAM-016 | Un file locale copiato nella corsia e poi modificato: la rimozione lo elenca e si ferma, con la conferma procede; anche il rifiuto dalla revisione chiede conferma | superata nel backend su repository temporaneo; dialogo di revisione non provato nell'app | `cargo test --lib`, `copia_allowlist_modificata_chiede_conferma_prima_della_rimozione` |

@@ -1954,8 +1954,10 @@
 					await navigator.clipboard.writeText(joinProjectPath(projectPath, tabPath));
 				}
 			},
-			{
-				kind: 'item',
+			// Il file manager vede solo questo disco: assente sui progetti
+			// remoti (R-MI-06, F16).
+			...(backend.machine === LOCAL_MACHINE ? [{
+				kind: 'item' as const,
 				label: revealLabel,
 				icon: IconFolderOpen,
 				run: async () => {
@@ -1965,7 +1967,7 @@
 						console.error(m.ui_editor_impossibile_mostrare_il_file_nel_file_manager_f718(), error);
 					}
 				}
-			},
+			}] : []),
 			{ kind: 'separator' },
 			{
 				kind: 'item',

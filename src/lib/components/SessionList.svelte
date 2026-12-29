@@ -400,7 +400,7 @@
 				const signature = hostHistorySignature(event.payload.state);
 				const changed = hostRevisions.get(machine) !== signature;
 				hostRevisions.set(machine, signature);
-				if (changed && machine !== backend.machine) void loadSessions();
+				if (changed) void loadSessions();
 			}
 		).then((off) => {
 			if (disposed) off();

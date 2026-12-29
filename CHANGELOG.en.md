@@ -41,6 +41,13 @@ released: items are closed into a version via `npm run release -- <version>`.
 ### Fixed
 
 - **Machines: Fewer requests while idle** — When project copies and open tabs stay the same, Studio avoids repeating Git checks in chat and sending the same file list to the other computer (PERF-003, PERF-004).
+- **Machines: Closed branches staying in the bar** — A branch closed on one computer no longer shows up in the other computer's branch bar (RAM-005, RAM-017).
+- **Machines: Correct counts and open items** — A project tile counts the branches of every computer, files of a closed branch no longer show as “already open” elsewhere, and a scheduled task present on two computers counts once (R-MI-12, R-MI-13, IMP-011).
+- **Machines: Reset tasks marked as missed** — A computer no longer judges scheduled tasks in another computer's queue using its own quota.
+- **Machines: “Other machines” without duplicates** — In the branch list, that group only shows branches you don't have here (RAM-017).
+- **Machines: No impossible menu actions** — Files on another computer no longer offer “Show in folder” and “Open in terminal”, which acted on this one (R-MI-06).
+- **Machines: History stays current** — While you view a project on the other computer, its new sessions appear in the history by themselves.
+- **Projects: Two folders of the same repository** — When both are in the bar, the project picker now lists both (R-MI-21).
 - **Machines: Deleted branches staying in the list** — If the link drops while a branch changes on the other computer, the branch list now updates by itself on reconnection (RAM-005).
 - **Notifications: Toasts that never went away** — After you closed a notice with the X, the following ones could stay on screen forever. The timer now always restarts.
 - **Machines: Readable errors from the other computer** — When an action fails on the other computer you see the reason instead of “[object Object]” (R-MI-79).

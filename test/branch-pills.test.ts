@@ -4,7 +4,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildBranchPills, type PillLaneInput } from '../src/lib/lanes/branchPills.ts';
+import { buildBranchPills, peerLaneBranches, type PillLaneInput } from '../src/lib/lanes/branchPills.ts';
 import type { BranchInfo, BranchOverview } from '../src/lib/git/api.ts';
 
 const NOW = 1_800_000_000_000;
@@ -249,6 +249,25 @@ describe('pill dei rami', () => {
 		assert.equal(peer.placement, 'none');
 		assert.deepEqual(peer.peers.map((entry) => entry.machineName), ['Mac di Tizio']);
 		assert.ok(pills.visible.some((pill) => pill.name === 'fix/solo-mac'));
+	});
+
+	it('un ramo chiuso o archiviato sull\'altra macchina non compare nella barra di questa', () => {
+		const copy = { machineId: 'mac-1', machineName: 'Mac', online: true, projectId: 'mac-1::p' };
+		const pills = buildBranchPills({
+			overview: overview([branch('main', { isDefault: true })]),
+			lanes: [lane('main', 'main')],
+			activeLaneId: 'main',
+			peers: peerLaneBranches(copy, [
+				lane('main', 'main'),
+				lane('wt-14', 'ramo-2', { status: 'closed' }),
+				lane('wt-16', 'ramo-4', { status: 'archived' }),
+				lane('wt-17', 'ramo-vivo')
+			]),
+			now: NOW
+		});
+
+		assert.deepEqual(pills.all.map((pill) => pill.name), ['main', 'ramo-vivo']);
+		assert.equal(pills.all[1].peers[0].laneId, 'wt-17');
 	});
 
 	it('un ramo chiuso nella barra non torna per recente o worktree finche\' non lo si riapre', () => {

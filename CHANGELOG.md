@@ -41,6 +41,13 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ### Fixed
 
 - **Macchine: Meno richieste a riposo** — Quando le copie di un progetto e le schede aperte non cambiano, Studio evita di ripetere i controlli Git della chat e di reinviare all'altro computer lo stesso elenco di file (PERF-003, PERF-004).
+- **Macchine: Rami chiusi che restavano in barra** — Un ramo chiuso su un computer non compare più nella barra dei rami dell'altro (RAM-005, RAM-017).
+- **Macchine: Conteggi e aperture corretti** — La tessera di un progetto conta i rami di tutti i computer, i file di un ramo chiuso non risultano più «già aperti» altrove e un task programmato presente su due computer conta una volta sola (R-MI-12, R-MI-13, IMP-011).
+- **Macchine: Task al reset segnati come persi** — Un computer non giudica più i task programmati nella coda di un altro usando la propria quota.
+- **Macchine: «Altre macchine» senza doppioni** — Nell'elenco dei rami quel gruppo mostra solo i rami che qui non hai (RAM-017).
+- **Macchine: Menu senza azioni impossibili** — Sui file di un altro computer non compaiono più «Mostra nella cartella» e «Apri nel terminale», che agivano su questo (R-MI-06).
+- **Macchine: Storico aggiornato** — Mentre guardi un progetto sull'altro computer, le sue nuove sessioni compaiono da sole nello storico.
+- **Progetti: Due cartelle dello stesso repository** — Se le hai entrambe in barra, il selettore dei progetti le elenca tutte e due (R-MI-21).
 - **Macchine: Rami eliminati che restavano in elenco** — Se il collegamento cade mentre un ramo cambia sull'altro computer, alla riconnessione l'elenco dei rami si aggiorna da solo (RAM-005).
 - **Notifiche: Toast che non sparivano** — Se chiudevi un avviso con la X, quelli dopo potevano restare a schermo per sempre. Ora il tempo riparte sempre.
 - **Macchine: Errori leggibili dall'altro computer** — Quando un'azione non riesce sull'altro computer vedi il motivo, non più «[object Object]» (R-MI-79).
