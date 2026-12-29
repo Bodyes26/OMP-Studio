@@ -34,6 +34,7 @@ import type { QuotaReport, QuotaLimit } from '#lib/stores/quota.svelte.ts';
 import { m } from '#lib/paraglide/messages.js';
 import { isAskFormDraft, type AskFormRequest, type FormBlock } from '#lib/agent/askForm.ts';
 import type { LaneStateSummary } from '#lib/backend/host.ts';
+import type { LaneStatus } from '#lib/types/lanes.ts';
 
 /** Il relay conta i byte, non le unita' UTF-16. */
 const utf8 = new TextEncoder();
@@ -60,6 +61,8 @@ export interface LaneInput {
 	title?: string;
 	surface?: 'gui' | 'terminal';
 	kind?: 'main' | 'worktree' | 'lab' | 'git';
+	/** Lo store conserva anche le corsie finite: il telefono vede solo le aperte (R-REM-40). */
+	status?: LaneStatus;
 	agentState?: RemoteAgentState | string;
 }
 
@@ -201,13 +204,10 @@ function resolveSession(
 }
 
 function resolveLanes(input: BuildHostStateInput, projectId: string): LaneInput[] {
-	if (input.lanesForProject) {
-		return input.lanesForProject(projectId);
-	}
-	if (input.lanes) {
-		return input.lanes.filter((l) => l.projectId === projectId);
-	}
-	return [];
+	const lanes = input.lanesForProject
+		? input.lanesForProject(projectId)
+		: (input.lanes ?? []).filter((lane) => lane.projectId === projectId);
+	return lanes.filter((lane) => lane.status !== 'archived' && lane.status !== 'closed');
 }
 
 function activityFromSession(session: SessionInput | undefined) {

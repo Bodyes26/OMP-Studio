@@ -31,6 +31,24 @@ describe('buildHostState projection', () => {
 		assert.equal(lanes[2].kind, 'lab');
 	});
 
+	it('publishes only open lanes, not archived or closed ones (R-REM-40)', () => {
+		const state = buildHostState({
+			projects: [{ id: 'p1', name: 'Project 1' }],
+			lanes: [
+				{ projectId: 'p1', laneId: 'main', kind: 'main', status: 'active' },
+				{ projectId: 'p1', laneId: 'open', kind: 'git', status: 'active' },
+				{ projectId: 'p1', laneId: 'review', kind: 'git', status: 'review_ready' },
+				{ projectId: 'p1', laneId: 'conflict', kind: 'git', status: 'conflict' },
+				{ projectId: 'p1', laneId: 'old-git', kind: 'git', status: 'archived' },
+				{ projectId: 'p1', laneId: 'old-lab', kind: 'lab', status: 'closed' }
+			]
+		});
+		assert.deepEqual(
+			state.projects[0].lanes.map((lane) => lane.id),
+			['main', 'open', 'review', 'conflict']
+		);
+	});
+
 	it('maps agent states including background and offline', () => {
 		assert.equal(mapAgentState(null), 'offline');
 		assert.equal(mapAgentState({ isOpen: false }), 'offline');

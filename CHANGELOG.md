@@ -37,6 +37,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Composer: Righe sempre alla stessa distanza** — Quando inserisci un comando con `/`, un file o un allegato, lo spazio tra le righe non aumenta più, in chat e nel companion (CMP-087).
 - **Chat: Avvisi solo quando serve** — L'avviso a fine risposta compare per una verifica fallita e non risolta, una domanda scaduta o qualcosa che l'agente ti segnala. Una verifica solo citata in uno script o in una ricerca non lo fa più comparire (Gate R40).
 - **Notifiche: Nuovi toast** — Toast e avvisi sopra il composer hanno un solo stile e si impilano: vedi il più recente, gli altri spuntano dietro e col puntatore si apre tutto. Lo sfondo a puntini si ritira con il tempo che resta, da 3 a 5 secondi. Si vedono anche sopra le finestre aperte (GRA-025).
+- **Remote: Solo i rami aperti** — Sul telefono l'elenco di un progetto mostra solo i rami aperti in Studio, non più quelli archiviati o chiusi (R-REM-40).
 - **Macchine: Meno avvisi di connessione** — Se l'altro computer cade o torna in linea mentre non ci lavori, non compare più nulla. Se cade durante un lavoro, lo dice solo la sua chat dopo 30 secondi, e l'avviso sparisce quando torna (R-MI-51, IMP-008).
 - **Companion: L'esito in una riga** — Accanto ai progetti da leggere vedi l'inizio della risposta dell'agente, non più l'avviso di fine turno. Vale anche per il riepilogo sul telefono (CPN-008).
 

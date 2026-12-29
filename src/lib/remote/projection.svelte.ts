@@ -156,6 +156,7 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 			title: l.title,
 			surface: l.surface,
 			kind: l.kind,
+			status: l.status,
 			agentState: l.agentState
 		})));
 

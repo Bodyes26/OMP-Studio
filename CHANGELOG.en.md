@@ -37,6 +37,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Composer: Consistent line spacing** — Adding a `/` command, a file or an attachment no longer increases the space between lines, in chat and in the companion (CMP-087).
 - **Chat: Warnings only when needed** — The warning at the end of a reply appears for a failed check left unresolved, a question that timed out, or something the agent flags. A check merely mentioned in a script or a search no longer triggers it (Gate R40).
 - **Notifications: New toasts** — Toasts and notices above the composer share one style and stack up: you see the latest, the others peek out behind it, and pointing at them opens them all. The dotted background shrinks with the time left, from 3 to 5 seconds. They also show above open windows (GRA-025).
+- **Remote: Only open branches** — On your phone, a project lists only the branches open in Studio, no longer the archived or closed ones (R-REM-40).
 - **Machines: Fewer connection notices** — When your other computer drops or comes back while you aren't working on it, nothing appears. If it drops during work, only its chat says so after 30 seconds, and the notice goes away when it returns (R-MI-51, IMP-008).
 - **Companion: The outcome in one line** — Next to projects to read you see the beginning of the agent's reply instead of the end-of-turn warning. The summary on your phone does the same (CPN-008).
 
