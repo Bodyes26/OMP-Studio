@@ -13,6 +13,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Added
 
+- **Settings: Local intelligence on Mac** — On compatible Macs, use Apple Intelligence for lane and prototype names, task and session titles, and chat classification and rewriting. Choose Automatic, omp only or Local only under Background jobs (LOC-001…003). <!-- mostra: settings/backgroundJobs -->
+
 - **Questions: Answer later** — If you close Studio while a question is waiting, the form reopens by itself when you resume the session. The last unanswered question also has an “Answer now” button (ASK-033, ASK-034).
 - **Design: Watch a board take shape** — While the agent works, the parts still to be written are stone made of characters, in their real position, and are uncovered when they actually arrive. You see which part is being written and when the version is finished, even if the agent stops to ask you a question; until then it can't be approved (SD-031).
 - **Design: Several agents on one board** — The agent can hand different boards, or different parts of the same board, to several subagents at once: everything lands in the same version. An agent about to overwrite another's work is stopped (SD-035).

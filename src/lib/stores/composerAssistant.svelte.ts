@@ -7,6 +7,7 @@
  * totali dell'agente principale (CMP-057), cosi' non vengono contati due volte.
  */
 import { loadSharedSettings } from './sharedSettings';
+import { localIntelligence } from './localIntelligence.svelte.ts';
 import type { Store } from '@tauri-apps/plugin-store';
 
 export type AssistantRewriteMode = 'off' | 'manual' | 'complex' | 'always';
@@ -261,7 +262,8 @@ export function parseAssistantState(value: unknown): AssistantPersistedState {
  */
 export function resolveEffectiveAssistant(
 	config: AssistantGlobalConfig,
-	override?: AssistantProjectOverride
+	override?: AssistantProjectOverride,
+	local = false
 ): AssistantEffectiveSettings {
 	const advanced = config.mode === 'advanced';
 	const classifier = advanced ? config.classifierModel : config.sharedModel;
@@ -272,8 +274,8 @@ export function resolveEffectiveAssistant(
 	const rawRewrite = override?.rewrite ?? config.rewrite;
 	const level = override?.level ?? config.level;
 	return {
-		classify: rawClassify && classifier !== '',
-		rewrite: rawRewrite !== 'off' && rewriter !== '' ? rawRewrite : 'off',
+		classify: rawClassify && (local || classifier !== ''),
+		rewrite: local || rewriter !== '' ? rawRewrite : 'off',
 		level,
 		classifier: classifier || '',
 		rewriter: rewriter || '',
@@ -382,7 +384,7 @@ class ComposerAssistantStore {
 
 	/** Valori effettivi per un progetto: override locali sopra il globale. */
 	forProject(projectId: string): AssistantEffectiveSettings {
-		return resolveEffectiveAssistant(this.config, this.projects[projectId]);
+		return resolveEffectiveAssistant(this.config, this.projects[projectId], localIntelligence.mode !== 'omp');
 	}
 
 	/**
@@ -470,7 +472,7 @@ class ComposerAssistantStore {
 
 	/** Almeno una funzione e' attiva e configurata con un modello. */
 	globalFeatureActive(): boolean {
-		return assistantFeatureActive(resolveEffectiveAssistant(this.config));
+		return assistantFeatureActive(resolveEffectiveAssistant(this.config, undefined, localIntelligence.mode !== 'omp'));
 	}
 
 	/**

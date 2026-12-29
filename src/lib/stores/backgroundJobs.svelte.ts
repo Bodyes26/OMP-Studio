@@ -11,6 +11,7 @@
  */
 
 import { invoke, listen } from '#lib/backend/ipc.ts';
+import { localIntelligence } from './localIntelligence.svelte.ts';
 import { m } from '#lib/paraglide/messages.js';
 import { untrack } from 'svelte';
 import { settingsStore, type BackgroundJobId } from './settings.svelte';
@@ -493,7 +494,8 @@ function scheduleStartupUpdateCheck(): void {
 	window.addEventListener('studio-active-session-ready', fire, { once: true });
 }
 
-function getQuotaGate(jobId: BackgroundJobId): QuotaGateResult {
+function getQuotaGate(jobId: BackgroundJobId, forOmp = false): QuotaGateResult {
+	if (!forOmp && localIntelligence.mode !== 'omp') return { paused: false, quota: null };
 	if (jobId !== 'taskTitles' && jobId !== 'sessionTitles') {
 		return { paused: false, quota: null };
 	}
@@ -514,6 +516,7 @@ function getQuotaGate(jobId: BackgroundJobId): QuotaGateResult {
 }
 
 async function runTitleGeneration(options: {
+	job: 'taskTitles' | 'sessionTitles';
 	prompt: string;
 	model: string | undefined;
 	jobId: string;
@@ -530,13 +533,22 @@ async function runTitleGeneration(options: {
 	let title: string | null = null;
 	let wasCancelled = false;
 	try {
-		title = await invoke<string | null>('generate_task_title', {
+		const local = await localIntelligence.generate({
+			kind: options.merged ? 'merged' : 'title',
 			prompt: options.prompt,
-			model: options.model || null,
-			jobId: options.jobId,
-			projectPath: options.projectPath,
-			...(options.merged !== undefined ? { merged: options.merged } : {})
+			jobId: options.jobId
 		});
+		if (local !== undefined) {
+			title = local;
+		} else if (!getQuotaGate(options.job, true).paused) {
+			title = await invoke<string | null>('generate_task_title', {
+				prompt: options.prompt,
+				model: options.model || null,
+				jobId: options.jobId,
+				projectPath: options.projectPath,
+				...(options.merged !== undefined ? { merged: options.merged } : {})
+			});
+		}
 	} catch (err) {
 		if (String(err).toLowerCase().includes('cancel')) {
 			wasCancelled = true;
@@ -615,6 +627,7 @@ async function executeTaskTitles(): Promise<boolean> {
 	const { title, wasCancelled } = await runTitleGeneration({
 		prompt,
 		model: jobModel || undefined,
+		job: 'taskTitles',
 		jobId: `task_title_${taskId}_${Date.now()}`,
 		projectPath: projectForTitle,
 		claimId,
@@ -689,6 +702,7 @@ async function executeSessionTitles(): Promise<boolean> {
 	const { title, wasCancelled } = await runTitleGeneration({
 		prompt,
 		model: jobModel || undefined,
+		job: 'sessionTitles',
 		jobId: `session_title_${item.sessionId}_${Date.now()}`,
 		projectPath: item.projectPath ?? null,
 		claimId,

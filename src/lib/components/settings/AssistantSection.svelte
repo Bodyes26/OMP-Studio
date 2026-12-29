@@ -10,6 +10,7 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { i18n } from '#lib/i18n/i18n.svelte.ts';
 	import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
+	import { localIntelligence } from '#lib/stores/localIntelligence.svelte.ts';
 	import {
 		assistantSettings,
 		REWRITE_MODES,
@@ -72,16 +73,23 @@
 		)
 	);
 
+	// Con l'intelligenza locale attiva (automatica o solo locale) la chat parte
+	// anche senza un modello omp: l'avviso riguarda solo chi usa omp.
+	const localHandlesChat = $derived(localIntelligence.available && localIntelligence.mode !== 'omp');
 	const missingSharedModel = $derived(
-		config.mode === 'shared' &&
+		!localHandlesChat &&
+			config.mode === 'shared' &&
 			config.sharedModel === '' &&
 			(config.classify || config.rewrite !== 'off')
 	);
 	const missingClassifier = $derived(
-		config.mode === 'advanced' && config.classify && config.classifierModel === ''
+		!localHandlesChat && config.mode === 'advanced' && config.classify && config.classifierModel === ''
 	);
 	const missingRewriter = $derived(
-		config.mode === 'advanced' && config.rewrite !== 'off' && config.rewriterModel === ''
+		!localHandlesChat &&
+			config.mode === 'advanced' &&
+			config.rewrite !== 'off' &&
+			config.rewriterModel === ''
 	);
 
 	function kindLabel(kind: 'classify' | 'rewrite'): string {

@@ -14,6 +14,7 @@
 		type AssistantEffectiveSettings
 	} from '#lib/stores/composerAssistant.svelte.ts';
 	import { runPromptHelper } from '#lib/agent/promptHelper.ts';
+	import { localIntelligence } from '#lib/stores/localIntelligence.svelte.ts';
 	import {
 		LONG_MESSAGE_CHARS,
 		parsePromptIntent,
@@ -79,7 +80,7 @@
 			: error instanceof Error && error.name === 'AbortError';
 	}
 
-	const contextKey = $derived(`${projectId}\u0000${session.machineId ?? ''}\u0000${session.sessionKey ?? ''}`);
+	const contextKey = $derived(`${projectId}\u0000${session.machineId ?? ''}\u0000${session.sessionKey ?? ''}\u0000${localIntelligence.mode}`);
 
 	// Stato di attesa dell'invio (classificazione o riscrittura automatica).
 	let pendingSubmit = $state(false);
@@ -215,7 +216,7 @@
 		const fallback = settings.classifier ? settings.classifierFallback : '';
 		return promptCacheKey({
 			projectId,
-			machineId: session.machineId ?? '',
+			machineId: `${session.machineId ?? ''}:${localIntelligence.mode}`,
 			kind: 'classify',
 			text: input,
 			model,
@@ -228,7 +229,7 @@
 		const fallback = settings.rewriter ? settings.rewriterFallback : '';
 		return promptCacheKey({
 			projectId,
-			machineId: session.machineId ?? '',
+			machineId: `${session.machineId ?? ''}:${localIntelligence.mode}`,
 			kind: 'rewrite',
 			text: base,
 			model,
@@ -324,7 +325,7 @@
 	}
 
 	function autoRewriteApplies(settings: AssistantEffectiveSettings, body: string): boolean {
-		if (settings.rewrite === 'off' || !rewritePrimary(settings)) return false;
+		if (settings.rewrite === 'off') return false;
 		if (settings.rewrite === 'always') return true;
 		if (settings.rewrite === 'complex') return body.trim().length > LONG_MESSAGE_CHARS;
 		return false;
@@ -433,7 +434,7 @@
 		if (level === 'O' || !review.active) return;
 		const settings = assistantSettings.forProject(projectId);
 		const model = rewritePrimary(settings);
-		if (!model) {
+		if (settings.rewrite === 'off') {
 			review.pending = null;
 			return;
 		}
@@ -589,7 +590,7 @@
 		if (!trimmed) return;
 		if (pendingSubmit) cancelPending();
 		const settings = assistantSettings.forProject(projectId);
-		if (settings.rewrite === 'off' || !rewritePrimary(settings)) return;
+		if (settings.rewrite === 'off') return;
 		const directive = parseRewriteDirective(trimmed);
 		if (directive?.kind === 'bypass') return;
 		let base = trimmed;
@@ -645,7 +646,7 @@
 		}
 		if (directive?.kind === 'level') {
 			const settingsNow = assistantSettings.forProject(projectId);
-			if (settingsNow.rewrite === 'off' || !rewritePrimary(settingsNow)) return false;
+			if (settingsNow.rewrite === 'off') return false;
 			const target = directive.body || (review.active ? review.original : lastDraftText);
 			if (!target.trim()) return true;
 			if (directive.body || target !== current) replaceFromAssist(target);
@@ -660,7 +661,7 @@
 
 		const parsed = parsePromptIntent(current);
 		const settings = assistantSettings.forProject(projectId);
-		const canClassify = settings.classify && classifyPrimary(settings) !== '';
+		const canClassify = settings.classify;
 
 		if (parsed.kind === 'schedule') {
 			clearDebounce();
@@ -717,7 +718,7 @@
 		if (!trimmed) return;
 		const parsed = parsePromptIntent(trimmed);
 		const settings = assistantSettings.forProject(projectId);
-		const canClassify = settings.classify && classifyPrimary(settings) !== '';
+		const canClassify = settings.classify;
 
 		if (parsed.kind === 'schedule') {
 			const handleKey = contextKey + '\u0000' + draft;

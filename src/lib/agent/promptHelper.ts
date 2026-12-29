@@ -10,6 +10,7 @@
 import { randomUUID } from '../utils/randomId.ts';
 import { invoke, LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
 import { assistantSettings } from '#lib/stores/composerAssistant.svelte.ts';
+import { localIntelligence } from '#lib/stores/localIntelligence.svelte.ts';
 
 export type PromptHelperKind = 'classify' | 'rewrite' | 'prepare';
 export type PromptHelperLevel = 'A' | 'B' | 'C';
@@ -59,28 +60,30 @@ export async function runPromptHelper(args: PromptHelperArgs): Promise<string> {
 
 	const model = args.model.trim();
 	const fallback = args.fallback.trim();
-	if (!model && !fallback) {
-		throw new Error('prompt-helper: no model configured');
-	}
 	const machine = (args.machineId || LOCAL_MACHINE) as MachineId;
 	const jobId = newJobId();
+	let activeMachine = LOCAL_MACHINE;
 
-	const request = invoke<PromptHelperResponse>(
-		'run_prompt_helper',
-		{
-			kind: args.kind,
-			text,
-			model,
-			fallback,
-			level: args.level,
-			jobId
-		},
-		{ machine }
-	);
+	async function generate(): Promise<PromptHelperResponse> {
+		if (args.kind !== 'prepare' && localIntelligence.mode !== 'omp') {
+			const output = await localIntelligence.generate({
+				kind: args.kind, prompt: text, level: args.level, jobId
+			});
+			if (args.signal.aborted) throw abortError();
+			if (output === null) throw new Error('prompt-helper: local generation unavailable');
+			if (output !== undefined) return { output, model: 'Apple Intelligence' };
+		}
+		if (!model && !fallback) throw new Error('prompt-helper: no model configured');
+		activeMachine = machine;
+		return invoke<PromptHelperResponse>('run_prompt_helper', {
+			kind: args.kind, text, model, fallback, level: args.level, jobId
+		}, { machine });
+	}
+	const request = generate();
 
 	const { promise: aborted, reject: rejectAborted } = Promise.withResolvers<never>();
 	const onAbort = () => {
-		void invoke<boolean>('cancel_prompt_helper', { jobId }, { machine }).catch(() => {});
+		void invoke<boolean>('cancel_prompt_helper', { jobId }, { machine: activeMachine }).catch(() => {});
 		rejectAborted(abortError());
 	};
 	if (args.signal.aborted) {
@@ -96,7 +99,7 @@ export async function runPromptHelper(args: PromptHelperArgs): Promise<string> {
 		if (!output) throw new Error('prompt-helper: empty output');
 		const usedModel =
 			typeof result.model === 'string' && result.model.trim() ? result.model.trim() : model || fallback;
-		const usage = result.usage;
+		const usage = result.usage ?? (usedModel === 'Apple Intelligence' ? { input: 0, output: 0 } : null);
 		if (
 			usage &&
 			Number.isFinite(usage.input) &&
@@ -116,9 +119,7 @@ export async function runPromptHelper(args: PromptHelperArgs): Promise<string> {
 		return output;
 	} catch (error) {
 		if (args.signal.aborted) {
-			// L'annullamento puo' arrivare mentre il backend non ha ancora registrato
-			// il job: il backend conserva l'ordine per l'avvio imminente.
-			void invoke<boolean>('cancel_prompt_helper', { jobId }, { machine }).catch(() => {});
+			// onAbort ha gia' annullato il job sulla macchina che lo stava eseguendo.
 			throw abortError();
 		}
 		throw error;

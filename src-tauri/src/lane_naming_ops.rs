@@ -142,7 +142,7 @@ pub fn clean_label(raw: &str, max_words: usize, max_chars: usize) -> Option<Stri
         })
         .trim();
 
-    if final_clean.is_empty() || final_clean.chars().count() > 24 {
+    if final_clean.is_empty() {
         None
     } else {
         Some(final_clean.to_string())

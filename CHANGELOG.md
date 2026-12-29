@@ -13,6 +13,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Added
 
+- **Impostazioni: Intelligenza locale sul Mac** — Sui Mac compatibili puoi usare Apple Intelligence per nomi di corsie e prototipi, titoli di task e sessioni, classificazione e riscrittura in chat. Scegli Automatica, Solo omp o Solo locale in Processi in background (LOC-001…003). <!-- mostra: settings/backgroundJobs -->
+
 - **Domande: Rispondi più tardi** — Se chiudi Studio con una domanda in attesa, alla ripresa della sessione il modulo si riapre da solo. L'ultima domanda rimasta senza risposta ha anche il pulsante «Rispondi ora» (ASK-033, ASK-034).
 - **Design: La tavola si vede nascere** — Mentre l'agente lavora, le parti ancora da scrivere sono pietra in caratteri nella loro posizione vera e si scoprono quando arrivano davvero. Vedi quale parte sta scrivendo e quando la versione è finita, anche se l'agente si ferma a farti una domanda; fino ad allora non si può approvare (SD-031).
 - **Design: Più agenti sulla stessa tavola** — L'agente può affidare tavole diverse, o parti diverse della stessa tavola, a più subagenti insieme: tutto finisce nella stessa versione. Chi scriverebbe sopra il lavoro di un altro viene fermato (SD-035).

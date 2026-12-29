@@ -259,7 +259,7 @@ static PRE_CANCELLED_JOBS: LazyLock<Mutex<VecDeque<String>>> =
     LazyLock::new(|| Mutex::new(VecDeque::new()));
 const MAX_PRE_CANCELLED_JOBS: usize = 64;
 
-fn take_pre_cancelled_job(job_id: &str) -> bool {
+pub(crate) fn take_pre_cancelled_job(job_id: &str) -> bool {
     let mut pending = PRE_CANCELLED_JOBS
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -292,7 +292,8 @@ pub(crate) fn cancel_background_job(job_id: &str) -> bool {
             }
             pending.push_back(job_id.to_string());
         }
-        false
+        drop(pending);
+        crate::apple_model::cancel(job_id)
     }
 }
 

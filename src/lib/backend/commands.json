@@ -204,6 +204,8 @@
 	"analyze_task_directives_friction": ["routed", "agents"],
 	"generate_prompt_suggestions": ["routed", "agents"],
 	"review_turn": ["routed", "agents"],
+	"local_model_available": ["local", "local"],
+	"generate_local_text": ["local", "local"],
 	"run_prompt_helper": ["routed", "agents"],
 	"capture_request": ["local", "local"],
 	"capture_set_shortcut": ["local", "local"],

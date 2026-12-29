@@ -156,6 +156,8 @@ use directives_ops::{
 };
 mod capture;
 mod prompt_helper_ops;
+mod apple_model;
+mod local_intelligence;
 mod suggestions_ops;
 mod turn_review_ops;
 use suggestions_ops::generate_prompt_suggestions;
@@ -585,6 +587,8 @@ pub fn run() {
             analyze_task_directives_friction,
             generate_prompt_suggestions,
             turn_review_ops::review_turn,
+            local_intelligence::local_model_available,
+            local_intelligence::generate_local_text,
             prompt_helper_ops::run_prompt_helper,
             capture::capture_request,
             capture::capture_set_shortcut,

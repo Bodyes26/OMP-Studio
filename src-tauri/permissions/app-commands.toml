@@ -318,6 +318,8 @@ description = "Generazione dei suggerimenti di risposta nel composer: chiamata e
 commands.allow = [
     "generate_prompt_suggestions",
     "review_turn",
+    "local_model_available",
+    "generate_local_text",
     "run_prompt_helper",
     "cancel_prompt_helper"
 ]
