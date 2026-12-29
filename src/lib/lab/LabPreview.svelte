@@ -39,8 +39,6 @@
 		IconRefresh,
 		IconSparkles,
 		IconWarning,
-		IconCheck,
-		IconClose,
 		IconInspect,
 		IconAreaSelect
 	} from '#lib/icons.ts';
@@ -53,6 +51,7 @@
 	import { rvLift } from '#lib/agent/motion.ts';
 	import { IS_MAC, REVEAL_LABEL } from '#lib/utils/platform.ts';
 	import { letterChordLabel } from '#lib/agent/composerShortcuts.ts';
+	import { NOTICE_MS, noticeDeck } from '#lib/ui/notices.svelte.ts';
 
 	const INSPECT_SHORTCUT = `${letterChordLabel(IS_MAC)}+I`;
 
@@ -156,11 +155,6 @@
 	// Revisioni storiche
 	let isRevisionsOpen = $state(false);
 	let activeRevMessage = $state('');
-
-	// Avviso breve della duplicazione: l'esito dell'esportazione vive nel suo
-	// popover (COM-016), non in questa riga.
-	let labNotice = $state<{ kind: 'success' | 'error'; text: string } | null>(null);
-	let labNoticeTimer: number | null = null;
 
 	// ---- Esportazione (COM-016) -------------------------------------------
 	//
@@ -388,9 +382,6 @@
 	});
 
 	onDestroy(() => {
-		if (labNoticeTimer !== null) {
-			window.clearTimeout(labNoticeTimer);
-		}
 		errorsLinger.dispose();
 	});
 
@@ -685,24 +676,13 @@
 		try {
 			const duplicated = await labApi.duplicate(projectPath, prototypeId);
 			await openLabEntry(projectPath ? projectId : null, duplicated);
-			setLabNotice('success', m.lab_view_duplicate_success({ title: duplicated.title ?? prototypeId }));
+			noticeDeck.show({ tone: 'info', text: m.lab_view_duplicate_success({ title: duplicated.title ?? prototypeId }), duration: NOTICE_MS.brief });
 		} catch (err) {
 			// Il clic deve avere un esito visibile: prima finiva solo in console
 			// e «Duplica» sembrava non fare nulla (S6-12).
 			const message = err instanceof Error ? err.message : String(err);
-			setLabNotice('error', m.lab_view_duplicate_failed({ error: message }));
+			noticeDeck.show({ tone: 'error', text: m.lab_view_duplicate_failed({ error: message }), duration: NOTICE_MS.read });
 		}
-	}
-
-	function setLabNotice(kind: 'success' | 'error', text: string): void {
-		if (labNoticeTimer !== null) {
-			window.clearTimeout(labNoticeTimer);
-		}
-		labNotice = { kind, text };
-		labNoticeTimer = window.setTimeout(() => {
-			labNotice = null;
-			labNoticeTimer = null;
-		}, 5000);
 	}
 
 	function handleAskToFix(): void {
@@ -1028,26 +1008,6 @@
 					{m.lab_view_return_to_current()}
 				</button>
 			</div>
-		</div>
-	{/if}
-
-	<!-- Notifica toast esportazione -->
-	{#if labNotice}
-		<div class="lab-toast" class:is-error={labNotice.kind === 'error'} role="alert" transition:rvLift={{ duration: 150 }}>
-			{#if labNotice.kind === 'success'}
-				<span class="toast-icon is-success"><IconCheck /></span>
-			{:else}
-				<span class="toast-icon is-danger"><IconWarning /></span>
-			{/if}
-			<span>{labNotice.text}</span>
-			<button
-				type="button"
-				class="toast-close"
-				onclick={() => (labNotice = null)}
-				aria-label={m.common_close()}
-			>
-				<IconClose />
-			</button>
 		</div>
 	{/if}
 
@@ -1569,55 +1529,6 @@
 		align-items: center;
 		gap: var(--space-2);
 		flex-shrink: 0;
-	}
-
-	/* Toast esportazione */
-	.lab-toast {
-		position: absolute;
-		top: 48px;
-		right: var(--space-4);
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-		padding: var(--space-2) var(--space-3);
-		background-color: var(--bg-raised);
-		color: var(--ink);
-		border: 1px solid var(--line-strong);
-		border-radius: var(--radius-md);
-		box-shadow: var(--shadow-overlay);
-		font-size: var(--text-xs);
-		z-index: var(--z-toast);
-	}
-
-	.lab-toast.is-error {
-		border-color: var(--danger);
-		color: var(--danger);
-	}
-
-	.toast-icon.is-success {
-		display: inline-flex;
-		color: var(--success);
-	}
-
-	.toast-icon.is-danger {
-		display: inline-flex;
-		color: var(--danger);
-	}
-
-	.toast-close {
-		background: transparent;
-		border: none;
-		color: var(--ink-muted);
-		cursor: pointer;
-		display: inline-flex;
-		align-items: center;
-		padding: 0;
-		border-radius: var(--radius-sm);
-		transition: color var(--dur-fast) var(--ease-out);
-	}
-
-	.toast-close:hover {
-		color: var(--ink);
 	}
 
 	/* Stage anteprima */

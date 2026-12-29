@@ -7,6 +7,12 @@
 @import "@fontsource-variable/inter";
 @import "@fontsource-variable/jetbrains-mono";
 
+/* Mazzo degli avvisi (`NoticeDeck.svelte`): registrate, altrimenti il retino
+   salterebbe da uno stato all'altro invece di animarsi. */
+@property --notice-spread { syntax: '<percentage>'; inherits: false; initial-value: 50%; }
+@property --notice-rise { syntax: '<percentage>'; inherits: false; initial-value: 0%; }
+@property --notice-tone { syntax: '<color>'; inherits: true; initial-value: transparent; }
+
 
 :root {
   /* --- Ancore -------------------------------------------------------------

@@ -609,7 +609,7 @@ Altre coppie misurate:
 ### Semantici
 
 - **Ambra** (`--warn`, `--warn-dim`): attenzione. Domanda in attesa (riga del vassoio a fondo `--warn` 15%, ping), quota al limite, contesto oltre il 60%, avviso di visione, scadenza della domanda.
-- **Ambra dei segni grafici** (`--warn-glyph`): glifi e fondi tinti senza testo in ambra, come il segno ≠ delle copie divergenti (R-MI-19) e la loro striscia sopra il composer. Sul tema scuro coincide con `--warn`; sui temi chiari è più chiara (luminanza 0.64), perché `--warn` a 0.42 è tarato per il testo e accanto ai grigi della barra sembra marrone. Il testo in ambra resta `--warn`.
+- **Ambra dei segni grafici** (`--warn-glyph`): glifi e fondi tinti senza testo in ambra, come il segno ≠ delle copie divergenti (R-MI-19). Sul tema scuro coincide con `--warn`; sui temi chiari è più chiara (luminanza 0.64), perché `--warn` a 0.42 è tarato per il testo e accanto ai grigi della barra sembra marrone. Il testo in ambra resta `--warn`.
 - **Verde** (`--success`): esito positivo esplicito. Righe aggiunte di un diff (`+N`), passo di domanda completato, etichetta «Consigliata».
 - **Rosso** (`--danger`): esito negativo o azione che interrompe. Righe rimosse (`−N`), chiamata fallita, todo bloccato, quota esaurita, contesto oltre l'85%, pulsante Stop. Negli esiti di riga è testo meta senza fondo («fallito», «bloccato»), mai una pillola piena.
 
@@ -1183,6 +1183,19 @@ Superficie condivisa per segnalazioni di sistema, configurazione e diagnostica (
 - **Tipografia:** titolo in corpo 13/600 `--ink`, messaggio in etichetta 12 px `--ink-muted`, etichetta diagnostica in didascalia 11/500 `--ink-faint` in frase.
 - **Azioni e pulsanti:** varianti `.ui-button` native a 28 px (`.ui-button-primary`, `.ui-button-secondary`, `.ui-button-danger`), chiusura con `Tooltip` e `--icon-size: 14px`. Feedback di copia normalizzato a 1500 ms.
 - **Movimento:** entra ed esce piegando l'altezza tramite `chatReveal` (JS-driven per assecondare la rimozione dal genitore con blur 6 px e distanza 0). Il dettaglio diagnostico si piega con `tray-in`/`tray-out` e `Lingering` a `--dur-row` (210 ms).
+
+### Toast e avvisi (NoticeDeck)
+
+Un mazzo solo per tutta l'app (`src/lib/ui/NoticeDeck.svelte`, GRA-025), nello stesso linguaggio della chat condotta da un agente esterno (`AgentControlFrame`). Prevale sulle descrizioni precedenti di toast, banner galleggianti e strisce sopra il composer. Nessun componente disegna un toast proprio: `noticeDeck.show()` per un esito, `useNotices()` per uno stato.
+
+- **Pillola:** `--bg-raised`, bordo 1 px con la tinta al 40% su `--line`, raggio 17 px, `--shadow-dock`, etichetta 12 px. Testo sempre `--ink`, dettaglio `--ink-muted`. Azione principale con fondo tinta al 14% e testo nella tinta; le altre senza fondo.
+- **Tinta:** `--brand-ink` per le informazioni, `--warn` per l'attenzione, `--danger` per gli errori. Vale per retino, bordo e azione principale.
+- **Retino:** punti da 1 px su passo 6 px, uno solo, nel colore dell'avviso davanti. Sale dal bordo del composer e sfuma in alto e ai lati. È il conto alla rovescia: si ritira dai lati verso la pillola con il tempo che resta. Se l'avviso non scade resta intero.
+- **Mazzo:** davanti il più recente a tempo, poi quelli che restano. Ne spuntano due, 8 px l'uno, al 94% e 88%; «+N» dice quanti sono. Col puntatore o il fuoco il mazzo si apre e il tempo si ferma.
+- **Tempi:** 3 s per un esito, 5 s con un'azione, un avviso o un errore a tempo; con altri in attesa al massimo 3 s. Mai oltre 5 s. Un errore che richiede attenzione non scade.
+- **Movimento:** la pillola entra in 300 ms (`--ease-reveal`, 14 px, scala 0,94, blur 4 px) ed esce in 220 ms; il retino cresce e si ritira in 400 ms. Con movimento ridotto nessuna entrata o uscita e il tempo scorre a scatti.
+- **Posizione:** sul composer della chat a schermo, altrimenti sopra la barra di stato. Un avviso che resta riserva il suo spazio sopra il composer. Un `<dialog>` aperto con `showModal()` va registrato con `hostNoticesIn`, altrimenti l'avviso resta coperto e inerte.
+
 ### Schede di esito nel transcript
 
 La scheda d'integrazione della corsia (`LaneLandingCard`) è una superficie neutra: bordo

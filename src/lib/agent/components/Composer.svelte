@@ -116,7 +116,6 @@
 	import { clearSelectionSnapshot } from '../selectionContext.ts';
 	import SuggestPanel, { type SuggestionItem } from './SuggestPanel.svelte';
 	import PathBrowser from '#lib/ui/PathBrowser.svelte';
-	import ComposerNoticeStrip from './ComposerNoticeStrip.svelte';
 	import PrewalkCard from './PrewalkCard.svelte';
 	import ComposerStatusLine from './ComposerStatusLine.svelte';
 	import MachineIndicator from './MachineIndicator.svelte';
@@ -1827,6 +1826,13 @@ $effect(() => {
 		insertComposerText(prompt);
 		focus();
 	}
+
+	let machineIndicator = $state<{ show: () => void } | null>(null);
+
+	/** Apre il menu delle macchine: lo chiede l'avviso di macchina caduta. */
+	export function openMachineMenu(): void {
+		machineIndicator?.show();
+	}
 </script>
 
 <svelte:window onkeydown={handleWindowKeydown} />
@@ -1834,7 +1840,6 @@ $effect(() => {
 <!-- Il trascinamento dal sistema operativo arriva come evento nativo di
      Tauri e lo gestisce Chat.svelte (addPaths): i gestori HTML non ricevono file. -->
 <div bind:this={rootEl} class="composer-root" class:hidden={!visible && !ask}>
-	<ComposerNoticeStrip {session} />
 	{#if !shellOverride}
 		<PrewalkCard {session} models={availableModels} {roleAssignments} />
 	{/if}
@@ -2583,6 +2588,7 @@ $effect(() => {
 		{/if}
 		{#if session.machineId && machineChoices.length > 1 && onPickMachine}
 			<MachineIndicator
+				bind:this={machineIndicator}
 				machines={machineChoices}
 				current={session.machineId}
 				blocked={machineBlocked}

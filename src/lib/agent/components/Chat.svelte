@@ -56,7 +56,11 @@
 	import type { TaskSeed } from '../taskHandoff.svelte.ts';
 	import CopyDivergenceStrip from './CopyDivergenceStrip.svelte';
 	import ChatReceiptStrip from './ChatReceiptStrip.svelte';
+	import ComposerNoticeStrip from './ComposerNoticeStrip.svelte';
 	import MachineWorkStrip from '#lib/components/machines/MachineWorkStrip.svelte';
+	import MachineOutageStrip from '#lib/components/machines/MachineOutageStrip.svelte';
+	import { noticeAnchor } from '#lib/ui/noticeAnchor.svelte.ts';
+	import { noticeDeck } from '#lib/ui/notices.svelte.ts';
 	import type { MachineChoice } from '../machineChoice.ts';
 	import ComposerTray from './ComposerTray.svelte';
 	import LoopComposer from './LoopComposer.svelte';
@@ -1786,8 +1790,12 @@
 		reportImage: (text: string, name: string, image: ImageContent) => void;
 		visibleSuggestionChips: () => SuggestionChipItem[];
 		applySuggestionChip: (prompt: string) => void;
+		openMachineMenu: () => void;
 	} | null = $state(null);
 	const hasDraft = $derived.by(() => homeTasks.length > 0 && !!composerRef?.hasDraft());
+	/** Una scheda (Piano, obiettivo, spostamento) sta al posto del composer. */
+	const composerCovered = $derived(session.plan.approvalOpen || session.plan.handingOff || guidedAsking || moveDecision !== null);
+	const noticesHere = $derived(visible && !readOnly && !composerCovered);
 
 	/**
 	 * Il trascinamento dal sistema operativo e' intercettato da Tauri
@@ -2223,13 +2231,21 @@
 				<GuidedGoalAskCard {session} interview={session.guidedGoal} {visible} />
 			{/if}
 			<div
-				class:composer-under-ask={session.plan.approvalOpen || session.plan.handingOff || guidedAsking || moveDecision !== null}
+				class:composer-under-ask={composerCovered}
+				use:noticeAnchor={visible && !readOnly && !composerCovered}
 			>
-					<ChatReceiptStrip {session} />
-					<MachineWorkStrip projectId={session.projectKey} machineId={session.machineId} />
+					<div class="notice-room" data-notice-room style:height="{noticesHere ? noticeDeck.room : 0}px"></div>
+					<ComposerNoticeStrip {session} visible={noticesHere} />
+					<ChatReceiptStrip {session} visible={noticesHere} />
+					<MachineWorkStrip projectId={session.projectKey} machineId={session.machineId} visible={noticesHere} />
+					<MachineOutageStrip
+						machineId={session.machineId}
+						visible={noticesHere}
+						onSwitch={machineChoices.length > 1 && onPickMachine ? () => composerRef?.openMachineMenu() : undefined}
+					/>
 					<CopyDivergenceStrip
 						projectId={session.projectKey}
-						{visible}
+						visible={noticesHere}
 						newSession={!session.isLoading && session.visibleEntries.length === 0}
 					/>
 					<SchedulePopover
@@ -2915,6 +2931,8 @@
 		border-color: var(--line-strong);
 	}
 	.composer-under-ask { display: none; }
+	/* Posto per gli avvisi che restano: senza, coprirebbero la fine della chat. */
+	.notice-room { transition: height var(--dur-tray) var(--ease-reveal); }
 
 	.footer-inner {
 		position: relative;

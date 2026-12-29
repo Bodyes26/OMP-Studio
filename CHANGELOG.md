@@ -34,12 +34,15 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Design: Prototipi più rapidi** — L'agente scrive gli stili comuni una volta per design e corregge una sola parte senza rimandare l'intera tavola (SD-036).
 - **Composer: Righe sempre alla stessa distanza** — Quando inserisci un comando con `/`, un file o un allegato, lo spazio tra le righe non aumenta più, in chat e nel companion (CMP-087).
 - **Chat: Avvisi solo quando serve** — L'avviso a fine risposta compare per una verifica fallita e non risolta, una domanda scaduta o qualcosa che l'agente ti segnala. Una verifica solo citata in uno script o in una ricerca non lo fa più comparire (Gate R40).
+- **Notifiche: Nuovi toast** — Toast e avvisi sopra il composer hanno un solo stile e si impilano: vedi il più recente, gli altri spuntano dietro e col puntatore si apre tutto. Lo sfondo a puntini si ritira con il tempo che resta, da 3 a 5 secondi. Si vedono anche sopra le finestre aperte (GRA-025).
+- **Macchine: Meno avvisi di connessione** — Se l'altro computer cade o torna in linea mentre non ci lavori, non compare più nulla. Se cade durante un lavoro, lo dice solo la sua chat dopo 30 secondi, e l'avviso sparisce quando torna (R-MI-51, IMP-008).
 - **Companion: L'esito in una riga** — Accanto ai progetti da leggere vedi l'inizio della risposta dell'agente, non più l'avviso di fine turno. Vale anche per il riepilogo sul telefono (CPN-008).
 
 ### Fixed
 
 - **Macchine: Meno richieste a riposo** — Quando le copie di un progetto e le schede aperte non cambiano, Studio evita di ripetere i controlli Git della chat e di reinviare all'altro computer lo stesso elenco di file (PERF-003, PERF-004).
 - **Macchine: Rami eliminati che restavano in elenco** — Se il collegamento cade mentre un ramo cambia sull'altro computer, alla riconnessione l'elenco dei rami si aggiorna da solo (RAM-005).
+- **Notifiche: Toast che non sparivano** — Se chiudevi un avviso con la X, quelli dopo potevano restare a schermo per sempre. Ora il tempo riparte sempre.
 - **Macchine: Errori leggibili dall'altro computer** — Quando un'azione non riesce sull'altro computer vedi il motivo, non più «[object Object]» (R-MI-79).
 - **Companion: Ogni progetto una volta sola** — Con `#` un progetto presente su più computer compare una volta, come nella barra, e il task va nella copia di questo computer. Le cartelle spostate o cancellate non compaiono più fra i progetti chiusi (CPN-009).
 - **Companion: Task per l'altro computer** — Un task per un progetto che hai solo sull'altro computer collegato arriva nella sua coda, invece di dare errore (CPN-010).

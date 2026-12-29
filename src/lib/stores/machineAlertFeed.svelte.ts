@@ -1,21 +1,18 @@
 /**
  * Avvisi brevi sugli eventi delle macchine (R-MI-51, IMP-008).
  *
- * Ponte fra la deduplica pura degli avvisi (R-MI-51, `machineAlerts.ts`) e la
- * finestra. Due spazi separati:
- * - `current` e' la coda normale, un avviso alla volta, si consuma da sola;
- * - `sticky` e' la caduta di una macchina su cui si sta lavorando: resta
- *   finche' non la si chiude, ma NON blocca la coda. Prima abitava la stessa
- *   coda e, essendo fisso, teneva invisibili commit arrivati e unioni
- *   (S3-link-front-12).
+ * Ponte fra la deduplica pura degli avvisi (`machineAlerts.ts`) e la finestra:
+ * - gli esiti (commit arrivati, unioni, blocchi) vanno nel mazzo degli avvisi;
+ * - `outages` sono le macchine cadute mentre un agente ci lavorava: uno stato,
+ *   mostrato solo nelle chat di quella macchina e tolto quando torna.
  *
- * Nessun avviso viene perso: la deduplica vive in `machineAlerts.ts`, qui
- * c'e' solo il passaggio a testo tradotto e la precedenza. Gli errori di
- * sincronizzazione portano `tone: 'error'` e la vista li annuncia con
- * `role="alert"` (S3-link-front-22).
+ * Una macchina che cade o torna senza lavoro in corso non produce avvisi
+ * (scelta dell'utente del 2026-12-29): lo stato si legge gia' nella barra di
+ * stato, nelle schede e nel composer.
  */
 
 import { m } from '#lib/paraglide/messages.js';
+import { NOTICE_MS, noticeDeck, type NoticeDeckStore } from '#lib/ui/notices.svelte.ts';
 import {
 	emptyAlertsState,
 	reduceMachineAlerts,
@@ -27,116 +24,81 @@ import {
 
 export type MachineNoticeTone = 'info' | 'error';
 
-/** Un avviso pronto da mostrare. */
-export interface MachineNotice {
-	/** Cambia a ogni nuovo avviso: la vista riparte da qui. */
-	id: number;
-	text: string;
-	tone: MachineNoticeTone;
+/** Un salto piu' breve di cosi' non si mostra: la rete si riprende da sola. */
+export const OUTAGE_GRACE_MS = 30_000;
+
+export interface MachineOutage {
+	name: string;
+	/** Istante della caduta. */
+	since: number;
 }
 
-interface QueuedNotice {
-	text: string;
-	tone: MachineNoticeTone;
-}
-
-/** Esportata per i test: la coda e lo spazio fisso si provano senza finestra. */
+/** Esportata per i test: esiti e cadute si provano senza finestra. */
 export class MachineAlertFeed {
 	private state: MachineAlertsState = emptyAlertsState();
-	private queue: QueuedNotice[] = [];
-	private sequence = 0;
-	/** Coda normale: si consuma da sola dopo pochi secondi. */
-	current = $state<MachineNotice | null>(null);
-	/** Caduta di una macchina al lavoro: spazio suo, resta finche' non la si chiude. */
-	sticky = $state<MachineNotice | null>(null);
-	private stickyMachine: string | null = null;
+	private readonly deck: NoticeDeckStore;
+	/** Macchine cadute mentre un agente ci lavorava, per id. */
+	outages = $state.raw<Readonly<Record<string, MachineOutage>>>({});
+
+	constructor(deck: NoticeDeckStore = noticeDeck) {
+		this.deck = deck;
+	}
 
 	/**
-	 * Un campione: campioni di presenza ed esiti dei giri. `working` sono le
-	 * macchine con una sessione al lavoro da questa finestra: la loro caduta
-	 * va in testa e si legge come «mentre lavoravi».
+	 * Un campione: presenza ed esiti dei giri. `working` sono le macchine con
+	 * una sessione al lavoro da questa finestra.
 	 */
 	update(
 		machines: readonly PresenceSample[],
 		outcomes: readonly OutcomeSample[],
-		working: ReadonlySet<string> = new Set()
+		working: ReadonlySet<string> = new Set(),
+		now: number = Date.now()
 	): void {
 		const result = reduceMachineAlerts(this.state, { machines, outcomes });
 		this.state = result.state;
-		const urgent: QueuedNotice[] = [];
-		const rest: QueuedNotice[] = [];
 		for (const alert of result.alerts) {
-			const workingHere = working.has(alert.machine);
-			const text = noticeText(alert, workingHere);
-			// La caduta di una macchina al lavoro non e' un avviso da coda: e'
-			// uno stato, e resta finche' la macchina non torna (IMP-008).
-			if (alert.kind === 'presence' && !alert.online && workingHere) {
-				this.sticky = { id: ++this.sequence, text, tone: 'info' };
-				this.stickyMachine = alert.machine;
+			if (alert.kind === 'presence') {
+				if (alert.online) this.dismissOutage(alert.machine);
+				else if (working.has(alert.machine)) {
+					this.outages = { ...this.outages, [alert.machine]: { name: alert.name, since: now } };
+				}
 				continue;
-			}
-			// La macchina e' tornata: la caduta fissa non e' piu' vera e va
-			// tolta da sola, senza aspettare un clic su un avviso gia' superato.
-			if (alert.kind === 'presence' && alert.online && alert.machine === this.stickyMachine) {
-				this.sticky = null;
-				this.stickyMachine = null;
 			}
 			// Un blocco vero (non «cartella occupata», non un conflitto da
 			// risolvere) e' un errore e si annuncia come tale (S3-link-front-22).
 			const error = alert.kind === 'blocked' && alert.reason !== 'busy' && !alert.reason.startsWith('conflict:');
-			(alert.kind === 'presence' && !alert.online ? urgent : rest).push({ text, tone: error ? 'error' : 'info' });
+			this.announce(noticeText(alert), error ? 'error' : 'info', alert.kind === 'blocked' ? NOTICE_MS.read : undefined);
 		}
-		// Gli altri avvisi si accodano sempre, anche quando una caduta urgente
-		// li precede: prima restavano fuori e la deduplica li dava per emessi
-		// (S3-link-front-11).
-		if (urgent.length > 0) {
-			const before = this.current ? [{ text: this.current.text, tone: this.current.tone }] : [];
-			this.queue = [...urgent, ...before, ...this.queue, ...rest];
-			this.current = null;
-		} else {
-			this.queue.push(...rest);
+		// Una macchina revocata non torna in linea: nessuno ritirerebbe l'avviso.
+		for (const id of Object.keys(this.outages)) {
+			if (!machines.some((machine) => machine.id === id)) this.dismissOutage(id);
 		}
-		if (this.current === null) this.advance();
 	}
 
 	/**
 	 * Un avviso gia' pronto, fuori dalla deduplica degli eventi delle macchine:
 	 * lo usa il giro delle copie quando fallisce tre volte di fila (R-MI-57).
-	 * Chi chiama ha gia' deciso che va detto una volta sola. Gli errori hanno
-	 * la variante errore (S3-link-front-22).
+	 * Chi chiama ha gia' deciso che va detto una volta sola.
 	 */
-	announce(text: string, tone: MachineNoticeTone = 'info'): void {
-		this.queue.push({ text, tone });
-		if (this.current === null) this.advance();
+	announce(
+		text: string,
+		tone: MachineNoticeTone = 'info',
+		duration: number = tone === 'error' ? NOTICE_MS.read : NOTICE_MS.brief
+	): void {
+		this.deck.show({ tone, text, duration });
 	}
 
-	/** Passa all'avviso successivo, o chiude se la coda e' vuota. */
-	advance(): void {
-		const next = this.queue.shift();
-		this.current = next === undefined ? null : { id: ++this.sequence, text: next.text, tone: next.tone };
-	}
-
-	dismiss(): void {
-		this.advance();
-	}
-
-	/** Chiude la caduta fissa: da qui la macchina o e' tornata o l'utente ha letto. */
-	dismissSticky(): void {
-		this.sticky = null;
-		this.stickyMachine = null;
+	/** La macchina e' tornata, o l'utente ha letto: vale fino alla caduta successiva. */
+	dismissOutage(machine: string): void {
+		if (!(machine in this.outages)) return;
+		const { [machine]: _closed, ...rest } = this.outages;
+		this.outages = rest;
 	}
 }
 
-
 /** Una frase sola per avviso, come gli heads-up di fine turno. */
-function noticeText(alert: MachineAlert, working: boolean): string {
+function noticeText(alert: Exclude<MachineAlert, { kind: 'presence' }>): string {
 	switch (alert.kind) {
-		case 'presence':
-			return alert.online
-				? m.machines_alert_online({ name: alert.name })
-				: working
-					? m.machines_alert_offline_working({ name: alert.name })
-					: m.machines_alert_offline({ name: alert.name });
 		case 'advanced':
 			return m.machines_alert_advanced({ count: alert.count, name: alert.name });
 		case 'merged':

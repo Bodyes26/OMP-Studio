@@ -1,72 +1,119 @@
 /**
- * S3-link-front-11 / -12: il feed delle macchine non perde avvisi dietro una
- * caduta urgente, e la caduta di una macchina su cui si lavora vive in uno
- * spazio suo (`sticky`) che non ferma la coda.
+ * Cosa arriva all'utente dagli eventi delle macchine (R-MI-51, IMP-008): gli
+ * esiti nel mazzo degli avvisi, le cadute solo dove un agente stava lavorando.
  */
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { MachineAlertFeed } from '../src/lib/stores/machineAlertFeed.svelte.ts';
 import type { OutcomeSample, PresenceSample } from '../src/lib/stores/machineAlerts.ts';
+import { frontSpan, NoticeDeckStore, orderNotices } from '../src/lib/ui/notices.svelte.ts';
 
 const mac: PresenceSample = { id: 'mac', name: 'MacBook', online: true };
 const pc: PresenceSample = { id: 'pc', name: 'PC', online: true };
+const pcDown: PresenceSample = { ...pc, online: false };
 
 const outcome = (over: Partial<OutcomeSample> = {}): OutcomeSample => ({
 	machine: 'mac', name: 'MacBook', project: 'omp-studio', advanced: 0,
 	merged: false, journalOnly: false, blocked: [], head: 'abc', ...over
 });
 
-/** Testi della coda, consumandola: il feed mostra un avviso alla volta. */
-function drain(feed: MachineAlertFeed): string[] {
-	const texts: string[] = [];
-	for (let guard = 0; guard < 20 && feed.current !== null; guard++) {
-		texts.push(feed.current.text);
-		feed.dismiss();
-	}
-	return texts;
+function setup() {
+	const deck = new NoticeDeckStore();
+	const feed = new MachineAlertFeed(deck);
+	feed.update([mac, pc], []);
+	return { deck, feed };
 }
 
-describe('Feed degli avvisi delle macchine (S3-11, S3-12)', () => {
-	it('una caduta urgente non fa perdere gli altri avvisi dello stesso campione', () => {
-		const feed = new MachineAlertFeed();
+describe('Eventi delle macchine', () => {
+	it('una macchina inattiva che cade e torna non dice nulla', () => {
+		const { deck, feed } = setup();
+		feed.update([mac, pcDown], []);
 		feed.update([mac, pc], []);
-		// Nello stesso campione: il PC su cui si lavora cade e arrivano commit.
-		feed.update([mac, { ...pc, online: false }], [outcome({ advanced: 2, head: 'b1' })], new Set(['pc']));
-		// La caduta sta in `sticky`; i commit sono nella coda e si vedono.
-		assert.ok(feed.sticky, 'la caduta ha il suo spazio');
-		assert.ok(feed.sticky.text.includes('PC'));
-		const queued = drain(feed);
-		assert.ok(queued.some((text) => text.includes('2 commit')),
-			`i commit non restano dietro la caduta: ${queued.join(' | ')}`);
+		assert.equal(deck.entries.length, 0);
+		assert.deepEqual(feed.outages, {});
 	});
 
-	it('la caduta fissa non blocca la coda: il commit si legge anche senza chiuderla', () => {
-		const feed = new MachineAlertFeed();
+	it('la caduta di una macchina al lavoro si registra e finisce al ritorno, senza toast', () => {
+		const { deck, feed } = setup();
+		feed.update([mac, pcDown], [], new Set(['pc']), 1000);
+		assert.deepEqual(feed.outages, { pc: { name: 'PC', since: 1000 } });
+		// Il turno risulta finito mentre la macchina e' ancora giu': resta.
+		feed.update([mac, pcDown], [], new Set(), 5000);
+		assert.equal(feed.outages.pc?.since, 1000);
 		feed.update([mac, pc], []);
-		feed.update([mac, { ...pc, online: false }], [], new Set(['pc']));
-		assert.ok(feed.sticky);
-		feed.update([mac, { ...pc, online: false }], [outcome({ advanced: 1, head: 'b2' })], new Set(['pc']));
-		assert.ok(feed.current, 'la coda mostra il commit mentre la caduta resta');
-		assert.ok(feed.current.text.includes('1 commit'));
+		assert.deepEqual(feed.outages, {});
+		assert.equal(deck.entries.length, 0);
 	});
 
-	it('quando la macchina torna, la caduta fissa sparisce da sola', () => {
-		const feed = new MachineAlertFeed();
+	it('una caduta chiusa a mano non torna finche\' la macchina non cade di nuovo', () => {
+		const { feed } = setup();
+		feed.update([mac, pcDown], [], new Set(['pc']), 1000);
+		feed.dismissOutage('pc');
+		feed.update([mac, pcDown], [], new Set(['pc']), 2000);
+		assert.deepEqual(feed.outages, {});
 		feed.update([mac, pc], []);
-		feed.update([mac, { ...pc, online: false }], [], new Set(['pc']));
-		assert.ok(feed.sticky);
-		feed.update([mac, pc], [], new Set(['pc']));
-		assert.equal(feed.sticky, null, 'la caduta non e\' piu\' vera');
+		feed.update([mac, pcDown], [], new Set(['pc']), 3000);
+		assert.equal(feed.outages.pc?.since, 3000);
 	});
 
-	it('un errore di sincronizzazione esce con la variante errore', () => {
-		const feed = new MachineAlertFeed();
-		feed.announce('Sincronizzazione non riuscita con PC', 'error');
-		assert.equal(feed.current?.tone, 'error');
-		feed.announce('Diario unito con PC');
-		assert.equal(feed.current?.tone, 'error', 'la coda rispetta l\'ordine');
-		feed.dismiss();
-		assert.equal(feed.current?.tone, 'info');
+	it('una macchina revocata mentre e\' giu\' non lascia l\'avviso per sempre', () => {
+		const { feed } = setup();
+		feed.update([mac, pcDown], [], new Set(['pc']));
+		feed.update([mac], []);
+		assert.deepEqual(feed.outages, {});
+	});
+
+	it('gli esiti arrivano anche nello stesso campione di una caduta', () => {
+		const { deck, feed } = setup();
+		feed.update([mac, pcDown], [outcome({ advanced: 2, head: 'b1' })], new Set(['pc']));
+		assert.equal(deck.entries.length, 1);
+		assert.ok(deck.entries[0].text.includes('2 commit'));
+		assert.equal(deck.entries[0].duration, 3000);
+	});
+});
+
+describe('Mazzo degli avvisi', () => {
+	it('davanti il piu\' recente a tempo, dietro quelli che restano', () => {
+		const deck = new NoticeDeckStore();
+		deck.show({ tone: 'info', text: 'uno', duration: 3000 });
+		deck.show({ tone: 'error', text: 'errore' });
+		deck.show({ tone: 'info', text: 'due', duration: 3000 });
+		assert.deepEqual(orderNotices(deck.entries).map((entry) => entry.text), ['due', 'uno', 'errore']);
+	});
+
+	it('nessun esito supera 5 secondi, e 3 se altri aspettano', () => {
+		assert.equal(frontSpan(5000, undefined, false), 5000);
+		assert.equal(frontSpan(5000, undefined, true), 3000);
+		assert.equal(frontSpan(3000, 2400, false), 2400);
+		assert.equal(frontSpan(3000, 100, false), 2000);
+	});
+
+	it('lo stesso esito ripetuto non si impila', () => {
+		const deck = new NoticeDeckStore();
+		deck.show({ tone: 'info', text: 'Copiato', duration: 3000 });
+		deck.show({ tone: 'info', text: 'Copiato', duration: 3000 });
+		assert.equal(deck.entries.length, 1);
+	});
+
+	it('troppi esiti insieme: esce il piu\' vecchio, mai un errore che resta', () => {
+		const deck = new NoticeDeckStore();
+		deck.show({ tone: 'error', text: 'errore' });
+		for (let index = 0; index < 8; index++) deck.show({ tone: 'info', text: `esito ${index}`, duration: 3000 });
+		const texts = deck.entries.map((entry) => entry.text);
+		assert.equal(texts.length, 7);
+		assert.equal(texts[0], 'errore');
+		assert.equal(texts[1], 'esito 2');
+	});
+
+	it('un avviso chiuso avvisa chi lo tiene e un aggiornamento non lo riapre', () => {
+		const deck = new NoticeDeckStore();
+		let closed = 0;
+		const id = deck.show({ tone: 'warn', text: 'stato', onClose: () => closed++ });
+		deck.close(id);
+		deck.close(id);
+		deck.replace(id, { tone: 'warn', text: 'stato aggiornato' });
+		assert.equal(closed, 1);
+		assert.equal(deck.entries.length, 0);
 	});
 });

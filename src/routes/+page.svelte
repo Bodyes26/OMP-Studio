@@ -19,7 +19,7 @@
 	import { goalTitle } from '#lib/agent/guidedGoal.ts';
 	import type { RpcCommand, ThinkingLevel } from '#lib/agent/wire.ts';
 	import ImageModal from '#lib/agent/components/ImageModal.svelte';
-	import { IconListTodo, IconNewChat, IconCircleAlert, IconClose, IconInfo, IconDesign, IconLab, IconViewPreview } from '#lib/icons.ts';
+	import { IconListTodo, IconNewChat, IconDesign, IconLab, IconViewPreview } from '#lib/icons.ts';
 	import { activeSurfaceTab } from '#lib/agent/laneSurfaces.ts';
 	import TopBar from '#lib/components/TopBar.svelte';
 	import FileTree from '#lib/components/FileTree.svelte';
@@ -36,7 +36,8 @@
 	import CharWave from '#lib/ui/CharWave.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
-	import { rvLift } from '#lib/agent/motion.ts';
+	import NoticeDeck from '#lib/ui/NoticeDeck.svelte';
+	import { useNotices } from '#lib/ui/notices.svelte.ts';
 	import UsagePopover, { type ProviderHost } from '#lib/components/UsagePopover.svelte';
 	import ProjectPicker from '#lib/components/ProjectPicker.svelte';
 	import ProjectRelink from '#lib/components/ProjectRelink.svelte';
@@ -506,23 +507,11 @@
 				head: outcome.head
 			});
 		}
-		// Le macchine su cui si sta lavorando hanno la precedenza (IMP-008): la
-		// caduta di una di loro passa davanti agli altri avvisi e resta finche'
-		// non la si chiude. R-MI-51 resta attivo per tutti gli altri eventi.
-		// La lettura passa dalla chiave derivata: l'effetto non sottoscrive lo
-		// stato delle sessioni.
+		// Solo la caduta di una macchina al lavoro si mostra, nella sua chat
+		// (IMP-008). La lettura passa dalla chiave derivata: l'effetto non
+		// sottoscrive lo stato delle sessioni.
 		const working = new Set(workingMachinesKey ? workingMachinesKey.split(',') : []);
 		untrack(() => machineAlertFeed.update(peers, outcomes, working));
-	});
-	// Un avviso della coda non resta per sempre: sparisce da solo, e il
-	// puntatore sopra lo ferma. La caduta di una macchina al lavoro vive in
-	// `sticky`, fuori da questa coda: e' uno stato, non scade (IMP-008).
-	let machineNoticeHovered = $state(false);
-	$effect(() => {
-		const notice = machineAlertFeed.current;
-		if (!notice || machineNoticeHovered) return;
-		const timer = window.setTimeout(() => machineAlertFeed.dismiss(), 6000);
-		return () => window.clearTimeout(timer);
 	});
 
 	// Code dei progetti di altre macchine (R-MI-15): lo specchio segue il
@@ -6191,12 +6180,9 @@
 		void handleTerminalOpenFile(projectId, relPath, null, 'panel');
 	}
 
-	let lastSeenLoadError = $state<string | null>(null);
-	let loadErrorDismissed = $state(false);
-
 	/**
 	 * Problemi del registro corsie da far vedere: prima erano solo in console.
-	 * Il testo fa anche da chiave di chiusura: un problema nuovo riappare.
+	 * Il testo fa anche da chiave dell'avviso: un problema nuovo riappare.
 	 */
 	const laneStoreNotice = $derived.by(() => {
 		if (laneStore.loadError) return m.lanes_store_notice_load_error({ reason: laneStore.loadError });
@@ -6212,25 +6198,20 @@
 		}
 		return m.lanes_store_notice_discarded({ count });
 	});
-	let dismissedLaneStoreNotice = $state<string | null>(null);
 
-	// Un avviso chiuso non deve restare chiuso per sempre: quando la stessa
-	// anomalia si ripresenta dopo essere sparita, torna a farsi vedere. Prima
-	// il testo chiuso restava la chiave e la terza occorrenza identica non
-	// compariva piu'.
-	let lastLaneStoreNotice: string | null = null;
-	$effect(() => {
-		const current = laneStoreNotice;
-		if (current !== null && lastLaneStoreNotice === null) dismissedLaneStoreNotice = null;
-		lastLaneStoreNotice = current;
-	});
-
-	$effect(() => {
-		const currentErr = projectStore.loadError;
-		if (currentErr !== lastSeenLoadError) {
-			lastSeenLoadError = currentErr;
-			loadErrorDismissed = false;
-		}
+	// Errori del guscio: restano finche' non li si chiude o si risolvono. Una
+	// chiave sparita e tornata e' un avviso nuovo, quindi si rivede.
+	useNotices(() => {
+		const errors: { text: string | null; onClose?: () => void }[] = [
+			{ text: laneStoreNotice },
+			{ text: projectStore.loadError && m.page_projects_load_error({ reason: projectStore.loadError }) },
+			{ text: externalOpenState.notice, onClose: () => externalOpenState.clearNotice() },
+			{
+				text: settingsStore.saveError && m.page_settings_save_error({ reason: settingsStore.saveError }),
+				onClose: () => (settingsStore.saveError = null)
+			}
+		];
+		return errors.flatMap(({ text, onClose }) => text ? [{ key: text, tone: 'error' as const, text, onClose }] : []);
 	});
 	/** Versione e soglia minima di `omp` dal contratto: sotto la soglia l'avviso
 	 *  in barra resta acceso finche' l'utente non aggiorna. */
@@ -7347,119 +7328,10 @@
 	<div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
 		{agentAnnouncement}
 	</div>
-	<!-- Avvisi del guscio: una pila unica. Prima erano quattro superfici
-	     `position: fixed` con scostamenti a pixel che dovevano sommarsi a mano
-	     (44px sopra l'errore progetti, 26+8px sopra la barra di stato): con due
-	     avvisi insieme si sovrapponevano. Ora e' un contenitore flex sopra la
-	     barra di stato, e l'ordine lo decide il flusso. -->
-	<div class="toast-stack">
-		{#if !activeTaskEditor}<TaskSaveNotice />{/if}
-		<FreePoolNotice />
-		{#if laneStoreNotice && laneStoreNotice !== dismissedLaneStoreNotice}
-			<div class="floating-error-toast" role="alert" in:rvLift={{ duration: 150 }}>
-				<span class="floating-error-icon"><IconCircleAlert /></span>
-				<span class="floating-error-text">{laneStoreNotice}</span>
-				<button
-					type="button"
-					class="floating-error-close"
-					onclick={() => (dismissedLaneStoreNotice = laneStoreNotice)}
-					aria-label={m.common_close()}
-				>
-					<IconClose />
-				</button>
-			</div>
-		{/if}
-		{#if projectStore.loadError && !loadErrorDismissed}
-			<div class="floating-error-toast" role="alert" in:rvLift={{ duration: 150 }}>
-				<span class="floating-error-icon"><IconCircleAlert /></span>
-				<span class="floating-error-text">{m.page_projects_load_error({ reason: projectStore.loadError })}</span>
-				<button
-					type="button"
-					class="floating-error-close"
-					onclick={() => (loadErrorDismissed = true)}
-					aria-label={m.common_close()}
-				>
-					<IconClose />
-				</button>
-			</div>
-		{/if}
-		{#if externalOpenState.notice}
-			<div class="floating-error-toast" role="alert" in:rvLift={{ duration: 150 }}>
-				<span class="floating-error-icon"><IconCircleAlert /></span>
-				<span class="floating-error-text">{externalOpenState.notice}</span>
-				<button
-					type="button"
-					class="floating-error-close"
-					onclick={() => externalOpenState.clearNotice()}
-					aria-label={m.common_close()}
-				>
-					<IconClose />
-				</button>
-			</div>
-		{/if}
-		{#if settingsStore.saveError}
-			<div class="floating-error-toast" role="alert" in:rvLift={{ duration: 150 }}>
-				<span class="floating-error-icon"><IconCircleAlert /></span>
-				<span class="floating-error-text">{m.page_settings_save_error({ reason: settingsStore.saveError })}</span>
-				<button
-					type="button"
-					class="floating-error-close"
-					onclick={() => (settingsStore.saveError = null)}
-					aria-label={m.common_close()}
-				>
-					<IconClose />
-				</button>
-			</div>
-		{/if}
-		<!-- Avviso breve delle macchine (R-MI-51): la stessa pila degli altri
-		     avvisi, con icona neutra perche' non e' un errore. Uno alla volta,
-		     si consuma da solo. Un errore di sincronizzazione porta
-		     `tone: 'error'` e si annuncia come errore (S3-link-front-22). -->
-		{#if machineAlertFeed.current}
-			{@const notice = machineAlertFeed.current}
-			<div
-				class="floating-error-toast"
-				role={notice.tone === 'error' ? 'alert' : 'status'}
-				in:rvLift={{ duration: 150 }}
-				onpointerenter={() => (machineNoticeHovered = true)}
-				onpointerleave={() => (machineNoticeHovered = false)}
-			>
-				<span
-					class="floating-error-icon"
-					class:machine-notice-error={notice.tone === 'error'}
-					class:machine-notice-icon={notice.tone !== 'error'}
-				>
-					{#if notice.tone === 'error'}<IconCircleAlert />{:else}<IconInfo />{/if}
-				</span>
-				<span class="floating-error-text">{notice.text}</span>
-				<button
-					type="button"
-					class="floating-error-close"
-					onclick={() => machineAlertFeed.dismiss()}
-					aria-label={m.common_close()}
-				>
-					<IconClose />
-				</button>
-			</div>
-		{/if}
-		<!-- Caduta di una macchina su cui si sta lavorando (IMP-008): spazio
-		     suo, resta finche' non la si chiude, e non ferma la coda qui sopra. -->
-		{#if machineAlertFeed.sticky}
-			{@const sticky = machineAlertFeed.sticky}
-			<div class="floating-error-toast machine-notice-sticky" role="status" in:rvLift={{ duration: 150 }}>
-				<span class="floating-error-icon machine-notice-icon"><IconInfo /></span>
-				<span class="floating-error-text">{sticky.text}</span>
-				<button
-					type="button"
-					class="floating-error-close"
-					onclick={() => machineAlertFeed.dismissSticky()}
-					aria-label={m.common_close()}
-				>
-					<IconClose />
-				</button>
-			</div>
-		{/if}
-	</div>
+	<!-- Toast e avvisi, tutti nello stesso mazzo. -->
+	<NoticeDeck />
+	{#if !activeTaskEditor}<TaskSaveNotice />{/if}
+	<FreePoolNotice />
 
 
 	{#if !projectStore.ready}
@@ -8564,94 +8436,6 @@
 	.status-label {
 		font-family: var(--font-ui);
 		letter-spacing: -0.01em;
-	}
-
-
-	/* Pila unica degli avvisi del guscio: sopra la barra di stato (26px),
-	   incolonnati dal basso. Nessuno scostamento a pixel da sommare a mano. */
-	.toast-stack {
-		position: fixed;
-		inset-inline: 0;
-		bottom: calc(26px + var(--space-2));
-		z-index: var(--z-toast);
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: var(--space-2);
-		padding-inline: var(--space-3);
-		pointer-events: none;
-	}
-
-	/* Il velo e' un <button>: il colore lo mette la regola, ma il bordo
-	   `outset` dello user agent va rimosso o disegna una cornice a 2px
-	   lungo tutto il perimetro della finestra. */
-	.floating-error-toast {
-		pointer-events: auto;
-		width: fit-content;
-		max-width: min(80vw, 560px);
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-		padding: 6px var(--space-3);
-		border-radius: var(--radius-lg);
-		border: 1px solid var(--line-strong);
-		background: var(--bg-overlay);
-		box-shadow: var(--shadow-overlay);
-		color: var(--ink);
-		font-size: var(--text-label);
-	}
-
-	/* Avviso delle macchine (R-MI-51): icona neutra.
-	   Un esito positivo o un evento non e' un errore: il colore resta nel testo. */
-	/* Doppia classe: vince sulla regola dell'icona d'errore, che viene dopo. */
-	.floating-error-icon.machine-notice-icon {
-		color: var(--ink-muted);
-	}
-
-	.floating-error-icon.machine-notice-error {
-		color: var(--danger);
-	}
-
-	/* La caduta di una macchina al lavoro non e' un errore del guscio: bordo
-	   d'attenzione, non rosso (Outcome-Only Color Rule). */
-	.machine-notice-sticky {
-		border-color: color-mix(in oklab, var(--warn) 45%, var(--line-strong));
-	}
-
-	.floating-error-icon {
-		display: flex;
-		align-items: center;
-		color: var(--danger);
-		--icon-size: 16px;
-		flex-shrink: 0;
-	}
-
-	.floating-error-text {
-		color: var(--ink);
-		line-height: 1.4;
-	}
-
-	.floating-error-close {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: 20px;
-		height: 20px;
-		padding: 0;
-		margin-left: var(--space-1);
-		background: transparent;
-		border: none;
-		border-radius: var(--radius-sm);
-		color: var(--ink-muted);
-		cursor: pointer;
-		--icon-size: 12px;
-		transition: background-color var(--dur-fast) var(--ease-out),
-			color var(--dur-fast) var(--ease-out);
-	}
-
-	.floating-error-close:hover {
-		background: var(--bg-hover);
-		color: var(--ink);
 	}
 
 	.terminal-placeholder {

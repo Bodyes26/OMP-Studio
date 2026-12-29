@@ -46,6 +46,7 @@ import {
 	startupRoleAssignment
 } from './modelSettingsHelpers';
 import { m as msg } from '#lib/paraglide/messages.js';
+import { NOTICE_MS, noticeDeck } from '#lib/ui/notices.svelte.ts';
 
 export type {
 	ModelCost,
@@ -320,7 +321,6 @@ class ModelSettingsStore {
 	healthModalOpen = $state(false);
 	lastCheckAt = $state<number>(0);
 	dismissedFingerprint = $state<string>('');
-	statusToast = $state<string | null>(null);
 	modelPickCallback = $state<((selector: string) => void) | null>(null);
 	/** Con `modelRoleStorage: project` l'utente sceglie se scrivere progetto o globale. */
 	private roleScopeOverride = $state<'global' | null>(null);
@@ -628,13 +628,8 @@ class ModelSettingsStore {
 		cb?.(selector);
 	}
 
-	showToast(msg: string, duration = 3500) {
-		this.statusToast = msg;
-		setTimeout(() => {
-			if (this.statusToast === msg) {
-				this.statusToast = null;
-			}
-		}, duration);
+	showToast(text: string, tone: 'info' | 'error' = 'info') {
+		noticeDeck.show({ tone, text, duration: tone === 'error' ? NOTICE_MS.read : NOTICE_MS.brief });
 	}
 
 	async loadAll() {
@@ -666,7 +661,7 @@ class ModelSettingsStore {
 			await Promise.all([this.loadProviders(), this.loadAccounts()]);
 		} catch (e) {
 			console.error('Failed to load model settings:', e);
-			this.showToast(msg.ui_ts_modelsettings_errore_caricamento_impostazioni_value1_1361({ value1: String(e) }));
+			this.showToast(msg.ui_ts_modelsettings_errore_caricamento_impostazioni_value1_1361({ value1: String(e) }), 'error');
 		} finally {
 			this.loading = false;
 		}
@@ -841,7 +836,7 @@ class ModelSettingsStore {
 			console.error('Failed to remove auth account:', e);
 			this.authAccounts = prev;
 			await this.loadAccounts();
-			this.showToast(msg.ui_ts_modelsettings_errore_rimozione_account_value1_077a({ value1: String(e) }));
+			this.showToast(msg.ui_ts_modelsettings_errore_rimozione_account_value1_077a({ value1: String(e) }), 'error');
 		}
 	}
 
@@ -1116,7 +1111,7 @@ class ModelSettingsStore {
 			return true;
 		} catch (e) {
 			console.error('Failed to save model config:', e);
-			this.showToast(msg.ui_ts_modelsettings_errore_salvataggio_value1_1433({ value1: String(e) }));
+			this.showToast(msg.ui_ts_modelsettings_errore_salvataggio_value1_1433({ value1: String(e) }), 'error');
 			return false;
 		} finally {
 			this.saving = false;
@@ -1188,7 +1183,7 @@ class ModelSettingsStore {
 			}
 		} catch (e) {
 			console.error('Failed to refresh models catalog:', e);
-			this.showToast(msg.ui_ts_modelsettings_errore_aggiornamento_catalogo_value1_d489({ value1: String(e) }));
+			this.showToast(msg.ui_ts_modelsettings_errore_aggiornamento_catalogo_value1_d489({ value1: String(e) }), 'error');
 		} finally {
 			this.isRefreshingCatalog = false;
 		}
@@ -1346,7 +1341,7 @@ class ModelSettingsStore {
 		} catch (e) {
 			if (!silent) {
 				console.error('Failed to check model health:', e);
-				this.showToast(msg.ui_ts_modelsettings_errore_verifica_modelli_value1_27f1({ value1: String(e) }));
+				this.showToast(msg.ui_ts_modelsettings_errore_verifica_modelli_value1_27f1({ value1: String(e) }), 'error');
 			} else {
 				console.error('Failed to check model health (silent):', e);
 			}
@@ -1374,7 +1369,7 @@ class ModelSettingsStore {
 			);
 		} catch (e) {
 			console.error('Failed to apply model fixes:', e);
-			this.showToast(msg.ui_ts_modelsettings_errore_applicazione_correzioni_value1_d4bc({ value1: String(e) }));
+			this.showToast(msg.ui_ts_modelsettings_errore_applicazione_correzioni_value1_d4bc({ value1: String(e) }), 'error');
 		} finally {
 			this.saving = false;
 		}

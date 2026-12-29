@@ -34,12 +34,15 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Design: Faster prototypes** — The agent writes shared styles once per design and fixes a single part without resending the whole board (SD-036).
 - **Composer: Consistent line spacing** — Adding a `/` command, a file or an attachment no longer increases the space between lines, in chat and in the companion (CMP-087).
 - **Chat: Warnings only when needed** — The warning at the end of a reply appears for a failed check left unresolved, a question that timed out, or something the agent flags. A check merely mentioned in a script or a search no longer triggers it (Gate R40).
+- **Notifications: New toasts** — Toasts and notices above the composer share one style and stack up: you see the latest, the others peek out behind it, and pointing at them opens them all. The dotted background shrinks with the time left, from 3 to 5 seconds. They also show above open windows (GRA-025).
+- **Machines: Fewer connection notices** — When your other computer drops or comes back while you aren't working on it, nothing appears. If it drops during work, only its chat says so after 30 seconds, and the notice goes away when it returns (R-MI-51, IMP-008).
 - **Companion: The outcome in one line** — Next to projects to read you see the beginning of the agent's reply instead of the end-of-turn warning. The summary on your phone does the same (CPN-008).
 
 ### Fixed
 
 - **Machines: Fewer requests while idle** — When project copies and open tabs stay the same, Studio avoids repeating Git checks in chat and sending the same file list to the other computer (PERF-003, PERF-004).
 - **Machines: Deleted branches staying in the list** — If the link drops while a branch changes on the other computer, the branch list now updates by itself on reconnection (RAM-005).
+- **Notifications: Toasts that never went away** — After you closed a notice with the X, the following ones could stay on screen forever. The timer now always restarts.
 - **Machines: Readable errors from the other computer** — When an action fails on the other computer you see the reason instead of “[object Object]” (R-MI-79).
 - **Companion: Each project listed once** — With `#`, a project you have on several computers appears once, as in the project bar, and the task goes to this computer's copy. Moved or deleted folders no longer show up among closed projects (CPN-009).
 - **Companion: Tasks for your other computer** — A task for a project you only have on your other connected computer now reaches its queue instead of failing (CPN-010).

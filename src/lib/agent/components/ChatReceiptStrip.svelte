@@ -7,12 +7,12 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import { machineName } from '#lib/stores/projectMachines.svelte.ts';
-	import { IconRefresh, IconUndo, IconClose } from '#lib/icons.ts';
+	import { useNotices } from '#lib/ui/notices.svelte.ts';
 	import type { AgentSession } from '../session.svelte';
 	import { chatReceiptStore } from '../chatReceipts.svelte.ts';
 	import { draftPreview, type ChatDraft } from '../chatReceipts.ts';
 
-	let { session }: { session: AgentSession } = $props();
+	let { session, visible }: { session: AgentSession; visible: boolean } = $props();
 
 	const drafts = $derived(
 		chatReceiptStore.forSession(session.sessionKey, session.machineId)
@@ -56,171 +56,25 @@
 			);
 		}
 	}
+
+	useNotices(() => visible ? drafts.map((draft) => {
+		const checking = chatReceiptStore.checking[draft.deliveryId] === true;
+		return {
+			key: draft.deliveryId,
+			tone: 'error' as const,
+			text: draft.status === 'rejected' ? m.chat_receipt_badge_rejected() : m.chat_receipt_uncertain(),
+			detail: [
+				machineName(draft.machineId),
+				...(draft.images.length > 0 ? [m.chat_receipt_image_count({ count: draft.images.length })] : [])
+			].join(' · '),
+			note: bodyText(draft),
+			preview: draft.message.trim() ? draftPreview(draft) : undefined,
+			actions: [
+				{ label: checking ? m.chat_receipt_checking() : m.chat_receipt_verify(), run: () => void verify(draft), primary: true, disabled: checking },
+				{ label: m.chat_receipt_recover(), run: () => void recover(draft) },
+				{ label: m.chat_receipt_discard(), run: () => void discard(draft) }
+			],
+			closable: false
+		};
+	}) : []);
 </script>
-
-{#if drafts.length > 0}
-	<section class="receipt-strip" aria-label={m.chat_receipt_aria()}>
-		{#each drafts as draft (draft.deliveryId)}
-			{@const checking = chatReceiptStore.checking[draft.deliveryId] === true}
-			<div class="receipt-row" role="status">
-				<div class="receipt-copy">
-					<div class="receipt-head">
-						<span class="receipt-title">
-							{draft.status === 'rejected' ? m.chat_receipt_badge_rejected() : m.chat_receipt_uncertain()}
-						</span>
-						<span class="receipt-machine">{machineName(draft.machineId)}</span>
-						{#if draft.images.length > 0}
-							<span class="receipt-images">{m.chat_receipt_image_count({ count: draft.images.length })}</span>
-						{/if}
-					</div>
-					<p class="receipt-body">{bodyText(draft)}</p>
-					{#if draft.message.trim()}
-						<p class="receipt-preview">{draftPreview(draft)}</p>
-					{/if}
-				</div>
-				<div class="receipt-actions">
-					<button
-						type="button"
-						class="receipt-btn ui-press"
-						disabled={checking}
-						onclick={() => void verify(draft)}
-					>
-						<span class="btn-icon" aria-hidden="true"><IconRefresh /></span>
-						<span>{checking ? m.chat_receipt_checking() : m.chat_receipt_verify()}</span>
-					</button>
-					<button type="button" class="receipt-btn ui-press" onclick={() => void recover(draft)}>
-						<span class="btn-icon" aria-hidden="true"><IconUndo /></span>
-						<span>{m.chat_receipt_recover()}</span>
-					</button>
-					<button type="button" class="receipt-btn quiet ui-press" onclick={() => void discard(draft)}>
-						<span class="btn-icon" aria-hidden="true"><IconClose /></span>
-						<span>{m.chat_receipt_discard()}</span>
-					</button>
-				</div>
-			</div>
-		{/each}
-	</section>
-{/if}
-
-<style>
-	.receipt-strip {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-2);
-		margin: 0 var(--space-3) var(--space-2);
-		min-width: 0;
-	}
-
-	.receipt-row {
-		display: flex;
-		align-items: flex-start;
-		justify-content: space-between;
-		gap: var(--space-3);
-		padding: 8px 10px;
-		border: 1px solid color-mix(in oklch, var(--warn) 28%, var(--line));
-		border-radius: var(--radius-xl);
-		background: var(--bg-raised);
-		color: var(--ink);
-		min-width: 0;
-	}
-
-	.receipt-copy {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		min-width: 0;
-	}
-
-	.receipt-head {
-		display: flex;
-		align-items: baseline;
-		flex-wrap: wrap;
-		gap: var(--space-2);
-		font-size: var(--text-caption);
-	}
-
-	.receipt-title {
-		font-weight: 600;
-		color: var(--warn);
-	}
-
-	.receipt-machine,
-	.receipt-images {
-		color: var(--ink-faint);
-	}
-
-	.receipt-body {
-		margin: 0;
-		font: 400 var(--text-trace)/1.45 var(--font-ui);
-		color: var(--ink-muted);
-	}
-
-	.receipt-preview {
-		margin: 2px 0 0;
-		font-size: var(--text-caption);
-		color: var(--ink-faint);
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		max-width: 100%;
-	}
-
-	.receipt-actions {
-		display: flex;
-		flex-wrap: wrap;
-		justify-content: flex-end;
-		gap: var(--space-1);
-		flex: none;
-	}
-
-	.receipt-btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		padding: 3px 8px;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-full);
-		background: var(--bg-base);
-		color: var(--ink-muted);
-		font: 500 var(--text-caption)/1.3 var(--font-ui);
-		cursor: pointer;
-		transition: background-color var(--dur-fast) var(--ease-out),
-			color var(--dur-fast) var(--ease-out),
-			border-color var(--dur-fast) var(--ease-out);
-	}
-
-	.receipt-btn:hover:not(:disabled) {
-		background: var(--bg-hover);
-		color: var(--ink);
-		border-color: var(--line-strong);
-	}
-
-	.receipt-btn:disabled {
-		opacity: 0.55;
-		cursor: default;
-	}
-
-	.receipt-btn:focus-visible {
-		box-shadow: var(--focus-wash);
-	}
-
-	.receipt-btn.quiet {
-		border-color: transparent;
-		background: transparent;
-	}
-
-	.btn-icon {
-		--icon-size: 12px;
-		display: inline-flex;
-		align-items: center;
-	}
-
-	@media (max-width: 720px) {
-		.receipt-row {
-			flex-direction: column;
-		}
-		.receipt-actions {
-			justify-content: flex-start;
-		}
-	}
-</style>

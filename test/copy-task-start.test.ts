@@ -14,7 +14,7 @@ import { overwriteGetLocale } from '../src/lib/paraglide/runtime.js';
 import { linkStore } from '../src/lib/backend/link.svelte.ts';
 import { chooseTaskStart, type StartCopy } from '../src/lib/stores/autoDispatchGate.ts';
 import { requestCopyConflictResolution } from '../src/lib/stores/copyConflictTask.ts';
-import { machineAlertFeed } from '../src/lib/stores/machineAlertFeed.svelte.ts';
+import { noticeDeck } from '../src/lib/ui/notices.svelte.ts';
 import { notifyTaskStartBlocked, notifyTaskStartOutcome, taskStartNotice } from '../src/lib/stores/taskStartNotice.ts';
 import { taskStore } from '../src/lib/stores/tasks.svelte.ts';
 import { runTaskStart, taskStartPending } from '../src/lib/stores/taskStartPending.svelte.ts';
@@ -87,15 +87,14 @@ describe('Avvio del compito di unione (T11-A1)', () => {
 
 	it('un avvio bloccato si vede, con il nome del task e il motivo', () => {
 		overwriteGetLocale(() => 'it');
-		// La pila puo' avere avvisi di altre prove: si parte da vuota.
-		while (machineAlertFeed.current) machineAlertFeed.dismiss();
+		for (const entry of noticeDeck.entries) noticeDeck.close(entry.id);
 		notifyTaskStartBlocked({ prompt: 'Risolvi i conflitti di main', title: null, titleHash: null }, 'Principale al lavoro');
-		const notice = machineAlertFeed.current;
+		const [notice] = noticeDeck.entries;
 		assert.ok(notice);
 		assert.equal(notice.tone, 'error');
 		assert.match(notice.text, /Risolvi i conflitti di main/);
 		assert.match(notice.text, /Principale al lavoro/);
-		while (machineAlertFeed.current) machineAlertFeed.dismiss();
+		noticeDeck.close(notice.id);
 	});
 });
 
@@ -141,10 +140,10 @@ describe('esiti di un avvio segnalati dentro handleRunTask (MI-2, R-MI-76)', () 
 	it('un avvio riuscito non aggiunge un secondo avviso', () => {
 		// La superficie che ha cliccato lo dice gia' (ProjectQueueView) e per
 		// una copia remota lo dice `startTaskOnCopy` con la macchina di arrivo.
-		while (machineAlertFeed.current) machineAlertFeed.dismiss();
+		for (const entry of noticeDeck.entries) noticeDeck.close(entry.id);
 		assert.equal(taskStartNotice({ kind: 'started' }, task), null);
 		notifyTaskStartOutcome({ kind: 'started' }, task);
-		assert.equal(machineAlertFeed.current, null);
+		assert.equal(noticeDeck.entries.length, 0);
 	});
 });
 

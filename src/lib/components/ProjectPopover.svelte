@@ -38,6 +38,7 @@
 	import { closePreviews, requestPreview } from '#lib/backend/remotePreview.svelte.ts';
 	import { elsewhereOpenItems } from '#lib/remote/openItems.ts';
 	import { machineAlertFeed } from '#lib/stores/machineAlertFeed.svelte.ts';
+	import { NOTICE_MS, noticeDeck } from '#lib/ui/notices.svelte.ts';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import IconAutomation from './automations/IconAutomation.svelte';
 	import {
@@ -81,8 +82,6 @@
 	let fixedPosition = $state<{ left: number; top: number } | null>(null);
 	let editing = $state<{ projectId: string; field: 'name' | 'label' } | null>(null);
 	let fieldDraft = $state('');
-	let notice = $state('');
-	let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 	let navEpoch = 0;
 	let lastProjectId: string | null = null;
 	let lastOpening: Props['opening'] | undefined;
@@ -209,7 +208,7 @@
 			await invoke('github_update_origin', { projectPath: update.copy.canonicalProjectPath, slug: update.slug }, { machine: update.copy.machineId ?? LOCAL_MACHINE });
 			refreshCopiesGit(source, true);
 		} catch (error) {
-			if (project.id === source.id) flash(String(error));
+			if (project.id === source.id) flash(String(error), 'error');
 		}
 	}
 	/** A turno in corso la macchina non si cambia: lo spostamento è la fase 3 (R-MI-14). */
@@ -258,10 +257,8 @@
 	function reducedMotion() {
 		return window.matchMedia('(prefers-reduced-motion: reduce)').matches || document.documentElement.dataset.animations === 'false';
 	}
-	function flash(text: string) {
-		notice = text;
-		clearTimeout(noticeTimer);
-		noticeTimer = setTimeout(() => { notice = ''; }, 2600);
+	function flash(text: string, tone: 'info' | 'error' = 'info') {
+		noticeDeck.show({ tone, text, duration: tone === 'error' ? NOTICE_MS.read : NOTICE_MS.brief });
 	}
 	function beginEdit(field: 'name' | 'label') {
 		finishEdit(true);
@@ -300,7 +297,6 @@
 			closeSelection = {};
 			colorOpen = false;
 			fixedPosition = null;
-			notice = '';
 			moving = false;
 			navEpoch++;
 		}
@@ -364,7 +360,7 @@
 			await navigator.clipboard.writeText(path);
 			if (project.id === target.id) flash(m.project_popover_toast_copied());
 		} catch {
-			if (project.id === target.id) flash(m.project_popover_toast_copy_failed());
+			if (project.id === target.id) flash(m.project_popover_toast_copy_failed(), 'error');
 		}
 	}
 	/**
@@ -396,7 +392,7 @@
 			copy.project.id,
 			true
 		).catch((error) => {
-			if (project.id === source.id) flash(String(error));
+			if (project.id === source.id) flash(String(error), 'error');
 		});
 	}
 	/** Toglie le tessere remote solo da questa finestra (R-MI-20). */
@@ -445,7 +441,7 @@
 		const target = project;
 		if (!target.canonicalProjectPath) return;
 		try { await revealItemInDir(target.canonicalProjectPath); }
-		catch (error) { if (project.id === target.id) flash(String(error)); }
+		catch (error) { if (project.id === target.id) flash(String(error), 'error'); }
 	}
 	async function associate(target: Project) {
 		const draft = project;
@@ -453,7 +449,7 @@
 		try {
 			await associateDraftToProject(draft, target.canonicalProjectPath);
 			if (project.id === draft.id) closePanel();
-		} catch (error) { if (project.id === draft.id) flash(String(error)); }
+		} catch (error) { if (project.id === draft.id) flash(String(error), 'error'); }
 	}
 	function openAttention() {
 		projectStore.setActive(project.id);
@@ -493,7 +489,6 @@
 	});
 	$effect(() => () => {
 		finishEdit(true);
-		clearTimeout(noticeTimer);
 		navEpoch++;
 	});
 </script>
@@ -719,7 +714,6 @@
 				{:else}<div class="detail-content">{#each realProjects as target (target.id)}<button class="menu-row" onclick={() => void associate(target)}><IconFolderOpen /><span>{target.name}</span></button>{:else}<p class="empty">{m.project_tabs_core_no_projects()}</p>{/each}</div>{/if}
 			</div>
 		</div>
-		{#if notice}<p class="notice" role="status">{notice}</p>{/if}
 	{/if}
 	</div>
 </div>
@@ -855,7 +849,6 @@
 	.reorder-row > span { flex: 1; }
 	.detail-content { padding: 16px; }
 	.empty { color: var(--ink-muted); font-size: var(--text-label); }
-	.notice { margin: 0; padding: 8px 16px; border-top: 1px solid var(--line); font-size: var(--text-label); color: var(--ink-muted); overflow-wrap: anywhere; }
 	@media (prefers-reduced-motion: reduce) { .project-popover, .color-fold { transition: none; } }
 	:global(:root[data-animations='false']) .project-popover, :global(:root[data-animations='false']) .color-fold { transition: none; }
 </style>

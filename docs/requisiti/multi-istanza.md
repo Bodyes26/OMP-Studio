@@ -73,6 +73,8 @@ Citazioni dell'utente dalla discussione del 2026-11-12:
 
 - **F39 — Ripiego automatico sul cloud (2026-12-24):** «se non trova l'altro pc per fare la build apre un popup che sta lì in attesa e non fa nulla, io farei ok così che se non trova l'altro online chiede cosa fare ma con un timer che tipo 10 secondi fa partire poi la build su cloud che è il fallback migliore secondo me. Possiamo mettere il timer nel pulsante proprio così è chiaro».
 
+- **F40 — Toast di presenza (2026-12-29):** «dobbiamo assolutamente rivedere i toast che compaiono quando l'altra macchina è in linea o salta perché sono fastidiosi e restano fermi». Nel modulo della stessa sessione: per le macchine inattive «Nessun toast: rimuovo questa parte di R-MI-51».
+
 Le sei strade valutate sono illustrate in `proto/multi-istanza-strade.html` (locale, fuori da git): è materiale di discussione, non un'anteprima di interfaccia approvata. F16 autorizza l'implementazione diretta dell'interfaccia secondo le convenzioni di Studio, senza un'ulteriore approvazione su anteprima.
 
 ## Stato dei requisiti
@@ -129,7 +131,7 @@ Le sei strade valutate sono illustrate in `proto/multi-istanza-strade.html` (loc
 | R-MI-48 | 2 | Attivo, approvato il 2026-11-23 (F31); eccezione a R-MI-27 | 2026-11-24: `merge_journal_branch`/`journal_union_commit` in `copies.rs` (`merge-file --union`, genitori fissi, id macchina minore da `link::local_machine_id`), stato `mergedJournal`, attesa `journalPeer` | 2026-11-24: test Rust (unione dal minore, attesa e fast-forward del maggiore, divergenza con `src/`, nessun file fuori dal diario); prova su due macchine da fare |
 | R-MI-49 | 1–2 | Attivo, approvato il 2026-11-23 (F31) | 2026-11-24: chip in `StatusBarChips.svelte`, `machines/MachinesPopover.svelte`, regole in `machineStatus.ts`, stato del giro in `copySync.svelte.ts`; chip della macchina verso `openDevice` | 2026-11-24: `test/machine-status.test.ts`; resa con macchine reali da provare |
 | R-MI-50 | 2 | Attivo, approvato il 2026-11-23 (F31); precisa R-MI-19 e R-MI-23 | 2026-11-24: prop `syncing` di `MachineGlyph.svelte` (ferma con movimento ridotto), testo nell'anteprima di `ProjectPopover.svelte` | Da provare nell'app |
-| R-MI-51 | 1–2 | Attivo, approvato il 2026-11-23 (F31) | 2026-11-24: `machineAlerts.ts` (deduplica pura), `machineAlertFeed.svelte.ts`, superficie toast esistente in `+page.svelte` | 2026-11-24: `test/machine-alerts.test.ts`; prova reale da fare |
+| R-MI-51 | 1–2 | Attivo, approvato il 2026-11-23 (F31); avvisi di presenza rimossi con conferma il 2026-12-29 (F40) | 2026-12-29: `machineAlerts.ts` (deduplica pura), `machineAlertFeed.svelte.ts`, `MachineOutageStrip.svelte`, mazzo `src/lib/ui/NoticeDeck.svelte` | 2026-12-29: `test/machine-alerts.test.ts`, `test/machine-alert-feed.test.ts`; prova con due macchine reali da fare |
 | R-MI-52 | 1 | Attivo, approvato il 2026-11-23 (F31); sposta R-MI-29, R-MI-30, R-MI-38, R-MI-39, R-MI-42, R-MI-43 nella nuova sezione | 2026-11-24: `settings/devices/` (sezione, questo computer, dettaglio computer e telefono, aggiunta guidata, richiesta in arrivo, chiave mancante); `devices_set_name`; tolte `RemoteSection`/`InstancesSection` | 2026-11-24: tipi verdi; resa da provare nell'app |
 | R-MI-53 | 1 | Attivo, approvato il 2026-11-23 (F31); precisa R-MI-16 | 2026-11-24: `PairingCode.relayToken`, adozione del relay in `link_pair`, errore `relay_mismatch` e `adoptRelay` | 2026-11-24: test Rust `link::` (adozione del relay); installazione nuova da provare |
 | R-MI-54 | 1 | Attivo, approvato il 2026-11-23 (F31); precisa R-MI-16 | 2026-11-24: `link/discovery.rs` con `iroh-mdns-address-lookup`, ALPN `omp-studio/pair/1`, SAS `SHA-256(id minore‖id maggiore‖nonce) mod 10^6`; annuncio solo fra `link_discovery_start` e `stop` | 2026-11-24: test Rust (SAS uguale/diverso, rifiuto senza peer scritto); due macchine in LAN da provare |
@@ -714,9 +716,11 @@ Sulla tessera di un progetto su più macchine le frecce del glifo si animano men
 
 **Fonti:** F31.
 
-Studio mostra un avviso breve, non bloccante, quando: una macchina abbinata torna in linea o cade; arrivano commit dall'altra macchina e la copia avanza («3 commit arrivati dal Mac»); l'unione del diario di R-MI-48 è avvenuta; un avanzamento resta bloccato e perché (agente al lavoro, file in conflitto, file non salvati). Lo stesso evento non si ripete finché lo stato non cambia; all'avvio non si annunciano le macchine già in linea.
+**Precisazione (2026-12-29, F40):** sostituisce la parte sulla presenza. Una macchina inattiva che cade o torna in linea non produce avvisi: lo stato si legge nella barra di stato, nelle schede e nel composer. Se cade mentre un agente ci lavora, l'avviso compare solo nelle chat di quella macchina, dopo 30 secondi di assenza, con «Cambia macchina»; sparisce al ritorno, senza un avviso di ritorno, e si può chiudere (IMP-008).
 
-**Accettazione:** spegnendo il Mac compare «MacBook non raggiungibile» una volta sola; riaccendendolo «MacBook di nuovo in linea»; un commit sul Mac produce «1 commit arrivato dal MacBook» quando la copia avanza.
+Studio mostra un avviso breve, non bloccante, quando: arrivano commit dall'altra macchina e la copia avanza («3 commit arrivati dal Mac»); l'unione del diario di R-MI-48 è avvenuta; un avanzamento resta bloccato e perché (agente al lavoro, file in conflitto, file non salvati). Lo stesso evento non si ripete finché lo stato non cambia; all'avvio non si annuncia nulla di già noto. Aspetto e tempi: GRA-025.
+
+**Accettazione:** spegnendo il Mac senza agenti al lavoro non compare nulla, e nemmeno riaccendendolo; spegnendolo durante un turno, dopo 30 secondi la sua chat dice «MacBook non raggiungibile» e l'avviso sparisce quando torna; un commit sul Mac produce «1 commit arrivato dal MacBook» quando la copia avanza.
 **Errore da evitare:** avvisi ripetuti a ogni giro; avvisi all'avvio per lo stato già noto.
 
 ## R-MI-52 — Una sola sezione «Dispositivi» nelle Impostazioni

@@ -5,6 +5,7 @@
 	import type { StudioTask } from '#lib/stores/taskSerialization.ts';
 	import { directiveDisplayName } from '#lib/stores/taskDirectives.ts';
 	import { trapFocus } from '#lib/focusTrap.ts';
+	import { hostNoticesIn } from '#lib/ui/notices.svelte.ts';
 	import { EDITOR_CONTEXT_MARKER } from '#lib/editor/editorContextParsing.ts';
 
 	let { task, proposal, launch, onChoose }: {
@@ -44,7 +45,9 @@
 		window.addEventListener('resize', place);
 		const focus = trapFocus(node, { onEscape: dismiss, restoreFocus: true });
 		node.showModal();
+		const releaseNotices = hostNoticesIn(node);
 		return { destroy() {
+			releaseNotices();
 			observer.disconnect();
 			window.removeEventListener('resize', place);
 			node.close();

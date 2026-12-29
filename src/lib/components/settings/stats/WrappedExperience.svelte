@@ -14,6 +14,7 @@
 	import { onMount, tick } from 'svelte';
 	import { invoke } from '#lib/backend/ipc.ts';
 	import { trapFocus } from '#lib/focusTrap.ts';
+	import { hostNoticesIn } from '#lib/ui/notices.svelte.ts';
 	import { motionReduced } from '#lib/agent/motionState.svelte.ts';
 	import { m } from '#lib/paraglide/messages.js';
 	import { getLocale } from '#lib/paraglide/runtime.js';
@@ -208,9 +209,11 @@
 			initialFocus: '.wrapped-primary'
 		});
 		node.showModal();
+		const releaseNotices = hostNoticesIn(node);
 		return {
 			update: focus.update,
 			destroy() {
+				releaseNotices();
 				node.close();
 				focus.destroy();
 			}

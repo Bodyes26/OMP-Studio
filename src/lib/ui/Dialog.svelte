@@ -13,6 +13,7 @@
 	import { trapFocus, type FocusTrapOptions } from '#lib/focusTrap.ts';
 	import { rvLift } from '#lib/agent/motion.ts';
 	import { IconClose } from '#lib/icons.ts';
+	import { hostNoticesIn } from './notices.svelte.ts';
 	import { m } from '#lib/paraglide/messages.js';
 
 	export interface DialogProps {
@@ -75,9 +76,11 @@
 		// Il browser isola sfondo e dialoghi annidati senza un host o uno stack di inert.
 		const focus = trapFocus(node, options);
 		node.showModal();
+		const releaseNotices = hostNoticesIn(node);
 		return {
 			update: focus.update,
 			destroy() {
+				releaseNotices();
 				node.close();
 				focus.destroy();
 			}

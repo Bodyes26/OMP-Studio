@@ -266,9 +266,7 @@
 				<div class="modal-footer">
 					<div class="footer-left">
 						{#if modelSettingsStore.activeTab !== 'free'}
-							{#if modelSettingsStore.statusToast}
-								<span class="status-toast rv-blur">{modelSettingsStore.statusToast}</span>
-							{:else if modelSettingsStore.hasUnsavedChanges}
+							{#if modelSettingsStore.hasUnsavedChanges}
 								<span class="unsaved-badge">
 									<span class="unsaved-dot"></span>
 									<span>{m.settings_models_unsaved_changes()}</span>
@@ -559,16 +557,6 @@
 		height: 6px;
 		border-radius: var(--radius-full);
 		background: var(--brand);
-	}
-
-	.status-toast {
-		--dur: var(--dur-menu);
-		font-size: var(--text-caption);
-		color: var(--ink);
-		background: var(--bg-hover);
-		padding: 3px 8px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--line);
 	}
 
 	.discard-text {

@@ -2479,3 +2479,7 @@ S39 — Protezione adattiva di tutte le quote misurabili, correggibile nelle imp
 5. **La stabile non usa runner macOS.** Restavano in coda fino all'annullamento. Aggiorna S11-R2, punti 1–3: `main` parte prima del DMG, il tag resta ultimo, e il cloud controlla l'esito della verifica locale (`macos.json`, legato allo SHA-256 del DMG) invece di ripeterla. Costo accettato: la firma è controllata solo dal Mac.
 6. **Cache della stabile su `main`, quella del relay nel registro delle immagini.** Le cache dei tag non erano riusabili e, con quelle del relay, espellevano quella della Nightly Windows.
 7. **Scartati:** runner self-hosted su un repository pubblico (una pull request può eseguire codice sulla macchina) e rotazione fra provider (configurazioni, segreti e cache separati per minuti già gratuiti).
+
+## Toast e avvisi in un mazzo solo
+
+2026-12-29 — Tutti i toast passano da `noticeDeck.show()` o `useNotices()` (src/lib/ui/notices.svelte.ts) e li disegna un solo `NoticeDeck`. Niente toast locali nei componenti. Gli avvisi sono dati e non snippet, perché devono animare l uscita dopo che chi li ha aperti è sparito. I dialoghi con `showModal()` vanno registrati con `hostNoticesIn`: il resto della pagina è inerte e il toast non si potrebbe leggere né chiudere. Massimo 5 secondi, 3 se altri aspettano (scelta dell utente). Requisiti: GRA-025, R-MI-51, IMP-008. [sessione 01a2c142]

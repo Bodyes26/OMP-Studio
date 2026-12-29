@@ -49,6 +49,12 @@
 		if (open && root) return outsideDismiss(root, () => (open = false));
 	});
 
+	/** Apertura da fuori; il fuoco va sul pulsante, così Esc chiude il menu. */
+	export function show(): void {
+		open = true;
+		triggerEl?.focus();
+	}
+
 	function pick(machine: MachineChoice): void {
 		open = false;
 		if (machine.id !== current) onChange(machine.id);
