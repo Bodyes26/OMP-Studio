@@ -2470,7 +2470,7 @@ S39 — Protezione adattiva di tutte le quote misurabili, correggibile nelle imp
 ## Nightly e stabile con Mac e cloud in parallelo (NLC-012, NLC-013)
 
 **Data:** 2026-12-28
-**Esito:** direzione approvata dall'utente («sicuramente fai i punti da 1 a 4 come consigliato»; obiettivo «5 minuti, 7 al massimo»). Implementato sul ramo `github-actions-alternatives`, non ancora integrato; il tempo complessivo è da misurare con una Nightly vera.
+**Esito:** direzione approvata dall'utente («sicuramente fai i punti da 1 a 4 come consigliato»; obiettivo «5 minuti, 7 al massimo»). Integrato in `main` il 2026-12-29; il tempo complessivo è da misurare con una Nightly vera.
 
 1. **I minuti di Actions non sono il problema.** Il repository è pubblico e i runner standard sono gratuiti. Il tempo si perdeva in fasi in serie e verifiche ripetute, quindi si resta su GitHub.
 2. **Chi pubblica per primo è sempre il Mac.** I run cloud partono subito ma aspettano il tag `nightly`, che lo script sposta per ultimo. Così la release ha un solo ordine di scrittura e un errore sul Mac non lascia installer orfani.
