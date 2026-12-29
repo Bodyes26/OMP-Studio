@@ -9,6 +9,7 @@
 	import { IconCheck, IconEyeOff, IconGitBranch, IconPin, IconViewPreview } from '#lib/icons.ts';
 	import type { BranchOverview, BranchInfo, RemoteBranchInfo } from '#lib/git/api.ts';
 	import { formatRelativeDate } from '#lib/lanes/laneActions.ts';
+	import type { ClosedBranch } from '#lib/lanes/closedBranches.svelte.ts';
 	import type { PeerBranchInput } from '#lib/lanes/branchPills.ts';
 	import { matchBands } from '#lib/matchBands.ts';
 	import { phraseHits, type TextHit } from '#lib/textHits.ts';
@@ -19,6 +20,8 @@
 		prefs = {},
 		peers = [],
 		hidden = [],
+		closed = [],
+		onRestore,
 		loading = false,
 		error = null,
 		onClose,
@@ -35,6 +38,9 @@
 		peers?: readonly PeerBranchInput[];
 		/** Rami chiusi dalla barra: restano qui e si possono rimettere. */
 		hidden?: readonly string[];
+		/** Rami uniti o eliminati negli ultimi 30 giorni, ancora ripristinabili. */
+		closed?: readonly ClosedBranch[];
+		onRestore?: (id: string) => Promise<unknown>;
 		loading?: boolean;
 		error?: string | null;
 		onClose: () => void;
@@ -124,6 +130,26 @@
 				(candidate) => candidate.ref === `${candidate.remote}/${branch}`
 			)?.ref ?? null
 		);
+	}
+
+	const closedRows = $derived(closed.filter((entry) => matches(entry.branch, null) || matches(entry.title, null)));
+	let closedLimit = $state(8);
+	let restoring = $state<string | null>(null);
+	let restoreError = $state<string | null>(null);
+
+	async function restore(id: string) {
+		if (restoring || !onRestore) return;
+		restoring = id;
+		restoreError = null;
+		try {
+			await onRestore(id);
+			onClose();
+		} catch (failure) {
+			const message = (failure as { message?: unknown } | null)?.message;
+			restoreError = typeof message === 'string' ? message : String(failure);
+		} finally {
+			restoring = null;
+		}
 	}
 
 	function rowClick(branch: string) {
@@ -281,7 +307,7 @@
 				<p class="branch-empty">{m.branches_loading()}</p>
 			{:else if error}
 				<p class="branch-empty branch-error" role="alert">{error}</p>
-			{:else if !locals.length && !remoteGroups.length && !peerGroups.length}
+			{:else if !locals.length && !remoteGroups.length && !peerGroups.length && !closedRows.length}
 				<p class="branch-empty">{m.branches_empty()}</p>
 			{:else}
 				<div class="branch-groups">
@@ -398,6 +424,45 @@
 									{/if}
 								</div>
 							{/each}
+						</section>
+					{/if}
+
+					{#if closedRows.length > 0}
+						<section class="branch-group">
+							<h3>{m.branches_group_closed()}</h3>
+							{#if restoreError}
+								<p class="branch-empty branch-error" role="alert">{restoreError}</p>
+							{/if}
+							{#each closedRows.slice(0, closedLimit) as entry (entry.id)}
+								<div class="branch-row-wrap">
+									<div class="branch-row-wrap-inner">
+										<span class="branch-name">
+											<IconGitBranch />
+											<span class="branch-label" use:matchBands={phraseHits(search, entry.branch)}>{entry.branch}</span>
+											<span class="branch-badge">
+												{entry.reason === 'integrated'
+													? m.branches_closed_merged({ target: entry.targetBranch ?? 'main' })
+													: m.branches_closed_deleted()}
+											</span>
+										</span>
+										<span class="branch-meta"><span class="branch-date">{formatRelativeDate(entry.closedAt)}</span></span>
+										<button
+											type="button"
+											class="branch-track-btn ui-press"
+											disabled={restoring !== null}
+											aria-busy={restoring === entry.id}
+											onclick={() => void restore(entry.id)}
+										>
+											{restoring === entry.id ? m.branches_restoring() : m.branches_restore()}
+										</button>
+									</div>
+								</div>
+							{/each}
+							{#if closedRows.length > closedLimit}
+								<button type="button" class="branch-more ui-press" onclick={() => (closedLimit += 40)}>
+									{m.branches_show_more({ count: closedRows.length - closedLimit })}
+								</button>
+							{/if}
 						</section>
 					{/if}
 

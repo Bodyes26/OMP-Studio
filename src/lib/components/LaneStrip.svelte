@@ -10,10 +10,7 @@
 	import { laneStore, type LaneRecord } from '#lib/stores/lanes.svelte.ts';
 	import { branchStore } from '#lib/stores/branches.svelte.ts';
 	import { projectSettle } from '#lib/stores/projectSettle.svelte.ts';
-	import {
-		laneOrchestrator,
-		type BranchOpenReason
-	} from '#lib/lanes/laneOrchestrator.svelte.ts';
+	import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
 	import { gitApiFor, isGitOpError } from '#lib/git/api.ts';
 	import { deleteBranchFlow } from '#lib/git/branchDelete.ts';
 	import { checkBranchDeleteConsent } from '#lib/git/branchDeleteGuard.ts';
@@ -26,7 +23,8 @@
 		MAIN_LANE_ID,
 		type LaneId,
 		type ProjectId,
-		type AgentLane
+		type AgentLane,
+		type AgentState
 	} from '#lib/types/lanes.ts';
 	import {
 		IconGitBranch,
@@ -52,8 +50,14 @@
 		inspectUnintegratedWork,
 		type LaneUnintegratedLoss
 	} from '#lib/lanes/laneLifecycle.ts';
-	import { openLabEntry } from '#lib/lanes/laneActions.ts';
-	import { ignoredFilesFromError } from '#lib/lanes/laneCleanup.ts';
+	import { branchSign, type BranchSign } from '#lib/lanes/branchSigns.ts';
+	import { branchDrafts } from '#lib/lanes/branchDrafts.svelte.ts';
+	import { discardBranchDraft, openBranchDraft } from '#lib/lanes/branchDraftLaunch.ts';
+	import { closedBranches } from '#lib/lanes/closedBranches.svelte.ts';
+	import { laneLanding } from '#lib/lanes/laneLanding.svelte.ts';
+	import { unionText } from '#lib/lanes/unionText.ts';
+	import { noticeDeck, NOTICE_MS } from '#lib/ui/notices.svelte.ts';
+	import { ignoredFilesFromError, worktreeErrorMessage } from '#lib/lanes/laneCleanup.ts';
 	import {
 		dialogForProject,
 		dialogOwnerFor,
@@ -61,12 +65,6 @@
 		type DialogOwner
 	} from '#lib/lanes/projectDialog.ts';
 	import { renameLane, LANE_TITLE_MAX } from '#lib/lanes/laneNaming.ts';
-	import { labApiFor } from '#lib/lab/api.ts';
-	import {
-		recordAllowlistDecision,
-		reviewProjectProfile,
-		type ProjectProfileReview
-	} from '#lib/lanes/laneProfile.ts';
 	import type { LaneProcessInfo } from '#lib/lanes/processSupervisor.ts';
 	import { agentLanes } from '#lib/lanes/agentLanes.svelte.ts';
 	import { badgeReveal } from '#lib/agent/motion.ts';
@@ -75,9 +73,9 @@
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import AnchoredConfirm from '#lib/ui/AnchoredConfirm.svelte';
 	import BranchPanel from './BranchPanel.svelte';
+	import BranchPopover, { type BranchPopoverAction } from './BranchPopover.svelte';
 	import IgnoredFilesWarning from './IgnoredFilesWarning.svelte';
 	import LaneDispatchDialog from './LaneDispatchDialog.svelte';
-	import LaneProfileDialog from './LaneProfileDialog.svelte';
 	import {
 		answerAfterMergeDialog,
 		dismissAfterMergeDialog,
@@ -101,29 +99,11 @@
 	let canScrollLeft = $state(false);
 	let canScrollRight = $state(false);
 	let branchPanelOpen = $state(false);
-	let inlineError = $state<string | null>(null);
 
 	/** Stato di rinomina in linea col doppio click. */
 	let renamingKey = $state<string | null>(null);
 	let renameDraft = $state('');
 	let renameInputEl = $state<HTMLInputElement | null>(null);
-
-	/** Profilo tecnico in attesa del consenso una tantum sui file locali (W10). */
-	let profileReview = $state<{ owner: DialogOwner; review: ProjectProfileReview } | null>(null);
-
-	let newBranchOpen = $state(false);
-	let newBranchOwner = $state<DialogOwner | null>(null);
-	let newBranchName = $state('');
-	let newBranchBase = $state('');
-	let newBranchWithAgent = $state(false);
-	let newBranchBusy = $state(false);
-	let newBranchError = $state<string | null>(null);
-	let pendingNewBranch = $state<{
-		owner: DialogOwner;
-		name: string;
-		base: string;
-		withAgent: boolean;
-	} | null>(null);
 
 	/** Dialogo di eliminazione del ramo (RAM-015). */
 	let branchDeleteTarget = $state<{
@@ -190,8 +170,6 @@
 	const branchEntry = $derived(branchStore.entryFor(project));
 	const prefs = $derived(laneStore.branchPrefs[project.id] ?? {});
 	const machine = $derived((project.machineId ?? LOCAL_MACHINE) as typeof LOCAL_MACHINE);
-
-	type BranchOpenNoticeReason = BranchOpenReason | 'error';
 
 	const copies = $derived(provenance(project).copies);
 	const siblings = $derived(
@@ -380,40 +358,172 @@
 
 	function labelFor(pill: BranchPill): string {
 		if (pill.detached) return m.lanestrip_branch_detached();
+		// Il nome provvisorio dura il tempo di sceglierne uno: non si mostra.
+		if (pill.branch?.startsWith('omp/lane-')) return pill.title;
 		return pill.kind === 'lab' ? pill.title : pill.name;
 	}
 
-	/**
-	 * I dettagli di collocazione e stato stanno nel tooltip: la barra resta
-	 * leggibile e la prima pill mostra solo il nome (RAM-019).
-	 */
-	function pillTooltip(pill: BranchPill): string {
-		if (pill.kind === 'lab') return pill.title;
-		const details: string[] = [];
-		if (pill.detached) {
-			details.push(m.lanestrip_branch_detached());
-		} else {
-			if (pill.isPrimary) details.push(m.lanestrip_primary_chat());
-			else if (pill.laneId) details.push(m.lanestrip_independent_chat());
-			else if (pill.placement === 'worktree') details.push(m.lanestrip_branch_badge_worktree());
-			else if (!pill.peerOnly) details.push(m.lanestrip_unassigned_branch());
-			if (pill.isDefault) details.push(m.branches_default_badge());
-			if (pill.ahead > 0 || pill.behind > 0) {
-				details.push(
-					m.branches_track_summary({ ahead: pill.ahead, behind: pill.behind })
-				);
-			}
-			if (pill.dirty) details.push(m.branches_dirty());
-			if (pill.merged) details.push(m.branches_merged());
-			if (pill.peers.length > 0) {
-				details.push(
-					m.lanestrip_pill_machines({
-						machines: pill.peers.map((peer) => peer.machineName).join(', ')
-					})
-				);
+	const draft = $derived(branchDrafts.forProject(project.id));
+
+	function targetOf(pill: BranchPill): string {
+		return pill.lane && 'targetBranch' in pill.lane
+			? (pill.lane as LaneRecord).targetBranch ?? 'main'
+			: overview?.primaryBranch ?? 'main';
+	}
+
+	/** Un ramo con la sua cartella e fermo si puo' unire; il resto no. */
+	function canUnite(pill: BranchPill): boolean {
+		return pill.kind === 'branch' && !pill.isPrimary && Boolean(pill.lane) && pill.laneId !== MAIN_LANE_ID;
+	}
+
+	function hasWork(pill: BranchPill): boolean {
+		return canUnite(pill) && (pill.dirty || !pill.merged);
+	}
+
+	function unite(pill: BranchPill, options: { force?: boolean } = {}) {
+		if (pill.laneId) void laneLanding.request(project, pill.laneId as LaneId, options).catch(showError);
+	}
+
+	function stateOf(pill: BranchPill): AgentState {
+		return pill.laneId ? laneOrchestrator.laneAgentState(project, pill.laneId) : pill.agentState;
+	}
+
+	function cleanupOf(pill: BranchPill): string | null {
+		if (!pill.lane) return null;
+		return cleanupPending[pill.lane.laneId] ??
+			(pill.lane.recoveryState === 'cleanup_pending' ? m.lanestrip_cleanup_pending() : null);
+	}
+
+	function signOf(pill: BranchPill): BranchSign | null {
+		const agentState = stateOf(pill);
+		return branchSign({
+			kind: pill.kind,
+			agentState,
+			union: laneLanding.unionFor(project.id, pill.laneId)?.stage ?? null,
+			conflict: pill.conflict,
+			cleanupPending: cleanupOf(pill) !== null,
+			ready: pill.reviewReady || (agentState === 'finished' && (hasWork(pill) || pill.isPrimary)),
+			creating: false,
+			elsewhere: pill.peerOnly ? (pill.peers.some((peer) => peer.online) ? 'online' : 'offline') : null
+		});
+	}
+
+	/** Lo stato in una frase: la barra non ha scritte, il popover si'. */
+	function stateText(pill: BranchPill): string {
+		const union = laneLanding.unionFor(project.id, pill.laneId);
+		const sign = signOf(pill);
+		const agentState = stateOf(pill);
+		if (agentState === 'attention') return m.branch_state_question();
+		if (union) return unionText(union);
+		const cleanup = cleanupOf(pill);
+		if (cleanup) return cleanup;
+		if (pill.conflict) return m.branch_state_conflict();
+		if (sign === 'working') return m.branch_state_working();
+		if (pill.detached) return m.branch_state_detached();
+		if (pill.isPrimary) return m.branch_state_primary();
+		if (pill.kind === 'lab') return m.branch_state_lab();
+		if (pill.peerOnly) return m.branch_state_elsewhere({ machine: pill.peers.map((peer) => peer.machineName).join(', ') });
+		if (sign === 'ready') return m.branch_state_ready();
+		if (!pill.lane) return pill.merged ? m.branch_state_merged() : m.branch_state_unopened();
+		return hasWork(pill) ? m.branch_state_idle() : m.branch_state_empty();
+	}
+
+	function popoverActions(pill: BranchPill): BranchPopoverAction[] {
+		const union = laneLanding.unionFor(project.id, pill.laneId);
+		const open: BranchPopoverAction = { label: m.lanestrip_action_open(), run: () => void openPill(pill) };
+		const review: BranchPopoverAction = {
+			label: m.union_action_changes(),
+			run: () => onReviewLane?.(pill.lane as LaneRecord)
+		};
+		const cancel: BranchPopoverAction = {
+			label: m.union_action_cancel(),
+			run: () => laneLanding.cancel(project.id, pill.laneId ?? '')
+		};
+		if (stateOf(pill) === 'attention') return pill.isActive ? [] : [{ ...open, label: m.union_action_answer(), primary: true }];
+		if (union) {
+			switch (union.stage) {
+				case 'main_question':
+					return [
+						{ label: m.union_action_answer_main({ target: union.target }), primary: true, run: () => void selectPrimary() },
+						{ label: m.union_action_now(), run: () => unite(pill, { force: true }) },
+						cancel
+					];
+				case 'resolved':
+				case 'tests_failing':
+				case 'failed':
+					return [
+						...(pill.isActive ? [] : [{ ...open, label: m.union_action_decide(), primary: true }]),
+						...(union.stage === 'failed' ? [{ label: m.union_action_retry(), run: () => unite(pill) }] : []),
+						review
+					];
+				case 'merging':
+				case 'closing':
+					return [];
+				case 'resolving':
+				case 'consulting':
+					return pill.isActive ? [cancel] : [open, cancel];
+				default:
+					return [cancel];
 			}
 		}
-		return [labelFor(pill), ...details].join(' · ');
+		const list: BranchPopoverAction[] = [];
+		if (hasWork(pill) && stateOf(pill) !== 'working') {
+			list.push({ label: m.union_action_merge({ target: targetOf(pill) }), primary: true, run: () => unite(pill) }, review);
+		}
+		if (!pill.isActive) list.push({ ...open, primary: list.length === 0 });
+		if (pill.kind === 'lab' || canUnite(pill)) {
+			if (stateOf(pill) !== 'working') list.push({ label: m.lanestrip_action_close(), run: () => void closePill(pill) });
+		} else if (!pill.isPrimary && pill.branch && !pill.peerOnly) {
+			list.push({ label: m.lanestrip_action_hide(), run: () => void hidePill(pill) });
+		}
+		return list;
+	}
+
+	// Popover: si apre dopo una breve sosta, cosi' attraversare la barra col
+	// mouse non accende niente; da tastiera basta il fuoco.
+	const HOVER_OPEN_MS = 260;
+	const HOVER_CLOSE_MS = 140;
+	let popover = $state<{ key: string; anchor: HTMLElement } | null>(null);
+	let popoverRef = $state<ReturnType<typeof BranchPopover> | null>(null);
+	let popoverTimer: ReturnType<typeof setTimeout> | undefined;
+	const popoverPill = $derived(popover ? pills.visible.find((pill) => pill.key === popover?.key) ?? null : null);
+
+	function schedulePopover(key: string, anchor: HTMLElement, delay = HOVER_OPEN_MS) {
+		clearTimeout(popoverTimer);
+		if (renamingKey) return;
+		// Gia' aperto su un vicino: si passa subito, senza altra attesa.
+		popoverTimer = setTimeout(() => (popover = { key, anchor }), popover ? 0 : delay);
+	}
+
+	function leavePopover() {
+		clearTimeout(popoverTimer);
+		popoverTimer = setTimeout(() => (popover = null), HOVER_CLOSE_MS);
+	}
+
+	function closePopover(restoreFocus = false) {
+		const anchor = popover?.anchor;
+		popover = null;
+		if (restoreFocus) anchor?.querySelector<HTMLElement>('[role="tab"]')?.focus();
+		// Dopo il fuoco: Esc chiude, non deve riaprire lo stesso popover.
+		clearTimeout(popoverTimer);
+	}
+	$effect(() => () => clearTimeout(popoverTimer));
+
+	$effect(() => {
+		// «Apri un ramo esistente» dal composer della scheda nuova.
+		if (branchDrafts.panelRequest !== project.id) return;
+		branchDrafts.panelRequest = null;
+		branchPanelOpen = true;
+	});
+
+	$effect(() => {
+		const owner = project;
+		if (branchPanelOpen) untrack(() => void closedBranches.refresh(owner).catch(showError));
+	});
+
+	/** Aprire un altro ramo dalla scheda nuova la sostituisce: non e' nato niente. */
+	async function dropActiveDraft() {
+		if (draft && project.lane.laneId === draft.lane.laneId) await discardBranchDraft(project);
 	}
 
 	/** Aprire un ramo lo rimette in barra: il nascosto era solo visibilita'. */
@@ -421,34 +531,16 @@
 		if (branch) branchStore.showBranch(project, branch);
 	}
 
-	function reasonText(pill: BranchOpenNoticeReason): string {
-		switch (pill) {
-			case 'agent':
-				return m.branch_notice_reason_agent();
-			case 'sync':
-				return m.branch_notice_reason_sync();
-			case 'dirty':
-				return m.branch_notice_reason_dirty();
-			case 'busy_process':
-				return m.branch_notice_reason_busy_process();
-			case 'operation_in_progress':
-				return m.branch_notice_reason_operation();
-			case 'checked_out_elsewhere':
-				return m.branch_notice_reason_checked_out();
-			case 'requested':
-				return m.branch_notice_reason_requested();
-			default:
-				return '';
-		}
+	function fail(text: string) {
+		noticeDeck.show({ tone: 'error', text, duration: NOTICE_MS.read });
 	}
 
 	function showError(error: unknown) {
-		inlineError = isGitOpError(error) ? error.message : String(error);
+		fail(worktreeErrorMessage(error, String(error)));
 	}
 
 	async function selectPrimary() {
 		if (project.lane.laneId === MAIN_LANE_ID) return;
-		inlineError = null;
 		try {
 			await laneOrchestrator.switchLane(project.id as ProjectId, MAIN_LANE_ID);
 		} catch (error) {
@@ -457,7 +549,6 @@
 	}
 
 	async function openPill(pill: BranchPill) {
-		inlineError = null;
 		revealInBar(pill.branch);
 		try {
 			if (pill.kind === 'lab' && pill.laneId) {
@@ -482,7 +573,7 @@
 	}
 
 	async function openPillByName(branch: string) {
-		inlineError = null;
+		await dropActiveDraft();
 		revealInBar(branch);
 		try {
 			await laneOrchestrator.openBranch(project, branch, {
@@ -560,12 +651,11 @@
 			return;
 		}
 		const machineLabel = peers.find((entry) => entry.branch === branch)?.machineName ?? '?';
-		inlineError = m.branch_notice_peer_only({ branch, machine: machineLabel });
+		fail(m.branch_notice_peer_only({ branch, machine: machineLabel }));
 	}
 
 	async function trackRemote(remoteRef: string) {
 		if (!project.canonicalProjectPath) return;
-		inlineError = null;
 		try {
 			const tracked = await gitApiFor(machine).trackBranch(project.canonicalProjectPath, remoteRef);
 			await branchStore.refresh(project, true);
@@ -580,7 +670,6 @@
 
 	async function openInWorktree(pill: BranchPill) {
 		if (!pill.branch) return;
-		inlineError = null;
 		revealInBar(pill.branch);
 		try {
 			// La corsia `main` (anche con un ramo vecchio) e le corsie chiuse non
@@ -609,7 +698,6 @@
 
 	async function bringToPrimary(pill: BranchPill) {
 		if (!pill.branch) return;
-		inlineError = null;
 		revealInBar(pill.branch);
 		try {
 			await laneOrchestrator.bringBranchToPrimary(project, pill.branch);
@@ -637,7 +725,6 @@
 	 * barra. In entrambi i casi si riapre dall'elenco completo.
 	 */
 	async function closePill(pill: BranchPill) {
-		inlineError = null;
 		const lane = pill.lane;
 		if (!lane || lane.laneId === MAIN_LANE_ID) {
 			await hidePill(pill);
@@ -645,17 +732,17 @@
 		}
 		const owner = project;
 		if (lane.kind === 'git' && laneOrchestrator.laneAgentState(owner, lane.laneId) === 'working') {
-			inlineError = m.lane_landing_agent_busy();
+			fail(m.lane_landing_agent_busy());
 			return;
 		}
 		if (lane.status === 'integrating') {
-			inlineError = m.lanereview_integrating();
+			fail(m.lanereview_integrating());
 			return;
 		}
 		try {
 			const outcome = await closeLane(owner.id as ProjectId, lane.laneId as LaneId);
 			if (outcome.kind === 'failed') {
-				inlineError = outcome.message;
+				fail(outcome.message);
 				return;
 			}
 			if (pill.branch && pill.isPinned) await laneStore.setBranchPinned(owner.id as ProjectId, pill.branch, false);
@@ -672,7 +759,6 @@
 
 	/** Chiusura dalla barra o dal pannello: nessun comando Git, solo visibilita'. */
 	async function hidePillByName(branch: string, pinned = prefs[branch]?.pinned === true) {
-		inlineError = null;
 		try {
 			if (pinned) {
 				// Il pin vince sulla chiusura: toglierlo evita una pill nascosta
@@ -815,29 +901,15 @@
 			if (processBlock && !dialogOwnedBy(processBlock.owner, project)) {
 				processBlock = null;
 			}
-			if (profileReview && !dialogOwnedBy(profileReview.owner, project)) {
-				profileReview = null;
-			}
-			if (pendingNewBranch && !dialogOwnedBy(pendingNewBranch.owner, project)) {
-				pendingNewBranch = null;
-			}
-			if (
-				newBranchOpen &&
-				(!newBranchOwner || !dialogOwnedBy(newBranchOwner, project))
-			) {
-				newBranchOpen = false;
-				newBranchOwner = null;
-				newBranchName = '';
-				newBranchError = null;
-				newBranchBusy = false;
-			}
 		});
 		return cancelOpen;
 	});
 
 	function selectPill(event: MouseEvent, pill: BranchPill) {
 		cancelOpen();
-		if (event.detail === 0 || pill.detached) {
+		// Un ramo con la sua cartella si apre subito: tornare indietro costa un
+		// clic. Aspetta il possibile doppio clic solo chi farebbe un checkout.
+		if (event.detail === 0 || pill.detached || pill.laneId) {
 			void openPill(pill);
 			return;
 		}
@@ -851,6 +923,7 @@
 
 	function startRename(pill: BranchPill) {
 		if (pill.detached) return;
+		closePopover();
 		renamingKey = pill.key;
 		renameDraft = pill.kind === 'lab' ? pill.title : pill.name;
 		setTimeout(() => {
@@ -882,6 +955,7 @@
 
 	function handleContextMenu(event: MouseEvent, pill: BranchPill) {
 		cancelOpen();
+		closePopover();
 		event.preventDefault();
 		event.stopPropagation();
 		const items: ContextMenuEntry[] = [];
@@ -970,6 +1044,21 @@
 				run: () => void closePill(pill)
 			});
 		}
+		if (canUnite(pill)) {
+			items.push({ kind: 'separator' });
+			items.push({
+				kind: 'item',
+				label: m.union_action_merge({ target: targetOf(pill) }),
+				icon: IconCheck,
+				run: () => unite(pill)
+			});
+			items.push({
+				kind: 'item',
+				label: m.union_action_changes(),
+				icon: IconDiff,
+				run: () => onReviewLane?.(pill.lane as LaneRecord)
+			});
+		}
 		items.push({ kind: 'separator' });
 		items.push({
 			kind: 'item',
@@ -1020,6 +1109,15 @@
 
 	function handleTablistKeydown(event: KeyboardEvent) {
 		cancelOpen();
+		if (event.key === 'ArrowDown' && popoverRef?.focusFirst()) {
+			event.preventDefault();
+			return;
+		}
+		if (event.key === 'Escape' && popover) {
+			event.preventDefault();
+			closePopover();
+			return;
+		}
 		if (!tablistEl) return;
 		const tabs = Array.from(
 			tablistEl.querySelectorAll<HTMLButtonElement>('button[role="tab"][data-pill-key]')
@@ -1052,170 +1150,6 @@
 				revealTab(targetTab);
 			}
 		}
-	}
-
-	function handleNewMenu(event: MouseEvent) {
-		event.preventDefault();
-		event.stopPropagation();
-		const invoker = event.currentTarget as HTMLElement;
-		const items: ContextMenuEntry[] = [];
-		if (!project.external) {
-			items.push({
-				kind: 'item',
-				label: m.lanestrip_new_branch(),
-				icon: IconGitBranch,
-				disabled: !project.canonicalProjectPath,
-				run: () => openNewBranchDialog(false)
-			});
-			items.push({
-				kind: 'item',
-				label: m.lanestrip_new_branch_agent(),
-				icon: IconGitBranch,
-				disabled: !project.canonicalProjectPath,
-				run: () => openNewBranchDialog(true)
-			});
-		}
-		if (project.canonicalProjectPath) {
-			items.push({
-				kind: 'item',
-				label: m.lanestrip_new_prototype(),
-				icon: IconLab,
-				run: () => createPrototype()
-			});
-		}
-		items.push({ kind: 'separator' });
-		items.push({
-			kind: 'item',
-			label: m.lanestrip_all_branches(),
-			icon: IconGitBranch,
-			run: () => {
-				branchPanelOpen = true;
-			}
-		});
-		contextMenu.open(event, { label: m.lanestrip_tab_new(), items, invoker });
-	}
-
-	function openNewBranchDialog(withAgent: boolean) {
-		newBranchOwner = dialogOwnerFor(project);
-		newBranchName = '';
-		newBranchBase = overview?.defaultBranch ?? overview?.primaryBranch ?? '';
-		newBranchWithAgent = withAgent;
-		newBranchError = null;
-		newBranchBusy = false;
-		newBranchOpen = true;
-	}
-
-	async function submitNewBranch() {
-		const owner = newBranchOpen && newBranchOwner ? newBranchOwner : null;
-		if (!owner || !dialogOwnedBy(owner, project)) {
-			newBranchOpen = false;
-			newBranchOwner = null;
-			return;
-		}
-		const ownerProject = project;
-		const name = newBranchName.trim();
-		if (!name) {
-			newBranchError = m.lanestrip_new_branch_name_required();
-			return;
-		}
-		const payload = { name, base: newBranchBase, withAgent: newBranchWithAgent };
-		try {
-			const review = await reviewProjectProfile(ownerProject);
-			if (!dialogOwnedBy(owner, project)) {
-				newBranchOpen = false;
-				newBranchOwner = null;
-				return;
-			}
-			if (review?.needsConsent) {
-				profileReview = { owner, review };
-				pendingNewBranch = { owner, ...payload };
-				newBranchOpen = false;
-				newBranchOwner = null;
-				return;
-			}
-		} catch (error) {
-			console.warn('Analisi del profilo di progetto fallita:', error);
-		}
-		if (!dialogOwnedBy(owner, project)) {
-			newBranchOpen = false;
-			newBranchOwner = null;
-			return;
-		}
-		await createBranchFrom(payload, ownerProject);
-	}
-
-	async function createBranchFrom(
-		payload: { name: string; base: string; withAgent: boolean },
-		owner: Project
-	) {
-		if (!owner.canonicalProjectPath) return;
-		const ownerMachine = (owner.machineId ?? LOCAL_MACHINE) as typeof LOCAL_MACHINE;
-		newBranchBusy = true;
-		newBranchError = null;
-		try {
-			await gitApiFor(ownerMachine).createBranch(
-				owner.canonicalProjectPath,
-				payload.name,
-				payload.base || null,
-				false
-			);
-			await branchStore.refresh(owner, true);
-			revealInBar(payload.name);
-			await laneOrchestrator.openBranch(owner, payload.name, {
-				forceWorktree: payload.withAgent,
-				primaryBranch: overview?.primaryBranch ?? null
-			});
-			newBranchOpen = false;
-			newBranchOwner = null;
-			newBranchName = '';
-		} catch (error) {
-			newBranchError = isGitOpError(error) ? error.message : String(error);
-		} finally {
-			newBranchBusy = false;
-		}
-	}
-
-	function createPrototype() {
-		if (!project.canonicalProjectPath) return;
-		const path = project.canonicalProjectPath;
-		laneCreations.start({
-			projectId: project.id,
-			kind: 'prototype',
-			label: m.lanestrip_new_prototype(),
-			run: async () => {
-				const entry = await labApiFor(project).createPrototype(path);
-				await openLabEntry(project.id, entry);
-			}
-		});
-	}
-
-	async function confirmProfile(accepted: string[]) {
-		const current = profileReview;
-		const creation = pendingNewBranch;
-		profileReview = null;
-		pendingNewBranch = null;
-		if (!current || !dialogOwnedBy(current.owner, project)) return;
-		if (creation && !dialogOwnedBy(creation.owner, project)) return;
-		const ownerProject = project;
-		try {
-			await recordAllowlistDecision(ownerProject, {
-				accepted,
-				reviewed: current.review.pendingCandidates.map((candidate) => candidate.relativePath)
-			});
-		} catch (error) {
-			console.error('Registrazione del consenso sui file locali fallita:', error);
-		}
-		if (creation && dialogOwnedBy(current.owner, project)) {
-			await createBranchFrom(
-				{ name: creation.name, base: creation.base, withAgent: creation.withAgent },
-				ownerProject
-			);
-		}
-	}
-
-	function cancelProfile() {
-		profileReview = null;
-		pendingNewBranch = null;
 	}
 
 	function openCreationError(creation: LaneCreation, anchor: HTMLElement) {
@@ -1391,7 +1325,7 @@
 			afterMergeError = outcome.error;
 			return;
 		}
-		if (outcome.error) inlineError = outcome.error;
+		if (outcome.error) fail(outcome.error);
 		afterMergeRequest = null;
 	}
 
@@ -1455,20 +1389,20 @@
 			{/if}
 
 			{#each pills.visible as pill, pillIndex (pill.key)}
-				{@const laneState = pill.laneId ? laneOrchestrator.laneAgentState(project, pill.laneId) : pill.agentState}
+				{@const sign = signOf(pill)}
 				{@const selected = pill.isActive}
-				{@const pendingCleanup = pill.lane
-					? (cleanupPending[pill.lane.laneId] ??
-						(pill.lane.recoveryState === 'cleanup_pending' ? m.lanestrip_cleanup_pending() : null))
-					: null}
+				<!-- svelte-ignore a11y_no_static_element_interactions -->
 				<div
 					class="lane-tab-item"
 					class:selected
-					class:attention={pill.conflict || laneState === 'attention'}
-					class:finished={!selected && (laneState === 'finished' || pill.reviewReady)}
-					class:lab={pill.kind === 'lab'}
 					in:badgeReveal={{ duration: 300, blur: 2, delay: pillIndex * 40 }}
 					out:badgeReveal={{ duration: 210, blur: 2 }}
+					onpointerenter={(event) => { if (event.pointerType === 'mouse') schedulePopover(pill.key, event.currentTarget); }}
+					onpointerleave={leavePopover}
+					onfocusin={(event) => {
+						if ((event.target as HTMLElement).matches(':focus-visible')) schedulePopover(pill.key, event.currentTarget);
+					}}
+					onfocusout={(event) => { if (!popoverRef?.contains(event.relatedTarget as Node | null)) leavePopover(); }}
 				>
 					<button
 						type="button"
@@ -1479,16 +1413,16 @@
 						tabindex={rovingKey === pill.key ? 0 : -1}
 						data-pill-key={pill.key}
 						data-active={selected ? 'true' : undefined}
-						title={pillTooltip(pill)}
 						aria-busy={pendingKey === pill.key}
 						onmousedown={(event) => {
 							if (event.detail === 2 && pendingKey === pill.key) clearTimeout(pendingOpen);
 						}}
 						onclick={(event) => {
-							if (event.detail === 2 && pendingKey === pill.key) {
+							if (event.detail === 2) {
 								cancelOpen();
 								startRename(pill);
 							} else if (event.detail <= 1) {
+								closePopover();
 								selectPill(event, pill);
 							}
 						}}
@@ -1497,43 +1431,14 @@
 						{#if selected}
 							<span class="lane-cursor" aria-hidden="true" transition:badgeReveal>›</span>
 						{/if}
-						{#if pill.isPrimary && pill.kind !== 'lab'}
-							<!-- La copia principale mostra solo il nome: niente icona del
-							     ramo, niente badge, niente glifo della macchina locale. -->
-							{#if laneState === 'working'}
-								<span class="lane-signal working" aria-hidden="true">
-									<span class="lane-work-ring"></span>
-								</span>
-							{:else if pill.conflict || laneState === 'attention'}
-								<span class="lane-signal attention" aria-hidden="true"></span>
-							{:else if laneState === 'finished' || pill.reviewReady}
-								<span class="lane-signal finished" aria-hidden="true"></span>
-							{/if}
-						{:else}
-							<span class="lane-type-icon" aria-hidden="true">
-								{#if laneState === 'working'}
-									<span class="lane-work-ring"></span>
-								{:else if pill.kind === 'lab'}
-									<IconLab />
-								{:else}
-									<IconGitBranch />
+						{#if sign}
+							<span class="sign {sign}" aria-hidden="true">
+								{#if sign === 'ready'}<IconCheck />
+								{:else if sign === 'lab'}<IconLab />
+								{:else if sign === 'remote' || sign === 'offline'}<MachineGlyph kind={sign} size={11} />
 								{/if}
 							</span>
 						{/if}
-
-						{#if pill.peers.length > 0}
-							<span class="pill-machines">
-								{#each pill.peers.slice(0, 2) as peer (peer.machineId)}
-									<span title={peer.machineName}>
-										<MachineGlyph kind={peer.online ? 'remote' : 'offline'} size={11} />
-									</span>
-								{/each}
-								{#if pill.peers.length > 2}
-									<span class="pill-machines-more">+{pill.peers.length - 2}</span>
-								{/if}
-							</span>
-						{/if}
-
 						{#if renamingKey === pill.key}
 							<input
 								bind:this={renameInputEl}
@@ -1559,98 +1464,35 @@
 							<span class="lane-title">{labelFor(pill)}</span>
 						{/if}
 						<!-- Lo stato ha anche un nome: il segno da solo non basta. -->
-						{#if laneState === 'working'}
-							<span class="sr-only">{m.topbar_agent_state_working()}</span>
-						{:else if pill.conflict || laneState === 'attention'}
-							<span class="sr-only">{m.topbar_agent_state_attention()}</span>
-						{:else if laneState === 'finished' || pill.reviewReady}
-							<span class="sr-only">{m.topbar_agent_state_finished()}</span>
-						{/if}
-
-						{#if pill.isPinned}
-							<span class="pill-pin" title={m.lanestrip_action_pin()}><IconPin /></span>
-						{/if}
-						{#if pill.merged && !pill.isPrimary}
-							<span class="pill-merged" title={m.branches_merged()}><IconCheck /></span>
-						{/if}
-						{#if pill.dirty}
-							<span class="pill-dirty" title={m.branches_dirty()} role="img" aria-label={m.branches_dirty()}>*</span>
-						{/if}
-						{#if pill.ahead > 0 || pill.behind > 0}
-							<span class="pill-track" aria-label={m.branches_track_summary({ ahead: pill.ahead, behind: pill.behind })}>
-								{#if pill.ahead}<span>↑{pill.ahead}</span>{/if}
-								{#if pill.behind}<span>↓{pill.behind}</span>{/if}
-							</span>
-						{/if}
-						{#if pendingCleanup}
-							<span class="lane-cleanup-warn" title={pendingCleanup} role="img" aria-label={pendingCleanup}>
-								<IconWarning />
-							</span>
-						{/if}
+						<span class="sr-only">{stateText(pill)}</span>
 					</button>
-
-					<!-- Pronta per la revisione: l'azione resta nel flusso con l'etichetta. -->
-					{#if pill.kind !== 'lab' && !pill.isPrimary && pill.reviewReady && pill.lane}
-						<button
-							type="button"
-							class="lane-action-btn lane-integrate-btn ready"
-							title={m.lanestrip_action_integrate()}
-							aria-label={m.lanestrip_action_integrate()}
-							onclick={(event) => {
-								event.stopPropagation();
-								onReviewLane?.(pill.lane as LaneRecord);
-							}}
-						>
-							<span class="action-label">{m.lanestrip_action_integrate()}</span>
-						</button>
-					{/if}
-					<div class="lane-tab-actions">
-						<div class="lane-tab-actions-inner">
-							{#if pill.kind !== 'lab' && !pill.isPrimary && pill.lane && !pill.reviewReady}
-								<button
-									type="button"
-									class="lane-action-btn lane-integrate-btn"
-									title={m.lanestrip_action_integrate()}
-									aria-label={m.lanestrip_action_integrate()}
-									onclick={(event) => {
-										event.stopPropagation();
-										onReviewLane?.(pill.lane as LaneRecord);
-									}}
-								>
-									<IconDiff />
-								</button>
-							{/if}
-							{#if pill.kind === 'lab' || (!pill.isPrimary && pill.lane && pill.laneId !== MAIN_LANE_ID)}
-								<button
-									type="button"
-									class="lane-action-btn lane-close-btn"
-									title={pill.kind === 'lab' ? m.lanestrip_action_close() : m.lanestrip_action_close_worktree()}
-									aria-label={pill.kind === 'lab' ? m.lanestrip_action_close() : m.lanestrip_action_close_worktree()}
-									onclick={(event) => {
-										event.stopPropagation();
-										void closePill(pill);
-									}}
-								>
-									<IconClose />
-								</button>
-							{:else if !pill.isPrimary && pill.branch && !pill.peerOnly}
-								<button
-									type="button"
-									class="lane-action-btn lane-close-btn"
-									title={m.lanestrip_action_hide()}
-									aria-label={m.lanestrip_action_hide()}
-									onclick={(event) => {
-										event.stopPropagation();
-										void hidePill(pill);
-									}}
-								>
-									<IconEyeOff />
-								</button>
-							{/if}
-						</div>
-					</div>
 				</div>
 			{/each}
+
+			{#if draft}
+				{@const selected = project.lane.laneId === draft.lane.laneId}
+				<div class="lane-tab-item" class:selected transition:badgeReveal>
+					<button
+						type="button"
+						role="tab"
+						class="lane-tab"
+						class:selected
+						aria-selected={selected}
+						tabindex={rovingKey === draft.lane.laneId ? 0 : -1}
+						data-pill-key={draft.lane.laneId}
+						onclick={() => void openBranchDraft(project)}
+					>
+						{#if selected}<span class="lane-cursor" aria-hidden="true">›</span>{/if}
+						{#if draft.creating}<span class="sign {draft.consent ? 'needs' : 'working'}" aria-hidden="true"></span>{/if}
+						<span class="lane-title">{draft.lane.title}</span>
+					</button>
+					{#if !draft.creating}
+						<button type="button" class="lane-close-btn" aria-label={m.branch_draft_close()} title={m.branch_draft_close()} onclick={() => void discardBranchDraft(project)}>
+							<IconClose />
+						</button>
+					{/if}
+				</div>
+			{/if}
 
 			{#if pills.hiddenCount > 0}
 				<button
@@ -1685,7 +1527,7 @@
 					>
 						<span class="lane-type-icon" aria-hidden="true">
 							{#if creation.status === 'pending'}
-								<span class="lane-creation-spinner"></span>
+								<span class="sign working"></span>
 							{:else}
 								<IconWarning />
 							{/if}
@@ -1734,50 +1576,29 @@
 		<button
 			type="button"
 			class="lane-new-btn"
-			title={m.lanestrip_tab_new()}
-			aria-label={m.lanestrip_tab_new()}
-			onclick={handleNewMenu}
+			title={m.branch_draft_title()}
+			aria-label={m.branch_draft_title()}
+			disabled={!project.canonicalProjectPath || draft?.creating}
+			onclick={() => void openBranchDraft(project).catch(showError)}
 		>
 			<IconPlus />
 		</button>
 	{/if}
 </nav>
 
-{#if laneOrchestrator.branchNotice && laneOrchestrator.branchNotice.projectId === project.id}
-	{@const notice = laneOrchestrator.branchNotice}
-	<div class="branch-notice" role="status">
-		{#if notice.reason === 'error'}
-			<span class="branch-notice-text error">{notice.message ?? m.branch_notice_bring_blocked()}</span>
-		{:else}
-			<span class="branch-notice-text">
-				{m.lanestrip_branch_notice({
-					branch: notice.branch,
-					reason: reasonText(notice.reason as BranchOpenNoticeReason)
-				})}
-			</span>
-			<button type="button" class="branch-notice-action" onclick={() => void laneOrchestrator.bringBranchToPrimary(project, notice.branch)}>
-				{m.branch_notice_action()}
-			</button>
-		{/if}
-		<button
-			type="button"
-			class="branch-notice-close"
-			aria-label={m.common_cancel()}
-			onclick={() => (laneOrchestrator.branchNotice = null)}
-		>
-			<IconClose />
-		</button>
-	</div>
-{/if}
-
-{#if inlineError}
-	<div class="branch-inline-error" role="alert">
-		<IconWarning />
-		<span>{inlineError}</span>
-		<button type="button" onclick={() => (inlineError = null)} aria-label={m.common_cancel()}>
-			<IconClose />
-		</button>
-	</div>
+{#if popover && popoverPill && !renamingKey}
+	{#key popover.key}
+		<BranchPopover
+			bind:this={popoverRef}
+			anchor={popover.anchor}
+			name={labelFor(popoverPill)}
+			status={stateText(popoverPill)}
+			actions={popoverActions(popoverPill)}
+			onEnter={() => clearTimeout(popoverTimer)}
+			onLeave={leavePopover}
+			onClose={closePopover}
+		/>
+	{/key}
 {/if}
 
 <BranchPanel
@@ -1786,6 +1607,8 @@
 	prefs={prefs}
 	{peers}
 	hidden={pills.all.filter((pill) => pill.dismissed && !pill.isPrimary && !pill.lane && !pill.isPinned).map((pill) => pill.name)}
+	closed={closedBranches.forProject(project.id)}
+	onRestore={(id) => closedBranches.restore(project, id).then(openPillByName)}
 	loading={branchEntry?.loading ?? false}
 	error={branchEntry?.error ?? null}
 	onClose={() => (branchPanelOpen = false)}
@@ -1799,59 +1622,6 @@
 		else void hidePillByName(branch);
 	}}
 />
-
-<!-- Nuovo ramo: nome, base, eventuale worktree per un agente. -->
-<Dialog
-	open={newBranchOpen}
-	title={m.lanestrip_new_branch_title()}
-	onClose={() => (newBranchOpen = false)}
-	initialFocus="#new-branch-name"
->
-	{#snippet body()}
-		<div class="branch-form">
-			<label for="new-branch-name">{m.lanestrip_new_branch_name()}</label>
-			<input
-				id="new-branch-name"
-				bind:value={newBranchName}
-				type="text"
-				autocomplete="off"
-				spellcheck="false"
-				onkeydown={(event) => {
-					if (event.key === 'Enter') void submitNewBranch();
-				}}
-			/>
-			<label for="new-branch-base">{m.lanestrip_new_branch_base()}</label>
-			<select id="new-branch-base" bind:value={newBranchBase}>
-				<option value="">{m.branches_default_badge()}</option>
-				{#each overview?.branches ?? [] as branch (branch.name)}
-					<option value={branch.name}>{branch.name}</option>
-				{/each}
-			</select>
-			<label class="branch-form-check">
-				<input type="checkbox" bind:checked={newBranchWithAgent} />
-				<span>{m.lanestrip_new_branch_agent()}</span>
-			</label>
-			{#if newBranchError}
-				<p class="branch-form-error" role="alert">
-					{m.lanestrip_new_branch_error({ error: newBranchError })}
-				</p>
-			{/if}
-		</div>
-	{/snippet}
-	{#snippet footer()}
-		<button type="button" class="ui-button ui-button-secondary" onclick={() => (newBranchOpen = false)}>
-			{m.common_cancel()}
-		</button>
-		<button
-			type="button"
-			class="ui-button ui-button-primary"
-			disabled={newBranchBusy}
-			onclick={() => void submitNewBranch()}
-		>
-			{m.lanestrip_new_branch_confirm()}
-		</button>
-	{/snippet}
-</Dialog>
 
 <!-- Elimina ramo: conferma, avviso commit mai integrati, remoto opzionale. -->
 <Dialog
@@ -2039,14 +1809,6 @@
 	onCancel={() => (processBlock = null)}
 />
 
-<LaneProfileDialog
-	open={profileReview !== null}
-	detection={profileReview?.review.detection ?? null}
-	candidates={profileReview?.review.pendingCandidates ?? []}
-	onConfirm={(accepted) => void confirmProfile(accepted)}
-	onCancel={cancelProfile}
-/>
-
 <style>
 	.lane-tab[aria-busy="true"] {
 		background: var(--bg-hover);
@@ -2175,60 +1937,59 @@
 		color: var(--brand-ink);
 	}
 
-	.lane-tab-item.attention .lane-type-icon::after,
-	.lane-tab-item.finished .lane-type-icon::after {
-		content: '!';
-		position: absolute;
-		top: -6px;
-		right: -5px;
-		font-family: var(--font-mono);
-		font-size: 10px;
-		font-weight: 700;
-		line-height: 1;
-		color: var(--warn);
-		pointer-events: none;
-	}
-
-	.lane-tab-item.attention .lane-type-icon::after {
-		animation: breathing-amber-ring var(--dur-breathing, 1.9s)
-			var(--ease-breathing, cubic-bezier(0.4, 0, 0.2, 1)) infinite;
-		will-change: opacity;
-	}
-
-	.lane-tab-item.finished .lane-type-icon::after {
-		content: '✓';
-		color: var(--ink-muted);
-	}
-
-	@media (prefers-reduced-motion: reduce) {
-		.lane-tab-item.attention .lane-type-icon::after {
-			animation: none;
-			opacity: 1;
-		}
-	}
-
-	:global(:root[data-animations="false"]) .lane-tab-item.attention .lane-type-icon::after {
-		animation: none;
-		opacity: 1;
-	}
-
-	.lane-work-ring {
+	/* Un segno solo per ramo (RAM-031): anello che gira = al lavoro, anello
+	   fermo = in attesa, punto ambra = aspetta te, spunta = pronto. */
+	.sign {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
 		box-sizing: border-box;
 		width: 12px;
 		height: 12px;
-		border-radius: var(--radius-full);
+		flex-shrink: 0;
+		color: var(--ink-faint);
+		--icon-size: 12px;
+	}
+
+	.sign :global(svg) {
+		width: 12px;
+		height: 12px;
+	}
+
+	.sign.working,
+	.sign.waiting {
 		border: 1.5px solid var(--line-strong);
+		border-radius: var(--radius-full);
+	}
+
+	.sign.working {
 		border-top-color: var(--ink);
 		animation: spin 0.9s linear infinite;
 	}
 
+	.sign.waiting {
+		border-color: var(--ink-muted);
+	}
+
+	.sign.needs::before {
+		content: '';
+		width: 7px;
+		height: 7px;
+		border-radius: var(--radius-full);
+		background: var(--warn);
+	}
+
+	.sign.ready {
+		color: var(--brand-ink);
+	}
+
 	@media (prefers-reduced-motion: reduce) {
-		.lane-work-ring {
+		.sign.working {
 			animation: none;
 		}
 	}
 
-	:global(:root[data-animations="false"]) .lane-work-ring {
+	:global(:root[data-animations="false"]) .sign.working {
 		animation: none;
 	}
 
@@ -2279,95 +2040,6 @@
 		white-space: nowrap;
 	}
 
-	/* Segnale minimo della copia principale: solo stato utile, nessuna icona. */
-	.lane-signal {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		flex-shrink: 0;
-		font-family: var(--font-mono);
-		font-weight: 700;
-		color: var(--ink-muted);
-	}
-
-	.lane-signal.attention {
-		color: var(--warn);
-		animation: breathing-amber-ring var(--dur-breathing, 1.9s)
-			var(--ease-breathing, cubic-bezier(0.4, 0, 0.2, 1)) infinite;
-		will-change: opacity;
-	}
-
-	.lane-signal.attention::before {
-		content: '!';
-	}
-
-	.lane-signal.finished::before {
-		content: '✓';
-	}
-
-	.lane-signal.working {
-		width: 12px;
-		height: 12px;
-	}
-
-	@media (prefers-reduced-motion: reduce) {
-		.lane-signal.attention {
-			animation: none;
-			opacity: 1;
-		}
-	}
-
-	:global(:root[data-animations="false"]) .lane-signal.attention {
-		animation: none;
-		opacity: 1;
-	}
-
-	.pill-pin :global(svg),
-	.pill-merged :global(svg) {
-		width: 10px;
-		height: 10px;
-	}
-
-	.pill-pin {
-		display: inline-flex;
-		color: var(--brand-ink);
-		flex-shrink: 0;
-	}
-
-	.pill-merged {
-		display: inline-flex;
-		color: var(--ok, var(--brand));
-		flex-shrink: 0;
-	}
-
-	.pill-dirty {
-		font-family: var(--font-mono);
-		font-weight: 700;
-		color: var(--warn);
-		flex-shrink: 0;
-	}
-
-	.pill-track {
-		display: inline-flex;
-		gap: 3px;
-		font-size: var(--text-meta);
-		color: var(--ink-muted);
-		font-variant-numeric: tabular-nums;
-		flex-shrink: 0;
-	}
-
-	.pill-machines {
-		display: inline-flex;
-		align-items: center;
-		gap: 1px;
-		color: var(--ink-muted);
-		flex-shrink: 0;
-	}
-
-	.pill-machines-more {
-		font-size: var(--text-meta);
-	}
-
 	.lane-rename-input {
 		width: 140px;
 		height: 18px;
@@ -2382,91 +2054,28 @@
 		box-sizing: border-box;
 	}
 
-	.lane-cleanup-warn {
-		display: inline-flex;
-		align-items: center;
-		color: var(--warn);
-		flex-shrink: 0;
-	}
-
-	.lane-cleanup-warn :global(svg) {
-		width: 12px;
-		height: 12px;
-	}
-
-	.lane-tab-actions {
-		display: grid;
-		grid-template-columns: 0fr;
-		transition: grid-template-columns var(--dur-fast) var(--ease-out, ease);
-	}
-
-	.lane-tab-actions-inner {
-		display: inline-flex;
-		align-items: center;
-		gap: 2px;
-		min-width: 0;
-		overflow: hidden;
-		opacity: 0;
-		transition: opacity var(--dur-fast);
-	}
-
-	.lane-tab-item:hover .lane-tab-actions,
-	.lane-tab-item:focus-within .lane-tab-actions,
-	.lane-tab-item.selected .lane-tab-actions {
-		grid-template-columns: 1fr;
-	}
-
-	.lane-tab-item:hover .lane-tab-actions-inner,
-	.lane-tab-item:focus-within .lane-tab-actions-inner,
-	.lane-tab-item.selected .lane-tab-actions-inner {
-		opacity: 1;
-		padding-right: 4px;
-	}
-
-	.lane-action-btn {
+	.lane-close-btn {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		border: none;
+		width: 18px;
+		height: 18px;
+		padding: 0;
+		border: 0;
+		border-radius: var(--radius-sm);
 		background: transparent;
 		color: var(--ink-faint);
 		cursor: pointer;
-		padding: 0 3px;
-		height: 18px;
-		border-radius: var(--radius-sm);
-		font-size: var(--text-caption);
-		font-family: inherit;
-		transition: var(--transition-control);
 	}
 
-	.lane-action-btn:hover {
+	.lane-close-btn:hover {
 		color: var(--ink);
-		background-color: var(--bg-hover);
+		background: var(--bg-hover);
 	}
 
-	.lane-action-btn.lane-integrate-btn {
-		gap: 3px;
-	}
-
-	.lane-action-btn.lane-integrate-btn.ready {
-		margin-right: 4px;
-		color: var(--brand-ink);
-		font-weight: 600;
-	}
-
-	.lane-action-btn.lane-close-btn:hover {
-		color: var(--danger);
-		background-color: color-mix(in srgb, var(--danger) 15%, transparent);
-	}
-
-	.lane-action-btn :global(svg) {
+	.lane-close-btn :global(svg) {
 		width: 11px;
 		height: 11px;
-	}
-
-	.action-label {
-		font-size: var(--text-caption);
-		white-space: nowrap;
 	}
 
 	.lane-new-btn {
@@ -2521,76 +2130,6 @@
 	.lane-more-btn:hover {
 		color: var(--ink);
 		background: var(--bg-hover);
-	}
-
-	.branch-notice,
-	.branch-inline-error {
-		position: absolute;
-		top: 36px;
-		left: var(--space-2);
-		z-index: calc(var(--z-topbar) + 1);
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-		max-width: min(720px, 90vw);
-		padding: 5px var(--space-2) 5px var(--space-3);
-		border: 1px solid var(--line-strong);
-		border-radius: var(--radius-md);
-		background: var(--bg-overlay);
-		box-shadow: var(--shadow-overlay);
-		font-size: var(--text-caption);
-		color: var(--ink);
-	}
-
-	.branch-notice-text {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	.branch-notice-text.error {
-		color: var(--danger);
-	}
-
-	.branch-notice-action {
-		border: 1px solid var(--line);
-		border-radius: var(--radius-sm);
-		background: var(--bg-raised);
-		color: var(--brand-ink);
-		font: inherit;
-		font-size: var(--text-caption);
-		padding: 1px var(--space-2);
-		cursor: pointer;
-		flex-shrink: 0;
-	}
-
-	.branch-notice-action:hover {
-		border-color: var(--brand);
-	}
-
-	.branch-notice-close,
-	.branch-inline-error button {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		border: none;
-		background: transparent;
-		color: var(--ink-faint);
-		cursor: pointer;
-		padding: 0;
-		flex-shrink: 0;
-	}
-
-	.branch-inline-error {
-		border-color: var(--danger);
-		color: var(--danger);
-	}
-
-	.branch-inline-error :global(svg),
-	.branch-notice-close :global(svg) {
-		width: 12px;
-		height: 12px;
 	}
 
 	.branch-form {
@@ -2671,27 +2210,9 @@
 		font-size: var(--text-meta);
 		color: var(--danger);
 	}
-	.lane-creation-spinner {
-		box-sizing: border-box;
-		width: 12px;
-		height: 12px;
-		border-radius: var(--radius-full);
-		border: 1.5px solid var(--line-strong);
-		border-top-color: var(--ink);
-		animation: spin 0.9s linear infinite;
-	}
-	@media (prefers-reduced-motion: reduce) {
-		.lane-creation-spinner {
-			animation: none;
-		}
-	}
-	:global(:root[data-animations="false"]) .lane-creation-spinner {
-		animation: none;
-	}
 	@media (prefers-reduced-motion: reduce) {
 		.lane-tab-item,
 		.lane-tab,
-		.lane-action-btn,
 		.lane-new-btn,
 		.lane-scroll-btn {
 			transition: none !important;

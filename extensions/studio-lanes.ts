@@ -337,8 +337,8 @@ export default function studioLanesExtension(pi: StudioLanesApi, envOverride?: C
 		description:
 			"Integra il lavoro di una corsia nel ramo di destinazione. Se il merge e' pulito Studio integra subito " +
 			"(un solo commit squash) e chiude la corsia, senza chiedere conferma. Se ci sono conflitti NON li risolvi tu: " +
-			"Studio restituisce l'elenco dei file in conflitto, segna la corsia come in attesa dell'utente e gli apre la revisione; " +
-			"riferisci all'utente e non ritentare. Puo' rispondere 'in coda' se il branch di destinazione e' occupato: riparte da solo. " +
+			"Studio li affida all'agente della corsia, poi decide l'utente; riferisci e non ritentare. " +
+			"Puo' rispondere 'in attesa' se la chat principale lavora, aspetta una risposta o ha gli stessi file non salvati: riparte da solo. " +
 			"Usalo solo quando l'utente chiede di integrare, mai di tua iniziativa a fine lavoro. " +
 			NO_GIT,
 		parameters: z.object({

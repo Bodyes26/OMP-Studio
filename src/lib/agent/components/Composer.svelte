@@ -162,6 +162,8 @@
 		IconColumns3,
 		IconViewPreview
 	} from '#lib/icons.ts';
+	import BranchStartMenu from './BranchStartMenu.svelte';
+	import { branchDrafts } from '#lib/lanes/branchDrafts.svelte.ts';
 	import { btwQuotePreview, withBtwQuote } from '#lib/agent/btw.ts';
 	import type { OriginProgress } from '#lib/stores/gitPreflight.svelte.ts';
 
@@ -228,8 +230,11 @@
 	let rootEl = $state<HTMLDivElement | null>(null);
 	let editorRef = $state<ReturnType<typeof ComposerEditor> | null>(null);
 	let controlsStripEl = $state<HTMLDivElement | null>(null);
-	type MenuKind = 'mode' | 'attach' | 'role' | 'model' | 'thinking' | 'more' | 'context' | 'sendMode' | null;
+	type MenuKind = 'mode' | 'attach' | 'role' | 'model' | 'thinking' | 'more' | 'context' | 'sendMode' | 'branch' | null;
 	let activeMenu = $state<MenuKind>(null);
+	/** Scheda «nuovo ramo» prima del primo messaggio (RAM-029). */
+	const branchDraft = $derived(branchDrafts.get(session.projectKey, session.laneId));
+	const draftProject = $derived(branchDraft ? projectStore.projects.find((project) => project.id === session.projectKey) : undefined);
 	/** Sfogliatore aperto dal menu allega: `files` o `folders`. */
 	let attachPalette = $state<'files' | 'folders' | null>(null);
 	let attachPaletteEl = $state<HTMLDivElement | null>(null);
@@ -1622,6 +1627,11 @@ $effect(() => {
 		}
 	}
 
+	/** Rimanda cio' che e' nel composer, come l'Invio. */
+	export function submit(): void {
+		void handleSubmit();
+	}
+
 	export function hasDraft(): boolean {
 		return canSend;
 	}
@@ -2182,6 +2192,15 @@ $effect(() => {
 		{/snippet}
 		<div class="composer-toolbar" bind:this={toolbarEl} data-fit={toolbarFit}>
 			<div class="toolbar-left">
+				{#if branchDraft && draftProject}
+					<BranchStartMenu
+						project={draftProject}
+						draft={branchDraft}
+						open={activeMenu === 'branch'}
+						onToggle={() => (activeMenu = activeMenu === 'branch' ? null : 'branch')}
+						onClose={() => (activeMenu = null)}
+					/>
+				{/if}
 				{#if standardChat}
 					<MenuButton open={activeMenu === 'mode'} title={m.cmp_mode()} width="max-content" className="composer-mode"
 						onToggle={() => activeMenu = activeMenu === 'mode' ? null : 'mode'} onClose={() => activeMenu = null}>

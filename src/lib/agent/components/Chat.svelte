@@ -95,6 +95,10 @@
 	import PlanApprovalCard from './PlanApprovalCard.svelte';
 	import CompactChoiceCard from './CompactChoiceCard.svelte';
 	import OriginCheckStrip from './OriginCheckStrip.svelte';
+	import BranchChatBlocks from './BranchChatBlocks.svelte';
+	import { branchDrafts } from '#lib/lanes/branchDrafts.svelte.ts';
+	import { projectStore } from '#lib/stores/projects.svelte.ts';
+	import { projectNeedsGit } from '#lib/lanes/branchDraftLaunch.ts';
 	import MoveDecisionCard from './MoveDecisionCard.svelte';
 	import OutcomeRow from '#lib/ui/OutcomeRow.svelte';
 	import { remoteStore } from '#lib/remote/remoteStore.svelte.ts';
@@ -1782,6 +1786,7 @@
 	let surfaceEl: HTMLElement | null = $state(null);
 	let composerRef: {
 		focus: () => void;
+		submit: () => void;
 		isDraftEmpty: () => boolean;
 		hasDraft: () => boolean;
 		citeTasks: (text: string) => void;
@@ -1795,6 +1800,12 @@
 	const hasDraft = $derived.by(() => homeTasks.length > 0 && !!composerRef?.hasDraft());
 	/** Una scheda (Piano, obiettivo, spostamento) sta al posto del composer. */
 	const composerCovered = $derived(session.plan.approvalOpen || session.plan.handingOff || guidedAsking || moveDecision !== null);
+	/** Nuovo ramo in un progetto senza Git: prima si prepara, poi si scrive (RAM-029). */
+	const draftNeedsGit = $derived.by(() => {
+		if (!branchDrafts.get(session.projectKey, session.laneId)) return false;
+		const owner = projectStore.projects.find((candidate) => candidate.id === session.projectKey);
+		return Boolean(owner && projectNeedsGit(owner));
+	});
 	const noticesHere = $derived(visible && !readOnly && !composerCovered);
 
 	/**
@@ -1972,6 +1983,9 @@
 			<Transcript {session} {visible} {historyStart} onPage={pageHistory} onTimelineMarks={receiveTimelineMarks} />
 			{#if session.originCheck}
 				<OriginCheckStrip check={session.originCheck} />
+			{/if}
+			{#if !readOnly && !session.labConfig && !session.automationConfig}
+				<BranchChatBlocks {session} visible={noticesHere} onRetry={() => composerRef?.submit()} />
 			{/if}
 			<!-- Esiti dello spostamento della chat: restano dove sono successi,
 			     con l'azione concreta, finche' non si archiviano (COM-008). -->
@@ -2255,7 +2269,7 @@
 				<Composer
 					bind:this={composerRef}
 					{session}
-					visible={visible && moveDecision === null && (session.pendingUi === null || askMinimized || controller !== null) && !session.plan.approvalOpen && !session.plan.handingOff && !guidedAsking}
+					visible={visible && !draftNeedsGit && moveDecision === null && (session.pendingUi === null || askMinimized || controller !== null) && !session.plan.approvalOpen && !session.plan.handingOff && !guidedAsking}
 					dropTarget={isDraggingColumn}
 					board={homeTasks.length ? {
 						expanded: boardOpen, selected: selectedTasks.length, cite: citeSelection,

@@ -13,6 +13,10 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Added
 
+- **Git: Un ramo nuovo è una chat vuota** — Il + apre subito la chat normale: scrivi e parti. Ramo e cartella nascono col primo messaggio e il nome lo sceglie Studio. Da «Parte da main» cambi base, apri un ramo esistente o ne fai un prototipo (RAM-029, RAM-030).
+- **Git: Unisci in main con un clic** — A lavoro finito la chat ti chiede se unire. Se main sta lavorando o aspetta una tua risposta, Studio unisce appena può, prima del prossimo task in coda e anche con la finestra nascosta (RAM-033, RAM-034).
+- **Git: Annulla e ripristina i rami** — «Annulla» riporta main, ramo e cartella com'erano. In «Tutti i rami» trovi per 30 giorni quelli chiusi di recente, uniti o eliminati, con i loro file locali (RAM-036, RAM-037, RAM-038).
+- **Git: Conflitti risolti nel ramo** — Se main ha cambiato le stesse righe, l'agente del ramo mette insieme le due versioni e rifà i test senza toccare main. Poi scegli tu se parlarne con main o unire così (RAM-035).
 - **Domande: Rispondi più tardi** — Se chiudi Studio con una domanda in attesa, alla ripresa della sessione il modulo si riapre da solo. L'ultima domanda rimasta senza risposta ha anche il pulsante «Rispondi ora» (ASK-033, ASK-034).
 - **Design: La tavola si vede nascere** — Mentre l'agente lavora, le parti ancora da scrivere sono pietra in caratteri nella loro posizione vera e si scoprono quando arrivano davvero. Vedi quale parte sta scrivendo e quando la versione è finita, anche se l'agente si ferma a farti una domanda; fino ad allora non si può approvare (SD-031).
 - **Design: Più agenti sulla stessa tavola** — L'agente può affidare tavole diverse, o parti diverse della stessa tavola, a più subagenti insieme: tutto finisce nella stessa versione. Chi scriverebbe sopra il lavoro di un altro viene fermato (SD-035).
@@ -21,6 +25,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Changed
 
+- **Git: Barra dei rami più pulita** — Ogni ramo mostra il nome e al massimo un segno: al lavoro, in attesa, aspetta te, pronto. Passaci sopra per leggere lo stato e trovare i pulsanti (RAM-031).
+- **Git: Rami chiusi da soli dopo l'unione** — Studio toglie cartella e ramo senza chiederti altro, anche sull'altro computer e su GitHub se lì non c'è lavoro in più. Se il computer è spento lo fa quando torna in linea (RAM-036, RAM-039).
 - **Chat: Immagini nella frase** — Dopo l’invio, la miniatura resta accanto al nome come nel composer, senza allargare le righe. Puoi aprirla con un clic o da tastiera. Le foto senza richiamo restano dentro la bolla (CMP-089).
 - **Design: Ritorno alle lavagne recenti** — Quando cambi progetto, le ultime tre lavagne restano pronte con la tavola aperta, lo zoom e lo stato del prototipo. Al ritorno Studio controlla se ci sono novità senza ricaricare le tavole invariate (SD-042).
 - **Coda: Unione dei task più pulita** — Quando unisci più task, il nuovo contiene i testi numerati e le foto, senza codici. Al salvataggio gli originali escono dalla coda, anche su Remote e sugli altri computer, e «Annulla» li rimette. Se la preparazione è «Al salvataggio», la riscrittura parte da sola, tiene conto dell'unione e propone anche il titolo. Non ci sono più «Unisci con…» e l'interruttore per eliminare gli originali (CMP-088).
@@ -74,6 +80,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Removed
 
+- **Git: Finestra «Nuovo ramo»** — Sostituita dalla chat vuota che apre il +. Tolti anche l'avviso sopra la barra dei rami e la domanda «Eliminare il ramo?» dopo un'unione dalla barra (RAM-029, RAM-032, RAM-036).
 - **Chat: Avvisi su push e file delicati** — Studio non segnala più `git push`, cancellazioni e modifiche a file come `package.json`, né aggiunge un avviso scritto dal modello smol. I suggerimenti di risposta restano (Gate R40).
 
 ## [2.0.1] - 2026-12-28

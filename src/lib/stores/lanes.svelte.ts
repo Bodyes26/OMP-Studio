@@ -37,6 +37,7 @@ import {
 	worktreeErrorMessage,
 	type InterruptedIntegration
 } from '#lib/lanes/laneCleanup.ts';
+import { branchDrafts, nextLaneNumber } from '#lib/lanes/branchDrafts.svelte.ts';
 import { m } from '#lib/paraglide/messages.js';
 import { labApi } from '#lib/lab/api.ts';
 import {
@@ -716,6 +717,13 @@ class LaneStore {
 			surface?: AgentSurface;
 			title?: string;
 			activate?: boolean;
+			/** Identita' gia' assegnata alla bozza che diventa ramo (RAM-029). */
+			laneId?: LaneId;
+			/** Commit di partenza; assente = la punta della copia principale. */
+			baseCommit?: string | null;
+			titleLocked?: boolean;
+			/** Chiamata con il record pronto, nello stesso tick in cui entra nel registro. */
+			beforeRegister?: (record: LaneRecord) => void;
 		} = {}
 	): Promise<LaneRecord> {
 		await this.init();
@@ -724,22 +732,9 @@ class LaneStore {
 			throw new Error(m.lane_error_create_without_path());
 		}
 
-		// Calcola il prossimo numero disponibile per il titolo provvisorio "Worktree N"
 		const existing = this.lanesFor(project.id);
-		let maxNum = 0;
-		for (const l of existing) {
-			const match = l.title.match(/^Worktree\s+(\d+)$/i);
-			if (match) {
-				const n = parseInt(match[1], 10);
-				if (!isNaN(n) && n > maxNum) maxNum = n;
-			}
-		}
-		let nextNum = maxNum + 1;
-		let targetLaneId = laneId(`wt-${nextNum}`);
-		while (existing.some((l) => l.laneId === targetLaneId)) {
-			nextNum += 1;
-			targetLaneId = laneId(`wt-${nextNum}`);
-		}
+		const nextNum = nextLaneNumber(existing, branchDrafts.forProject(project.id)?.lane.laneId ?? null);
+		const targetLaneId = options.laneId ?? laneId(`wt-${nextNum}`);
 		const title = options.title?.trim() || `Worktree ${nextNum}`;
 
 		let wsPath: string;
@@ -754,7 +749,7 @@ class LaneStore {
 			}>('worktree_inspect', {
 				args: { projectPath: project.canonicalProjectPath }
 			});
-			baseCommit = inspection.headCommit ?? 'HEAD';
+			baseCommit = options.baseCommit ?? inspection.headCommit ?? 'HEAD';
 			targetBranch = inspection.currentBranch ?? 'main';
 
 			const info = await invoke<WorktreeInfo>('worktree_create', {
@@ -783,13 +778,34 @@ class LaneStore {
 			targetBranch,
 			origin: options.origin,
 			surface: options.surface,
-			titleLocked: false
+			titleLocked: options.titleLocked ?? false
 		});
 
+		options.beforeRegister?.(record);
 		await this.upsertLane(record);
 		if (options.activate !== false) projectStore.setProjectLane(project.id, record);
 		return record;
 	}
+	/** Scheda di un ramo chiuso appena ripristinato: la cartella esiste gia'. */
+	async adoptRestored(project: Project, info: WorktreeInfo, title: string): Promise<LaneRecord> {
+		await this.init();
+		this.assertWritable();
+		if (!info.laneId || !info.branch) throw new Error(m.lane_error_not_found());
+		const record = newLaneRecord(project, {
+			laneId: laneId(info.laneId),
+			title,
+			wsPath: info.workspacePath,
+			branch: info.branch,
+			baseCommit: info.baseCommit ?? null,
+			targetBranch: info.targetBranch ?? null,
+			surface: 'gui',
+			titleLocked: true,
+			adopted: info.adopted === true
+		});
+		await this.upsertLane(record);
+		return record;
+	}
+
 	/** Corsia Git gia' registrata per questo ramo, se c'e'. */
 	laneForBranch(
 		ownerProjectId: ProjectId,
@@ -887,26 +903,9 @@ class LaneStore {
 			return record;
 		}
 
-		const allLanes = this.lanesFor(project.id);
-		let maxNum = 0;
-		for (const l of allLanes) {
-			const matchTitle = l.title.match(/^Worktree\s+(\d+)$/i);
-			if (matchTitle) {
-				const n = parseInt(matchTitle[1], 10);
-				if (!isNaN(n) && n > maxNum) maxNum = n;
-			}
-			const matchId = l.laneId.match(/^wt-(\d+)$/i);
-			if (matchId) {
-				const n = parseInt(matchId[1], 10);
-				if (!isNaN(n) && n > maxNum) maxNum = n;
-			}
-		}
-		let nextNum = maxNum + 1;
-		let targetLaneId = laneId(`wt-${nextNum}`);
-		while (allLanes.some((l) => l.laneId === targetLaneId)) {
-			nextNum += 1;
-			targetLaneId = laneId(`wt-${nextNum}`);
-		}
+		const targetLaneId = laneId(
+			`wt-${nextLaneNumber(this.lanesFor(project.id), branchDrafts.forProject(project.id)?.lane.laneId ?? null)}`
+		);
 
 		const cleanBranchName = localBranchName(options.branch, options.kind);
 		let wsPath: string;
