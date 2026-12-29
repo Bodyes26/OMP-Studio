@@ -10,8 +10,10 @@ import assert from 'node:assert/strict';
 import {
 	NO_ACTIVITY,
 	laneBusyRemotely,
+	laneQuestionRemotely,
 	laneWorkingRemotely,
 	mergeActivity,
+	nextActivityExpiry,
 	type LaneActivitySnapshot
 } from '../src/lib/backend/laneActivity.ts';
 
@@ -35,17 +37,38 @@ describe('Corsie occupate da un altra macchina (R-MI-18)', () => {
 		assert.equal(laneWorkingRemotely(working, 'p2', 'main'), false);
 	});
 
-	it('una superficie aperta ma ferma occupa la corsia per la coda', () => {
+	it('una vista remota aperta ma ferma non blocca la coda', () => {
 		const idleOpen: LaneActivitySnapshot = {
 			revision: 3,
-			lanes: [{ projectId: 'p1', laneId: 'main', working: false }]
+			lanes: [{ projectId: 'p1', laneId: 'main', working: false, question: false, heldUntil: null }]
 		};
 		assert.equal(laneWorkingRemotely(idleOpen, 'p1', 'main'), false);
-		assert.equal(
-			laneBusyRemotely(idleOpen, 'p1', 'main'),
-			true,
-			'un prompt puo arrivare da un istante all altro: la coda non deve sovrapporsi'
-		);
+		assert.equal(laneBusyRemotely(idleOpen, 'p1', 'main'), false);
+	});
+
+	it('una domanda in attesa sull altro computer occupa la corsia', () => {
+		const asking: LaneActivitySnapshot = {
+			revision: 3,
+			lanes: [{ projectId: 'p1', laneId: 'main', working: false, question: true }]
+		};
+		assert.equal(laneBusyRemotely(asking, 'p1', 'main'), true);
+		assert.equal(laneQuestionRemotely(asking, 'p1', 'main'), true);
+	});
+
+	it('messaggio appena partito e fine turno recente occupano la corsia solo fino alla scadenza', () => {
+		const held: LaneActivitySnapshot = {
+			revision: 3,
+			lanes: [
+				{ projectId: 'p1', laneId: 'main', working: false, heldUntil: 5_000 },
+				{ projectId: 'p1', laneId: 'wt-1', working: false, heldUntil: 9_000 }
+			]
+		};
+		assert.equal(laneBusyRemotely(held, 'p1', 'main', 4_999), true);
+		assert.equal(laneBusyRemotely(held, 'p1', 'main', 5_000), false);
+		// La coda va risvegliata a ogni scadenza: nessun evento la annuncia.
+		assert.equal(nextActivityExpiry(held, 1_000), 5_000);
+		assert.equal(nextActivityExpiry(held, 5_000), 9_000);
+		assert.equal(nextActivityExpiry(held, 9_000), null);
 	});
 
 	it('senza riepilogo la corsia e libera', () => {

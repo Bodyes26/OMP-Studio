@@ -15,8 +15,10 @@ import { dropQuotaStoresExcept } from '#lib/stores/quota.svelte.ts';
 import {
 	NO_ACTIVITY,
 	laneBusyRemotely as laneBusyIn,
+	laneQuestionRemotely as laneQuestionIn,
 	laneWorkingRemotely as laneWorkingIn,
 	mergeActivity,
+	nextActivityExpiry,
 	type LaneActivitySnapshot
 } from './laneActivity.ts';
 
@@ -136,6 +138,9 @@ class LinkStore {
 	hosts = $state.raw<Record<string, DesktopHostSnapshot>>({});
 	/** Corsie occupate da sessioni remote; la revisione scarta i riepiloghi vecchi. */
 	activity = $state<LaneActivitySnapshot>({ revision: NO_ACTIVITY.revision, lanes: [] });
+	/** Cresce alla scadenza di un `heldUntil`: l'orologio non e' reattivo. */
+	private activityTick = $state(0);
+	private activityTimer: ReturnType<typeof setTimeout> | undefined;
 	/**
 	 * Macchine che hanno gia' risposto dopo la connessione (D8, R-MI-49).
 	 * `online` dice solo che il canale QUIC e' aperto: prima del primo
@@ -306,6 +311,19 @@ class LinkStore {
 	 */
 	private applyActivity(snapshot: LaneActivitySnapshot): void {
 		this.activity = mergeActivity(this.activity, snapshot);
+		this.armActivityExpiry();
+	}
+
+	/** Alla scadenza di un `heldUntil` rilancia chi legge lo stato: la coda riparte da sola. */
+	private armActivityExpiry(): void {
+		clearTimeout(this.activityTimer);
+		const now = Date.now();
+		const next = nextActivityExpiry(this.activity, now);
+		if (next === null) return;
+		this.activityTimer = setTimeout(() => {
+			this.activityTick += 1;
+			this.armActivityExpiry();
+		}, next - now);
 	}
 
 	/** La corsia sta lavorando per un'altra macchina? */
@@ -313,8 +331,14 @@ class LinkStore {
 		return laneWorkingIn(this.activity, projectId, laneId);
 	}
 
-	/** La corsia è occupata da una sessione remota, in qualunque stato? */
+	/** Un'altra macchina ha una domanda in attesa in questa corsia? */
+	laneQuestionRemotely(projectId: string, laneId: string): boolean {
+		return laneQuestionIn(this.activity, projectId, laneId);
+	}
+
+	/** La corsia è impegnata da un'altra macchina? Una vista ferma non conta. */
 	laneBusyRemotely(projectId: string, laneId: string): boolean {
+		void this.activityTick;
 		return laneBusyIn(this.activity, projectId, laneId);
 	}
 

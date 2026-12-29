@@ -10,6 +10,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+	autoDispatchWaitNote,
+	canOpenForTask,
 	remoteAutomationGate,
 	resolveAutomationGate,
 	type GuiGateSnapshot
@@ -140,5 +142,41 @@ describe('cancello della coda per una copia su un altra macchina (MI-3)', () => 
 		assert.equal(gate.ready, true);
 		assert.equal(gate.block, 'ready');
 		assert.equal(gate.label, m.machines_start_on({ machine }));
+	});
+});
+
+describe('avvio di un task sul suo ramo (CMP-020)', () => {
+	const gateOf = (session: GuiGateSnapshot | null) => resolveAutomationGate({ surface: 'gui', busy: false, session });
+
+	it('una corsia appena creata parte anche se la sua sessione non e ancora aperta', () => {
+		for (const session of [null, gui({ ready: false, attached: false })]) {
+			assert.equal(gateOf(session).ready, false);
+			assert.equal(canOpenForTask(gateOf(session), { created: true, opening: false }), true);
+			assert.equal(canOpenForTask(gateOf(session), { created: true, opening: true }), true);
+		}
+	});
+
+	it('una corsia gia esistente apre la sessione, ma non scavalca una ripresa in corso', () => {
+		assert.equal(canOpenForTask(gateOf(null), { created: false, opening: false }), true);
+		const starting = gateOf(gui({ ready: false, attached: false }));
+		assert.equal(canOpenForTask(starting, { created: false, opening: false }), true);
+		assert.equal(canOpenForTask(starting, { created: false, opening: true }), false);
+	});
+
+	it('lavoro, domande e quota restano blocchi', () => {
+		for (const state of [{ streaming: true }, { blockingQuestion: 'Quale?' }, { quotaBlock: 'finita' }]) {
+			assert.equal(canOpenForTask(gateOf(gui(state)), { created: true, opening: false }), false);
+		}
+	});
+});
+
+describe('motivo dell attesa con l auto-avvio acceso (R-MI-18)', () => {
+	it('dice che cosa occupa la Principale e perche non nasce un altro ramo', () => {
+		const manual = autoDispatchWaitNote('manual-lanes-active', m.gate_detail_working());
+		assert.ok(manual.includes(m.gate_detail_working()));
+		const auto = autoDispatchWaitNote('auto-slot-busy', m.gate_detail_working());
+		assert.ok(auto.includes(m.gate_detail_working()));
+		assert.notEqual(manual, auto);
+		assert.equal(autoDispatchWaitNote('main-blocked', 'quota'), m.dispatch_main_blocked({ detail: 'quota' }));
 	});
 });

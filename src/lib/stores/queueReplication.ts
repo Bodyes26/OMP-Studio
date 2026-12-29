@@ -61,6 +61,15 @@ export interface FieldMergeSpec<T> {
 	 * Stanno nel formato, non nella fusione: qui si applicano soltanto.
 	 */
 	mergeMeta: (local: T, remote: T, merged: T) => T;
+	/**
+	 * Chiavi di un gruppo calcolate dal suo contenuto (il titolo dal testo).
+	 * Non hanno un istante proprio e non decidono chi vince il gruppo: dopo il
+	 * contenuto si scelgono a parte, con una regola uguale sui due lati.
+	 */
+	derived?: Readonly<Record<string, {
+		keys: readonly string[];
+		takeRemote: (local: T, remote: T, remoteWins: boolean) => boolean;
+	}>>;
 }
 
 /**
@@ -132,6 +141,7 @@ export function lifecycleWithoutSpec(task: ReplicableTask): number {
  *    copie offline che toccano campi diversi sopravvivono entrambe. A parità
  *    di istante vince un criterio stabile sul contenuto (il JSON del gruppo
  *    lessicograficamente maggiore), uguale sui due lati, quindi convergono.
+ *    I campi derivati (il titolo) seguono la regola `derived` della `spec`.
  * 3. Senza `spec` (voci scritte prima del formato o chiamanti storici) vince
  *    `updatedAt`, con lo stesso spareggio stabile a parità.
  * 4. I task assenti in locale vengono adottati: sono creazioni dell'altra
@@ -212,15 +222,19 @@ export function mergeTaskPair<T extends ReplicableTask>(local: T, remote: T, spe
 	}
 	let out: Record<string, unknown> | null = null;
 	for (const group of spec.groups) {
-		const keys = spec.keys[group] ?? [];
+		const derived = spec.derived?.[group];
+		const groupKeys = spec.keys[group] ?? [];
+		const keys = derived ? groupKeys.filter((key) => !derived.keys.includes(key)) : groupKeys;
 		const localVersion = spec.version(local, group);
 		const remoteVersion = spec.version(remote, group);
 		const wins = localVersion < remoteVersion ||
 			(localVersion === remoteVersion && groupValue(remote, keys) > groupValue(local, keys));
-		if (!wins) continue;
+		const taken = wins ? [...keys] : [];
+		if (derived?.takeRemote(local, remote, wins)) taken.push(...derived.keys);
+		if (taken.length === 0) continue;
 		out ??= { ...asFields(local) };
 		const remoteFields = asFields(remote);
-		for (const key of keys) {
+		for (const key of taken) {
 			const value = remoteFields[key];
 			if (value === undefined) delete out[key];
 			else out[key] = value;

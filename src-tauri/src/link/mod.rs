@@ -2021,8 +2021,24 @@ impl Runtime {
                             };
                             InvokeResponse::from(result)
                         }
-                        None => tokio::time::timeout(exec_timeout, dispatch(&self.app, command.clone(), body, headers)).await
-                            .map_err(|_| deadline_error(short_deadline).to_string())??,
+                        None => {
+                            // R-MI-18: dal messaggio al primo `agent_start` passa del
+                            // tempo, e la coda di questa macchina non deve partire in mezzo.
+                            let prompted = match &body {
+                                InvokeBody::Json(args) if command == "rpc_send" => activity::prompt_target(args)
+                                    .and_then(|id| self.app.state::<crate::rpc::RpcManager>().lane_of(id))
+                                    .filter(|(project, lane)| self.activity.sent(project, lane, epoch_ms())),
+                                _ => None,
+                            };
+                            if prompted.is_some() { streams::publish_activity(&self.app, &self.activity); }
+                            let response = tokio::time::timeout(exec_timeout, dispatch(&self.app, command.clone(), body, headers)).await
+                                .map_err(|_| deadline_error(short_deadline).to_string())??;
+                            if let (Some((project, lane)), InvokeResponse::Err(_)) = (&prompted, &response) {
+                                self.activity.unsent(project, lane);
+                                streams::publish_activity(&self.app, &self.activity);
+                            }
+                            response
+                        }
                     }
                 } else {
                     tokio::time::timeout(exec_timeout, dispatch(&self.app, command.clone(), body, headers)).await

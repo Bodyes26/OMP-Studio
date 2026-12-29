@@ -69,11 +69,13 @@
 		/** Informa sul blocco corrente, senza duplicare il routing del dispatcher. */
 		canRunTask?: (projectId: string) => boolean;
 		runReason?: (projectId: string) => string;
+		/** Perche' la coda aspetta con l'auto-avvio acceso; vuoto se non aspetta. */
+		waitReason?: (projectId: string) => string;
 		/** Chiude l'intero popover. */
 		onClose: () => void;
 	}
 
-	let { project, onRunTask, onEditTask, canRunTask, runReason, onClose }: Props = $props();
+	let { project, onRunTask, onEditTask, canRunTask, runReason, waitReason, onClose }: Props = $props();
 
 	/**
 	 * Chi avvia la coda di questo progetto (F20). Su una macchina sola non c'è
@@ -263,6 +265,7 @@
 	);
 	const ready = $derived(canRunTask?.(project.id) ?? false);
 	const reason = $derived(runReason?.(project.id) ?? '');
+	const waiting = $derived(tasks.length > 0 ? (waitReason?.(project.id) ?? '') : '');
 	/**
 	 * L'host ha chiuso il progetto: la coda resta qui e non parte (S3-06,
 	 * R-MI-15). Mostrato solo quando c'e' davvero una coda in attesa.
@@ -427,6 +430,9 @@
 	{/if}
 	{#if closedOnHost}
 		<p class="owner-hint" role="status">{closedOnHost}</p>
+	{/if}
+	{#if waiting}
+		<p class="owner-hint" role="status">{waiting}</p>
 	{/if}
 
 	{#if tasks.length === 0}

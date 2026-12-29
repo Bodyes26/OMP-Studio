@@ -439,6 +439,20 @@ impl RpcManager {
         session.hub.attach(sink, Some(consumer.owner), resume)
     }
 
+    /// Turno in corso e domande in attesa: chi si aggancia a meta' non rivede
+    /// `agent_start` e deve partire dallo stato vero (R-MI-18).
+    pub(crate) fn run_state(&self, rpc_id: u64) -> Option<(bool, Vec<String>)> {
+        let hub = self.sessions.lock().get(&rpc_id)?.hub.clone();
+        Some((hub.is_running(), hub.pending_questions()))
+    }
+
+    /// Progetto e corsia di una sessione, come li dichiara chi la apre.
+    pub(crate) fn lane_of(&self, rpc_id: u64) -> Option<(String, String)> {
+        let sessions = self.sessions.lock();
+        let session = sessions.get(&rpc_id)?;
+        Some((session.project_id.clone()?, session.lane_id.clone().unwrap_or_else(|| "main".into())))
+    }
+
     /// Chiusura chiesta da un consumatore. Con altre finestre iscritte la
     /// sessione resta viva: chi chiude si stacca. Con `replacing` («Nuova
     /// chat», ripresa dallo storico) il processo si chiude e le altre finestre

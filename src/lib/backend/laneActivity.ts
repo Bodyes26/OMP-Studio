@@ -11,6 +11,10 @@ export interface LaneActivity {
 	projectId: string;
 	laneId: string;
 	working: boolean;
+	/** Una domanda dell'agente aspetta risposta. */
+	question?: boolean;
+	/** Epoch ms fino a cui la corsia resta impegnata anche senza un run vivo. */
+	heldUntil?: number | null;
 	peerIds?: string[];
 }
 
@@ -47,17 +51,40 @@ export function laneWorkingRemotely(
 	);
 }
 
-/**
- * La corsia ha una superficie remota aperta, in qualunque stato. Serve alla
- * coda: la sessione può aver ceduto il turno un istante prima che arrivi il
- * nuovo prompt, e avviare un secondo lavoro sopra sarebbe un doppione.
- */
-export function laneBusyRemotely(
+/** Un agente guidato da un'altra macchina aspetta una risposta in questa corsia. */
+export function laneQuestionRemotely(
 	snapshot: LaneActivitySnapshot,
 	projectId: string,
 	laneId: string
 ): boolean {
 	return snapshot.lanes.some(
-		(lane) => lane.projectId === projectId && lane.laneId === laneId
+		(lane) => lane.projectId === projectId && lane.laneId === laneId && lane.question === true
 	);
+}
+
+/**
+ * La corsia è impegnata da un'altra macchina: l'agente lavora, aspetta una
+ * risposta, oppure `heldUntil` non è passato (messaggio appena partito, turno
+ * finito da un istante e possibile invio successivo). Una vista aperta e ferma
+ * non conta: bloccava la coda finché l'altro computer restava sulla chat.
+ */
+export function laneBusyRemotely(
+	snapshot: LaneActivitySnapshot,
+	projectId: string,
+	laneId: string,
+	now = Date.now()
+): boolean {
+	return snapshot.lanes.some(
+		(lane) => lane.projectId === projectId && lane.laneId === laneId &&
+			(lane.working || lane.question === true || (lane.heldUntil ?? 0) > now)
+	);
+}
+
+/** Prossima scadenza di `heldUntil`: nessun evento la annuncia, serve un timer. */
+export function nextActivityExpiry(snapshot: LaneActivitySnapshot, now: number): number | null {
+	let next: number | null = null;
+	for (const { heldUntil } of snapshot.lanes) {
+		if (typeof heldUntil === 'number' && heldUntil > now && (next === null || heldUntil < next)) next = heldUntil;
+	}
+	return next;
 }

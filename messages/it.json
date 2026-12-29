@@ -5322,6 +5322,8 @@
   "project_tabs_queue_owner_conflict": "L'auto-avvio risulta acceso su più macchine: tienilo acceso su una sola.",
   "project_tabs_queue_auto_dispatch_on_tip": "Avvio automatico attivo: il prossimo task di questo progetto parte da solo appena l'agente è libero.",
   "project_tabs_queue_auto_dispatch_off_tip": "Avvio automatico spento: i task partono solo con Avvia o con una programmazione esplicita.",
+  "queue_auto_wait_manual_lanes": "Avvio automatico in attesa. {reason} Con altri rami aperti a mano la coda aspetta che si liberi la Principale.",
+  "queue_auto_wait_auto_slot": "Avvio automatico in attesa. {reason} Un ramo avviato in automatico è ancora aperto: il prossimo task parte quando lo integri o lo chiudi.",
   "project_tabs_queue_empty": "Nessun task in coda",
   "project_tabs_queue_run_aria": "Avvia task: {task}",
   "project_tabs_queue_worktree": "Worktree",

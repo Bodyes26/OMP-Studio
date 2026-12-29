@@ -154,7 +154,7 @@
 	import { resolveLatestAssistantReference, setupCompanionConversationHost } from '#lib/companion/hostConversation.ts';
 	import { askQuestionText } from '#lib/agent/askTitle.ts';
 	import { activeQuotaStore } from '#lib/stores/activeQuota.svelte.ts';
-	import { remoteAutomationGate, resolveAutomationGate, type AutomationGate } from '#lib/agent/automationGate.ts';
+	import { autoDispatchWaitNote, canOpenForTask, remoteAutomationGate, resolveAutomationGate, type AutomationGate } from '#lib/agent/automationGate.ts';
 	import { quotaStore } from '#lib/stores/quota.svelte.ts';
 	import { providersMatch } from '#lib/quota/providers.ts';
 	import { onDestroy } from 'svelte';
@@ -3450,7 +3450,9 @@
 	function queueGateFor(projectId: string): AutomationGate {
 		const project = projectStore.projects.find((candidate) => candidate.id === projectId);
 		if (!project || !projectStore.isRemote(project) || !project.machineId) {
-			return automationGate(projectId, MAIN_LANE_ID);
+			const gate = automationGate(projectId, MAIN_LANE_ID);
+			const wait = project ? autoDispatchWait(project, gate) : null;
+			return wait ? { ...gate, note: wait } : gate;
 		}
 		const machine = linkStore.machineFor(project.machineId);
 		return remoteAutomationGate({
@@ -3459,6 +3461,33 @@
 			compatible: machine?.compatible === true,
 			agentsAllowed: machine?.permissions.agents === true
 		});
+	}
+
+	/** Perche' la coda aspetta con l'auto-avvio acceso, anche se qui la chat risulta libera. */
+	function autoDispatchWait(project: Project, gate: AutomationGate): string | null {
+		const path = project.canonicalProjectPath;
+		if (!project.autoDispatch || !path || !taskStore.tasksFor(path).some((task) => task.status === 'queued')) return null;
+		const lanes = laneOrchestrator.laneDispatchSnapshots(project);
+		const decision = decideAutoDispatch({ lanes, worktreeCapable: true });
+		if (decision.kind !== 'wait') return null;
+		if (decision.reason === 'main-blocked') {
+			return autoDispatchWaitNote(decision.reason, lanes.find((lane) => lane.laneId === MAIN_LANE_ID)?.blockedBy ?? gate.detail);
+		}
+		// Il lavoro dell'altro computer viene prima: qui la chat puo' essere
+		// ferma o non aperta, e il cancello locale direbbe un altro motivo.
+		const detail = linkStore.laneQuestionRemotely(project.id, MAIN_LANE_ID)
+			? m.gate_detail_question_generic()
+			: linkStore.laneBusyRemotely(project.id, MAIN_LANE_ID)
+				? m.gate_detail_working()
+				: gate.ready ? m.gate_detail_busy() : gate.detail;
+		return autoDispatchWaitNote(decision.reason, detail);
+	}
+
+	/** Riga del popover della coda: vuota se l'auto-avvio e' spento o non aspetta. */
+	function queueWaitReason(projectId: string): string {
+		if (!projectStore.projects.find((candidate) => candidate.id === projectId)?.autoDispatch) return '';
+		const gate = queueGateFor(projectId);
+		return gate.note ?? (gate.ready ? '' : gate.detail);
 	}
 
 	function canAutomate(projectId: string) {
@@ -4012,20 +4041,28 @@
 			const lane = branchLane.lane;
 			let reserved = false;
 			try {
-				if (!options.force && !automationGate(project.id, lane.laneId).ready) {
+				const gate = automationGate(project.id, lane.laneId);
+				const startable = branchLane.main ? gate.ready : canOpenForTask(gate, {
+					created: branchLane.createdLane,
+					opening: sessionRegistry.getLaneSession(project.id, lane.laneId)?.isOpening === true
+				});
+				if (!options.force && !startable) {
 					if (branchLane.createdLane) await discardUndeliveredLane(project, lane, { keepBranch: true });
 					if (branchLane.createdBranch) await deleteCreatedTaskBranch(project, branchLane.branch);
-					return { kind: 'blocked', reason: automationGate(project.id, lane.laneId).label || m.l10n_state_automation_blocked() };
+					return { kind: 'blocked', reason: gate.label || m.l10n_state_automation_blocked() };
 				}
 				if (!options.force && branchLane.main) {
 					if (!mainLaneReservations.tryReserve(project.id, taskId)) return { kind: 'blocked', reason: m.dispatch_main_reserved() };
 					reserved = true;
 				}
-				const delivered = await dispatchTaskInLane(project, lane, task, options);
+				// Il cancello e' appena stato valutato: ripeterlo rifiuterebbe la
+				// corsia che deve ancora aprire la sua sessione.
+				const delivered = await dispatchTaskInLane(project, lane, task, { ...options, skipGate: true });
 				if (!delivered) {
+					// Il motivo della mancata consegna, non quello di una pulizia fallita.
+					const reason = agentErrors[runtimeKey(project, lane.laneId)];
 					if (branchLane.createdLane) await discardUndeliveredLane(project, lane, { keepBranch: true });
 					if (branchLane.createdBranch) await deleteCreatedTaskBranch(project, branchLane.branch);
-					const reason = agentErrors[runtimeKey(project, lane.laneId)];
 					return { kind: 'failed', message: reason || (branchLane.main ? m.l10n_state_run_task_main_failed() : m.l10n_state_run_task_lane_failed()) };
 				}
 				return { kind: 'started', laneId: branchLane.main ? MAIN_LANE_ID : lane.laneId, choice: { laneId: branchLane.main ? MAIN_LANE_ID : lane.laneId, destination: branchLane.main ? 'main' : 'worktree', reason: branchLane.main ? 'main_idle' : 'lane_requested' } };
@@ -7200,6 +7237,7 @@
 		onNewTask={openNewTaskOfProject}
 		canRunTask={(projectId) => queueGateFor(projectId).ready}
 		runReason={(projectId) => queueGateFor(projectId).label}
+		waitReason={queueWaitReason}
 		onRequestCloseProject={handleRequestCloseProject}
 		onReviewLane={(projectId, lane) => {
 			projectStore.setActive(projectId);

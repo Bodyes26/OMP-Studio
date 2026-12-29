@@ -5322,6 +5322,8 @@
   "project_tabs_queue_owner_conflict": "Auto-start is on for more than one machine: keep it on just one.",
   "project_tabs_queue_auto_dispatch_on_tip": "Auto-start is on: the next task of this project starts on its own as soon as the agent is free.",
   "project_tabs_queue_auto_dispatch_off_tip": "Auto-start is off: tasks only start with Run or an explicit schedule.",
+  "queue_auto_wait_manual_lanes": "Auto-start is waiting. {reason} With other branches opened by hand, the queue waits for the main agent to be free.",
+  "queue_auto_wait_auto_slot": "Auto-start is waiting. {reason} A branch started automatically is still open: the next task starts when you merge or close it.",
   "project_tabs_queue_empty": "No queued tasks",
   "project_tabs_queue_run_aria": "Run task: {task}",
   "project_tabs_queue_worktree": "Worktree",

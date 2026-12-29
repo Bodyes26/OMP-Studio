@@ -21,6 +21,7 @@ import {
 	stampTaskFields,
 	type StudioTask
 } from '../src/lib/stores/taskSerialization.ts';
+import { promptHash } from '../src/lib/stores/taskTitle.ts';
 
 type TestTask = ReplicableTask & Record<string, unknown>;
 
@@ -268,5 +269,80 @@ describe('S11-Q3: conflitti per campo', () => {
 		stampTaskFields(local, ['schedule'], 800);
 		const merged = mergeQueues([local], [legacy], {}, STUDIO_TASK_FIELD_SPEC).tasks[0]!;
 		assert.equal(merged.prompt, 'scritto dal tool', 'lo scrittore senza metadati vince sul record');
+	});
+});
+
+describe('Titoli dei task fra due copie (R-MI-12)', () => {
+	const titled = (title: string | undefined, over: Partial<StudioTask> = {}): StudioTask => {
+		const base = studioTask('a', over);
+		return title === undefined ? base : { ...base, title, titleHash: promptHash(base.prompt) };
+	};
+	const merge = (local: StudioTask, remote: StudioTask) =>
+		mergeQueues([local], [remote], {}, STUDIO_TASK_FIELD_SPEC);
+
+	/** Scambi alternati fino alla quiete; fallisce se una copia continua a riscrivere. */
+	function exchange(mac: StudioTask, pc: StudioTask) {
+		let writes = 0;
+		for (let round = 0; round < 6; round++) {
+			const onPc = merge(pc, structuredClone(mac));
+			pc = onPc.tasks[0]!;
+			const onMac = merge(mac, structuredClone(pc));
+			mac = onMac.tasks[0]!;
+			const changed = Number(onPc.changed) + Number(onMac.changed);
+			writes += changed;
+			if (round > 0) assert.equal(changed, 0, `giro ${round}: nessuna altra scrittura`);
+		}
+		assert.equal(mac.title, pc.title);
+		assert.equal(mac.titleHash, pc.titleHash);
+		assert.equal(mac.prompt, pc.prompt);
+		return { mac, pc, writes };
+	}
+
+	it('il titolo generato su una copia resta e arriva all altra, da qualunque lato parta', () => {
+		assert.equal(exchange(titled('Titolo'), titled(undefined)).pc.title, 'Titolo');
+		assert.equal(exchange(titled(undefined), titled('Titolo')).mac.title, 'Titolo');
+	});
+
+	it('due titoli generati insieme convergono sullo stesso', () => {
+		const one = exchange(titled('Alfa'), titled('Beta')).mac.title;
+		const other = exchange(titled('Beta'), titled('Alfa')).mac.title;
+		assert.equal(one, other);
+	});
+
+	it('un titolo generato non cancella il testo cambiato sull altra copia', () => {
+		const edited = titled(undefined, { prompt: 'testo nuovo' });
+		stampTaskFields(edited, ['content'], 300);
+		for (const result of [exchange(titled('Titolo vecchio'), edited), exchange(edited, titled('Titolo vecchio'))]) {
+			assert.equal(result.mac.prompt, 'testo nuovo');
+			assert.equal(result.mac.title, undefined, 'il titolo del testo vecchio non lo segue');
+		}
+	});
+
+	it('a parita di istante con testi diversi il titolo resta legato al suo testo', () => {
+		const { mac } = exchange(titled('Titolo di AAA', { prompt: 'AAA' }), titled(undefined, { prompt: 'BBB' }));
+		assert.equal(mac.prompt, 'BBB');
+		assert.equal(mac.title, undefined);
+	});
+
+	it('immagini cambiate altrove senza titolo non fanno sparire quello valido', () => {
+		const withImage = titled(undefined);
+		withImage.images = [{ type: 'image', data: 'x', mimeType: 'image/png' }] as StudioTask['images'];
+		stampTaskFields(withImage, ['content'], 300);
+		const { mac } = exchange(titled('Titolo'), withImage);
+		assert.equal(mac.images?.length, 1);
+		assert.equal(mac.title, 'Titolo');
+	});
+
+	it('un titolo scaduto vale come mancante', () => {
+		const stale: StudioTask = { ...studioTask('a'), title: 'Zeta', titleHash: 'altro-testo' };
+		assert.equal(exchange(stale, titled('Alfa')).mac.title, 'Alfa');
+	});
+
+	it('un titolo scritto a mano vince su quello generato', () => {
+		for (const titleHash of ['manual', undefined]) {
+			const manual: StudioTask = { ...studioTask('a'), title: 'A mano', ...(titleHash ? { titleHash } : {}) };
+			assert.equal(exchange(manual, titled('Zeta generato')).pc.title, 'A mano');
+			assert.equal(exchange(titled('Zeta generato'), manual).mac.title, 'A mano');
+		}
 	});
 });

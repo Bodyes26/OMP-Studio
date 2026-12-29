@@ -62,12 +62,13 @@
 		onReviewLane: (lane: AgentLane | LaneRecord) => void;
 		canRunTask?: (projectId: string) => boolean;
 		runReason?: (projectId: string) => string;
+		waitReason?: (projectId: string) => string;
 		/** Passaggio a un'altra copia del progetto mostrato (R-MI-85). */
 		onSwitchCopy: (projectId: string, laneId?: string) => void | Promise<void>;
 	}
 	let { project, anchor, pinned = false, opening, onAssistantSettings, autoHue, onClose, onHoverChange,
 		onRunTask, onEditTask, onNewTask, onRequestCloseProject, onReviewLane,
-		canRunTask, runReason, onSwitchCopy }: Props = $props();
+		canRunTask, runReason, waitReason, onSwitchCopy }: Props = $props();
 
 	type View = 'home' | 'assistant' | 'queue' | 'git' | 'lanes' | 'associate' | 'machines' | 'close';
 	let panelEl = $state<HTMLElement | null>(null);
@@ -647,7 +648,7 @@
 					</div>
 				{:else if view === 'assistant'}
 					<ProjectAssistantView projectId={project.id} {rewriteLabels} onSettings={() => { closePanel(); onAssistantSettings(); }} />
-				{:else if view === 'queue'}<div class="detail-content"><ProjectQueueView {project} {onRunTask} {onEditTask} {canRunTask} {runReason} onClose={closePanel} /></div>
+				{:else if view === 'queue'}<div class="detail-content"><ProjectQueueView {project} {onRunTask} {onEditTask} {canRunTask} {runReason} {waitReason} onClose={closePanel} /></div>
 				{:else if view === 'git'}<div class="detail-content"><ProjectGitView {project} onClose={closePanel} /></div>
 				{:else if view === 'lanes'}<div class="detail-content"><ProjectLanesView {project} onClose={closePanel} {onReviewLane} /></div>
 				{:else if view === 'machines'}

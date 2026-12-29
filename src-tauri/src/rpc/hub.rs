@@ -282,6 +282,11 @@ impl SessionHub {
         self.running.load(Ordering::Acquire)
     }
 
+    /// Le domande dell'agente ancora senza risposta.
+    pub(crate) fn pending_questions(&self) -> Vec<String> {
+        self.inner.lock().pending_ui.iter().map(|(id, _, _)| id.clone()).collect()
+    }
+
     /// Serializza le risposte fino alla scrittura effettiva: un rifiuto di
     /// ammissione o un errore di stdin non deve chiudere la domanda.
     pub(crate) fn answer_ui_request(
@@ -517,6 +522,21 @@ fn remember_answered(inner: &mut HubInner, id: &str) {
         inner.answered_ui.pop_front();
     }
     inner.answered_ui.push_back(id.to_string());
+}
+
+/// Come una `extension_ui_request` cambia le domande in attesa.
+pub(crate) enum QuestionChange {
+    Asked(String),
+    Closed(String),
+}
+
+pub(crate) fn question_change(frame: &str) -> Option<QuestionChange> {
+    let peek = serde_json::from_str::<UiRequestPeek>(frame).ok()?;
+    match peek.method.as_deref()? {
+        "cancel" => peek.target_id.map(QuestionChange::Closed),
+        method if UI_METHODS_WITHOUT_ANSWER.contains(&method) => None,
+        _ => peek.id.map(QuestionChange::Asked),
+    }
 }
 
 fn track_ui_request(inner: &mut HubInner, seq: u64, frame: &str) {

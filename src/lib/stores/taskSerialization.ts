@@ -7,6 +7,7 @@
 import type { ImageContent } from '../agent/wire';
 import type { FieldMergeSpec } from './queueReplication.ts';
 import { parseMergedFrom, type MergedFrom } from './mergedTasks.ts';
+import { freshGeneratedTitle, isManualTitle } from './taskTitle.ts';
 import {
 	type TaskDirectiveSnapshot,
 	createDirectiveSnapshot,
@@ -997,13 +998,37 @@ export function mergeTaskMetadata(local: StudioTask, remote: StudioTask, merged:
 	return next;
 }
 
+/**
+ * Quale titolo resta fra due copie dello stesso task (R-MI-12). Il titolo
+ * generato non muove l'istante del testo, quindi non puo' vincere su una
+ * modifica dell'utente; ma a parita' di testo una copia che non l'ha ancora non
+ * deve cancellarlo, o le due macchine lo rigenerano a vicenda senza fine.
+ */
+function takeRemoteTitle(local: StudioTask, remote: StudioTask, remoteWins: boolean): boolean {
+	const localManual = isManualTitle(local);
+	const remoteManual = isManualTitle(remote);
+	if (localManual !== remoteManual) return remoteManual;
+	if (localManual) {
+		const newer = taskFieldVersion(remote, 'content') - taskFieldVersion(local, 'content');
+		if (newer !== 0) return newer > 0;
+	} else {
+		if (local.prompt !== remote.prompt) return remoteWins;
+		const localFresh = freshGeneratedTitle(local) !== null;
+		const remoteFresh = freshGeneratedTitle(remote) !== null;
+		if (localFresh !== remoteFresh) return remoteFresh;
+	}
+	const value = (task: StudioTask) => JSON.stringify([task.title ?? '', task.titleHash ?? '']);
+	return value(remote) > value(local);
+}
+
 /** Il formato dei task, nella forma che serve a `mergeQueues`/`mergeHostQueue`. */
 export const STUDIO_TASK_FIELD_SPEC: FieldMergeSpec<StudioTask> = {
 	groups: TASK_FIELD_GROUPS,
 	keys: TASK_FIELD_KEYS,
 	version: (task, group) => taskFieldVersion(task, group as TaskFieldGroup),
 	lifecycleAt: taskLifecycleAt,
-	mergeMeta: mergeTaskMetadata
+	mergeMeta: mergeTaskMetadata,
+	derived: { content: { keys: ['title', 'titleHash'], takeRemote: takeRemoteTitle } }
 };
 
 /**

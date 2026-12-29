@@ -41,7 +41,7 @@ import { QueueHydration, mergeHydratedTasks, mergeReloadedTasks } from './taskHy
 import { resolveDroppedTask, type InFlightTask } from './taskRecovery';
 import { windowLabel } from './windowBridge';
 import { m as msg } from '#lib/paraglide/messages.js';
-import { taskLabel, promptHash } from './taskTitle';
+import { isManualTitle, taskLabel, promptHash } from './taskTitle';
 import { mergedRequestsBlock } from './mergedTasks.ts';
 import type { QueueReplicationBridge, RemoteQueueBridge } from './queueReplicationBridge.ts';
 import { deliveryRetryDelay, holdOverdueSchedules, mergeHostQueue, queueIsOrphaned } from './remoteQueue.ts';
@@ -1600,8 +1600,11 @@ class TaskStore {
 		if (promptChanged) {
 			// Il titolo descriveva il prompt di prima: meglio l'euristica che
 			// un'etichetta sbagliata finche' il modello non risponde di nuovo.
-			task.title = undefined;
-			task.titleHash = undefined;
+			// Quello scritto a mano non dipende dal testo e resta (AUT-093).
+			if (!isManualTitle(task)) {
+				task.title = undefined;
+				task.titleHash = undefined;
+			}
 		}
 		if (promptChanged || imagesChanged) groups.push('content');
 		task.prompt = prompt;
@@ -1658,11 +1661,13 @@ class TaskStore {
 	/**
 	 * Registra il titolo generato per la versione del prompt con impronta
 	 * `hash`. `updatedAt` resta fermo: il titolo e' un dato derivato e non
-	 * deve contare come modifica dell'utente.
+	 * deve contare come modifica dell'utente. Fra due copie decide
+	 * `takeRemoteTitle` (R-MI-12), non l'istante. Un titolo scritto a mano,
+	 * anche arrivato mentre il modello lavorava, non si sostituisce.
 	 */
 	setTaskTitle(id: string, title: string, hash: string, projectPath?: string) {
 		const task = this.findTask(id, projectPath);
-		if (!task) return;
+		if (!task || isManualTitle(task) || (task.title === title && task.titleHash === hash)) return;
 		task.title = title;
 		task.titleHash = hash;
 		this.saveProject(task.projectPath);

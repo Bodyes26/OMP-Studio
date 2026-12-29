@@ -146,6 +146,20 @@ describe('CMP-082: salvataggio e annullamento', () => {
 		}
 	});
 
+	it('un titolo generato arrivato tardi non sostituisce quello scritto a mano', async () => {
+		const path = normalizeProjectPath('c:/progetti/titolo-a-mano').toLowerCase();
+		const savedTasks = taskStore.tasks;
+		const task = studioTask('a-mano', path, 100, { title: 'A mano', titleHash: 'manual' });
+		taskStore.tasks = [task];
+		try {
+			taskStore.setTaskTitle(task.id, 'Generato', 'hash', path);
+			assert.equal(taskStore.taskInProject(path, task.id)?.title, 'A mano');
+		} finally {
+			await taskStore.saveProjectImmediate(path);
+			taskStore.tasks = savedTasks;
+		}
+	});
+
 	it('annulla solo il gruppo locale, anche dopo la generazione del titolo; un nuovo task viene tolto', async () => {
 		const path = normalizeProjectPath('c:/progetti/editor-undo').toLowerCase();
 		const savedTasks = taskStore.tasks;

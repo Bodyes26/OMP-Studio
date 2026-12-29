@@ -9,16 +9,20 @@
 //! secondo lavoro sopra il primo.
 //!
 //! Perche' qui e non nel frontend: i frame passano già da `Outbox::deliver`,
-//! quindi riconoscere l'inizio e la fine di un turno costa un confronto di
-//! prefisso per frame. Ricostruire il transcript in locale per saperne lo
+//! quindi riconoscere l'inizio e la fine di un turno costa un confronto del
+//! tipo per frame. Ricostruire il transcript in locale per saperne lo
 //! stato sarebbe un secondo riduttore da tenere allineato, e iscriversi al
 //! processo con una sessione locale rischierebbe di avviarne uno nuovo quando
 //! l'altro è già finito.
 //!
-//! Si pubblica solo un riepilogo: progetto, corsia, se sta lavorando e se c'è
-//! almeno un turno aperto. Nient'altro esce dal backend.
+//! Una vista aperta e ferma non occupa la corsia: contano il run, una domanda in
+//! attesa, un messaggio appena partito e i secondi dopo la fine di un turno, in
+//! cui può arrivare l'invio successivo.
+//!
+//! Si pubblica solo un riepilogo per progetto e corsia. Nient'altro esce dal
+//! backend.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -26,7 +30,14 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::Value;
 
-/// Una corsia occupata da una sessione remota.
+use crate::rpc::hub::{question_change, QuestionChange};
+
+/// Attesa del run dopo un messaggio: come `AWAITING_RUN_TIMEOUT_MS` nel frontend.
+const SENT_HOLD_MS: u64 = 30_000;
+/// Dopo la fine di un turno l'altra macchina può mandare subito il successivo.
+const SETTLED_HOLD_MS: u64 = 5_000;
+
+/// Una corsia con una sessione aperta da un'altra macchina.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LaneActivity {
@@ -34,6 +45,10 @@ pub(crate) struct LaneActivity {
     pub lane_id: String,
     /// Un run è vivo: fra `agent_start` e la sua fine.
     pub working: bool,
+    /// Una domanda dell'agente aspetta risposta.
+    pub question: bool,
+    /// Epoch ms fino a cui la corsia resta impegnata anche senza un run vivo.
+    pub held_until: Option<u64>,
     pub peer_ids: Vec<String>,
 }
 
@@ -50,6 +65,11 @@ struct Entry {
     /// Conta i flussi per macchina senza sommare più osservatori dello stesso peer.
     views: HashMap<String, u32>,
     working: bool,
+    questions: HashSet<String>,
+    /// Scadenza dell'attesa di un messaggio partito e non ancora diventato run.
+    sent_until: Option<u64>,
+    /// Scadenza della riserva dopo la fine di un turno.
+    settled_until: Option<u64>,
     /// Il processo è finito (`studio_exit`): la voce si toglie.
     ended: bool,
 }
@@ -83,6 +103,8 @@ impl Activity {
                     project_id: project_id.to_owned(),
                     lane_id: lane_id.to_owned(),
                     working: entry.working,
+                    question: !entry.questions.is_empty(),
+                    held_until: entry.sent_until.max(entry.settled_until),
                     peer_ids,
                 }
             })
@@ -138,46 +160,113 @@ impl Activity {
         if touched { self.revision.fetch_add(1, Ordering::SeqCst); }
     }
 
-    /// Osserva un frame della sessione. Riconosce solo i confini del run: il
-    /// resto (delta compresi) torna indietro con un confronto di prefisso e
-    /// nessuna allocazione. Restituisce `true` quando il riepilogo è cambiato.
-    pub(crate) fn observe(&self, project: &str, lane: &str, frame: &str) -> FrameEffect {
-        // I delta sono la grande maggioranza dei frame: il primo carattere
-        // diverso da `{"type":"agent_`/`{"type":"turn_`/`{"type":"session_`
-        // li scarta senza toccare il JSON.
-        let effect = if frame.starts_with("{\"type\":\"agent_start\"") {
-            FrameEffect::Working
-        } else if frame.starts_with("{\"type\":\"agent_end\"") {
-            if is_terminal_end(frame) { FrameEffect::Idle } else { FrameEffect::Unchanged }
-        } else if frame.starts_with("{\"type\":\"session_settled\"") {
-            FrameEffect::Idle
-        } else if frame.starts_with("{\"type\":\"studio_exit\"") {
-            FrameEffect::Ended
-        } else {
-            FrameEffect::Unchanged
-        };
-        let key = key(project, lane);
+    /// Allinea la voce allo stato vero del processo appena agganciato: chi
+    /// arriva a metà turno non rivede `agent_start`, e la corsia sembrerebbe
+    /// ferma mentre l'agente lavora.
+    pub(crate) fn seed(&self, project: &str, lane: &str, working: bool, questions: Vec<String>) {
         let mut lanes = self.lanes.lock();
-        let Some(entry) = lanes.get_mut(&key) else { return FrameEffect::Unchanged };
-        match effect {
-            FrameEffect::Working => {
-                if entry.working { return FrameEffect::Unchanged; }
+        let Some(entry) = lanes.get_mut(&key(project, lane)) else { return };
+        entry.working = working;
+        entry.questions = questions.into_iter().collect();
+        self.revision.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// L'altra macchina ha mandato un messaggio: il run sta per partire.
+    pub(crate) fn sent(&self, project: &str, lane: &str, now: u64) -> bool {
+        let mut lanes = self.lanes.lock();
+        let Some(entry) = lanes.get_mut(&key(project, lane)) else { return false };
+        entry.sent_until = Some(now + SENT_HOLD_MS);
+        self.revision.fetch_add(1, Ordering::SeqCst);
+        true
+    }
+
+    /// L'invio è stato rifiutato: nessun run da aspettare.
+    pub(crate) fn unsent(&self, project: &str, lane: &str) {
+        let mut lanes = self.lanes.lock();
+        let Some(entry) = lanes.get_mut(&key(project, lane)) else { return };
+        if entry.sent_until.take().is_some() { self.revision.fetch_add(1, Ordering::SeqCst); }
+    }
+
+    /// Osserva un frame già riconosciuto da `watched`. Dice se il riepilogo è
+    /// cambiato e va pubblicato.
+    pub(crate) fn observe(&self, project: &str, lane: &str, kind: &str, frame: &str, now: u64) -> FrameEffect {
+        let mut lanes = self.lanes.lock();
+        let Some(entry) = lanes.get_mut(&key(project, lane)) else { return FrameEffect::Unchanged };
+        let effect = match kind {
+            "agent_start" => {
+                let changed = !entry.working || entry.sent_until.is_some();
                 entry.working = true;
+                entry.sent_until = None;
+                if changed { FrameEffect::Working } else { FrameEffect::Unchanged }
             }
-            FrameEffect::Idle => {
-                if !entry.working { return FrameEffect::Unchanged; }
+            "agent_end" if entry.working && is_terminal_end(frame) => {
+                // `sent_until` resta: il messaggio può essere partito mentre
+                // questo turno finiva, e il suo run deve ancora cominciare.
                 entry.working = false;
+                entry.settled_until = Some(now + SETTLED_HOLD_MS);
+                FrameEffect::Idle
             }
-            FrameEffect::Ended => {
+            // Turno chiuso o messaggio concluso senza run (comando locale).
+            "session_settled" | "prompt_result"
+                if entry.sent_until.is_some() || (kind == "session_settled" && entry.working) =>
+            {
+                if kind == "session_settled" { entry.working = false; }
+                entry.sent_until = None;
+                entry.settled_until = Some(now + SETTLED_HOLD_MS);
+                FrameEffect::Idle
+            }
+            "studio_exit" => {
                 entry.ended = true;
                 entry.working = false;
+                FrameEffect::Ended
             }
-            FrameEffect::Unchanged => return FrameEffect::Unchanged,
-        }
-        drop(lanes);
-        self.revision.fetch_add(1, Ordering::SeqCst);
+            // «Nuova chat» da un'altra finestra: il processo di prima non
+            // manderà la fine del suo turno né chiuderà le sue domande.
+            "studio_rebind" => {
+                entry.working = false;
+                entry.questions.clear();
+                entry.sent_until = None;
+                entry.settled_until = None;
+                FrameEffect::Idle
+            }
+            "studio_session_changed" if !entry.questions.is_empty() => {
+                entry.questions.clear();
+                FrameEffect::Question
+            }
+            "extension_ui_request" => {
+                let changed = match question_change(frame) {
+                    Some(QuestionChange::Asked(id)) => entry.questions.insert(id),
+                    // Dopo la risposta l'agente riprende: come a fine turno, un attimo di riserva.
+                    Some(QuestionChange::Closed(id)) if entry.questions.remove(&id) => {
+                        entry.settled_until = Some(now + SETTLED_HOLD_MS);
+                        true
+                    }
+                    _ => false,
+                };
+                if changed { FrameEffect::Question } else { FrameEffect::Unchanged }
+            }
+            _ => FrameEffect::Unchanged,
+        };
+        if effect != FrameEffect::Unchanged { self.revision.fetch_add(1, Ordering::SeqCst); }
         effect
     }
+}
+
+/// I soli frame che `observe` deve leggere. Il tipo arriva dal distributore:
+/// i frame scritti da Studio hanno le chiavi in ordine alfabetico e un
+/// confronto sull'inizio del JSON non li riconosceva.
+pub(crate) fn watched(kind: &str) -> Option<&'static str> {
+    [
+        "agent_start", "agent_end", "session_settled", "prompt_result", "studio_exit",
+        "studio_rebind", "studio_session_changed", "extension_ui_request",
+    ].into_iter().find(|watched| *watched == kind)
+}
+
+/// Sessione a cui un `rpc_send` consegna un messaggio che farà partire un run.
+pub(crate) fn prompt_target(args: &Value) -> Option<u64> {
+    let line = serde_json::from_str::<Value>(args.get("line")?.as_str()?).ok()?;
+    matches!(line.get("type")?.as_str()?, "prompt" | "steer" | "follow_up" | "retry")
+        .then(|| args.get("rpcId")?.as_u64()).flatten()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +274,7 @@ pub(crate) enum FrameEffect {
     Unchanged,
     Working,
     Idle,
+    Question,
     Ended,
 }
 
@@ -211,12 +301,22 @@ pub(crate) type SharedActivity = Arc<Activity>;
 mod tests {
     use super::*;
 
+    /// Come `Outbox`: il tipo del frame decide se va osservato.
+    fn observe_at(activity: &Activity, lane: &str, frame: &str, now: u64) -> FrameEffect {
+        let kind = serde_json::from_str::<Value>(frame).ok()
+            .and_then(|value| value.get("type")?.as_str().map(str::to_owned)).unwrap_or_default();
+        watched(&kind).map_or(FrameEffect::Unchanged, |kind| activity.observe("p", lane, kind, frame, now))
+    }
+    fn observe(activity: &Activity, lane: &str, frame: &str) -> FrameEffect {
+        observe_at(activity, lane, frame, 0)
+    }
+
     #[test]
-    fn una_corsia_resta_occupata_finche_una_superficie_la_guarda() {
+    fn una_corsia_resta_nel_riepilogo_finche_una_superficie_la_guarda() {
         let activity = Activity::default();
         activity.attach("p", "main", "mac");
         activity.attach("p", "main", "mac");
-        assert_eq!(activity.snapshot(), vec![LaneActivity { project_id: "p".into(), lane_id: "main".into(), working: false, peer_ids: vec!["mac".into()] }]);
+        assert_eq!(activity.snapshot(), vec![LaneActivity { project_id: "p".into(), lane_id: "main".into(), working: false, question: false, held_until: None, peer_ids: vec!["mac".into()] }]);
         activity.detach("p", "main", "mac");
         assert_eq!(activity.snapshot().len(), 1, "la seconda superficie tiene viva la corsia");
         activity.detach("p", "main", "mac");
@@ -227,15 +327,15 @@ mod tests {
     fn il_run_si_apre_su_agent_start_e_si_chiude_solo_col_terminale() {
         let activity = Activity::default();
         activity.attach("p", "main", "mac");
-        assert_eq!(activity.observe("p", "main", r#"{"type":"agent_start"}"#), FrameEffect::Working);
+        assert_eq!(observe(&activity, "main", r#"{"type":"agent_start"}"#), FrameEffect::Working);
         assert!(activity.snapshot()[0].working);
         assert_eq!(
-            activity.observe("p", "main", r#"{"type":"agent_end","isTerminal":false}"#),
+            observe(&activity, "main", r#"{"type":"agent_end","isTerminal":false}"#),
             FrameEffect::Unchanged,
             "uno yield con lavoro in background non chiude il run"
         );
         assert!(activity.snapshot()[0].working);
-        assert_eq!(activity.observe("p", "main", r#"{"type":"agent_end","isTerminal":true}"#), FrameEffect::Idle);
+        assert_eq!(observe(&activity, "main", r#"{"type":"agent_end","isTerminal":true}"#), FrameEffect::Idle);
         assert!(!activity.snapshot()[0].working);
     }
 
@@ -243,11 +343,11 @@ mod tests {
     fn session_settled_e_uno_yield_senza_indicazione_chiudono_il_run() {
         let activity = Activity::default();
         activity.attach("p", "main", "mac");
-        activity.observe("p", "main", r#"{"type":"agent_start"}"#);
-        assert_eq!(activity.observe("p", "main", r#"{"type":"session_settled"}"#), FrameEffect::Idle);
+        observe(&activity, "main", r#"{"type":"agent_start"}"#);
+        assert_eq!(observe(&activity, "main", r#"{"type":"session_settled"}"#), FrameEffect::Idle);
 
-        activity.observe("p", "main", r#"{"type":"agent_start"}"#);
-        assert_eq!(activity.observe("p", "main", r#"{"type":"agent_end"}"#), FrameEffect::Idle);
+        observe(&activity, "main", r#"{"type":"agent_start"}"#);
+        assert_eq!(observe(&activity, "main", r#"{"type":"agent_end"}"#), FrameEffect::Idle);
     }
 
     #[test]
@@ -259,7 +359,7 @@ mod tests {
             r#"{"type":"message_update"}"#,
             "non json",
         ] {
-            assert_eq!(activity.observe("p", "main", frame), FrameEffect::Unchanged);
+            assert_eq!(observe(&activity, "main", frame), FrameEffect::Unchanged);
         }
         assert!(!activity.snapshot()[0].working);
     }
@@ -268,8 +368,8 @@ mod tests {
     fn un_processo_uscito_libera_subito_la_corsia() {
         let activity = Activity::default();
         activity.attach("p", "main", "mac");
-        activity.observe("p", "main", r#"{"type":"agent_start"}"#);
-        assert_eq!(activity.observe("p", "main", r#"{"type":"studio_exit","code":0}"#), FrameEffect::Ended);
+        observe(&activity, "main", r#"{"type":"agent_start"}"#);
+        assert_eq!(observe(&activity, "main", r#"{"type":"studio_exit","code":0}"#), FrameEffect::Ended);
         assert!(activity.snapshot().is_empty(), "una voce terminata non resta appesa");
     }
 
@@ -305,10 +405,94 @@ mod tests {
         let activity = Activity::default();
         activity.attach("p", "main", "mac");
         activity.attach("p", "wt-1", "mac");
-        activity.observe("p", "wt-1", r#"{"type":"agent_start"}"#);
+        observe(&activity, "wt-1", r#"{"type":"agent_start"}"#);
         let lanes = activity.snapshot();
         assert_eq!(lanes.len(), 2);
         assert!(!lanes[0].working, "la Principale non lavora");
         assert!(lanes[1].working, "la corsia wt-1 sì");
+    }
+
+    #[test]
+    fn una_vista_ferma_non_impegna_la_corsia_nemmeno_riaprendola() {
+        let activity = Activity::default();
+        for _ in 0..3 {
+            activity.attach("p", "main", "pc");
+            let lane = activity.snapshot().remove(0);
+            assert!(!lane.working && !lane.question && lane.held_until.is_none());
+            activity.detach("p", "main", "pc");
+        }
+    }
+
+    #[test]
+    fn un_messaggio_partito_e_la_fine_del_turno_tengono_la_corsia() {
+        let activity = Activity::default();
+        activity.attach("p", "main", "pc");
+        assert!(activity.sent("p", "main", 1_000));
+        assert_eq!(activity.snapshot()[0].held_until, Some(1_000 + SENT_HOLD_MS));
+        observe_at(&activity, "main", r#"{"type":"agent_start"}"#, 1_500);
+        assert!(activity.snapshot()[0].working);
+        assert_eq!(activity.snapshot()[0].held_until, None);
+        // Il messaggio successivo parte mentre il turno sta finendo.
+        activity.sent("p", "main", 1_900);
+        observe_at(&activity, "main", r#"{"type":"agent_end"}"#, 2_000);
+        assert!(!activity.snapshot()[0].working);
+        assert_eq!(activity.snapshot()[0].held_until, Some(1_900 + SENT_HOLD_MS));
+        // Concluso senza un altro run: resta solo la riserva breve.
+        observe_at(&activity, "main", r#"{"type":"session_settled"}"#, 3_000);
+        assert_eq!(activity.snapshot()[0].held_until, Some(3_000 + SETTLED_HOLD_MS));
+    }
+
+    #[test]
+    fn un_invio_rifiutato_non_tiene_la_corsia() {
+        let activity = Activity::default();
+        assert!(!activity.sent("p", "main", 1_000), "senza una vista non c'e' nulla da segnare");
+        activity.attach("p", "main", "pc");
+        activity.sent("p", "main", 1_000);
+        activity.unsent("p", "main");
+        assert_eq!(activity.snapshot()[0].held_until, None);
+    }
+
+    #[test]
+    fn una_domanda_impegna_la_corsia_fino_alla_risposta() {
+        let activity = Activity::default();
+        activity.attach("p", "main", "pc");
+        assert_eq!(observe(&activity, "main", r#"{"type":"extension_ui_request","id":"s","method":"setStatus","statusKey":"x"}"#), FrameEffect::Unchanged);
+        assert_eq!(observe(&activity, "main", r#"{"type":"extension_ui_request","id":"q1","method":"input"}"#), FrameEffect::Question);
+        assert!(activity.snapshot()[0].question);
+        // La chiusura la scrive Studio, con le chiavi in ordine alfabetico.
+        let closed = serde_json::json!({ "type": "extension_ui_request", "id": "x", "method": "cancel", "targetId": "q1" }).to_string();
+        assert_eq!(observe(&activity, "main", &closed), FrameEffect::Question);
+        assert!(!activity.snapshot()[0].question);
+    }
+
+    #[test]
+    fn chi_si_aggancia_a_meta_turno_trova_la_corsia_impegnata() {
+        let activity = Activity::default();
+        activity.attach("p", "main", "pc");
+        activity.seed("p", "main", true, vec!["q1".into()]);
+        assert!(activity.snapshot()[0].working && activity.snapshot()[0].question);
+        // «Nuova chat»: del processo di prima non resta nulla.
+        let rebind = serde_json::json!({ "type": "studio_rebind", "rpcId": 2 }).to_string();
+        observe(&activity, "main", &rebind);
+        let lane = activity.snapshot().remove(0);
+        assert!(!lane.working && !lane.question && lane.held_until.is_none());
+    }
+
+    #[test]
+    fn l_uscita_scritta_da_studio_libera_la_corsia() {
+        let activity = Activity::default();
+        activity.attach("p", "main", "pc");
+        observe(&activity, "main", r#"{"type":"agent_start"}"#);
+        let exit = serde_json::json!({ "type": "studio_exit", "rpcId": 1, "code": null, "stderr": [] }).to_string();
+        assert_eq!(observe(&activity, "main", &exit), FrameEffect::Ended);
+        assert!(activity.snapshot().is_empty());
+    }
+
+    #[test]
+    fn solo_i_messaggi_annunciano_un_run() {
+        let args = |line: &str| serde_json::json!({ "rpcId": 7, "line": line });
+        assert_eq!(prompt_target(&args(r#"{"type":"prompt","message":"x"}"#)), Some(7));
+        assert_eq!(prompt_target(&args(r#"{"type":"get_state"}"#)), None);
+        assert_eq!(prompt_target(&args("rotto")), None);
     }
 }

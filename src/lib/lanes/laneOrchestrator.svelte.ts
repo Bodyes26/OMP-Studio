@@ -422,9 +422,10 @@ export class LaneOrchestrator {
 	 * il task puo' partire in questa corsia.
 	 */
 	laneBusy(project: Project, lane: AgentLane | LaneRecord): boolean {
-		// Una sessione aperta da un'altra macchina occupa la corsia anche se
+		// Il lavoro guidato da un'altra macchina occupa la corsia anche se
 		// questa finestra non ha il processo (R-MI-18): senza, la coda
-		// avvierebbe un secondo lavoro sopra quello del peer.
+		// avvierebbe un secondo lavoro sopra quello del peer. Una sua vista
+		// aperta e ferma invece non occupa nulla.
 		if (linkStore.laneBusyRemotely(String(project.id), lane.laneId)) return true;
 		// Un /loop attivo, anche in pausa, tiene la corsia: la coda va altrove.
 		if (sessionRegistry.getLaneSession(project.id, lane.laneId)?.loopActive) return true;
@@ -491,7 +492,8 @@ export class LaneOrchestrator {
 	/**
 	 * Fotografia delle corsie per il routing della coda (PLAN W09): include
 	 * sempre `Principale`, anche quando il registro non la conosce ancora.
-	 * L'auto-avvio rispetta la prenotazione R-MI-18 anche con una vista remota ferma.
+	 * L'auto-avvio aspetta anche una domanda remota, un messaggio appena partito
+	 * e i secondi dopo la fine di un turno remoto (R-MI-18), non una vista ferma.
 	 */
 	laneDispatchSnapshots(project: Project, mode: 'manual' | 'auto' = 'auto'): LaneDispatchSnapshot[] {
 		const stored = laneStore.lanesFor(project.id as ProjectId);

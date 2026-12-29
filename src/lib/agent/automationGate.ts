@@ -22,6 +22,7 @@
 
 import { m } from '#lib/paraglide/messages.js';
 import type { AgentState } from '#lib/stores/projects.svelte.ts';
+import type { AutoDispatchHold } from '#lib/lanes/queueDispatch.ts';
 
 export type AutomationBlock =
 	| 'ready'
@@ -60,7 +61,7 @@ export interface AutomationGate {
 	hint: string;
 	/** Il blocco si risolve rispondendo in chat. */
 	needsAnswer: boolean;
-	/** Domanda testuale dedotta: informativa, il click manuale resta possibile. */
+	/** Domanda dedotta o attesa dell'auto-avvio: informativa, il click manuale resta possibile. */
 	note: string | null;
 }
 
@@ -180,6 +181,35 @@ export function isLaneRoutable(gate: AutomationGate): boolean {
 			return true;
 		default:
 			return false;
+	}
+}
+
+/**
+ * Un task puo' partire nella corsia del suo ramo (CMP-020)? La consegna apre
+ * da se' la sessione, quindi una corsia che non ne ha ancora una non e' un
+ * blocco: trattarla come tale chiudeva subito il ramo appena creato. In una
+ * corsia che esisteva gia', una sessione in apertura e' pero' una chat che
+ * qualcuno sta riprendendo: li' si aspetta.
+ */
+export function canOpenForTask(
+	gate: AutomationGate,
+	lane: { created: boolean; opening: boolean }
+): boolean {
+	if (gate.ready || gate.block === 'no-session') return true;
+	return gate.block === 'starting' && (lane.created || !lane.opening);
+}
+
+/** Perche' l'auto-avvio acceso non apre nulla; `detail` dice cosa occupa la Principale. */
+export function autoDispatchWaitNote(hold: AutoDispatchHold, detail: string): string {
+	switch (hold) {
+		case 'manual-lanes-active':
+			return m.queue_auto_wait_manual_lanes({ reason: detail });
+		case 'auto-slot-busy':
+			return m.queue_auto_wait_auto_slot({ reason: detail });
+		case 'main-blocked':
+			return m.dispatch_main_blocked({ detail });
+		case 'no-worktree-support':
+			return m.lane_dispatch_blocked_detail();
 	}
 }
 

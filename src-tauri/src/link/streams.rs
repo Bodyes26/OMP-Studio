@@ -9,7 +9,12 @@ use protocol::StreamFrame;
 const MAX_QUEUED: usize = 64 * 1024 * 1024;
 /// Tetto dell'attesa di ripresa quando la macchina e' irraggiungibile (S2-02).
 const UNREACHABLE_MAX_DELAY: Duration = Duration::from_secs(30);
-struct Packet { header: StreamFrame, bytes: Vec<u8> }
+struct Packet {
+    header: StreamFrame,
+    bytes: Vec<u8>,
+    /// Tipo del frame, solo per quelli che cambiano l'attivita' della corsia.
+    kind: Option<&'static str>,
+}
 pub(super) struct Outbox {
     sender: tokio::sync::mpsc::Sender<Packet>,
     bytes: Arc<AtomicUsize>,
@@ -27,13 +32,13 @@ impl Outbox {
     fn overflow(&self) {
         self.resync.store(true, Ordering::SeqCst);
     }
-    fn queue(&self, header: StreamFrame, size: usize, bytes: impl FnOnce() -> Vec<u8>) -> bool {
+    fn queue(&self, header: StreamFrame, kind: Option<&'static str>, size: usize, bytes: impl FnOnce() -> Vec<u8>) -> bool {
         if self.bytes.fetch_add(size, Ordering::SeqCst).saturating_add(size) > MAX_QUEUED {
             self.bytes.fetch_sub(size, Ordering::SeqCst);
             self.overflow();
             return false;
         }
-        if self.sender.try_send(Packet { header, bytes: bytes() }).is_err() {
+        if self.sender.try_send(Packet { header, bytes: bytes(), kind }).is_err() {
             self.bytes.fetch_sub(size, Ordering::SeqCst);
             self.overflow();
             return false;
@@ -41,7 +46,7 @@ impl Outbox {
         true
     }
     fn push(&self, header: StreamFrame, bytes: &[u8]) -> bool {
-        self.queue(header, bytes.len(), || bytes.to_vec())
+        self.queue(header, None, bytes.len(), || bytes.to_vec())
     }
 }
 impl FrameSink for Outbox {
@@ -55,7 +60,7 @@ impl FrameSink for Outbox {
             "studio_exit" => StreamFrame::Exit { seq, len: frame.len() },
             _ => StreamFrame::Rpc { seq, len: frame.len() },
         };
-        self.push(header, frame.as_bytes())
+        self.queue(header, activity::watched(kind), frame.len(), || frame.as_bytes().to_vec())
     }
     fn caught_up(&mut self, seq: u64) -> bool {
         self.push(StreamFrame::Cursor { seq }, &[])
@@ -66,7 +71,7 @@ impl ByteSink for Outbox {
         self.push(StreamFrame::Bytes { offset, len: bytes.len() }, bytes)
     }
     fn snapshot(&mut self, offset: u64, bytes: Vec<u8>) -> bool {
-        self.queue(StreamFrame::Snapshot { offset, len: bytes.len() }, bytes.len(), || bytes)
+        self.queue(StreamFrame::Snapshot { offset, len: bytes.len() }, None, bytes.len(), || bytes)
     }
     fn resize(&mut self, cols: u16, rows: u16) -> bool {
         self.push(StreamFrame::Resize { cols, rows }, &[])
@@ -81,7 +86,7 @@ impl Drop for DetachOnExit {
     }
 }
 
-/// Tiene occupata la corsia finché la superficie remota resta aperta: il
+/// Tiene la corsia nel riepilogo finché la superficie remota resta aperta: il
 /// conto si fa all'apertura e si disfa all'uscita, qualunque sia la ragione
 /// (chiusura del flusso, rete caduta, processo finito). R-MI-18.
 struct ActivityGuard {
@@ -241,6 +246,14 @@ impl Runtime {
             let (id, continued) = open_remote_surface(&app, &opening_command, args, session_id, after, owner, outbox)?;
             Ok((id, continued))
         }).await.map_err(|error| error.to_string())??;
+        // Prima dei frame in coda: quelli arrivati nel frattempo si osservano dopo
+        // e portano comunque all'ultimo stato.
+        if let Some((project, lane)) = lane.as_ref() {
+            if let Some((working, questions)) = self.app.state::<crate::rpc::RpcManager>().run_state(id) {
+                self.activity.seed(project, lane, working, questions);
+                publish_activity(&self.app, &self.activity);
+            }
+        }
         send_json(send, &Reply::Opened { id, continued, instance: Some(self.instance.clone()) }).await?;
         loop {
             let packet = tokio::select! {
@@ -255,11 +268,11 @@ impl Runtime {
             if resync.swap(false, Ordering::SeqCst) {
                 send_json(send, &StreamFrame::Resync).await?;
             }
-            // Un confronto di prefisso per frame: i delta escono subito senza
-            // toccare il JSON. Solo un cambio di stato del run pubblica.
-            if let Some((project, lane)) = lane.as_ref() {
+            // I delta non hanno `kind`: escono subito senza toccare il JSON.
+            // Solo un cambio di stato della corsia pubblica.
+            if let (Some((project, lane)), Some(kind)) = (lane.as_ref(), packet.kind) {
                 if let Ok(frame) = std::str::from_utf8(&packet.bytes) {
-                    if self.activity.observe(project, lane, frame) != activity::FrameEffect::Unchanged {
+                    if self.activity.observe(project, lane, kind, frame, epoch_ms()) != activity::FrameEffect::Unchanged {
                         publish_activity(&self.app, &self.activity);
                     }
                 }

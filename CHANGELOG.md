@@ -41,6 +41,9 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Companion: Ogni progetto una volta sola** — Con `#` un progetto presente su più computer compare una volta, come nella barra, e il task va nella copia di questo computer. Le cartelle spostate o cancellate non compaiono più fra i progetti chiusi (CPN-009).
 - **Companion: Task per l'altro computer** — Un task per un progetto che hai solo sull'altro computer collegato arriva nella sua coda, invece di dare errore (CPN-010).
 - **Design: Margini simmetrici nei tooltip** — Tooltip, menu e liste compatte non lasciano più spazio vuoto a destra quando la barra di scorrimento non serve (D8).
+- **Coda: Auto-avvio con la chat aperta altrove** — Una chat ferma lasciata aperta sull'altro computer non blocca più i task. La coda aspetta ancora se da lì l'agente lavora, c'è una domanda o è appena partito un messaggio, e ora scrive il motivo dell'attesa (R-MI-18).
+- **Coda: Task su un ramo nuovo** — Un task con un suo ramo parte davvero: prima il ramo veniva creato e chiuso subito (R-MI-13).
+- **Coda: Titoli stabili fra computer** — I titoli dei task non spariscono e non si rigenerano più a ogni scambio fra due computer. Una modifica al testo ha sempre la precedenza e un titolo scritto a mano resta. Aggiorna entrambi i computer (R-MI-12).
 - **Chat: Ripresa senza ricaricare** — Quando riprendi una sessione, gli ultimi messaggi restano fermi a schermo mentre arriva il resto della conversazione, senza sparire e ricomparire (RSE-008).
 
 ### Removed

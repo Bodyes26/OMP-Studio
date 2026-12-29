@@ -38,6 +38,11 @@ export function promptHash(prompt: string): string {
 	return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
+/** Titolo scritto a mano (AUT-093): non dipende dal testo e nessuna generazione lo sostituisce. */
+export function isManualTitle(task: Pick<StudioTask, 'title' | 'titleHash'>): boolean {
+	return Boolean(task.title?.trim()) && (!task.titleHash || task.titleHash === 'manual');
+}
+
 /** Il titolo generato vale solo per il prompt da cui e' nato. */
 export function freshGeneratedTitle(task: Pick<StudioTask, 'prompt' | 'title' | 'titleHash'>): string | null {
 	const title = task.title?.trim();

@@ -41,6 +41,9 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Companion: Each project listed once** — With `#`, a project you have on several computers appears once, as in the project bar, and the task goes to this computer's copy. Moved or deleted folders no longer show up among closed projects (CPN-009).
 - **Companion: Tasks for your other computer** — A task for a project you only have on your other connected computer now reaches its queue instead of failing (CPN-010).
 - **Design: Even tooltip spacing** — Tooltips, menus and compact lists no longer leave extra space on the right when no scrollbar is needed (D8).
+- **Queue: Auto-start with a chat open elsewhere** — An idle chat left open on your other computer no longer blocks tasks. The queue still waits if the agent is working from there, a question is pending or a message has just been sent, and it now tells you why it is waiting (R-MI-18).
+- **Queue: Tasks on a new branch** — A task with its own branch now really starts: before, the branch was created and closed right away (R-MI-13).
+- **Queue: Stable titles across computers** — Task titles no longer disappear and get generated again each time two computers sync. An edit to the text always takes precedence, and a title written by hand stays. Update both computers (R-MI-12).
 - **Chat: Resuming without a reload** — When you resume a session, the latest messages stay in place while the rest of the conversation loads, instead of disappearing and coming back (RSE-008).
 
 ### Removed

@@ -110,6 +110,30 @@ describe('W09 — Routing della coda verso le corsie', () => {
 			assert.deepEqual(decideQueueRoute(routeInput('manual')), { kind: 'prompt' });
 		});
 
+		it('auto-avvio: la vista remota ferma non blocca, il lavoro remoto si (R-MI-18)', (t) => {
+			const orchestrator = new LaneOrchestrator();
+			const project = dispatchProject('gui');
+			const saved = linkStore.activity;
+			t.after(() => { linkStore.activity = saved; });
+			// Con un altro ramo aperto a mano una Principale occupata ferma la coda.
+			const decide = (lane: Record<string, unknown>) => {
+				linkStore.activity = {
+					revision: 1,
+					lanes: [{ projectId: String(PROJECT_ID), laneId: 'main', working: false, peerIds: ['pc'], ...lane }]
+				};
+				return decideAutoDispatch({
+					lanes: [...orchestrator.laneDispatchSnapshots(project, 'auto'), workLane('wt-1', { busy: false })],
+					worktreeCapable: true
+				});
+			};
+			assert.deepEqual(decide({}), { kind: 'main' });
+			const wait = { kind: 'wait', reason: 'manual-lanes-active' };
+			assert.deepEqual(decide({ working: true }), wait);
+			assert.deepEqual(decide({ question: true }), wait);
+			assert.deepEqual(decide({ heldUntil: Date.now() + 60_000 }), wait);
+			assert.deepEqual(decide({ heldUntil: Date.now() - 1 }), { kind: 'main' });
+		});
+
 		it('ignora lo stato prima del montaggio ma protegge il terminale in attesa di risposta', (t) => {
 			const project = dispatchProject('terminal');
 			const orchestrator = new LaneOrchestrator();
