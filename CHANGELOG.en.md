@@ -58,6 +58,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- **Chat: Subagent count** — The subagents row uses the singular when there is only one and no longer counts failed or stopped ones as completed: they are shown separately (VSUB-020).
 - **Git: Context menu in All branches** — Right-click a branch to use the same commands as on its badge, even when it’s hidden from the bar, without opening it first (RAM-029).
 - **Queue: Starting tasks shared between computers** — Starting, editing, moving or deleting a task that exists on several computers from another computer or your phone always acts on the right copy. It could previously fail with “does not belong to project” (R-REM-19).
 - **Queue: Tasks always belong to the project** — A task saved by the agent while working on a branch goes to the project queue. Before, it stayed in the branch folder and could no longer be found (RAM-040).

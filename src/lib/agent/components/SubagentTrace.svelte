@@ -29,6 +29,15 @@
 		if (status === 'completed' || status === 'running' || status === 'failed' || status === 'aborted') return status;
 		return !status && !trace.live && trace.failed ? 'failed' : 'pending';
 	}
+	const title = $derived.by(() => {
+		const { total, live } = trace;
+		if (live) return total === 1 ? m.chat_v2_trace_subagents_running_one({ total }) : m.chat_v2_trace_subagents_running({ total });
+		return total === 1 ? m.chat_v2_trace_subagents_summary_one({ total }) : m.chat_v2_trace_subagents_summary({ total });
+	});
+	const failedText = $derived(trace.failedCount > 1
+		? m.tray_fleet_failed_many({ count: trace.failedCount })
+		: trace.failedCount === 1 ? m.tray_fleet_failed_one() : m.task_row_status_failed());
+	const stoppedText = $derived(trace.stoppedCount > 1 ? m.tray_fleet_stopped_many({ count: trace.stoppedCount }) : m.tray_fleet_stopped_one());
 	const states = $derived(Array.from({ length: trace.total }, (_, index) => stateOf(index)));
 </script>
 
@@ -47,17 +56,15 @@
 	{:else}
 	<button type="button" class="agents-header" aria-expanded={open} onclick={() => (open = !open)}>
 		<span class="signs" aria-hidden="true">{#each states as state, index (index)}<FleetSign status={state} />{/each}</span>
+		<span class="trace-title" {title}>{title}</span>
 		{#if trace.live}
-			<span class="trace-title" title={m.chat_v2_trace_subagents_running({ total: trace.total })}>{m.chat_v2_trace_subagents_running({ total: trace.total })}</span>
 			<span class="meta">· {m.chat_v2_trace_subagents_done_of_total({ done: trace.done, total: trace.total })}</span>
 		{:else}
-			<span class="trace-title" title={m.chat_v2_trace_subagents_summary({ total: trace.total })}>{m.chat_v2_trace_subagents_summary({ total: trace.total })}</span>
 			<OriginSeal machine={entry.origin} size={11} />
 			<span class="meta">· {m.chat_v2_tray_subagents_calls({ calls: trace.totalCalls })} · {m.subagent_trace_duration_sum({ duration: formatElapsed(trace.totalMs) })}</span>
-			{#if trace.failed}
-				<span class="trace-failed">{m.task_row_status_failed()}</span>
-			{/if}
 		{/if}
+		{#if trace.stoppedCount > 0}<span class="meta">· {stoppedText}</span>{/if}
+		{#if trace.failed}<span class="trace-failed">{failedText}</span>{/if}
 		<span class="chevron" class:expanded={open} aria-hidden="true"><IconChevronRight /></span>
 	</button>
 	{/if}

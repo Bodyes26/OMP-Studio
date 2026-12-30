@@ -13,7 +13,10 @@ export interface SubagentTraceData {
 	assignments: Record<string, unknown>[];
 	progress: AgentProgress[];
 	total: number;
+	/** Solo gli esiti buoni: falliti e fermati si contano a parte. */
 	done: number;
+	failedCount: number;
+	stoppedCount: number;
 	live: boolean;
 	failed: boolean;
 	errorReason?: string;
@@ -50,13 +53,18 @@ export function buildSubagentTrace(entry: ToolEntry, subagents: AgentProgress[])
 	const assignments = assignmentsFor(entry);
 	const progress = progressFor(entry, subagents);
 	const total = Math.max(progress.length, assignments.length);
-	const done = progress.filter(
-		(p) => p.status === 'completed' || p.status === 'failed' || p.status === 'aborted'
-	).length;
+	let done = 0;
+	let failedCount = 0;
+	let stoppedCount = 0;
+	for (const p of progress) {
+		if (p.status === 'completed') done += 1;
+		else if (p.status === 'failed') failedCount += 1;
+		else if (p.status === 'aborted') stoppedCount += 1;
+	}
 	const active = progress.some((p) => p.status === 'running' || p.status === 'pending');
 	// Senza progressi lo stato vivo è solo quello della chiamata ancora in corso.
 	const live = active || (progress.length === 0 && entry.running === true);
-	const failed = entry.result?.isError === true || progress.some((p) => p.status === 'failed');
+	const failed = entry.result?.isError === true || failedCount > 0;
 	const errorReason =
 		entry.result?.isError === true
 			? extractToolErrorReason({ args: entry.args, result: entry.result })
@@ -72,6 +80,8 @@ export function buildSubagentTrace(entry: ToolEntry, subagents: AgentProgress[])
 		progress,
 		total,
 		done,
+		failedCount,
+		stoppedCount,
 		live,
 		failed,
 		errorReason,

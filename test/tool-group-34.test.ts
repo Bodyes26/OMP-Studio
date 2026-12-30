@@ -319,6 +319,26 @@ describe('SubagentTrace: stato vivo e errore senza progressi (VSUB-009)', () => 
 		assert.ok(trace.errorReason!.length <= 140);
 	});
 
+	it('falliti e fermati non contano fra i completati', () => {
+		const entry: ToolEntry = {
+			id: 1,
+			kind: 'tool',
+			toolCallId: 'task_esiti',
+			toolName: 'task',
+			args: {},
+			running: false,
+			startedAt: 1000,
+			endedAt: 2000
+		};
+		const subagents: AgentProgress[] = (['completed', 'failed', 'aborted', 'running'] as const).map((status) => ({
+			id: status,
+			parentToolCallId: 'task_esiti',
+			status
+		}));
+		const trace = buildSubagentTrace(entry, subagents);
+		assert.deepEqual([trace.done, trace.failedCount, trace.stoppedCount, trace.total], [1, 1, 1, 4]);
+	});
+
 	it('riconosce lo stato vivo dal progresso del subagente', () => {
 		const entry: ToolEntry = {
 			id: 1,
