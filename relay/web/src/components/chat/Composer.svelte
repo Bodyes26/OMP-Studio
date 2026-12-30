@@ -10,11 +10,15 @@
   salvano il testo come lavoro in coda senza inviarlo (R-REM-36).
 -->
 <script lang="ts">
-	import type { RemoteComposerCatalog, RemoteSlashCommand } from '../../../../src/protocol.ts';
+	import type {
+		RemoteComposerCatalog,
+		RemoteImageRef,
+		RemoteSlashCommand
+	} from '../../../../src/protocol.ts';
 	import type { RemoteAttachmentTransport } from '../../chat/remoteAttachments.svelte.ts';
 	import { suggestKeyAction } from '#lib/agent/suggestItems.ts';
 	import { t } from '../../i18n.ts';
-	import { IconArrowUp, IconChevronRight, IconStop } from '../../icons.ts';
+	import { IconArrowUp, IconChevronRight, IconClose, IconStop } from '../../icons.ts';
 	import {
 		commandSuggestions,
 		type CommandSuggestionItem
@@ -24,12 +28,19 @@
 		type RemoteComposerAttachment
 	} from '../../chat/remoteAttachments.svelte.ts';
 	import SuggestTray from './SuggestTray.svelte';
-	import ComposerAttachments from './ComposerAttachments.svelte';
 	import ComposerAddMenu from './ComposerAddMenu.svelte';
 	import ConfigChips from '../work/ConfigChips.svelte';
 	import { workSheet } from '../../work.svelte.ts';
 	import ComposerEditor from '#lib/agent/components/ComposerEditor.svelte';
-	import { createCommandBadgeElement, segmentsToWireText, type ComposerTrigger } from '#lib/agent/composerDoc.ts';
+	import ComposerCollection from '#lib/agent/components/ComposerCollection.svelte';
+	import type { ComposerAttachment } from '#lib/agent/components/AttachmentThumb.svelte';
+	import { taskImageRefs } from '#lib/agent/taskImages.ts';
+	import {
+		createCommandBadgeElement,
+		segmentsToWireText,
+		type ComposerSegment,
+		type ComposerTrigger
+	} from '#lib/agent/composerDoc.ts';
 	import { composerDraftStore } from '../../remoteDrafts.svelte.ts';
 
 	let {
@@ -54,7 +65,6 @@
 		attentionOpen = false,
 		onOpenSteps,
 		onNotice,
-		onOpenImage,
 		onSend,
 		onStop,
 		onSetRole,
@@ -86,8 +96,12 @@
 		attentionOpen?: boolean;
 		onOpenSteps?: () => void;
 		onNotice?: (variant: 'info' | 'warning' | 'error', message: string) => void;
-		onOpenImage?: (url: string, mimeType?: string) => void;
-		onSend: (text: string, whileBusy: 'steer' | 'follow_up', attachments?: RemoteComposerAttachment[]) => Promise<void>;
+		onSend: (
+			text: string,
+			whileBusy: 'steer' | 'follow_up',
+			attachments?: RemoteComposerAttachment[],
+			imageRefs?: RemoteImageRef[]
+		) => Promise<void>;
 		onStop: () => Promise<void>;
 		onSetRole?: (roleId: string) => Promise<void>;
 		onSetModel?: (provider: string, modelId: string) => Promise<void>;
@@ -102,6 +116,7 @@
 	let isStopping = $state(false);
 	let hasFocus = $state(false);
 	let editorRef = $state<ReturnType<typeof ComposerEditor> | null>(null);
+	let collection = $state<ComposerCollection>();
 	const submitWithModifier = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches;
 	let isDragOver = $state(false);
 
@@ -112,6 +127,23 @@
 		getConnection: () => connection,
 		onNotice: (variant, message) => onNotice?.(variant, message)
 	});
+	// Documento corrente dell'editor: la raccolta decide se l'unico allegato
+	// ha gia' il suo badge nel testo.
+	let segments = $state.raw<ComposerSegment[]>([]);
+
+	function getAttachments(): ComposerAttachment[] {
+		return attachmentMgr.attachments;
+	}
+
+	function setAttachments(next: ComposerAttachment[]): void {
+		attachmentMgr.setAttachments(next);
+	}
+
+	// Solo mentre uno staging e' in corso o e' fallito: a riposo il badge nel
+	// testo basta e la riga resta discreta.
+	const pendingAttachments = $derived(
+		attachmentMgr.attachments.filter((a) => a.status === 'staging' || a.status === 'error')
+	);
 
 	let slashToken = $state<ComposerTrigger | null>(null);
 	let suggestIndex = $state(0);
@@ -130,8 +162,47 @@
 		draftRestored = true;
 		const saved = composerDraftStore.getDraft(hostId, projectId, laneId);
 		if (!saved || saved.length === 0 || !editor.getIsBlank()) return;
-		editor.setSegments(saved);
+		// Gli allegati vivono solo nel componente smontato: i loro badge non
+		// devono rientrare come riferimenti mancanti nella bozza ripristinata.
+		const restored = withoutMissingAttachments(saved);
+		if (!restored.some((seg) => seg.t !== 'text' || seg.s.trim().length > 0)) {
+			composerDraftStore.deleteDraft(hostId, projectId, laneId);
+			return;
+		}
+		editor.setSegments(restored);
 	});
+
+	function withoutMissingAttachments(segs: ComposerSegment[]): ComposerSegment[] {
+		const ids = new Set(attachmentMgr.attachments.map((a) => String(a.id)));
+		return segs.filter((seg) => {
+			if (seg.t !== 'attachment' && seg.t !== 'attachmentRef') return true;
+			if (seg.id === undefined) return true;
+			return ids.has(String(seg.id));
+		});
+	}
+
+	async function addFiles(files: FileList | File[]): Promise<void> {
+		const ids = await attachmentMgr.addFiles(files);
+		for (const id of ids) await collection?.insert(editorRef, id);
+	}
+
+	function removeAttachment(id: string): void {
+		attachmentMgr.removeAttachment(id);
+		// Togliere anche il badge: un allegato rifiutato non deve restare nel
+		// testo come riferimento mancante.
+		const current = editorRef?.getSegments();
+		if (!current) return;
+		editorRef?.setSegments(
+			current.filter(
+				(seg) =>
+					!(
+						(seg.t === 'attachment' || seg.t === 'attachmentRef') &&
+						seg.id !== undefined &&
+						String(seg.id) === id
+					)
+			)
+		);
+	}
 
 	const currentRole = $derived(role || 'default');
 	const canSendWhileBusy = $derived(isWorking && canSessionControl);
@@ -189,13 +260,22 @@
 		const text = inputText.trim();
 		const currentAttachments = [...attachmentMgr.attachments];
 		if (!canSubmit) return;
+		// Le posizioni dei badge viaggiano con il messaggio: Studio le usa per
+		// rimettere le immagini dentro i loro badge nella chat.
+		const imageRefs = taskImageRefs(
+			editorRef?.getSegments() ?? segments,
+			currentAttachments,
+			text,
+			isSkillName
+		);
 
 		isSending = true;
 		try {
-			await onSend(text, whileBusy, currentAttachments);
+			await onSend(text, whileBusy, currentAttachments, imageRefs);
 			inputText = '';
 			slashToken = null;
 			composerDraftStore.deleteDraft(hostId, projectId, laneId);
+			collection?.reset();
 			attachmentMgr.clear();
 			editorRef?.clear();
 		} catch (error) {
@@ -217,14 +297,16 @@
 			}
 			return;
 		}
-		const segments = editorRef.getSegments();
+		const currentSegments = editorRef.getSegments();
 		const attachments = [...attachmentMgr.attachments];
+		const prompt = inputText.trim();
+		const imageRefs = taskImageRefs(currentSegments, attachments, prompt, isSkillName);
 		// Il pannello sale dal fondo: la tastiera si chiude prima di coprirlo.
 		if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
 		workSheet.openQuickSave({
 			hostId,
 			projectId,
-			prompt: inputText.trim(),
+			prompt,
 			role: currentRole,
 			modelSelector: provider && modelId ? `${provider}/${modelId}` : null,
 			modelLabel,
@@ -232,16 +314,18 @@
 			images: attachments.flatMap((a) =>
 				a.base64 ? [{ name: a.name, base64: a.base64, mimeType: a.mimeType || 'image/jpeg' }] : []
 			),
+			imageRefs,
 			onSaved: () => {
 				inputText = '';
 				slashToken = null;
 				composerDraftStore.deleteDraft(hostId, projectId, laneId);
+				collection?.reset();
 				attachmentMgr.clear();
 				editorRef?.clear();
 			},
 			onUndone: () => {
 				if (!editorRef?.getIsBlank()) return;
-				editorRef.setSegments(segments);
+				editorRef.setSegments(currentSegments);
 				attachmentMgr.restore(attachments);
 				handleInput();
 			}
@@ -297,11 +381,12 @@
 			return;
 		}
 		// Una sola lettura del DOM per battuta: serve sia al pulsante sia alla bozza.
-		const segments = editorRef.getSegments();
-		inputText = segmentsToWireText(segments, isSkillName);
+		const current = editorRef.getSegments();
+		segments = current;
+		inputText = segmentsToWireText(current, isSkillName);
 		// A composizione conclusa si conserva il testo confermato, mai il
 		// candidato che l'IME sta ancora mostrando.
-		if (!isComposing) composerDraftStore.setDraft(hostId, projectId, laneId, segments);
+		if (!isComposing) composerDraftStore.setDraft(hostId, projectId, laneId, current);
 	}
 
 	function handleCompositionEnd(): void {
@@ -344,7 +429,7 @@
 		isDragOver = false;
 		if (disabled || !canSessionControl || isSending) return;
 		if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
-			void attachmentMgr.addFiles(e.dataTransfer.files);
+			void addFiles(e.dataTransfer.files);
 		}
 	}
 
@@ -382,19 +467,46 @@
 		role="region"
 		aria-label={t('composerRegion')}
 	>
-		{#if attachmentMgr.hasAttachments}
-			<ComposerAttachments
-				attachments={attachmentMgr.attachments}
-				onRemove={(id) => attachmentMgr.removeAttachment(id)}
-				{onOpenImage}
-			/>
+		<ComposerCollection
+			bind:this={collection}
+			bind:attachments={getAttachments, setAttachments}
+			{segments}
+			getComposerText={() => editorRef?.getWireText(isSkillName) ?? ''}
+			onMention={(text) => editorRef?.insertPlainText(text)}
+			onInsert={(id) => { void editorRef?.insertAttachment(id, { forceInline: true }); }}
+			onError={(reason) => onNotice?.('error', reason)}
+			canEdit={false}
+		/>
+
+		{#if pendingAttachments.length > 0}
+			<div class="attach-status" role="status">
+				{#each pendingAttachments as attachment (attachment.id)}
+					<div class="attach-status-item" class:failed={attachment.status === 'error'}>
+						<span class="attach-name">{attachment.name}</span>
+						{#if attachment.status === 'staging'}
+							<progress aria-label={attachment.name}></progress>
+						{:else}
+							<span class="attach-error" role="alert">{attachment.error ?? t('chatAttachFailed')}</span>
+						{/if}
+						<button
+							type="button"
+							class="attach-remove"
+							aria-label={t('workRemoveImage', { name: attachment.name })}
+							title={t('workRemoveImage', { name: attachment.name })}
+							onclick={() => removeAttachment(attachment.id)}
+						>
+							<IconClose />
+						</button>
+					</div>
+				{/each}
+			</div>
 		{/if}
 
 		<div class="field-row">
 			<ComposerAddMenu
 				disabled={disabled || !canSessionControl || isSending}
 				canSaveAsTask={canSaveAsTask}
-				onFiles={(files) => void attachmentMgr.addFiles(files)}
+				onFiles={(files) => void addFiles(files)}
 				onSaveAsTask={canSaveTask ? saveAsTask : undefined}
 			/>
 
@@ -406,8 +518,10 @@
 					ariaLabel={placeholder}
 					{submitWithModifier}
 					triggers={['/']}
+					attachments={attachmentMgr.attachments}
+					onAttachmentClick={(id, anchor) => collection?.open(id, anchor)}
 					onSend={() => void handleSubmit()}
-					onFilesPaste={(files) => { if (!disabled && canSessionControl && !isSending) void attachmentMgr.addFiles(files); }}
+					onFilesPaste={(files) => { if (!disabled && canSessionControl && !isSending) void addFiles(files); }}
 					onInput={handleInput}
 					onTriggerChange={(trigger) => { slashToken = trigger; suggestIndex = 0; }}
 					onKeydownFilter={handleKeydown}
@@ -535,6 +649,70 @@
 	.composer-shell.disabled {
 		opacity: 0.75;
 		background: var(--bg-sunken);
+	}
+
+	/* Stato degli allegati solo mentre servono: staging in corso o errore da
+	   togliere. A riposo il badge nel testo e' l'unica traccia. */
+	.attach-status {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		padding: 6px 12px 0;
+	}
+
+	.attach-status-item {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+		font-size: var(--text-xs);
+		color: var(--ink-muted);
+	}
+
+	.attach-status-item.failed {
+		color: var(--danger);
+	}
+
+	.attach-name {
+		max-width: 40%;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.attach-status-item progress {
+		flex: 1;
+		height: 3px;
+		accent-color: var(--brand);
+	}
+
+	.attach-error {
+		flex: 1;
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+
+	.attach-remove {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 32px;
+		height: 32px;
+		flex-shrink: 0;
+		border: none;
+		border-radius: var(--radius-full);
+		background: transparent;
+		color: inherit;
+		cursor: pointer;
+		--icon-size: 14px;
+	}
+
+	.attach-remove:hover {
+		background: var(--bg-hover);
+	}
+
+	.attach-remove:focus-visible {
+		box-shadow: var(--focus-wash);
 	}
 
 	/* Riga a riposo: 44 px di tasti + 4 px di margine = 54 px con il bordo

@@ -23,7 +23,7 @@
 	import { resolvePastedTokens } from '#lib/companion/pasteTokens.ts';
 	import { computeCaretAnchorLeft } from '#lib/agent/fileMention.ts';
 	import { referenceSuggestions } from '#lib/agent/referencePalette.ts';
-	import AttachmentThumb from '#lib/agent/components/AttachmentThumb.svelte';
+	import ComposerCollection from '#lib/agent/components/ComposerCollection.svelte';
 	import SuggestionChips from '#lib/agent/components/SuggestionChips.svelte';
 	import { composerChord } from '#lib/agent/composerShortcuts.ts';
 	import { composeSuggestionChips, visibleSuggestions, type SuggestionChipItem } from '#lib/stores/promptSuggestions.ts';
@@ -58,7 +58,6 @@
 		onDraftChange,
 		onSendReply,
 		onReplyFiles,
-		onRemoveReplyImage,
 		onOpenImage,
 		onReload,
 		onReturnToPrevious,
@@ -75,10 +74,9 @@
 		ask: CompanionAskHandlers;
 		onFocusProject: (projectId: string) => void;
 		onToggleExpanded: () => void;
-		onDraftChange: (text: string) => void;
+		onDraftChange: (text: string, segments: ComposerSegment[]) => void;
 		onSendReply: () => void;
-		onReplyFiles: (files: FileList | File[]) => void;
-		onRemoveReplyImage: (index: number) => void;
+		onReplyFiles: (files: FileList | File[]) => Promise<(string | number)[]>;
 		onOpenImage: (src: string) => void;
 		onReload: () => void;
 		onReturnToPrevious: () => void;
@@ -87,6 +85,7 @@
 
 	let replyFileEl = $state<HTMLInputElement | null>(null);
 	let replyEditor = $state<ComposerEditor | null>(null);
+	let collection = $state<ComposerCollection>();
 	let replyShellEl = $state<HTMLDivElement | null>(null);
 	let currentTrigger = $state<ComposerTrigger | null>(null);
 	let suggestItems = $state<SuggestionItem[]>([]);
@@ -166,7 +165,7 @@
 					entries: convState.snapshot?.entries ?? []
 				},
 				trigger.query,
-				[]
+				convState.attachments
 			).then((items) => {
 				if (currentTrigger === trigger) suggestItems = items;
 			}).catch(() => {
@@ -186,13 +185,33 @@
 		};
 	});
 
+	function publishDraft() {
+		if (!replyEditor) return;
+		onDraftChange(replyEditor.getWireText(), replyEditor.getSegments());
+	}
+
+	async function addReplyFiles(files: FileList | File[]) {
+		const conversation = `${convState.projectId}::${convState.laneId}`;
+		const ids = await onReplyFiles(files);
+		// Cambiando conversazione durante l'attesa il badge non va nella bozza
+		// di un'altra: l'immagine resta nella raccolta della sua.
+		for (const id of ids) {
+			if (`${convState.projectId}::${convState.laneId}` !== conversation) return;
+			await collection?.insert(replyEditor, id);
+		}
+	}
+
 	function pickSuggestion(item: SuggestionItem) {
 		if (!currentTrigger || !replyEditor) return;
 		if (item.kind === 'reference') {
+			const attached = item.category === 'attachment'
+				? convState.attachments.find((a) => String(a.id) === item.id)
+				: undefined;
 			replyEditor.replaceTrigger(null, currentTrigger);
-			replyEditor.insertReference(item.label, item.wire);
+			if (attached) replyEditor.insertAttachment(attached.id, { forceInline: true });
+			else replyEditor.insertReference(item.label, item.wire);
 			currentTrigger = null;
-			onDraftChange(replyEditor.getWireText());
+			publishDraft();
 			return;
 		}
 		let badge: HTMLElement;
@@ -207,7 +226,7 @@
 		}
 		replyEditor.replaceTrigger(badge, currentTrigger);
 		currentTrigger = null;
-		onDraftChange(replyEditor.getWireText());
+		publishDraft();
 	}
 
 	// La bozza vive nella conversazione, non nel DOM dell'editor. Cambiando
@@ -230,14 +249,20 @@
 		hydratedEditor = instance;
 		hydratedKey = key;
 		currentTrigger = null;
-		const draft = untrack(() => convState.draft);
-		if (!draft) {
-			instance.clear();
-			return;
-		}
-		const segments = prepareReplyPaste(draft);
-		if (segments) instance.setSegments(segments);
-		else instance.setPlainText(draft);
+		untrack(() => {
+			collection?.reset();
+			const draft = convState.draft;
+			if (!draft) {
+				instance.clear();
+				return;
+			}
+			// I segmenti salvati conservano i badge delle immagini.
+			const segments = convState.draftSegments.length
+				? $state.snapshot(convState.draftSegments)
+				: prepareReplyPaste(draft);
+			if (segments) instance.setSegments(segments);
+			else instance.setPlainText(draft);
+		});
 	});
 
 	// Dopo l'invio la conversazione azzera la bozza: il campo deve seguire.
@@ -330,7 +355,7 @@
 	const suggestionChips = $derived.by<SuggestionChipItem[]>(() => {
 		const { snapshot } = convState;
 		if (isWorking || !snapshot?.message || !snapshot.canSend || convState.isSending) return [];
-		if (convState.draft.trim() || convState.images.length > 0) return [];
+		if (convState.draft.trim() || convState.attachments.length > 0) return [];
 		// Generati su un'altra sessione o su una risposta successiva: non valgono qui.
 		const latest = runtime?.latestAssistant;
 		const current = latest?.sessionId === snapshot.sessionId && latest.messageId === snapshot.message.id;
@@ -344,7 +369,7 @@
 	function applySuggestion(prompt: string) {
 		if (!replyEditor) return;
 		replyEditor.setPlainText(prompt);
-		onDraftChange(replyEditor.getWireText());
+		publishDraft();
 		replyEditor.focusEnd();
 	}
 
@@ -359,7 +384,7 @@
 
 	const canSendReply = $derived.by(() => {
 		if (convState.isSending || convState.isLoading || convState.loadError) return false;
-		return Boolean((convState.draft.trim() || convState.images.length > 0) && convState.snapshot?.sessionId && convState.snapshot.canSend);
+		return Boolean((convState.draft.trim() || convState.attachments.length > 0) && convState.snapshot?.sessionId && convState.snapshot.canSend);
 	});
 
 	export function focusReply() {
@@ -629,23 +654,21 @@
 										replyEditor?.focusEnd();
 									}}
 								>
-									{#if convState.images.length > 0}
-										<div class="reply-images" role="list" aria-label={m.task_editor_images_aria()}>
-											{#each convState.images as image, index (image)}
-												{@const src = `data:${image.mimeType};base64,${image.data}`}
-												<div role="listitem">
-													<AttachmentThumb
-														attachment={{ id: index, kind: 'image', name: m.companion_attachment_alt({ index: index + 1 }), size: Math.floor(image.data.length * 0.75), url: src, mimeType: image.mimeType, tokens: 1600 }}
-														onOpen={() => onOpenImage(src)}
-														onRemove={() => onRemoveReplyImage(index)}
-													/>
-												</div>
-											{/each}
-										</div>
-									{/if}
+									<ComposerCollection
+										bind:this={collection}
+										bind:attachments={() => convState.attachments, (next) => (convState.attachments = next)}
+										segments={convState.draftSegments}
+										getComposerText={() => replyEditor?.getWireText() ?? ''}
+										onMention={(text) => replyEditor?.insertPlainText(text)}
+										onInsert={(id) => replyEditor?.insertAttachment(id, { forceInline: true })}
+										onError={(reason) => (convState.sendError = reason)}
+									/>
 									<div class="composer-editor-wrapper">
 										<ComposerEditor
 											bind:this={replyEditor}
+											attachments={convState.attachments}
+											onAttachmentClick={(id, anchor) => collection?.open(id, anchor)}
+											onMissingImage={() => replyFileEl?.click()}
 											placeholder={m.companion_reply_placeholder()}
 											ariaLabel={m.companion_reply_agent()}
 											disabled={!convState.snapshot?.sessionId}
@@ -653,8 +676,8 @@
 											onTriggerChange={(t) => (currentTrigger = t)}
 											onKeydownFilter={handleReplyKeydown}
 											onPreparePaste={prepareReplyPaste}
-											onFilesPaste={onReplyFiles}
-											onInput={() => onDraftChange(replyEditor?.getWireText() ?? '')}
+											onFilesPaste={(files) => void addReplyFiles(files)}
+											onInput={publishDraft}
 											onSend={() => {
 												if (canSendReply) onSendReply();
 											}}
@@ -679,7 +702,7 @@
 											multiple
 											hidden
 											onchange={(event) => {
-												if (event.currentTarget.files?.length) onReplyFiles(Array.from(event.currentTarget.files));
+												if (event.currentTarget.files?.length) void addReplyFiles(Array.from(event.currentTarget.files));
 												event.currentTarget.value = '';
 											}}
 										/>
@@ -729,13 +752,6 @@
 </div>
 
 <style>
-	.reply-images {
-		display: flex;
-		flex-wrap: wrap;
-		gap: var(--space-2);
-		padding: var(--space-3) var(--space-4) 0;
-	}
-
 	.expand-icon {
 		display: inline-flex;
 		transition: transform var(--dur-fast) var(--ease-out);

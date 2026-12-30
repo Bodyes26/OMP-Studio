@@ -2082,7 +2082,6 @@
   "companion_task_saved_fallback": "project",
   "companion_pin_window": "Pin the window",
   "companion_unpin_window": "Unpin the window",
-  "companion_attachment_alt": "Task attachment {index}",
   "companion_run_task": "Run \"{title}\"",
   "companion_run_blocked": "Cannot start: {reason}",
   "companion_quota_switch_and_resume": "Switch to {model} and resume",

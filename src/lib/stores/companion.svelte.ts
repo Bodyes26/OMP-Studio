@@ -17,6 +17,7 @@ import { createDirectiveSnapshot, directiveDisplayName, directiveDisplayDescript
 import { removeAttentionRequest, upsertAttentionRequest } from './companionAttention';
 import { broadcastToWindows, listenFromWindows } from './windowBridge';
 import type { AvailableCommand, ImageContent } from '#lib/agent/wire.ts';
+import type { ImageRef } from '#lib/agent/userImages.ts';
 import { m as messages } from '#lib/paraglide/messages.js';
 import { promptBus, type PromptRequest } from '#lib/agent/promptBus.ts';
 import { agentControl } from '#lib/agentAccess/control.svelte.ts';
@@ -774,9 +775,10 @@ class CompanionStore {
 	async sendConversation(
 		target: CompanionConversationTarget,
 		text: string,
-		images: ImageContent[] = []
+		images: ImageContent[] = [],
+		imageRefs?: ImageRef[]
 	): Promise<void> {
-		return this.requestConversation('send', { target, text, images }, (response) => {
+		return this.requestConversation('send', { target, text, images, imageRefs }, (response) => {
 			if (response.ok !== true) throw new CompanionConversationError('failed', messages.l10n_state_companion_send_not_confirmed());
 		});
 	}
@@ -915,7 +917,7 @@ class CompanionStore {
 	 * Salva il task interpretato nella coda del progetto target: il file
 	 * .omp/tasks.json se e' di questa macchina, altrimenti la coda dell'host.
 	 */
-	async saveTask(parsed: QuickTaskAiParsed, images: ImageContent[] = []): Promise<boolean> {
+	async saveTask(parsed: QuickTaskAiParsed, images: ImageContent[] = [], imageRefs?: ImageRef[]): Promise<boolean> {
 		if (!parsed.projectPath || (!parsed.taskPrompt.trim() && images.length === 0)) {
 			this.parseError = messages.ui_ts_companion_percorso_progetto_o_contenuto_del_task_mancante_085e();
 			return false;
@@ -974,6 +976,7 @@ class CompanionStore {
 				projectPath: parsed.projectPath.toLowerCase(),
 				prompt: parsed.taskPrompt,
 				images: [...images],
+				imageRefs,
 				options,
 				position: 0,
 				createdAt: now,

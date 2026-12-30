@@ -11,6 +11,19 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ## [Unreleased]
 
+### Added
+
+- **Agents: Provider logo** — Each subagent's model now shows its provider logo, as in the model picker (VSUB-023).
+
+### Changed
+
+- **Composer: Images work the same everywhere** — Companion, tasks and Remote handle images like the chat: a badge in the text, no thumbnails above. With several attachments you get the collection (CMP-091).
+
+### Fixed
+
+- **Git: Delete a branch whose folder is gone** — The branch is deleted even if its folder was already removed by hand. If Git refuses, you see why and the branch doesn't show up among closed ones (RAM-043).
+
+
 ## [2.0.2] - 2026-12-30
 
 ### Added

@@ -18,6 +18,8 @@
 	import { taskLabel } from '#lib/stores/taskTitle.ts';
 	import { isImageFile, prepareImage } from '#lib/agent/images.ts';
 	import { taskImagesFromAttachments } from '#lib/components/taskEditorDraft.ts';
+	import { taskImageRefs } from '#lib/agent/taskImages.ts';
+	import { photoEditor } from '#lib/agent/photoEditor.svelte.ts';
 	import type { ComposerAttachment } from '#lib/agent/components/AttachmentThumb.svelte';
 	import CompanionImageView from './CompanionImageView.svelte';
 	import type { AvailableCommand, ImageContent } from '#lib/agent/wire.ts';
@@ -61,6 +63,7 @@
 	} from '#lib/companion/companionPresentation.ts';
 	import type { CompanionConversationTarget } from '#lib/companion/conversation.ts';
 
+	let composer = $state<CompanionComposer>();
 	let editor = $state<ComposerEditor | null>(null);
 	let fileInputEl = $state<HTMLInputElement | null>(null);
 	let workspaceEl = $state<HTMLElement | null>(null);
@@ -775,8 +778,11 @@
 		return prepared;
 	}
 
-	async function handleProcessFiles(files: FileList | File[]) {
-		const added = (await prepareImages(files)).map(({ name, image }): ComposerAttachment => ({
+	async function prepareAttachments(
+		files: FileList | File[],
+		onError?: (message: string | null) => void
+	): Promise<ComposerAttachment[]> {
+		return (await prepareImages(files, onError)).map(({ name, image }): ComposerAttachment => ({
 			id: crypto.randomUUID(),
 			kind: 'image',
 			name,
@@ -786,21 +792,24 @@
 			base64: image.data,
 			tokens: 1600
 		}));
-		if (added.length === 0) return;
+	}
+
+	// Il badge nel testo lo mette il composer con gli id resi qui, come in chat.
+	async function handleProcessFiles(files: FileList | File[]) {
+		const added = await prepareAttachments(files);
 		attachments = [...attachments, ...added];
-		await tick();
-		// Come in chat: l'immagine entra nel testo nel punto in cui si scrive.
-		for (const attachment of added) editor?.insertAttachment(attachment.id);
+		return added.map((attachment) => attachment.id);
 	}
 
 	async function handleReplyFiles(files: FileList | File[]) {
 		const projectId = presentation.selectedProjectId;
-		if (!projectId) return;
+		if (!projectId) return [];
 		// La conversazione si fissa prima dell'attesa: cambiando progetto
 		// l'immagine resta nella risposta per cui era stata incollata.
 		const conv = getOrCreateConversation(presentation, projectId, presentation.selectedLaneId);
-		const added = await prepareImages(files, (message) => (conv.sendError = message));
-		conv.images = [...conv.images, ...added.map(({ image }) => image)];
+		const added = await prepareAttachments(files, (message) => (conv.sendError = message));
+		conv.attachments = [...conv.attachments, ...added];
+		return added.map((attachment) => attachment.id);
 	}
 
 	function triggerFileInput() {
@@ -813,7 +822,7 @@
 		isFileDialogOpen = false;
 		const input = event.currentTarget as HTMLInputElement;
 		if (input.files?.length) {
-			void handleProcessFiles(input.files);
+			void composer?.addFiles(input.files);
 		}
 		input.value = '';
 	}
@@ -868,7 +877,11 @@
 			}
 
 			const closed = companionStore.closedProjects.some((p) => p.path === toSave?.projectPath);
-			const ok = await companionStore.saveTask(toSave, taskImagesFromAttachments(attachments));
+			const ok = await companionStore.saveTask(
+				toSave,
+				taskImagesFromAttachments(attachments),
+				taskImageRefs(editor?.getSegments() ?? [], attachments, toSave.taskPrompt)
+			);
 			if (ok) {
 				const project = toSave.projectName || m.companion_task_saved_fallback();
 				successNotice = closed ? m.companion_task_saved_closed({ project }) : m.companion_task_saved({ project });
@@ -877,6 +890,7 @@
 				editor?.clear();
 				taskInput = '';
 				attachments = [];
+				composer?.reset();
 				aiParsed = null;
 				selectedProjectMeta = null;
 				selectedDirectives = [];
@@ -993,7 +1007,8 @@
 
 		const conv = getOrCreateConversation(presentation, projectId, laneId);
 		const text = conv.draft.trim();
-		const images = conv.images;
+		const sent = [...conv.attachments];
+		const images = taskImagesFromAttachments(sent);
 		if ((!text && images.length === 0) || conv.isSending || conv.isLoading || conv.loadError || conv.snapshot?.canSend === false) return;
 
 		if (!conv.snapshot?.sessionId) {
@@ -1010,8 +1025,10 @@
 
 		startSendingReply(presentation, projectId, laneId);
 		try {
-			await companionStore.sendConversation(target, text, $state.snapshot(images));
-			conv.images = conv.images.filter((image) => !images.includes(image));
+			const refs = taskImageRefs($state.snapshot(conv.draftSegments), sent, text);
+			await companionStore.sendConversation(target, text, images, refs);
+			const sentIds = new Set(sent.map((attachment) => attachment.id));
+			conv.attachments = conv.attachments.filter((attachment) => !sentIds.has(attachment.id));
 			markReplySent(presentation, projectId, laneId, text, repliedMessageId, target.sessionId);
 			presentation.selectedProjectId = null;
 			presentation.selectedRequestId = null;
@@ -1244,9 +1261,9 @@
 	<main class="companion-body priority-body" class:pinned={companionStore.isPinned} bind:this={bodyEl}>
 		<div class="companion-content" bind:this={contentEl}>
 			<CompanionComposer
+				bind:this={composer}
 				bind:editor
-				{attachments}
-				onOpenImage={(src) => (zoomedImage = src)}
+				bind:attachments
 				sources={suggestSources}
 				fileProjectPath={effectiveProjectPath}
 				destinationName={topDestinationName}
@@ -1260,8 +1277,8 @@
 				{previewNotes}
 				onInput={handleInput}
 				onSave={() => void handleSaveTask()}
-				onFilesAdd={(files) => void handleProcessFiles(files)}
-				onRemoveImage={(id) => (attachments = attachments.filter((item) => item.id !== id))}
+				onFilesAdd={handleProcessFiles}
+				onAttachmentError={(reason) => (attachmentError = reason)}
 				onOpenFileDialog={triggerFileInput}
 				onSelectProject={handleSelectProjectMeta}
 				onRemoveProject={handleRemoveProjectMeta}
@@ -1304,10 +1321,9 @@
 										presentation.selectedRequestId = null;
 									}}
 									onToggleExpanded={handleToggleExpanded}
-									onDraftChange={(text) => setConversationDraft(presentation, selectedProject.id, presentation.selectedLaneId, text)}
+									onDraftChange={(text, segments) => setConversationDraft(presentation, selectedProject.id, presentation.selectedLaneId, text, segments)}
 									onSendReply={() => void handleSendReply()}
-									onReplyFiles={(files) => void handleReplyFiles(files)}
-									onRemoveReplyImage={(index) => (currentConvState.images = currentConvState.images.filter((_, i) => i !== index))}
+									onReplyFiles={handleReplyFiles}
 									onOpenImage={(src) => (zoomedImage = src)}
 									onReload={handleReloadConversation}
 									onReturnToPrevious={handleReturnToPrevious}
@@ -1342,6 +1358,15 @@
 		<CompanionImageView src={zoomedImage} onClose={() => (zoomedImage = null)} />
 	{/if}
 
+	{#if photoEditor.active}
+		<!-- Lo stesso editor foto della chat, aperto dal badge dell'immagine. -->
+		<div class="photo-editor-layer">
+			{#await import('#lib/agent/components/PhotoEditor.svelte') then { default: PhotoEditor }}
+				<PhotoEditor />
+			{/await}
+		</div>
+	{/if}
+
 	<input type="file" accept="image/*" multiple bind:this={fileInputEl} onchange={onFileInputChange} hidden />
 </CompanionShell>
 
@@ -1374,5 +1399,12 @@
 			scale: 0.975;
 			transition-duration: var(--dur-press);
 		}
+	}
+
+	.photo-editor-layer {
+		position: fixed;
+		inset: 0;
+		z-index: var(--z-overlay);
+		background: var(--bg-base);
 	}
 </style>

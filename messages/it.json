@@ -2082,7 +2082,6 @@
   "companion_task_saved_fallback": "progetto",
   "companion_pin_window": "Fissa la finestra",
   "companion_unpin_window": "Sblocca la finestra",
-  "companion_attachment_alt": "Allegato del task {index}",
   "companion_run_task": "Avvia \"{title}\"",
   "companion_run_blocked": "Non si può avviare: {reason}",
   "companion_quota_switch_and_resume": "Passa a {model} e riprendi",

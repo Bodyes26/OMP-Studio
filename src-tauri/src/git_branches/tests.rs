@@ -510,6 +510,34 @@ fn eliminazione_protegge_default_e_rami_occupati_e_conta_i_commit_non_integrati(
 }
 
 #[test]
+fn eliminazione_libera_la_registrazione_di_un_worktree_esterno_orfano() {
+    let fixture = fixture("delete-orphan");
+    let root = &fixture.root;
+    init_repo(root, "main");
+    write_file(root, "tracked.txt", "base\n");
+    commit_all(root, "base");
+
+    let orphan = fixture.container.join("worktree orfano");
+    let other = fixture.container.join("worktree restante");
+    git_in(root, &["worktree", "add", "-q", "-b", "orfano", &path_str(&orphan)]);
+    git_in(root, &["worktree", "add", "-q", "-b", "restante", &path_str(&other)]);
+    std::fs::remove_dir_all(&orphan).unwrap();
+    std::fs::remove_dir_all(&other).unwrap();
+
+    let result = ops::delete_branch(&path_str(root), "orfano", true, None, false).expect("delete");
+    assert!(result.deleted_local);
+    assert!(!git_out(root, &["rev-parse", "--verify", "refs/heads/orfano"])
+        .status
+        .success());
+    let listed = text(&git_in(root, &["worktree", "list", "--porcelain"]));
+    assert!(!listed.contains("worktree orfano"), "registrazione rimasta: {listed}");
+    assert!(
+        listed.contains("worktree restante"),
+        "l'altro orfano resta registrato: {listed}"
+    );
+}
+
+#[test]
 fn diff_three_dot_con_rinomina_eliminazione_lavoro_e_non_tracciati() {
     let fixture = fixture("diff");
     init_repo(&fixture.root, "main");

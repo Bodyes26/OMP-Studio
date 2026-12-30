@@ -16,6 +16,7 @@ import type {
 	RemoteDispatchAnswer,
 	RemoteDispatchConfirmation,
 	RemoteDispatchOutcome,
+	RemoteImageRef,
 	RemoteProject,
 	RemotePromptImage,
 	RemoteScheduleChoice,
@@ -91,6 +92,8 @@ export interface QuickSaveRequest {
 	modelLabel: string | null;
 	thinking: string | null;
 	images: QuickSaveImage[];
+	/** Posizioni dei badge immagine nel prompt, come nel composer della chat. */
+	imageRefs?: RemoteImageRef[];
 	onSaved?: () => void;
 	onUndone?: () => void;
 }
@@ -198,6 +201,8 @@ class WorkSheetStore {
 	toast = $state<WorkToast | null>(null);
 	/** Salvataggio rapido dalla chat in attesa della scelta del progetto. */
 	quick = $state<QuickSaveRequest | null>(null);
+	/** Badge immagine del salvataggio rapido, nell'ordine delle immagini stagionate. */
+	private quickImageRefs: RemoteImageRef[] | undefined = undefined;
 	/** Progetto toccato nel salvataggio rapido, mentre le immagini salgono. */
 	quickProjectId = $state<string | null>(null);
 	/** «Metti in coda» senza progetto: il tocco sul progetto salva (R-REM-35). */
@@ -548,6 +553,7 @@ class WorkSheetStore {
 		this.modelSelector = request.modelSelector;
 		this.thinking = request.thinking;
 		this.quick = request;
+		this.quickImageRefs = request.imageRefs;
 		this.view = 'quick';
 		this.isOpen = true;
 	}
@@ -717,6 +723,7 @@ class WorkSheetStore {
 		this.selectedFiles = [];
 		this.baseline = null;
 		this.quick = null;
+		this.quickImageRefs = undefined;
 		this.quickProjectId = null;
 		this.pendingQueue = false;
 	}
@@ -1071,7 +1078,13 @@ class WorkSheetStore {
 				projectId: target.project.id,
 				prompt: this.prompt.trim(),
 				schedule: this.scheduleChoice(this.when),
-				...(this.withOptions ? { options: this.optionsPayload(), images: this.stagedImages() } : {})
+				...(this.withOptions
+					? {
+							options: this.optionsPayload(),
+							images: this.stagedImages(),
+							...(this.quickImageRefs?.length ? { imageRefs: this.quickImageRefs } : {})
+						}
+					: {})
 			};
 			// Progetto solo su una macchina spenta: il relay conserva il lavoro
 			// e lo consegna al ritorno (R-REM-22), invece di un host_offline.

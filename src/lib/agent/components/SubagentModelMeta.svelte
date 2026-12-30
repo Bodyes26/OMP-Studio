@@ -4,6 +4,7 @@
 	// cosi' le tre viste non divergono (VSUB-008).
 	import { m } from '#lib/paraglide/messages.js';
 	import { providerLabel } from '#lib/components/setup/setupProviders.ts';
+	import ProviderLogo from '#lib/components/models/ProviderLogo.svelte';
 	import type { AgentProgress } from '../wire';
 	import { describeSubagentModel, formatSubagentCost } from '../subagentActivity';
 
@@ -86,6 +87,7 @@
 			{#if index > 0}<span class="sep" aria-hidden="true">·</span>{/if}
 			{#if item.kind === 'model'}
 				<span class="item model" title={item.title}>
+					{#if info.providerId}<span class="logo"><ProviderLogo provider={info.providerId} size={11} /></span>{/if}
 					{#if item.provider}<span class="provider">{item.provider}</span> · {/if}{item.text}
 				</span>
 			{:else}
@@ -119,6 +121,11 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		min-width: 0;
+	}
+	.logo {
+		display: inline-block;
+		margin-right: 4px;
+		vertical-align: -2px;
 	}
 	.provider {
 		font-weight: 600;

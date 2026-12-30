@@ -11,6 +11,19 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ## [Unreleased]
 
+### Added
+
+- **Agenti: Logo del provider** — Accanto al modello di ogni subagente c'è il logo del provider, come nel selettore dei modelli (VSUB-023).
+
+### Changed
+
+- **Composer: Immagini uguali ovunque** — Companion, task e Remote trattano le immagini come la chat: il badge nel testo, senza miniature sopra. Con più allegati si apre la raccolta (CMP-091).
+
+### Fixed
+
+- **Git: Elimina ramo con cartella sparita** — Il ramo si elimina anche se la sua cartella è già stata cancellata a mano. Se Git rifiuta, leggi il motivo e il ramo non compare tra quelli chiusi (RAM-043).
+
+
 ## [2.0.2] - 2026-12-30
 
 ### Added

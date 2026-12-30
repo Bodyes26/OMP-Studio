@@ -23,6 +23,7 @@
 		RemoteChatMessage,
 		RemoteChatPage,
 		RemoteComposerCatalog,
+		RemoteImageRef,
 		RemotePromptImage,
 		RemoteLane,
 		RemoteProject,
@@ -584,7 +585,8 @@
 	async function handleSend(
 		text: string,
 		whileBusy: 'steer' | 'follow_up',
-		attachments?: RemoteComposerAttachment[]
+		attachments?: RemoteComposerAttachment[],
+		imageRefs?: RemoteImageRef[]
 	): Promise<void> {
 		errorMessage = null;
 		// Con una domanda aperta il testo del campo e' la risposta (S16): non
@@ -636,7 +638,8 @@
 				images: imagesToSend.length > 0 ? imagesToSend : undefined,
 				attachments: stagedNonImages.length > 0
 					? stagedNonImages.map((a) => ({ path: a.stagedPath!, name: a.name }))
-					: undefined
+					: undefined,
+				imageRefs: imageRefs && imageRefs.length > 0 ? imageRefs : undefined
 			});
 			queueMicrotask(() => transcriptRef?.scrollToBottom(true));
 		} catch (err: unknown) {
@@ -1018,7 +1021,6 @@
 							onSetRole={handleSetRole}
 							onSetModel={handleSetModel}
 							onSetThinking={handleSetThinking}
-							onOpenImage={openImageModal}
 							hostId={route.hostId}
 							projectId={route.projectId}
 							laneId={wireLaneId}

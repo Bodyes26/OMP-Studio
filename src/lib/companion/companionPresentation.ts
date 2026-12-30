@@ -1,4 +1,5 @@
-import type { ImageContent } from '#lib/agent/wire.ts';
+import type { ComposerAttachment } from '#lib/agent/components/AttachmentThumb.svelte';
+import type { ComposerSegment } from '#lib/agent/composerDoc.ts';
 import type {
 	CompanionConversationSnapshot,
 	CompanionAssistantReference
@@ -14,8 +15,10 @@ export interface ConversationViewState {
 	scroll: number;
 	questionScroll: number;
 	draft: string;
+	/** Documento della bozza: i badge delle immagini sopravvivono al cambio di progetto. */
+	draftSegments: ComposerSegment[];
 	/** Immagini della risposta non ancora inviata. */
-	images: ImageContent[];
+	attachments: ComposerAttachment[];
 	lastSent: string | null;
 	lastRepliedMessageId: string | null;
 	sendError: string | null;
@@ -93,7 +96,8 @@ function createConversationState(projectId: string, laneId: string): Conversatio
 		scroll: 0,
 		questionScroll: 0,
 		draft: '',
-		images: [],
+		draftSegments: [],
+		attachments: [],
 		lastSent: null,
 		lastRepliedMessageId: null,
 		sendError: null,
@@ -216,10 +220,12 @@ export function setConversationDraft(
 	state: CompanionPresentationState,
 	projectId: string,
 	laneId = 'main',
-	draft: string
+	draft: string,
+	segments: ComposerSegment[] = []
 ): void {
 	const conv = getOrCreateConversation(state, projectId, laneId);
 	conv.draft = draft;
+	conv.draftSegments = segments;
 }
 
 export function startSendingReply(
@@ -248,7 +254,10 @@ export function markReplySent(
 	conv.isSending = false;
 	conv.sendError = null;
 	conv.lastSent = text;
-	if (conv.draft.trim() === text) conv.draft = '';
+	if (conv.draft.trim() === text) {
+		conv.draft = '';
+		conv.draftSegments = [];
+	}
 	conv.lastRepliedMessageId = repliedMessageId === undefined
 		? conv.snapshot?.message?.id ?? null
 		: repliedMessageId;

@@ -39,7 +39,8 @@
 	import type { AvailableCommand } from '#lib/agent/wire.ts';
 	import ComposerEditor from '#lib/agent/components/ComposerEditor.svelte';
 	import SuggestPanel, { type SuggestionItem } from '#lib/agent/components/SuggestPanel.svelte';
-	import AttachmentThumb, { type ComposerAttachment } from '#lib/agent/components/AttachmentThumb.svelte';
+	import type { ComposerAttachment } from '#lib/agent/components/AttachmentThumb.svelte';
+	import ComposerCollection from '#lib/agent/components/ComposerCollection.svelte';
 	import {
 		createCommandBadgeElement,
 		createFileBadgeElement,
@@ -70,7 +71,7 @@
 
 	let {
 		editor = $bindable(null as ComposerEditor | null),
-		attachments,
+		attachments = $bindable(),
 		sources,
 		fileProjectPath,
 		destinationName = null,
@@ -85,8 +86,7 @@
 		onInput,
 		onSave,
 		onFilesAdd,
-		onRemoveImage,
-		onOpenImage,
+		onAttachmentError,
 		onOpenFileDialog,
 		onSelectProject,
 		onRemoveProject,
@@ -114,9 +114,9 @@
 		previewNotes: string[];
 		onInput: () => void;
 		onSave: () => void;
-		onFilesAdd: (files: FileList | File[]) => void;
-		onRemoveImage: (id: string | number) => void;
-		onOpenImage: (src: string) => void;
+		/** Prepara le immagini, le aggiunge ad `attachments` e ne rende gli id. */
+		onFilesAdd: (files: FileList | File[]) => Promise<(string | number)[]>;
+		onAttachmentError: (reason: string) => void;
 		onOpenFileDialog: () => void;
 		onSelectProject?: (proj: SelectedProjectMeta) => void;
 		onRemoveProject?: () => void;
@@ -140,8 +140,19 @@
 	let shellEl = $state<HTMLDivElement | null>(null);
 	let windowHeight = $state(typeof window !== 'undefined' ? window.innerHeight : 800);
 	let isDragging = $state(false);
-	const dropHandlers = fileDrop((files) => onFilesAdd(files), (active) => (isDragging = active));
+	const dropHandlers = fileDrop((files) => void addFiles(files), (active) => (isDragging = active));
 	let currentTrigger = $state<ComposerTrigger | null>(null);
+	let collection = $state<ComposerCollection>();
+	let segments = $state.raw<ComposerSegment[]>([]);
+
+	export async function addFiles(files: FileList | File[]) {
+		for (const id of await onFilesAdd(files)) await collection?.insert(editor, id);
+	}
+
+	/** Dopo il salvataggio: via anche l'«Annulla» dell'ultima rimozione. */
+	export function reset() {
+		collection?.reset();
+	}
 	let suggestItems = $state<SuggestionItem[]>([]);
 	let suggestIndex = $state(0);
 
@@ -402,47 +413,34 @@
 			style:--editor-min-height="{windowHeight >= 700 ? '48px' : '24px'}"
 			onclick={handleShellClick}
 		>
-			{#if attachments.length > 0}
-				<div
-					class="composer-attachments"
-					role="list"
-					aria-label={m.task_editor_images_aria()}
-					transition:chatReveal={{ duration: 180, blur: 3, distance: 2 }}
-				>
-					{#each attachments as attachment (attachment.id)}
-						<div
-							role="listitem"
-							in:badgeReveal={{ duration: 180, blur: 2 }}
-							out:badgeReveal={{ duration: 120, blur: 2 }}
-						>
-							<AttachmentThumb
-								{attachment}
-								onOpen={() => attachment.url && onOpenImage(attachment.url)}
-								onRemove={() => onRemoveImage(attachment.id)}
-							/>
-						</div>
-					{/each}
-				</div>
-			{/if}
+			<ComposerCollection
+				bind:this={collection}
+				bind:attachments
+				{segments}
+				getComposerText={() => editor?.getWireText() ?? ''}
+				onMention={(text) => editor?.insertPlainText(text)}
+				onInsert={(id) => editor?.insertAttachment(id, { forceInline: true })}
+				onError={onAttachmentError}
+			/>
 
 			<ComposerEditor
 				bind:this={editor}
 				{attachments}
-				onAttachmentClick={(id) => {
-					const url = attachments.find((a: ComposerAttachment) => a.id === id)?.url;
-					if (url) onOpenImage(url);
-				}}
+				onAttachmentClick={(id, anchor) => collection?.open(id, anchor)}
 				onMissingImage={onOpenFileDialog}
 				placeholder={m.companion_composer_placeholder()}
 				ariaLabel={m.companion_composer_aria()}
 				triggers={['@', '#', '/', '!']}
 				submitWithModifier={true}
 				onSend={() => onSave()}
-				onFilesPaste={(files) => onFilesAdd(files)}
+				onFilesPaste={(files) => void addFiles(files)}
 				onPreparePaste={preparePaste}
 				onTriggerChange={(trigger) => (currentTrigger = trigger)}
 				onKeydownFilter={handleEditorKeydown}
-				{onInput}
+				onInput={() => {
+					segments = editor?.getSegments() ?? [];
+					onInput();
+				}}
 			/>
 
 			<div class="composer-toolbar">

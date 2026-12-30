@@ -357,9 +357,23 @@ pub(crate) fn delete_branch(
     }
     let info = view.branches.iter().find(|info| info.name == name);
     let occupied = info.and_then(|info| info.worktree_path.as_deref());
+    // Orfano esterno: Git lo marca prunable, non e' bloccato e la cartella non
+    // esiste piu'. Si puo' togliere la sola registrazione, piu' avanti e solo
+    // dopo i controlli di integrazione, come per una corsia di Studio.
+    let orphan_registration = occupied.filter(|path| {
+        !same_path(&root, Path::new(path))
+            && info.is_some_and(|info| {
+                crate::projects::worktrees::worktree_orphan_removable(
+                    info.prunable_reason.as_deref(),
+                    info.locked_reason.as_deref(),
+                    Path::new(path),
+                )
+            })
+    });
     if let Some(path) = occupied {
-        if !info.is_some_and(|b| !b.is_primary && b.studio.managed && !b.studio.adopted)
-            || same_path(&root, Path::new(path))
+        if orphan_registration.is_none()
+            && (!info.is_some_and(|b| !b.is_primary && b.studio.managed && !b.studio.adopted)
+                || same_path(&root, Path::new(path)))
         {
             return Err(protected(
                 crate::tr!("e' in checkout in una cartella", "it is checked out in a folder"),
@@ -425,26 +439,34 @@ pub(crate) fn delete_branch(
                 Some(path.to_string()),
             ));
         }
-        if let Some(operation) = operation_at(&git_dir(Path::new(path))?) {
-            return Err(operation_error(operation));
+        if orphan_registration.is_some() {
+            crate::projects::worktrees::remove_orphan_worktree_registration(
+                &root,
+                Path::new(path),
+            )
+            .map_err(worktree_failure)?;
+        } else {
+            if let Some(operation) = operation_at(&git_dir(Path::new(path))?) {
+                return Err(operation_error(operation));
+            }
+            crate::projects::worktrees::remove_branch_checkout(
+                project_path,
+                path,
+                name,
+                discard_ignored,
+            )
+            .map_err(|err| GitOpError {
+                code: if err.code
+                    == crate::projects::worktrees::WorktreeErrorCode::IgnoredFiles
+                {
+                    GitOpErrorCode::IgnoredFiles
+                } else {
+                    GitOpErrorCode::Protected
+                },
+                message: err.message,
+                detail: err.detail,
+            })?;
         }
-        crate::projects::worktrees::remove_branch_checkout(
-            project_path,
-            path,
-            name,
-            discard_ignored,
-        )
-        .map_err(|err| GitOpError {
-            code: if err.code
-                == crate::projects::worktrees::WorktreeErrorCode::IgnoredFiles
-            {
-                GitOpErrorCode::IgnoredFiles
-            } else {
-                GitOpErrorCode::Protected
-            },
-            message: err.message,
-            detail: err.detail,
-        })?;
     }
 
     // Verificato l'integrazione nella base (o presente la ricevuta), `-D` e'

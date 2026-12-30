@@ -7,9 +7,10 @@ import { invoke } from '#lib/backend/ipc.ts';
 import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { stageAttachmentHeaders, type DroppedImage } from '#lib/agent/chatDrop.ts';
-import type { RemotePromptImage } from '$remote-protocol';
+import type { RemoteImageRef, RemotePromptImage } from '$remote-protocol';
 import type { ImageContent } from '#lib/agent/wire.ts';
-import { RemoteCommandFailure, resolveRemoteLaneTarget } from './commands';
+import { rememberImageRefs } from '#lib/agent/userImages.ts';
+import { RemoteCommandFailure, resolveRemoteLaneTarget, validateImageRefs } from './commands';
 import { m } from '#lib/paraglide/messages.js';
 /**
  * Interrompe il turno della corsia remota come farebbe il pulsante Stop di Studio.
@@ -43,7 +44,8 @@ export async function sendRemotePrompt(
 	text: string,
 	whileBusy: 'steer' | 'follow_up',
 	images?: RemotePromptImage[],
-	attachments?: Array<{ path: string; name: string }>
+	attachments?: Array<{ path: string; name: string }>,
+	imageRefs?: RemoteImageRef[]
 ): Promise<void> {
 	const trimmed = (text ?? '').trim();
 	const hasImages = Array.isArray(images) && images.length > 0;
@@ -152,6 +154,11 @@ export async function sendRemotePrompt(
 	}
 
 	const behavior = whileBusy === 'follow_up' ? 'followUp' : 'steer';
+	const refs = validateImageRefs(imageRefs, imagesToSend.length, wireText.length);
+	// Come in chat: il messaggio riapre le immagini nei badge dove stavano (CMP-089).
+	if (imagesToSend.length && refs.length) {
+		rememberImageRefs(wireText, imagesToSend, trimmed, refs);
+	}
 	const result = await session.prompt(wireText, imagesToSend, behavior);
 	if (result === 'failed') {
 		throw new RemoteCommandFailure('failed', m.l10n_lab_remote_send_failed());

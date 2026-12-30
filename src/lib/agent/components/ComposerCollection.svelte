@@ -7,16 +7,22 @@
 	import { prepareImage } from '../images.ts';
 	import { editPhoto } from '../photoEditor.svelte.ts';
 	import type { ComposerAttachment } from './AttachmentThumb.svelte';
+	import type { ComposerSegment } from '../composerDoc.ts';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 
-	let { attachments = $bindable(), covered, onMention, onInsert, onError, getComposerText } = $props<{
+	// Unico modo di mostrare gli allegati di un composer (CMP-032, CMP-091): il
+	// badge nel testo, e questa raccolta discreta solo quando non basta.
+	let { attachments = $bindable(), segments, onMention, onInsert, onError, getComposerText, canEdit = true } = $props<{
 		attachments: ComposerAttachment[];
-		covered: boolean;
+		/** Documento corrente dell'editor: dice se l'unico allegato ha gia' il suo badge. */
+		segments: ComposerSegment[];
 		onMention: (text: string) => void;
 		onInsert: (id: string | number) => void;
 		onError: (reason: string) => void;
 		/** Testo corrente del composer: l'editor foto lo usa per evidenziare i richiami. */
 		getComposerText?: () => string;
+		/** Falso dove l'editor foto non esiste (Studio Remote). */
+		canEdit?: boolean;
 	}>();
 	let expanded = $state(false);
 	let removed = $state<{ item: ComposerAttachment; at: number } | null>(null);
@@ -29,7 +35,26 @@
 	// all'elemento che aveva il fuoco prima dell'apertura (l'editor), non al body.
 	let returnFocus: HTMLElement | null = null;
 	const current = $derived(attachments.find((a: ComposerAttachment) => a.id === selected));
+	const covered = $derived(segments.some((s: ComposerSegment) =>
+		(s.t === 'attachment' || s.t === 'attachmentRef') && s.id === attachments[0]?.id));
 	const showList = $derived(attachments.length > 1 || (attachments.length === 1 && !covered));
+
+	/**
+	 * Mette nel testo il badge di un allegato appena aggiunto. Se riempie un
+	 * posto ordinale («la seconda foto»), la raccolta segue quell'ordine.
+	 */
+	export async function insert(
+		editor: { insertAttachment: (id: string | number) => { kind: string; ordinal?: number } } | null | undefined,
+		id: ComposerAttachment['id']
+	): Promise<void> {
+		await tick();
+		if (!editor || !attachments.some((a: ComposerAttachment) => a.id === id)) return;
+		const result = editor.insertAttachment(id);
+		if (result.kind !== 'filled-slot' || result.ordinal === undefined) return;
+		const from = attachments.findIndex((a: ComposerAttachment) => a.id === id);
+		const to = Math.min(attachments.length - 1, result.ordinal - 1);
+		if (from >= 0 && from !== to) move(from, to);
+	}
 
 	export function open(id: ComposerAttachment['id'], node: HTMLElement, focusFirst = false) {
 		selected = id;

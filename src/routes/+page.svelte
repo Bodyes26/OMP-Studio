@@ -8112,7 +8112,6 @@
 										const elsewhere = saved && active.lane.laneId !== MAIN_LANE_ID && saved !== active.lane.branch;
 										void handleRunTask(active.id, taskId, { shiftKey:newLane, ...(elsewhere ? {} : viewedLane(active.id)) });
 									}}
-									onOpenImage={(data: string, mimeType: string) => (viewingImage = { data, mimeType })}
 									machines={machineChoicesFor(active)}
 									project={active}
 								>
@@ -8485,6 +8484,8 @@
 	.task-overlay { transition: filter var(--dur-base) var(--ease-out); }
 	.composer-tool, .task-overlay { z-index:var(--z-base); background:var(--bg-base) }
 	.task-overlay {display:flex;flex-direction:column;justify-content:flex-end;overflow:auto;background:color-mix(in oklab,var(--bg-base) 58%,transparent)}
+	/* L'editor foto si apre anche dal badge nel task: sta sopra il suo editor. */
+	.composer-tool { z-index:calc(var(--z-base) + 1) }
 	.task-overlay.from-home {
 		justify-content: flex-start;
 		background: var(--bg-base);

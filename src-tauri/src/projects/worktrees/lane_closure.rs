@@ -21,10 +21,12 @@ use super::lane_integrate::{
 use super::{
     allowlist_paths, branch_exists, branch_registrations, config_set,
     discover_repository, ensure_clean_for_removal, git_args, git_path_arg, is_studio_worktree_name,
-    lane_worktree_path, output_detail, path_string, porcelain_worktrees, remove_registered,
-    require_git, require_git_with_timeout, resolve_managed_worktree, run_git, same_path,
+    lane_worktree_path, output_detail, path_string, porcelain_worktrees,
+    remove_orphan_worktree_registration, remove_registered, require_git,
+    require_git_with_timeout, resolve_managed_worktree, run_git, same_path,
     stop_or_refuse_processes, unexpected_ignored_files, validate_lane_id, worktree_info,
-    worktree_mutation_lock, RepositoryContext, WorktreeError, WorktreeErrorCode, WorktreeInfo,
+    worktree_mutation_lock, worktree_orphan_removable, RepositoryContext, WorktreeError,
+    WorktreeErrorCode, WorktreeInfo,
 };
 
 const RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -282,15 +284,37 @@ pub(crate) fn close_branch_sync(args: CloseBranchArgs) -> Result<ClosedBranch, W
         ));
     }
 
-    let checkout = porcelain_worktrees(&context)?
+    let worktree = porcelain_worktrees(&context)?
         .into_iter()
-        .find(|entry| entry.branch.as_deref() == Some(branch) && entry.prunable_reason.is_none());
-    let managed = match &checkout {
+        .find(|entry| entry.branch.as_deref() == Some(branch));
+    let mut orphan_registration: Option<PathBuf> = None;
+    let managed = match &worktree {
         Some(entry) if same_path(&entry.path, root) => {
             return Err(WorktreeError::new(
                 WorktreeErrorCode::WorktreeInUse,
                 crate::tr!("Il ramo e' aperto nella copia principale", "The branch is open in the main copy"),
             ));
+        }
+        Some(entry) if entry.locked_reason.is_some() => {
+            return Err(WorktreeError::with_detail(
+                WorktreeErrorCode::WorktreeLocked,
+                crate::tr!("La cartella del ramo e' bloccata da Git", "The branch folder is locked by Git"),
+                entry.locked_reason.clone().unwrap_or_default(),
+            ));
+        }
+        Some(entry) if entry.prunable_reason.is_some() => {
+            // Orfano vero: la cartella non esiste piu', quindi l'unica cosa da
+            // togliere e' la registrazione Git, piu' avanti e solo dopo gli
+            // altri controlli. Se la cartella esiste ancora (manca solo `.git`)
+            // non si tocca nulla e Git rifiutera' l'eliminazione del ramo.
+            if worktree_orphan_removable(
+                entry.prunable_reason.as_deref(),
+                entry.locked_reason.as_deref(),
+                &entry.path,
+            ) {
+                orphan_registration = Some(entry.path.clone());
+            }
+            None
         }
         Some(entry) => {
             let (path, entry) = resolve_managed_worktree(&context, &path_string(&entry.path)?)?;
@@ -299,13 +323,6 @@ pub(crate) fn close_branch_sync(args: CloseBranchArgs) -> Result<ClosedBranch, W
                 return Err(WorktreeError::new(
                     WorktreeErrorCode::UnmanagedWorktree,
                     crate::tr!("La cartella di questo ramo non l'ha creata Studio e resta al suo posto", "Studio did not create this branch folder, so it stays in place"),
-                ));
-            }
-            if let Some(reason) = &entry.locked_reason {
-                return Err(WorktreeError::with_detail(
-                    WorktreeErrorCode::WorktreeLocked,
-                    crate::tr!("La cartella del ramo e' bloccata da Git", "The branch folder is locked by Git"),
-                    reason.clone(),
                 ));
             }
             Some((path, entry))
@@ -374,6 +391,7 @@ pub(crate) fn close_branch_sync(args: CloseBranchArgs) -> Result<ClosedBranch, W
         return Err(error);
     }
 
+    let mut removed_managed_folder = false;
     if let Some((path, entry)) = managed {
         if let Err(error) = move_files(&path, &stored, &record.files) {
             discard();
@@ -386,12 +404,22 @@ pub(crate) fn close_branch_sync(args: CloseBranchArgs) -> Result<ClosedBranch, W
             }
             return Err(error);
         }
+        removed_managed_folder = true;
     }
-    if !delete_branch(&context, branch, true)? {
-        return Err(WorktreeError::new(
-            WorktreeErrorCode::GitCommandFailed,
-            crate::tr!("Git non ha eliminato il ramo", "Git did not delete the branch"),
-        ));
+    if let Some(path) = &orphan_registration {
+        if let Err(error) = remove_orphan_worktree_registration(root, path) {
+            discard();
+            return Err(error);
+        }
+    }
+    if let Err(error) = delete_branch(&context, branch, true) {
+        // L'archivio si annulla solo se non e' l'unica copia di file locali:
+        // quando la cartella di Studio e' gia' stata rimossa con file spostati
+        // qui, quei file devono restare.
+        if !(removed_managed_folder && !record.files.is_empty()) {
+            discard();
+        }
+        return Err(error);
     }
     crate::git_state::invalidate(root);
     Ok(record)

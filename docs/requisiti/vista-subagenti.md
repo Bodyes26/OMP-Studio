@@ -50,3 +50,5 @@ Scelte nel modulo `ask` dello stesso giorno: livello di ragionamento, avviso di 
 | 2026-11-28 | VSUB-001…007 | Derivazione dei metadati da `AgentProgress` (selettore con slash annidati, ripiego, contesto, costo, retry solo in esecuzione, tipo uguale al nome) | superata | `npm test` (`test/subagent-model.test.ts`) |
 | — | VSUB-001…008 | Subagenti reali nell'app desktop: vassoio, traccia e cassetto | da verificare dall'utente | — |
 | 2026-12-15 | VSUB-009 | Sottoscrizione scaduta, snapshot annidato all'insediamento, esito live più recente di uno snapshot vecchio; vassoio con sei eventi live e clic su Principale nella barra | superata in WebKit con IPC simulato | `npm test -- --file agent-session-recovery.test.ts`; fixture Svelte con `ComposerTray` e `AgentSession` reali; prova desktop da ripetere in app. |
+
+**VSUB-023 · attivo · 2026-12-30.** Utente: «vicino al nome modello dei subagenti [mettiamo] il logo del provider? come viene mostrato nel selettore modello». Elenco del riquadro, riga dei metadati, dettagli della riga in chat e schede dei job. Scenario: un subagente `opencode-go/…` mostra il logo OpenCode prima del nome.

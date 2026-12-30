@@ -30,6 +30,7 @@
 	import type { AgentProgress } from '../wire';
 	import Markdown from './Markdown.svelte';
 	import SubagentModelMeta from './SubagentModelMeta.svelte';
+	import ProviderLogo from '#lib/components/models/ProviderLogo.svelte';
 
 	const POLL_MS = 1500;
 	/** Oltre questa misura l'estratto e' tagliato e si apre in lettura. */
@@ -273,7 +274,7 @@
 					<span class="mark"><FleetSign status={s.status ?? 'pending'} label={word(s.status)} /></span>
 					<span class="line">
 						<span class="name">{s.id ?? s.agent}</span>
-						<span class="side num">{#if s.resolvedModel}<span class="model" title={s.resolvedModelRoute}>{s.resolvedModelRoute ? `${m.subagent_meta_fallback()}: ` : ''}{describeSubagentModel(s).model?.split('/').at(-1)}{s.durationMs === undefined ? '' : ' · '}</span>{/if}{formatDuration(s.durationMs) ?? ''}</span>
+						<span class="side num">{#if s.resolvedModel}{@const info = describeSubagentModel(s)}<span class="model" title={s.resolvedModelRoute}>{s.resolvedModelRoute ? `${m.subagent_meta_fallback()}: ` : ''}{#if info.providerId}<ProviderLogo provider={info.providerId} size={11} />{/if}{info.model?.split('/').at(-1)}{s.durationMs === undefined ? '' : ' · '}</span>{/if}{formatDuration(s.durationMs) ?? ''}</span>
 					</span>
 					<span class="line second">
 						<span class="what" class:bad={s.status === 'failed'} class:live={s.status === 'running'}>{activity(s)}</span>
@@ -422,6 +423,7 @@
 	.name, .mono { font-family: var(--font-mono); font-size: var(--text-mono); font-weight: 600; }
 	.name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.side { text-align: right; font-size: var(--text-meta); color: var(--ink-faint); white-space: nowrap; }
+	.side :global(.provider-logo) { margin-right: 4px; vertical-align: -2px; }
 	.line { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); min-width: 0; }
 	.second { grid-column: 2; }
 	.side { flex: none; }

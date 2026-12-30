@@ -10,6 +10,7 @@
 	import KeyValue from '../parts/KeyValue.svelte';
 	import OutputBlock from '../parts/OutputBlock.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
+	import ProviderLogo from '#lib/components/models/ProviderLogo.svelte';
 	import { toStatusMarkStatus } from '../../taskRow';
 	import {
 		asRecord,
@@ -87,7 +88,7 @@
 						{/if}
 						<span class="job-type">{jobType}</span>
 						{#if model}
-							<span class="job-model">[{model}]</span>
+							<span class="job-model">[{#if model.includes('/')}<ProviderLogo provider={model} size={11} style="margin: 0 3px; vertical-align: -2px;" />{/if}{model}]</span>
 						{/if}
 						{#if dur}
 							<span class="job-duration">{dur}</span>

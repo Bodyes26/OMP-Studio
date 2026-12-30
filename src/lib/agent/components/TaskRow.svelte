@@ -6,6 +6,7 @@
 		IconFile
 	} from '#lib/icons.ts';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
+	import ProviderLogo from '#lib/components/models/ProviderLogo.svelte';
 	import { Lingering } from '../motionState.svelte';
 	import { formatSubagentCost } from '../subagentActivity';
 	import GitDiffBadge from '#lib/components/GitDiffBadge.svelte';
@@ -187,7 +188,7 @@
 					{#if model.details?.model}
 						<div class="meta-item">
 							<span class="meta-label">{m.task_row_label_model()}</span>
-							<span class="meta-value">{model.details.model}</span>
+							<span class="meta-value">{#if model.details.model.includes('/')}<ProviderLogo provider={model.details.model} size={11} style="margin-right: 4px; vertical-align: -2px;" />{/if}{model.details.model}</span>
 						</div>
 					{/if}
 					{#if model.details?.tokens !== undefined && model.details.tokens > 0}

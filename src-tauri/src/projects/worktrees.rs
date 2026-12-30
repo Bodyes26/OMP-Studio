@@ -1614,6 +1614,42 @@ fn canonical_created_worktree(
     Ok(canonical_path)
 }
 
+/// Worktree orfano che si puo' liberare senza toccare file: Git lo marca
+/// prunable, non e' bloccato e la cartella non esiste davvero. Una cartella
+/// ancora presente (per esempio con il solo `.git` mancante) non si tocca:
+/// cancellarla perderebbe eventuali file locali.
+pub(crate) fn worktree_orphan_removable(
+    prunable: Option<&str>,
+    locked: Option<&str>,
+    path: &Path,
+) -> bool {
+    prunable.is_some() && locked.is_none() && fs::symlink_metadata(path).is_err()
+}
+
+/// Toglie la sola registrazione di un worktree orfano. `git worktree remove`
+/// su una cartella gia' sparita pulisce solo i metadati; mai `git worktree
+/// prune`, che rimuoverebbe anche gli altri orfani del repository.
+pub(crate) fn remove_orphan_worktree_registration(
+    root: &Path,
+    worktree_path: &Path,
+) -> Result<(), WorktreeError> {
+    require_git(
+        root,
+        &[
+            OsString::from("worktree"),
+            OsString::from("remove"),
+            OsString::from("--"),
+            git_path_arg(worktree_path),
+        ],
+        WorktreeErrorCode::GitCommandFailed,
+        crate::tr!(
+            "Git non ha rimosso la registrazione del worktree orfano",
+            "Git did not remove the orphan worktree registration"
+        ),
+    )?;
+    Ok(())
+}
+
 /// `git worktree remove` senza `--force`, poi la pulizia dei registri; `refusal`
 /// e' il messaggio quando Git rifiuta.
 fn git_remove_worktree(context: &RepositoryContext, path: &Path, refusal: &str) -> Result<(), WorktreeError> {
@@ -6169,6 +6205,172 @@ mod tests {
         assert_eq!(lane_closure::close_branch_sync(dirty).unwrap_err().code, WorktreeErrorCode::DirtyWorktree);
         assert!(worktree.join("sporco.txt").exists());
         assert!(lane_closure::closed_branches_sync(&path_string(&repo.root).unwrap()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn chiusura_rimuove_la_registrazione_di_un_worktree_esterno_orfano_senza_toccare_gli_altri() {
+        let repo = repository(true);
+        let orphan = repo.container.join("worktree orfano");
+        let other = repo.container.join("altro orfano");
+        test_git(
+            &repo.root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "ext-close",
+                &path_string(&orphan).unwrap(),
+            ],
+        );
+        test_git(
+            &repo.root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "ext-keep",
+                &path_string(&other).unwrap(),
+            ],
+        );
+        fs::remove_dir_all(&orphan).unwrap();
+        fs::remove_dir_all(&other).unwrap();
+
+        let closed = lane_closure::close_branch_sync(close_request(
+            &repo,
+            "ext-close",
+            lane_closure::CloseReason::Deleted,
+        ))
+        .unwrap();
+        assert!(!lane_branch_exists(&repo, "ext-close"));
+        let listed =
+            lane_closure::closed_branches_sync(&path_string(&repo.root).unwrap()).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, closed.id);
+
+        let context = discover_repository(&path_string(&repo.root).unwrap()).unwrap();
+        let remaining = porcelain_worktrees(&context).unwrap();
+        assert!(
+            !remaining
+                .iter()
+                .any(|entry| entry.path.file_name() == orphan.file_name()),
+            "la registrazione del worktree orfano deve sparire"
+        );
+        let still_there = remaining
+            .iter()
+            .find(|entry| entry.branch.as_deref() == Some("ext-keep"))
+            .expect("il secondo orfano resta registrato");
+        assert!(still_there.prunable_reason.is_some());
+
+        let restored = lane_closure::restore_closed_sync(lane_closure::ClosedBranchArgs {
+            project_path: path_string(&repo.root).unwrap(),
+            id: closed.id.clone(),
+        })
+        .unwrap();
+        assert_eq!(restored.branch, "ext-close");
+        assert!(lane_branch_exists(&repo, "ext-close"));
+        assert!(lane_closure::closed_branches_sync(&path_string(&repo.root).unwrap())
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn chiusura_rifiuta_un_worktree_bloccato_anche_se_la_cartella_manca() {
+        let repo = repository(true);
+        let locked = repo.container.join("worktree bloccato");
+        test_git(
+            &repo.root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "ext-locked",
+                &path_string(&locked).unwrap(),
+            ],
+        );
+        test_git(
+            &repo.root,
+            &[
+                "worktree",
+                "lock",
+                "--reason",
+                "riserva",
+                &path_string(&locked).unwrap(),
+            ],
+        );
+        fs::remove_dir_all(&locked).unwrap();
+
+        let error = lane_closure::close_branch_sync(close_request(
+            &repo,
+            "ext-locked",
+            lane_closure::CloseReason::Deleted,
+        ))
+        .unwrap_err();
+        assert_eq!(error.code, WorktreeErrorCode::WorktreeLocked);
+        assert_eq!(error.detail.as_deref(), Some("riserva"));
+        assert!(lane_branch_exists(&repo, "ext-locked"));
+        assert!(lane_closure::closed_branches_sync(&path_string(&repo.root).unwrap())
+            .unwrap()
+            .is_empty());
+        let context = discover_repository(&path_string(&repo.root).unwrap()).unwrap();
+        let entry = porcelain_worktrees(&context)
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.branch.as_deref() == Some("ext-locked"))
+            .expect("la registrazione resta");
+        assert_eq!(entry.locked_reason.as_deref(), Some("riserva"));
+    }
+
+    #[test]
+    fn chiusura_fallita_annulla_archivio_e_riporta_stderr_di_git() {
+        let repo = repository(true);
+        let prunable = repo.container.join("worktree senza git");
+        test_git(
+            &repo.root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "ext-prunable",
+                &path_string(&prunable).unwrap(),
+            ],
+        );
+        // La cartella esiste ancora ma il suo `.git` no: Git la dice prunable
+        // e rifiuta di eliminare il ramo. Non deve sparire nessun file.
+        fs::remove_file(prunable.join(".git")).unwrap();
+
+        let error = lane_closure::close_branch_sync(close_request(
+            &repo,
+            "ext-prunable",
+            lane_closure::CloseReason::Deleted,
+        ))
+        .unwrap_err();
+        assert_eq!(error.code, WorktreeErrorCode::GitCommandFailed);
+        let detail = error.detail.expect("stderr di git nel dettaglio");
+        assert!(
+            detail.contains("ext-prunable"),
+            "dettaglio inatteso: {detail}"
+        );
+        assert!(prunable.exists(), "la cartella esistente non va cancellata");
+        assert!(lane_branch_exists(&repo, "ext-prunable"));
+        assert!(lane_closure::closed_branches_sync(&path_string(&repo.root).unwrap())
+            .unwrap()
+            .is_empty());
+        let refs = String::from_utf8_lossy(
+            &test_git(&repo.root, &["for-each-ref", "refs/studio/closed"]).stdout,
+        )
+        .to_string();
+        assert!(refs.trim().is_empty(), "ref rimasto: {refs}");
+        let context = discover_repository(&path_string(&repo.root).unwrap()).unwrap();
+        let entry = porcelain_worktrees(&context)
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.branch.as_deref() == Some("ext-prunable"))
+            .expect("la registrazione resta perche' la cartella esiste");
+        assert!(entry.prunable_reason.is_some());
     }
 
     #[test]

@@ -7,6 +7,7 @@ import {
 	type CompanionConversationFailureCode
 } from './conversation';
 import type { ImageContent } from '#lib/agent/wire.ts';
+import { rememberImageRefs, type ImageRef } from '#lib/agent/userImages.ts';
 import type { TranscriptEntry, AssistantEntry } from '#lib/agent/session.svelte.ts';
 import type { SessionRegistry, AgentSessionLike } from '#lib/agent/sessionRegistry.ts';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
@@ -194,7 +195,8 @@ export async function sendConversationToSession(
 	target: CompanionConversationTarget,
 	text: string,
 	options: CompanionSendOptions = {},
-	images: ImageContent[] = []
+	images: ImageContent[] = [],
+	imageRefs: ImageRef[] = []
 ): Promise<void> {
 	const trimmed = (text ?? '').trim();
 	if (!trimmed && images.length === 0) {
@@ -280,6 +282,8 @@ export async function sendConversationToSession(
 
 	const behavior = session.isStreaming ? 'steer' : 'followUp';
 	try {
+		// Come in chat: il messaggio riapre le immagini nei badge dove stavano (CMP-089).
+		if (images.length) rememberImageRefs(trimmed, images, trimmed, imageRefs);
 		const result = await session.prompt(trimmed, images, behavior);
 		if (result === 'failed') {
 			throw new CompanionConversationError('failed', m.l10n_lab_remote_send_failed());
@@ -346,16 +350,16 @@ export function setupCompanionConversationHost(options: CompanionHostOptions = {
 	});
 
 	// Richiesta di invio messaggio a una specifica sessione da Companion
-	void listenEvent<{ correlationId: string; target: CompanionConversationTarget; text: string; images?: ImageContent[] }>(
+	void listenEvent<{ correlationId: string; target: CompanionConversationTarget; text: string; images?: ImageContent[]; imageRefs?: ImageRef[] }>(
 		'companion-send-conversation-req',
 		async (event) => {
 			if (disposed || !event.payload?.correlationId) return;
-			const { correlationId, target, text, images } = event.payload;
+			const { correlationId, target, text, images, imageRefs } = event.payload;
 			try {
 				await sendConversationToSession(target, text, {
 					registry,
 					onSlashCommand: options.onSlashCommand
-				}, images);
+				}, images, imageRefs);
 				if (disposed) return;
 				await emitEvent('companion-send-conversation-res', {
 					correlationId,

@@ -10,6 +10,7 @@
 
 import type { RemoteCommand } from '../../../src/protocol.ts';
 import { isImageFile, prepareImage } from '#lib/agent/images.ts';
+import type { ComposerAttachment } from '#lib/agent/components/AttachmentThumb.svelte';
 import { t } from '../i18n.ts';
 import { base64ToBlob } from '#lib/agent/chatDrop.ts';
 
@@ -26,16 +27,9 @@ export interface RemoteAttachmentTransport {
 	sendCommand: (hostId: string, command: RemoteCommand) => Promise<unknown>;
 }
 
-export interface RemoteComposerAttachment {
+export interface RemoteComposerAttachment extends ComposerAttachment {
 	id: string;
-	kind: 'image' | 'video' | 'file';
-	name: string;
-	size: number;
-	url?: string;
-	mimeType?: string;
-	base64?: string;
 	stagedPath?: string;
-	tokens: number;
 	status: 'ready' | 'staging' | 'error';
 	error?: string;
 }
@@ -115,9 +109,10 @@ export function createRemoteAttachmentManager(options: {
 	let attachments = $state<RemoteComposerAttachment[]>([]);
 	let isStaging = $state(false);
 
-	async function addFiles(files: FileList | File[]): Promise<void> {
+	async function addFiles(files: FileList | File[]): Promise<string[]> {
 		const fileList = Array.from(files);
-		if (fileList.length === 0) return;
+		if (fileList.length === 0) return [];
+		const added: string[] = [];
 
 		for (const file of fileList) {
 			if (isImageFile(file)) {
@@ -136,6 +131,7 @@ export function createRemoteAttachmentManager(options: {
 						tokens: 1600,
 						status: 'staging'
 					});
+					added.push(attId);
 
 					// Effettua lo staging anche per l'immagine (permette invio leggero se frame saturo)
 					const transport = options.getConnection();
@@ -161,7 +157,9 @@ export function createRemoteAttachmentManager(options: {
 					stageFileToHost(preparedFile, hostId, projectId, laneId, transport)
 						.then((staged) => {
 							const item = attachments.find((a) => a.id === attId);
-							if (item) {
+							// Una sostituzione nel popover cambia il contenuto dello stesso id:
+							// il percorso del vecchio staging non deve piu' rappresentarlo.
+							if (item && item.base64 === prep.data) {
 								item.stagedPath = staged.path;
 								item.status = 'ready';
 							}
@@ -203,6 +201,7 @@ export function createRemoteAttachmentManager(options: {
 					tokens: isVideo ? 9000 : Math.min(40000, Math.round(file.size / 4)),
 					status: 'staging'
 				});
+				added.push(attId);
 
 				const transport = options.getConnection();
 				if (!transport) {
@@ -244,6 +243,7 @@ export function createRemoteAttachmentManager(options: {
 					});
 			}
 		}
+		return added;
 	}
 
 	function removeAttachment(id: string): void {
@@ -252,6 +252,30 @@ export function createRemoteAttachmentManager(options: {
 			URL.revokeObjectURL(target.url);
 		}
 		attachments = attachments.filter((a) => a.id !== id);
+		isStaging = attachments.some((a) => a.status === 'staging');
+	}
+
+	/**
+	 * Receives the array edited by ComposerCollection (reorder, remove/undo,
+	 * rename, replace). Reconciles with the staging metadata held here: a
+	 * replaced image loses its old staged path and is ready inline, while the
+	 * other items keep status and path by id.
+	 */
+	function setAttachments(next: readonly ComposerAttachment[]): void {
+		const previous = new Map(attachments.map((item) => [String(item.id), item]));
+		attachments = next.map((item) => {
+			const prev = previous.get(String(item.id));
+			if (!prev) return { ...(item as RemoteComposerAttachment), status: 'ready' };
+			const merged = { ...prev, ...item } as RemoteComposerAttachment;
+			const imageChanged =
+				merged.kind === 'image' && (merged.base64 !== prev.base64 || merged.url !== prev.url);
+			if (imageChanged) {
+				merged.status = 'ready';
+				delete merged.stagedPath;
+				delete merged.error;
+			}
+			return merged;
+		});
 		isStaging = attachments.some((a) => a.status === 'staging');
 	}
 
@@ -283,6 +307,7 @@ export function createRemoteAttachmentManager(options: {
 		},
 		addFiles,
 		removeAttachment,
+		setAttachments,
 		clear,
 		restore
 	};

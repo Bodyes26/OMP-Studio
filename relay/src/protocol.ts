@@ -638,6 +638,8 @@ export type RemoteCommand =
 			schedule: RemoteScheduleChoice | null;
 			options?: RemoteTaskOptions;
 			images?: RemotePromptImage[];
+			/** Badge delle immagini nel prompt (assente dagli host precedenti). */
+			imageRefs?: RemoteImageRef[];
 			start?: { destination: RemoteDispatchDestination };
 	  }
 	/** Campo assente = invariato; `schedule: null` toglie la programmazione. Solo task in coda. */
@@ -674,6 +676,8 @@ export type RemoteCommand =
 			whileBusy: 'steer' | 'follow_up';
 			images?: RemotePromptImage[];
 			attachments?: Array<{ path: string; name: string }>;
+			/** Badge delle immagini nel testo (assente dagli host precedenti). */
+			imageRefs?: RemoteImageRef[];
 	  }
 	/** Pagina di storico, dalla piu' recente indietro; `before` e' il cursore della pagina precedente. */
 	| { kind: 'chat_history'; projectId: string; laneId: string | null; before: string | null; limit: number }
@@ -1054,6 +1058,17 @@ export interface RemotePromptImage {
 	data?: string;
 	path?: string;
 	mimeType: string;
+}
+
+/**
+ * Posizione di un'immagine dentro il testo inviato: e' il badge che il composer
+ * aveva nel testo al momento dell'invio (CMP-089). `image` e' l'indice fra le
+ * immagini dell'elenco, `start`/`end` sono offset in caratteri nel testo.
+ */
+export interface RemoteImageRef {
+	image: number;
+	start: number;
+	end: number;
 }
 
 export type CommandErrorCode =

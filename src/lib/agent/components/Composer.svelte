@@ -1058,18 +1058,6 @@ $effect(() => {
 	);
 	const visualNoVisionWarning = $derived(hasVisualAttachments && !modelSupportsImages(session.model));
 
-	async function insertAsset(id: ComposerAttachment['id']) {
-		await tick();
-		if (!editorRef || !attachments.some(a => a.id === id)) return;
-		const result = editorRef.insertAttachment(id);
-		if (result?.kind !== 'filled-slot') return;
-		const from = attachments.findIndex(a => a.id === id);
-		const to = Math.min(attachments.length-1, result.ordinal-1);
-		if (from < 0 || from === to) return;
-		const next = attachments.slice();
-		next.splice(to,0,...next.splice(from,1));
-		attachments = next;
-	}
 	export async function addFiles(files: FileList | File[]): Promise<void> {
 		const list = Array.from(files);
 		for (const file of list) {
@@ -1123,7 +1111,7 @@ $effect(() => {
 			}
 			if (inserted) {
 				attachments = [...attachments,inserted];
-				await insertAsset(inserted.id);
+				await collection?.insert(editorRef, inserted.id);
 			}
 		}
 	}
@@ -1144,7 +1132,7 @@ $effect(() => {
 			if (machine === LOCAL_MACHINE && isPreviewableImagePath(path)) {
 				const added = await attachImageFromPath(path);
 				if (added) {
-					await insertAsset(added.id);
+					await collection?.insert(editorRef, added.id);
 					continue;
 				}
 			}
@@ -2084,7 +2072,7 @@ $effect(() => {
 		<ComposerCollection
 			bind:this={collection}
 			bind:attachments
-			covered={currentSegments.some(s => (s.t === 'attachment' || s.t === 'attachmentRef') && s.id === attachments[0]?.id)}
+			segments={currentSegments}
 			getComposerText={currentComposerText}
 			onMention={text => editorRef?.insertPlainText(text)}
 			onInsert={id => {

@@ -96,7 +96,10 @@
 	} from '#lib/agent/selectionContext.ts';
 	import ComposerEditor from '#lib/agent/components/ComposerEditor.svelte';
 	import SuggestPanel, { type SuggestionItem } from '#lib/agent/components/SuggestPanel.svelte';
-	import AttachmentThumb, { type ComposerAttachment } from '#lib/agent/components/AttachmentThumb.svelte';
+	import type { ComposerAttachment } from '#lib/agent/components/AttachmentThumb.svelte';
+	import ComposerCollection from '#lib/agent/components/ComposerCollection.svelte';
+	import type { ComposerSegment } from '#lib/agent/composerDoc.ts';
+	import { noticeDeck, NOTICE_MS } from '#lib/ui/notices.svelte.ts';
 	import SelectionTag from '#lib/agent/components/SelectionTag.svelte';
 	import MenuButton from '#lib/ui/MenuButton.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
@@ -117,7 +120,6 @@
 		copyTaskOptions,
 		directiveSuggestions,
 		hasPersistableTaskContent,
-		imageFromAttachment,
 		promptWithAttachmentPaths,
 		seedBranch,
 		shouldApplyRoleDefault,
@@ -156,7 +158,6 @@
 		parkedTitle,
 		onResumeParked,
 		onRunTask,
-		onOpenImage,
 		machines = [],
 		project = null
 	}: {
@@ -174,7 +175,6 @@
 		onResumeParked?: () => void;
 		/** `newLane`: avvio forzato in una corsia isolata, come Shift su «Avvia» nella coda. */
 		onRunTask?: (taskId: string, options: { newLane: boolean }) => void;
-		onOpenImage?: (data: string, mimeType: string) => void;
 		/**
 		 * Macchine su cui il progetto esiste (F17): il task può chiedere dove
 		 * partire. Vuoto o una sola voce: nessuna scelta, la domanda non si pone.
@@ -195,6 +195,8 @@
 	let prompt = $state('');
 	let compareEnvironment = $state(false);
 	let attachments = $state<ComposerAttachment[]>([]);
+	let collection = $state<ComposerCollection>();
+	let segments = $state.raw<ComposerSegment[]>([]);
 	let options = $state<StudioTaskOptions>({ ...DEFAULT_TASK_OPTIONS });
 	let localSchedule = $state<TaskSchedule | undefined>(undefined);
 	let localMachineId = $state<string | undefined>(undefined);
@@ -941,7 +943,9 @@
 	}
 
 	function handleEditorInput() {
-		if (loadingDraft || !editorRef) return;
+		if (!editorRef) return;
+		segments = editorRef.getSegments();
+		if (loadingDraft) return;
 		const nextPrompt = editorRef.getWireText(isSkill);
 		if (nextPrompt === prompt) return;
 		prompt = nextPrompt;
@@ -1281,25 +1285,15 @@
 		if (added.length === 0) return;
 		if (isPrepared) markContentDirty();
 		await tick();
-		for (const attachment of added) editorRef?.insertAttachment(attachment.id);
+		for (const attachment of added) await collection?.insert(editorRef, attachment.id);
 		if (!isPrepared) saveExistingTask();
 	}
 
-	function removeAttachment(id: string | number) {
-		attachments = attachments.filter((attachment) => attachment.id !== id);
+	/** Rimozione, riordino e modifica dalla raccolta: il task segue. */
+	function setAttachments(next: ComposerAttachment[]) {
+		attachments = next;
 		if (isPrepared) markContentDirty();
 		else saveExistingTask();
-	}
-
-	function openAttachment(attachment: ComposerAttachment) {
-		if (attachment.kind !== 'image') return;
-		const image = imageFromAttachment(attachment);
-		if (image) onOpenImage?.(image.data, image.mimeType);
-	}
-
-	function handleAttachmentClick(id: string | number, _anchor: HTMLElement) {
-		const attachment = attachments.find((candidate) => candidate.id === id);
-		if (attachment) openAttachment(attachment);
 	}
 
 	/**
@@ -1765,19 +1759,15 @@
 		{/if}
 
 		<div class="composer-shell" class:dragging={isDragging} bind:this={composerEl}>
-			{#if attachments.length > 0}
-				<div class="attachments-row" role="list" aria-label={m.task_editor_images_aria()}>
-					{#each attachments as attachment (attachment.id)}
-						<div role="listitem">
-							<AttachmentThumb
-								attachment={attachment}
-								onOpen={() => openAttachment(attachment)}
-								onRemove={() => removeAttachment(attachment.id)}
-							/>
-						</div>
-					{/each}
-				</div>
-			{/if}
+			<ComposerCollection
+				bind:this={collection}
+				bind:attachments={() => attachments, setAttachments}
+				{segments}
+				getComposerText={() => editorRef?.getWireText(isSkill) ?? ''}
+				onMention={(text) => editorRef?.insertPlainText(text)}
+				onInsert={(id) => editorRef?.insertAttachment(id, { forceInline: true })}
+				onError={(text) => noticeDeck.show({ tone: 'error', text, duration: NOTICE_MS.read })}
+			/>
 			{#if unsupportedAttachments.length > 0}
 				<p class="attachments-warning" role="alert">
 					{m.task_editor_attachments_unsupported({
@@ -1793,7 +1783,7 @@
 			<ComposerEditor
 				bind:this={editorRef}
 				attachments={attachments}
-				onAttachmentClick={handleAttachmentClick}
+				onAttachmentClick={(id, anchor) => collection?.open(id, anchor)}
 				onMissingImage={() => fileInputEl?.click()}
 				placeholder={m.task_editor_prompt_placeholder()}
 				ariaLabel={m.task_editor_prompt_label()}
@@ -2240,14 +2230,6 @@
 		min-height: 0;
 	}
 
-	.attachments-row {
-		max-height: 16vh;
-		overflow: auto;
-		display: flex;
-		flex-wrap: wrap;
-		gap: var(--space-2);
-		padding: 10px 12px 2px;
-	}
 
 	.attachments-warning {
 		margin: 0;

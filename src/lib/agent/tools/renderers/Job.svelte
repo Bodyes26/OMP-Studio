@@ -11,6 +11,7 @@
 	import KeyValue from '../parts/KeyValue.svelte';
 	import OutputBlock from '../parts/OutputBlock.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
+	import ProviderLogo from '#lib/components/models/ProviderLogo.svelte';
 	import { toStatusMarkStatus } from '../../taskRow';
 	import {
 		asRecord,
@@ -156,7 +157,7 @@
 										<span class="item-label">{item.label}</span>
 									{/if}
 									{#if item.model}
-										<span class="item-model">[{item.model}]</span>
+										<span class="item-model">[{#if item.model.includes('/')}<ProviderLogo provider={item.model} size={11} style="margin: 0 3px; vertical-align: -2px;" />{/if}{item.model}]</span>
 									{/if}
 								</span>
 							</td>

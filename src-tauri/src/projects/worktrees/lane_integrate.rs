@@ -2209,17 +2209,26 @@ pub(crate) fn lane_integration_state_sync(
     })
 }
 
+/// Elimina il ramo locale propagando il rifiuto di Git con il suo stderr nel
+/// dettaglio: un fallimento non deve diventare un semplice `false` muto.
 pub(super) fn delete_branch(
     context: &super::RepositoryContext,
     branch: &str,
     force: bool,
-) -> Result<bool, WorktreeError> {
+) -> Result<(), WorktreeError> {
     let flag = if force { "-D" } else { "-d" };
     let output = run_git(
         &context.repository_root,
         &git_args(&["branch", flag, branch]),
     )?;
-    Ok(output.status.success())
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(WorktreeError::with_detail(
+        WorktreeErrorCode::GitCommandFailed,
+        crate::tr!("Git non ha eliminato il branch", "Git did not delete the branch"),
+        output_detail(&output),
+    ))
 }
 
 pub(crate) fn delete_lane_branch_sync(args: DeleteLaneBranchArgs) -> Result<(), WorktreeError> {
@@ -2251,13 +2260,8 @@ pub(crate) fn delete_lane_branch_sync(args: DeleteLaneBranchArgs) -> Result<(), 
             // la copia principale puo' essere su un altro ramo, quindi
             // `branch -d` fallirebbe. Come per le corsie non adottate si prova
             // `-d` e si ripiega su `-D` solo dopo la verifica.
-            let deleted = delete_branch(&context, &branch, false)?
-                || delete_branch(&context, &branch, true)?;
-            if !deleted {
-                return Err(WorktreeError::new(
-                    WorktreeErrorCode::GitCommandFailed,
-                    crate::tr!("Git non ha eliminato il branch della corsia", "Git did not delete the lane branch"),
-                ));
+            if delete_branch(&context, &branch, false).is_err() {
+                delete_branch(&context, &branch, true)?;
             }
             clear_receipt(&context, &branch);
             super::clear_registration(&context, &branch);
@@ -2292,31 +2296,14 @@ pub(crate) fn delete_lane_branch_sync(args: DeleteLaneBranchArgs) -> Result<(), 
             });
         }
         // Consenso esplicito a scartare il lavoro non integrato.
-        if delete_branch(&context, &branch, true)? {
-            return Ok(());
-        }
-        return Err(WorktreeError::new(
-            WorktreeErrorCode::GitCommandFailed,
-            crate::tr!("Git non ha eliminato il branch della corsia", "Git did not delete the lane branch"),
-        ));
-    }
-
-    if delete_branch(&context, &branch, false)? {
+        delete_branch(&context, &branch, true)?;
         return Ok(());
     }
-    let forced = run_git(
-        &context.repository_root,
-        &git_args(&["branch", "-D", &branch]),
-    )?;
-    if forced.status.success() {
-        Ok(())
-    } else {
-        Err(WorktreeError::with_detail(
-            WorktreeErrorCode::GitCommandFailed,
-            crate::tr!("Git non ha eliminato il branch della corsia", "Git did not delete the lane branch"),
-            output_detail(&forced),
-        ))
+
+    if delete_branch(&context, &branch, false).is_err() {
+        delete_branch(&context, &branch, true)?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
