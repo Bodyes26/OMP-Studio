@@ -77,7 +77,7 @@ function mountPair(item = attachment()) {
 		target: collectionTarget,
 		intro: false,
 		props: Object.defineProperties(
-			{ covered: false, onMention() {}, onInsert() {}, onError() {} },
+			{ segments: [], onMention() {}, onInsert() {}, onError() {} },
 			{ attachments: bind }
 		)
 	});

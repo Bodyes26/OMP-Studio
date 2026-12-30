@@ -60,9 +60,12 @@ it('R-REM-19: il salvataggio rapido conta la coda unica, non quella di una copia
 });
 
 it('RemoteCompanion-01: lo staging usa il progetto della copia proposta, non l id della chat', async () => {
-	const calls: Array<{ hostId: string; command: { kind: string; projectId?: string } }> = [];
+	const calls: Array<{
+		hostId: string;
+		command: { kind: string; projectId?: string; imageRefs?: Array<{ image: number; start: number; end: number }> };
+	}> = [];
 	connection.sendCommand = async (hostId, command) => {
-		calls.push({ hostId, command: command as { kind: string; projectId?: string } });
+		calls.push({ hostId, command: command as (typeof calls)[number]['command'] });
 		if (command.kind === 'stage_attachment') {
 			return {
 				path: `/disco/${hostId}/${command.projectId}/${command.fileName}`,
@@ -82,7 +85,8 @@ it('RemoteCompanion-01: lo staging usa il progetto della copia proposta, non l i
 		modelSelector: null,
 		modelLabel: null,
 		thinking: null,
-		images: [{ name: 'foto.png', base64: 'aGVsbG8=', mimeType: 'image/png' }]
+		images: [{ name: 'foto.png', base64: 'aGVsbG8=', mimeType: 'image/png' }],
+		imageRefs: [{ image: 0, start: 12, end: 16 }]
 	});
 
 	// La macchina proposta e la copia PC (ultima usata): lo sheet cambia host.
@@ -97,4 +101,5 @@ it('RemoteCompanion-01: lo staging usa il progetto della copia proposta, non l i
 	expect(create).toBeDefined();
 	expect(create!.hostId).toBe('pc');
 	expect(create!.command.projectId).toBe('p-pc');
+	expect(create!.command.imageRefs).toEqual([{ image: 0, start: 12, end: 16 }]);
 });

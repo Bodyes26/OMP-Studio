@@ -300,7 +300,8 @@
 		const currentSegments = editorRef.getSegments();
 		const attachments = [...attachmentMgr.attachments];
 		const prompt = inputText.trim();
-		const imageRefs = taskImageRefs(currentSegments, attachments, prompt, isSkillName);
+		const imageAttachments = attachments.filter((a) => a.kind === 'image' && a.base64);
+		const imageRefs = taskImageRefs(currentSegments, imageAttachments, prompt, isSkillName);
 		// Il pannello sale dal fondo: la tastiera si chiude prima di coprirlo.
 		if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
 		workSheet.openQuickSave({
@@ -311,9 +312,11 @@
 			modelSelector: provider && modelId ? `${provider}/${modelId}` : null,
 			modelLabel,
 			thinking: thinkingLevel,
-			images: attachments.flatMap((a) =>
-				a.base64 ? [{ name: a.name, base64: a.base64, mimeType: a.mimeType || 'image/jpeg' }] : []
-			),
+			images: imageAttachments.map((a) => ({
+				name: a.name,
+				base64: a.base64!,
+				mimeType: a.mimeType || 'image/jpeg'
+			})),
 			imageRefs,
 			onSaved: () => {
 				inputText = '';
