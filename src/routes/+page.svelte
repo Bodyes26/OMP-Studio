@@ -201,6 +201,7 @@
 	import { setUsageContext, shortcutLabel, trackUsage } from '#lib/usage/track.ts';
 	import type { UsageFeature, UsageSource } from '#lib/usage/catalog.ts';
 	import { laneStore, type LaneRecord } from '#lib/stores/lanes.svelte.ts';
+	import { laneLabelFor } from '#lib/lanes/laneLabelFor.ts';
 	import { closeLane as closeHostLane, deleteWorktreeLane } from '#lib/lanes/laneLifecycle.ts';
 	import {
 		laneOrchestrator,
@@ -2736,8 +2737,8 @@
 
 			for (const s of sessionsToCheck) {
 				const laneId = s.laneId ?? 'main';
-				const laneRecord = laneStore.lanes.find((l) => l.projectId === p.id && l.laneId === laneId);
-				const laneTitle = laneRecord?.title ?? (laneId !== 'main' ? laneId : m.lanestrip_tab_main());
+				// Stesso nome della barra dei rami (RAM-003): «main», non «Principale».
+				const laneTitle = laneLabelFor(p, laneId, p.machineId ?? LOCAL_MACHINE);
 
 				// Leggiamo recentMessages solo se esiste una potenziale richiesta di attenzione,
 				// e sempre dentro untrack() per evitare che ogni singolo token di streaming
@@ -2745,6 +2746,11 @@
 				// Solo le domande che il client conduce puo' girare le gira lui (R-AGA-26).
 				const hasAttentionCandidate = !clientHandlesAttention(s)
 					&& Boolean(s.pendingUi || s.blockedQuotaState || s.inferredAttention);
+				// Il nome della Principale viene dal ramo della copia principale:
+				// se manca ancora, l'overview dei rami lo porta all'effetto dopo.
+				if (hasAttentionCandidate && laneId === MAIN_LANE_ID && !branchStore.overviewFor(p)?.primaryBranch) {
+					untrack(() => branchStore.ensure(p));
+				}
 				const attention = hasAttentionCandidate
 					? buildAttentionRequest(
 							{ id: p.id, name: p.name, hue: p.hue },

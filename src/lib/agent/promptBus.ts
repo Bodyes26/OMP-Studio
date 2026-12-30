@@ -33,6 +33,8 @@ export interface PromptRequestPayload {
 	requestId: string;
 	projectId: string;
 	laneId?: string | null;
+	/** Stesso nome della barra dei rami (RAM-003), per Companion e finestre collegate. */
+	laneLabel?: string | null;
 	sessionId?: string | null;
 	toolCallId?: string | null;
 	/** Processo omp che ha aperto la richiesta (id RPC): solo lui puo' riceverne la risposta. */
@@ -59,6 +61,7 @@ export interface PromptRequest {
 	readonly requestId: string;
 	readonly projectId: string;
 	readonly laneId?: string | null;
+	readonly laneLabel?: string | null;
 	readonly sessionId?: string | null;
 	readonly toolCallId?: string | null;
 	readonly owner?: string | null;
@@ -438,6 +441,7 @@ export class PromptBus {
 			requestId,
 			projectId,
 			laneId: payload.laneId ?? null,
+			laneLabel: payload.laneLabel ?? null,
 			sessionId: payload.sessionId ?? null,
 			toolCallId: payload.toolCallId ?? null,
 			owner: payload.owner ?? null,
@@ -861,6 +865,7 @@ export class PromptBus {
 		return {
 			...existing,
 			laneId: incoming.laneId !== undefined ? incoming.laneId : existing.laneId,
+			laneLabel: incoming.laneLabel ?? existing.laneLabel,
 			toolCallId: incoming.toolCallId ?? existing.toolCallId,
 			method: incoming.method ?? existing.method,
 			questions: incoming.questions ?? existing.questions,

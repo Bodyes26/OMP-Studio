@@ -16,6 +16,7 @@
 	import { deleteBranchFlow } from '#lib/git/branchDelete.ts';
 	import { checkBranchDeleteConsent } from '#lib/git/branchDeleteGuard.ts';
 	import { buildBranchPills, peerLaneBranches, type BranchPill, type PeerBranchInput } from '#lib/lanes/branchPills.ts';
+	import { laneLabel } from '#lib/lanes/laneLabel.ts';
 	import { gitStateStore } from '#lib/stores/gitState.svelte.ts';
 	import { copySyncStore } from '#lib/stores/copySync.svelte.ts';
 	import { machineName, provenance } from '#lib/stores/projectMachines.svelte.ts';
@@ -361,9 +362,8 @@
 
 	function labelFor(pill: BranchPill): string {
 		if (pill.detached) return m.lanestrip_branch_detached();
-		// Il nome provvisorio dura il tempo di sceglierne uno: non si mostra.
-		if (pill.branch?.startsWith('omp/lane-')) return pill.title;
-		return pill.kind === 'lab' ? pill.title : pill.name;
+		// La stessa regola vale per Companion e notifiche: mai un'etichetta diversa.
+		return laneLabel({ laneId: pill.laneId, kind: pill.kind, branch: pill.branch, title: pill.title });
 	}
 
 	const draft = $derived(branchDrafts.forProject(project.id));

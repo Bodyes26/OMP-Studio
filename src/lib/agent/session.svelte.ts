@@ -72,6 +72,7 @@ import { openExternalUrl } from '#lib/utils/openExternal.ts';
 import { OmpRpcClient } from './client';
 import { isMissingSessionError, parseUnavailableResumeModel } from './resumeErrors';
 import { laneStore } from '#lib/stores/lanes.svelte.ts';
+import { laneLabelFor } from '#lib/lanes/laneLabelFor.ts';
 import type { LaneId, ProjectId } from '#lib/types/lanes.ts';
 import { splitModelSelector } from '#lib/stores/modelSettingsHelpers.ts';
 import {
@@ -5798,6 +5799,7 @@ export class AgentSession {
 				requestId: id,
 				projectId: this.projectKey,
 				laneId: this.laneId ?? 'main',
+				laneLabel: this.promptLaneLabel(),
 				sessionId: this.sessionId,
 				toolCallId: runningAsk?.toolCallId,
 				owner: this.promptOwner(),
@@ -5849,6 +5851,7 @@ export class AgentSession {
 			requestId: id,
 			projectId: this.projectKey,
 			laneId: this.laneId ?? 'main',
+			laneLabel: this.promptLaneLabel(),
 			sessionId: this.sessionId,
 			owner: this.promptOwner(),
 			kind: 'ask',
@@ -5894,6 +5897,7 @@ export class AgentSession {
 			requestId: id,
 			projectId: this.projectKey,
 			laneId: this.laneId ?? 'main',
+			laneLabel: this.promptLaneLabel(),
 			sessionId: this.sessionId,
 			toolCallId,
 			owner: this.promptOwner(),
@@ -5954,6 +5958,12 @@ export class AgentSession {
 	private promptOwner(): string | null {
 		const id = this.client.id;
 		return id === null ? null : `rpc:${id}`;
+	}
+
+	/** Stesso nome della barra dei rami (RAM-003): nel Companion non deve mai cambiare. */
+	private promptLaneLabel(): string {
+		const project = projectStore.projects.find((project) => project.id === this.projectKey) ?? null;
+		return laneLabelFor(project, this.laneId ?? 'main', this.machineId);
 	}
 
 	/**

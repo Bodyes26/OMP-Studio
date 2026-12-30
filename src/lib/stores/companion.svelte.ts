@@ -586,17 +586,28 @@ class CompanionStore {
 			if (existing && pExt.formDraft && existing.pendingUi.formDraft !== pExt.formDraft) {
 				existing.pendingUi.formDraft = pExt.formDraft;
 			}
-			if (!existing || existing.pendingUi.requestId !== p.requestId || existing.pendingUi.title !== p.title) {
+			const laneId = p.laneId ?? 'main';
+			const promptLabel = p.laneLabel?.trim() ?? '';
+			const fallbackTitle = laneId !== 'main' ? laneId : messages.lanestrip_tab_main();
+			const laneTitle = promptLabel || fallbackTitle;
+			// Un'etichetta vera gia' arrivata dalla finestra principale non si
+			// sovrascrive con una di ripiego; solo il ripiego si corregge.
+			const unresolved = !existing?.laneTitle || existing.laneTitle === fallbackTitle;
+			if (
+				!existing ||
+				existing.pendingUi.requestId !== p.requestId ||
+				existing.pendingUi.title !== p.title ||
+				(promptLabel !== '' && existing.laneTitle !== laneTitle && unresolved)
+			) {
 				const project = this.projects.find((prj) => prj.id.toLowerCase() === p.projectId.toLowerCase()) ?? {
 					id: p.projectId,
 					name: p.projectId,
 					hue: 200
 				};
-				const laneId = p.laneId ?? 'main';
 				const attentionReq: AttentionRequest = {
 					projectId: project.id,
 					laneId,
-					laneTitle: laneId !== 'main' ? laneId : messages.lanestrip_tab_main(),
+					laneTitle,
 					projectName: project.name,
 					projectHue: (project as Project).hue ?? 200,
 					recentMessages: existing?.recentMessages ?? [],

@@ -66,6 +66,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ### Fixed
 
 - **Git: Unione nella chat del ramo** — Dopo il clic, «Unisci» si disattiva e la chat mostra lo stato nella lingua di Studio, anche quando l’unione avviene su un altro computer (RAM-042).
+- **Companion: Nomi dei rami uguali alla barra** — Nell'elenco delle domande la corsia mostra il nome della barra dei rami (`main`, il titolo del lavoro in corso) invece di «Principale» o «wt-23» (RAM-003, CPN-011).
 - **Chat: Immagini nei task** — Quando avvii un task, le anteprime restano nel punto in cui hai inserito le immagini nel composer, senza ripetere il nome del file nel testo (CMP-089).
 - **Domande: Sempre visibili** — Se apri una chat già ferma su una domanda, anche da un altro computer, la domanda compare subito con gli ultimi messaggi. Prima restava «sta pensando» finché non fermavi l'agente. Anche il ramo segnala che aspetta te invece di sembrare al lavoro (ASK-035).
 - **Chat: Niente messaggi fra agenti** — I messaggi che i subagenti si scambiano, come «Irc Relay», non compaiono più nella chat: li leggi nel subagente (VSUB-014).

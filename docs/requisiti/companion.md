@@ -11,6 +11,7 @@
 - **F5 — Questionario:** elenco fermo «sì»; ritiro notifiche «Mac e Windows»; silenzio «solo progetto»; S78 eliminato.
 - **F6 — Avviso di fine turno, 2026-12-28:** «ancora più fastidioso è che la companion mi fa vedere solo quello come messaggio di qualcosa da vedere quando guardo la riga piccola nella colonna a destra». Scelta con `ask`: «L'inizio della risposta finale dell'agente, senza avviso».
 - **F7 — Voci doppie, 2026-12-28:** «quando faccio # per cercare un progetto e scrivo "studio" o "omp" mi compaiono tre progetti diversi […] nella topbar per esempio è giusto c'è solo una volta». Correzione in tre punti approvata: «sì implementa».
+- **F8 — Nomi dei rami, 2026-12-30:** «perché qua mi fa vedere i nomi dei rami come "principale" e "wt-23" mentre i branch si chiamano "main" e "zoom/scorrimento Design" […] devono esserci gli stessi nomi sempre, terrei i nomi dei branch».
 
 ## Requisiti
 
@@ -26,6 +27,7 @@
 | CPN-008 | attivo | La riga piccola di «Da leggere» mostra l'inizio della risposta finale, in prosa senza markdown, anche per una sessione ripresa. L'avviso di fine turno non compare nel Companion. Lo stesso testo vale per il riepilogo sul telefono. | Turno con `git push` concluso in un altro progetto: la riga dice «Pubblicata la Nightly…», non «Ha eseguito git push». | F6 |
 | CPN-009 | attivo | `#` elenca ogni progetto una volta, con lo stesso raggruppamento della barra, e sceglie la copia di questa macchina. Un progetto chiuso la cui cartella non esiste più non compare. Domande, risposte e lavori in corso restano distinti per copia. | Progetto su Mac e PC, più una vecchia cartella spostata: `#omp` sul Mac mostra una voce e il task va nella coda locale. | F7 |
 | CPN-010 | attivo | Un task per un progetto presente solo su un'altra macchina collegata va nella coda di quella macchina; se è spenta, parte al ritorno in linea. | Progetto solo sul PC: `#progetto` dal Mac → task nella coda del PC. | F7 |
+| CPN-011 | attivo | Le domande nel Companion nominano la corsia con lo stesso nome della barra dei rami (RAM-003): il ramo della copia principale per la Principale, il ramo o il titolo del lavoro per i worktree, mai «Principale» o `wt-N` al posto del nome mostrato in barra. | Domanda aperta su `main` e su un worktree il cui ramo in barra è `Zoom/scorrimento Design`: le righe del Companion dicono `main` e `Zoom/scorrimento Design`. | F8 |
 
 ## Esclusi
 
@@ -47,3 +49,4 @@
 | 2026-12-28 | CPN-009 | `test/companion-list.test.ts` (scelta della copia). Companion nel browser con dati simulati: `#omp` e `#studio` danno una voce, il task va nella copia locale. Raggruppamento e cartella mancante nella finestra principale da provare sulla Nightly. |
 | 2026-12-28 | CPN-010 | Companion nel browser con dati simulati: il task passa alla finestra principale e nessun file viene scritto qui. Consegna all'altra macchina da provare sulla Nightly con due computer. |
 | — | Tutti | Da provare nell'app sulla Nightly, soprattutto su Windows. |
+| 2026-12-30 | CPN-011 | `test/lane-label.test.ts` (regole di etichetta e `laneLabel` nel bus), `test/companion-attention.test.ts`, `test/prompt-bus.test.ts`, `test/lanes-routing.test.ts` superati; `npm run check` 0 errori. Verifica nella finestra Companion dell'app da fare sulla prossima Nightly. |
