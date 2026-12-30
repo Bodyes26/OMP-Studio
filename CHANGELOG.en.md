@@ -56,6 +56,9 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Remote: Only open branches** — On your phone, a project lists only the branches open in Studio, no longer the archived or closed ones (R-REM-40).
 - **Remote: Projects and new chat** — See active branches and questions at a glance, answer one question at a time above the composer and manage the project queue on its own screen (R-REM-41, R-REM-42, R-REM-43, R-REM-46).
 - **Machines: Fewer connection notices** — When your other computer drops or comes back while you aren't working on it, nothing appears. If it drops during work, only its chat says so after 30 seconds, and the notice goes away when it returns (R-MI-51, IMP-008).
+- **Machines: Incoming commits only in their project** — The notice about commits arriving from the other computer appears only while you are looking at that project. The same goes for merged copies and blocked updates (R-MI-51).
+- **Composer: Commands sorted by use** — When you type `/`, the commands and skills you use most come first, counting your other connected computers too. On a tie, names starting with what you typed win. It works in chat, tasks and the Companion (CMP-090).
+- **Remote: System theme** — On your phone the appearance follows the system's light and dark mode and switches by itself. In Settings › Appearance you can keep it light or dark, or follow Studio's theme (R-REM-48).
 - **Companion: The outcome in one line** — Next to projects to read you see the beginning of the agent's reply instead of the end-of-turn warning. The summary on your phone does the same (CPN-008).
 
 ### Fixed
@@ -93,6 +96,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Machines: Branches that exist only elsewhere** — The full branch list also shows those that exist only on the other computer. They appear in the bar only if open there (RAM-005, RAM-017).
 - **Machines: Deleted branches staying in the list** — If the link drops while a branch changes on the other computer, the branch list now updates by itself on reconnection (RAM-005).
 - **Notifications: Shortcuts blocked after a notice** — After the first notice, Ctrl+Alt+K, Ctrl+Tab and the other global shortcuts stopped responding until restart. They now always work, even with a notice on screen (GRA-025, CMP-080).
+- **Projects: Ctrl+Tab with the pointer on branches** — Ctrl+Tab and the other global shortcuts also respond while a branch card or the `/` and `@` suggestion list is open (TPR-040).
 - **Notifications: Toasts that never went away** — After you closed a notice with the X, the following ones could stay on screen forever. The timer now always restarts.
 - **Machines: Readable errors from the other computer** — When an action fails on the other computer you see the reason instead of “[object Object]” (R-MI-79).
 - **Companion: Each project listed once** — With `#`, a project you have on several computers appears once, as in the project bar, and the task goes to this computer's copy. Moved or deleted folders no longer show up among closed projects (CPN-009).

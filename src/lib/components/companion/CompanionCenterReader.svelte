@@ -30,6 +30,8 @@
 	import { IS_MAC } from '#lib/utils/platform.ts';
 	import { SUGGEST_WIDTH, commandSuggestions, suggestKeyAction } from '#lib/agent/suggestItems.ts';
 	import { STUDIO_SLASH_COMMANDS, mergeCommands } from '#lib/agent/commands.ts';
+	import { commandUses } from '#lib/usage/commandUses.ts';
+	import { refreshCommandUses } from '#lib/usage/loadCommandUses.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { directiveDisplayName } from '#lib/stores/taskDirectives.ts';
 	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
@@ -120,6 +122,8 @@
 		return resolved.changed ? resolved.segments : null;
 	}
 
+	$effect(() => void refreshCommandUses());
+
 	$effect(() => {
 		const trigger = currentTrigger;
 		suggestIndex = 0;
@@ -129,7 +133,8 @@
 		}
 		const query = trigger.query.toLowerCase();
 		if (trigger.kind === '/') {
-			const cmdSuggests = commandSuggestions(replyCommands, trigger.query);
+			void refreshCommandUses();
+			const cmdSuggests = commandSuggestions(replyCommands, trigger.query, commandUses);
 
 			const directiveSuggests: SuggestionItem[] = knownDirectives
 				.filter(

@@ -12,23 +12,35 @@ import type { ReferenceKind } from './referenceSyntax.ts';
 /** Larghezza della palette: deve coincidere con .suggest-panel in SuggestPanel.svelte. */
 export const SUGGEST_WIDTH = 440;
 
-/** Comandi che corrispondono alla query, prima i comandi e poi le skill. */
-export function commandSuggestions(commands: AvailableCommand[], query: string): SuggestionItem[] {
+/**
+ * Comandi che corrispondono alla query (CMP-090). Il nome scritto per intero
+ * viene prima, poi i piu' usati; a parita' chi comincia con la query, i comandi
+ * prima delle skill e infine l'ordine del catalogo.
+ */
+export function commandSuggestions(
+	commands: AvailableCommand[],
+	query: string,
+	uses: (command: AvailableCommand) => number = () => 0
+): SuggestionItem[] {
 	const lower = query.toLowerCase();
-	const matches = commands.filter(
-		(c) =>
-			!lower ||
-			c.name.toLowerCase().includes(lower) ||
-			c.aliases?.some((a) => a.toLowerCase().includes(lower))
-	);
-	return [
-		...matches
-			.filter((c) => c.source !== 'skill')
-			.map((command): SuggestionItem => ({ kind: 'cmd', command, isSkill: false })),
-		...matches
-			.filter((c) => c.source === 'skill')
-			.map((command): SuggestionItem => ({ kind: 'cmd', command, isSkill: true }))
-	];
+	return commands
+		.flatMap((command) => {
+			const names = [command.name, ...(command.aliases ?? [])].map((name) => name.toLowerCase());
+			if (!names.some((name) => name.includes(lower))) return [];
+			return [{
+				command,
+				isSkill: command.source === 'skill',
+				exact: names.includes(lower),
+				starts: names.some((name) => name.startsWith(lower)),
+				uses: uses(command)
+			}];
+		})
+		.sort((a, b) =>
+			Number(b.exact) - Number(a.exact) ||
+			b.uses - a.uses ||
+			Number(b.starts) - Number(a.starts) ||
+			Number(a.isSkill) - Number(b.isSkill))
+		.map(({ command, isSkill }): SuggestionItem => ({ kind: 'cmd', command, isSkill }));
 }
 
 export function fileSuggestions(ranked: RankedFileItem[]): SuggestionItem[] {

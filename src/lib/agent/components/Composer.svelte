@@ -46,6 +46,8 @@
 	import { formatTokens } from '#lib/utils/format.ts';
 	import { invoke, LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import { trackMessage, trackSlash, trackUsage } from '#lib/usage/track.ts';
+	import { commandUses } from '#lib/usage/commandUses.ts';
+	import { refreshCommandUses } from '#lib/usage/loadCommandUses.ts';
 	import type { PathBrowserSelection } from '#lib/stores/pathBrowser.svelte.ts';
 	import { anchoredPopover } from '#lib/anchoredPopover.ts';
 	import { badgeReveal, chatReveal } from '#lib/agent/motion.ts';
@@ -900,6 +902,9 @@ $effect(() => {
 		});
 	}
 
+	// Letti prima della prima `/`: la palette si apre gia' nell'ordine giusto.
+	$effect(() => void refreshCommandUses());
+
 	$effect(() => {
 		const kind = triggerKind;
 		const q = triggerQuery;
@@ -926,7 +931,8 @@ $effect(() => {
 		} else {
 			suggestLoadToken += 1;
 			appliedSuggestQuery = '\u0000';
-			suggestItems = commandSuggestions(allCommands, q);
+			void refreshCommandUses();
+			suggestItems = commandSuggestions(allCommands, q, commandUses);
 			suggestIndex = 0;
 		}
 	});
@@ -1257,6 +1263,7 @@ $effect(() => {
 				!item.isSkill && ['new', 'copy', 'model', 'role', 'thinking'].includes(cmd.name);
 
 			if (isImmediate) {
+				trackSlash(`/${cmd.name}`);
 				editorRef.replaceTrigger(null, currentTrigger);
 				currentTrigger = null;
 				executeImmediateCommand(cmd.name);
@@ -1523,7 +1530,8 @@ $effect(() => {
 		try {
 			const imageRefs: ImageRef[] = [];
 			const photos = attachments.filter(a => a.kind === 'image' && a.base64);
-			const sentDraftWire = segmentsToWireText(editorRef.getSegments(), isSkillCommand, (id, start, end) => {
+			const segments = editorRef.getSegments();
+			const sentDraftWire = segmentsToWireText(segments, isSkillCommand, (id, start, end) => {
 				const image = photos.findIndex(photo => String(photo.id) === String(id));
 				if (image >= 0) imageRefs.push({ image, start, end });
 			});
@@ -1531,7 +1539,15 @@ $effect(() => {
 			// I comandi di Studio passano dal guscio prima di omp; cio' che il
 			// guscio non riconosce (skill, comandi delle estensioni) va a omp.
 			const route = routeComposerSubmit(wireText);
-			if (prepared === undefined && (route.kind === 'studio' || /^\s*\/skill:/i.test(wireText))) trackSlash(wireText);
+			if (prepared === undefined) {
+				if (route.kind === 'studio' || /^\s*\/skill:/i.test(wireText)) trackSlash(wireText);
+				// Le skill citate dentro la frase; quella in testa e' gia' contata.
+				const lead = segments.find((segment) => segment.t !== 'text' || segment.s.trim());
+				for (const segment of segments) {
+					if (segment.t !== 'cmd' || segment === lead || !isSkillCommand(segment.name)) continue;
+					trackSlash(`/skill:${segment.name.replace(/^skill:/, '')}`);
+				}
+			}
 			if (prepared === undefined && route.kind === 'studio' && onSlashCommand?.(route.raw)) {
 				// Il comando consuma solo il testo: allegati e immagini restano per
 				// il prossimo messaggio invece di sparire senza essere mai partiti.

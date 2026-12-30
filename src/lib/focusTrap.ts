@@ -27,7 +27,8 @@ const activeTrapStack: HTMLElement[] = [];
  * - i popover nel top layer che si comportano da superficie, esclusi i tooltip
  *   (che seguono il puntatore e non devono sospendere la tastiera) e quelli
  *   marcati `data-passive`: il mazzo degli avvisi sta nel top layer solo per
- *   essere visto, e ci resta anche vuoto.
+ *   essere visto, e ci resta anche vuoto; il popover di un ramo si apre al solo
+ *   passaggio del puntatore; la palette `@`/`/` lascia i tasti all'editor.
  */
 export function anyModalSurfaceOpen(): boolean {
 	if (typeof document === 'undefined') return false;

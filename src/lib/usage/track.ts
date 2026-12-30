@@ -7,6 +7,7 @@
  */
 import { invoke } from '#lib/backend/ipc.ts';
 import type { UsageFeature, UsageSource } from './catalog.ts';
+import { noteCommandUse } from './commandUses.ts';
 
 const FLUSH_DELAY_MS = 2000;
 
@@ -61,8 +62,11 @@ export function trackMessage(options: UsageOptions & { attachments?: boolean } =
 
 /** Solo il nome del comando: `/btw testo` diventa `/btw`, un percorso non e' un comando. */
 export function trackSlash(raw: string, source?: UsageSource): void {
-	const name = /^\/[a-z][\w:-]{0,40}(?=\s|$)/i.exec(raw.trim())?.[0];
-	if (name) trackUsage('chat_slash', { detail: name.toLowerCase(), source });
+	// Una skill ha fino a 64 caratteri, piu' `skill:`.
+	const name = /^\/[a-z][\w:-]{0,70}(?=\s|$)/i.exec(raw.trim())?.[0];
+	if (!name) return;
+	noteCommandUse(name);
+	trackUsage('chat_slash', { detail: name.toLowerCase(), source });
 }
 
 /** Combinazione normalizzata, senza il carattere scritto nei campi di testo. */

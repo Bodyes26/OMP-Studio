@@ -493,6 +493,12 @@
 		if (!projectStore.ready) return;
 		const peers = linkStore.status.peers.map((peer) => ({ id: peer.id, name: peer.name, online: peer.online }));
 		const outcomes: OutcomeSample[] = [];
+		// Le copie del progetto a schermo: l'esito e' registrato sulla copia
+		// locale anche quando si guarda quella dell'altra macchina (F41).
+		const viewed = untrack(() => {
+			const active = projectStore.activeProject;
+			return new Set<string>(active ? [active, ...projectOrder.copiesOf(active)].map((copy) => copy.id) : []);
+		});
 		for (const [key, outcome] of Object.entries(copySyncStore.outcomes)) {
 			const separator = key.indexOf('|');
 			if (separator < 0) continue;
@@ -510,7 +516,8 @@
 				merged: outcome.merged,
 				journalOnly: outcome.journalOnly,
 				blocked: outcome.blocked,
-				head: outcome.head
+				head: outcome.head,
+				viewed: viewed.has(localId)
 			});
 		}
 		// Solo la caduta di una macchina al lavoro si mostra, nella sua chat

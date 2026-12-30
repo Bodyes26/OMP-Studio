@@ -15,7 +15,7 @@ const pcDown: PresenceSample = { ...pc, online: false };
 
 const outcome = (over: Partial<OutcomeSample> = {}): OutcomeSample => ({
 	machine: 'mac', name: 'MacBook', project: 'omp-studio', advanced: 0,
-	merged: false, journalOnly: false, blocked: [], head: 'abc', ...over
+	merged: false, journalOnly: false, blocked: [], head: 'abc', viewed: true, ...over
 });
 
 function setup() {

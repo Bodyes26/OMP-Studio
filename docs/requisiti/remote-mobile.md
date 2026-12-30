@@ -480,6 +480,10 @@ Modulo della stessa sessione, proposte preselezionate tutte confermate. Prossimo
 | 11, 12, 19 | Spostati nella Coda del progetto | R-REM-46: riordino per trascinamento, annullo una cancellazione, programmo e avvio. |
 | 15, 21 | Mantenuti nello Storico | R-REM-47: la lettura non cambia sessione; la ripresa esplicita usa la Principale libera o un nuovo worktree. |
 
+**R-REM-48 — Tema del sistema (2026-12-30).** Attivo. Fonte: «Studio remote possiamo far seguire il tema di sistema invece che sempre scuro?». L'aspetto predefinito è «Sistema» e segue chiaro e scuro del telefono mentre l'app è aperta; «Chiaro», «Scuro» e «Studio» restano scelte esplicite. Le tinte sono quelle di Studio. Sostituisce «tema di Studio» come predefinito. Scenario: telefono chiaro e Studio scuro, Remote è chiaro; passando il telefono a scuro cambia senza riaprirla.
+
+**Verifica R-REM-48, 2026-12-30.** PWA di produzione in Chrome a 320 px, relay locale e macchina simulata con Studio scuro: chiara col sistema chiaro, scura al cambio senza ricaricare, di nuovo chiara riaprendola; «Studio» torna scura. `relay/web/test/appearance.test.ts`. Da provare sul telefono reale.
+
 **Verifica del 2026-12-29.** PWA di produzione in Chrome, relay locale con macchina simulata, non un collegamento a Studio desktop. Prove visive locali in `ricerca/remote-qa/v3-*.png`; esiti per singola voce nella specifica Remote V3.
 
 - R-REM-41/42: a 320 e 390 px ho aperto due progetti insieme, espanso i rami fermi, recuperato due bozze diverse e inviato solo dopo il secondo tocco, dopo la scelta del progetto. Restano da verificare insieme più macchine con una spenta e le bozze fra rami.

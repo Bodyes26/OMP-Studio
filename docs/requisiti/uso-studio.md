@@ -33,6 +33,8 @@ Questo registro riguarda le funzioni di Studio. I consumi dei modelli (token, co
 - Compattare una chat o creare un progetto dal telefono conta sia come azione da telefono sia, nella finestra, come la funzione eseguita.
 - L'uso del terminale di omp non si vede: Studio lo ospita e non lo interpreta.
 
+- Dal 2026-12-30 gli usi dei comandi ordinano anche la palette `/` (CMP-090). Contano pure le skill citate dentro una frase, i comandi immediati scelti dalla palette e le skill inviate dal Companion.
+
 ## Verifica
 
 | Data | ID | Scenario eseguito ed esito |

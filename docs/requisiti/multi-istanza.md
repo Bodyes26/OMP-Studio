@@ -75,6 +75,8 @@ Citazioni dell'utente dalla discussione del 2026-11-12:
 
 - **F40 — Toast di presenza (2026-12-29):** «dobbiamo assolutamente rivedere i toast che compaiono quando l'altra macchina è in linea o salta perché sono fastidiosi e restano fermi». Nel modulo della stessa sessione: per le macchine inattive «Nessun toast: rimuovo questa parte di R-MI-51».
 
+- **F41 — Toast dei commit solo nel progetto (2026-12-30):** «toast del commit da macbook air mi è arrivato mentre ero su un progetto solo sul windows […] deve vedersi solo se sono nel progetto studio non fuori».
+
 Le sei strade valutate sono illustrate in `proto/multi-istanza-strade.html` (locale, fuori da git): è materiale di discussione, non un'anteprima di interfaccia approvata. F16 autorizza l'implementazione diretta dell'interfaccia secondo le convenzioni di Studio, senza un'ulteriore approvazione su anteprima.
 
 ## Stato dei requisiti
@@ -717,6 +719,8 @@ Sulla tessera di un progetto su più macchine le frecce del glifo si animano men
 **Fonti:** F31.
 
 **Precisazione (2026-12-29, F40):** sostituisce la parte sulla presenza. Una macchina inattiva che cade o torna in linea non produce avvisi: lo stato si legge nella barra di stato, nelle schede e nel composer. Se cade mentre un agente ci lavora, l'avviso compare solo nelle chat di quella macchina, dopo 30 secondi di assenza, con «Cambia macchina»; sparisce al ritorno, senza un avviso di ritorno, e si può chiudere (IMP-008).
+
+**Precisazione (2026-12-30, F41):** gli esiti delle copie (commit arrivati, copie unite, avanzamento bloccato) si mostrano solo se il progetto è a schermo, da una qualunque delle sue copie. Fuori dal progetto si considerano già annunciati: tornandoci non compaiono in ritardo.
 
 Studio mostra un avviso breve, non bloccante, quando: arrivano commit dall'altra macchina e la copia avanza («3 commit arrivati dal Mac»); l'unione del diario di R-MI-48 è avvenuta; un avanzamento resta bloccato e perché (agente al lavoro, file in conflitto, file non salvati). Lo stesso evento non si ripete finché lo stato non cambia; all'avvio non si annuncia nulla di già noto. Aspetto e tempi: GRA-025.
 

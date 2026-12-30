@@ -287,6 +287,7 @@ export async function sendConversationToSession(
 		if (result === 'empty') {
 			throw new CompanionConversationError('failed', m.l10n_lab_remote_message_empty_rejected());
 		}
+		if (/^\/skill:/i.test(trimmed)) trackSlash(trimmed, 'companion');
 		trackMessage({ source: 'companion', attachments: images.length > 0, projectPath: project.canonicalProjectPath });
 	} catch (err) {
 		if (err instanceof CompanionConversationError) {

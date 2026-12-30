@@ -92,7 +92,7 @@ Fonte comune: utente, 2026-11-18, «su un progetto multi-istanza il ctrl tab non
 
 | ID | Fonte | Requisito e scenario concreto |
 |---|---|---|
-| TPR-040 | 2026-11-18, vedi sopra | `Ctrl+Tab` e `Ctrl+Alt+←/→` (senza corsie) scorrono le tessere mostrate in barra: un progetto su più macchine conta una volta sola e si apre sulla copia scelta da R-MI-24. Scenario: barra A, B (su Windows e Mac), C; da A, `Ctrl+Tab` porta a B, il successivo a C. |
+| TPR-040 | 2026-11-18, vedi sopra | `Ctrl+Tab` e `Ctrl+Alt+←/→` (senza corsie) scorrono le tessere mostrate in barra: un progetto su più macchine conta una volta sola e si apre sulla copia scelta da R-MI-24. Scenario: barra A, B (su Windows e Mac), C; da A, `Ctrl+Tab` porta a B, il successivo a C. Precisato il 2026-12-30 («ctrl+tab non funziona più»): non lo bloccano gli avvisi, il riquadro di un ramo aperto dal puntatore e la palette `/` o `@`; restano a bloccarlo dialoghi e menu. |
 | TPR-041 | 2026-11-18, vedi sopra | `Ctrl+Shift+Tab` (Cmd+Shift+Tab su Mac) passa al progetto precedente, anche dal composer, dal terminale e dall'anteprima (ANT-012). Il ciclo delle corsie lascia questa combinazione e resta su `Ctrl+Alt+←/→`. Scenario: da C, `Ctrl+Shift+Tab` porta a B. |
 | TPR-042 | 2026-11-18, vedi sopra | `Ctrl+1` … `Ctrl+8` (Cmd su Mac) aprono la tessera in quella posizione; `Ctrl+9` l'ultima. Tenendo premuto solo il modificatore per circa 0,8 s compare il numero sopra le prime nove tessere; qualsiasi altro tasto, clic, rilascio o perdita del fuoco lo annulla, e con AltGr (Ctrl+Alt) non compare. Il salto non aspetta i numeri. La tessera dei file esterni non è numerata. Scenario: tenere Ctrl, leggere 3 sulla terza tessera, premere 3: si apre quel progetto. |
 

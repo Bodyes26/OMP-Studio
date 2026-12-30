@@ -56,6 +56,9 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Remote: Solo i rami aperti** — Sul telefono l'elenco di un progetto mostra solo i rami aperti in Studio, non più quelli archiviati o chiusi (R-REM-40).
 - **Remote: Progetti e nuova chat** — Vedi subito i rami attivi e le domande, rispondi un passo alla volta sopra il campo di scrittura e gestisci la coda del progetto in una schermata dedicata (R-REM-41, R-REM-42, R-REM-43, R-REM-46).
 - **Macchine: Meno avvisi di connessione** — Se l'altro computer cade o torna in linea mentre non ci lavori, non compare più nulla. Se cade durante un lavoro, lo dice solo la sua chat dopo 30 secondi, e l'avviso sparisce quando torna (R-MI-51, IMP-008).
+- **Macchine: Commit in arrivo solo nel loro progetto** — L'avviso dei commit arrivati dall'altro computer compare solo se stai guardando quel progetto. Lo stesso vale per copie unite e aggiornamenti bloccati (R-MI-51).
+- **Composer: Comandi in ordine d'uso** — Scrivendo `/` trovi prima i comandi e le skill che usi di più, contando anche gli altri computer collegati. A parità viene prima chi comincia con le lettere scritte. Vale in chat, nei task e nel Companion (CMP-090).
+- **Remote: Tema del sistema** — Sul telefono l'aspetto segue chiaro e scuro del sistema e cambia da solo. In Impostazioni › Aspetto puoi fissarlo chiaro o scuro, oppure seguire il tema di Studio (R-REM-48).
 - **Companion: L'esito in una riga** — Accanto ai progetti da leggere vedi l'inizio della risposta dell'agente, non più l'avviso di fine turno. Vale anche per il riepilogo sul telefono (CPN-008).
 
 ### Fixed
@@ -93,6 +96,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Macchine: Rami presenti solo altrove** — L'elenco completo dei rami mostra anche quelli che esistono solo sull'altro computer. In barra compaiono solo se là sono aperti (RAM-005, RAM-017).
 - **Macchine: Rami eliminati che restavano in elenco** — Se il collegamento cade mentre un ramo cambia sull'altro computer, alla riconnessione l'elenco dei rami si aggiorna da solo (RAM-005).
 - **Notifiche: Scorciatoie bloccate dopo un avviso** — Dopo il primo avviso Ctrl+Alt+K, Ctrl+Tab e le altre scorciatoie globali smettevano di rispondere fino al riavvio. Ora funzionano sempre, anche con un avviso a schermo (GRA-025, CMP-080).
+- **Progetti: Ctrl+Tab col puntatore sui rami** — Ctrl+Tab e le altre scorciatoie globali rispondono anche mentre è aperto il riquadro di un ramo o l'elenco dei suggerimenti con `/` e `@` (TPR-040).
 - **Notifiche: Toast che non sparivano** — Se chiudevi un avviso con la X, quelli dopo potevano restare a schermo per sempre. Ora il tempo riparte sempre.
 - **Macchine: Errori leggibili dall'altro computer** — Quando un'azione non riesce sull'altro computer vedi il motivo, non più «[object Object]» (R-MI-79).
 - **Companion: Ogni progetto una volta sola** — Con `#` un progetto presente su più computer compare una volta, come nella barra, e il task va nella copia di questo computer. Le cartelle spostate o cancellate non compaiono più fra i progetti chiusi (CPN-009).

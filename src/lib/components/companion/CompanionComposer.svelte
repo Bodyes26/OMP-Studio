@@ -49,6 +49,8 @@
 	import { referenceSuggestions } from '#lib/agent/referencePalette.ts';
 	import { projectStore } from '#lib/stores/projects.svelte.ts';
 	import { SUGGEST_WIDTH, commandSuggestions, suggestKeyAction } from '#lib/agent/suggestItems.ts';
+	import { commandUses } from '#lib/usage/commandUses.ts';
+	import { refreshCommandUses } from '#lib/usage/loadCommandUses.ts';
 	import { matchesLooseQuery } from '#lib/looseSearch.ts';
 	import { resolvePastedTokens } from '#lib/companion/pasteTokens.ts';
 	import { fileDrop } from '#lib/ui/fileDrop.ts';
@@ -148,6 +150,8 @@
 	const fileNeedsProject = $derived(currentTrigger?.kind === '@' && !fileProjectPath);
 	const panelVisible = $derived(currentTrigger !== null && (suggestItems.length > 0 || fileNeedsProject));
 
+	$effect(() => void refreshCommandUses());
+
 	$effect(() => {
 		const trigger = currentTrigger;
 		suggestIndex = 0;
@@ -175,8 +179,9 @@
 					!query || d.label.toLowerCase().includes(query) || d.value.toLowerCase().includes(query)
 				)
 				.map((d: CompanionSuggestSources['directives'][number]): SuggestionItem => ({ kind: 'directive', ...d }));
+			void refreshCommandUses();
 			const cmdItems: SuggestionItem[] = sources.commands
-				? commandSuggestions(sources.commands, trigger.query)
+				? commandSuggestions(sources.commands, trigger.query, commandUses)
 				: [];
 			suggestItems = [...directiveItems, ...cmdItems];
 		} else if (trigger.kind === '!') {

@@ -158,6 +158,14 @@
 		const el = listEl.querySelector(`[data-index="${selectedIndex}"]`) as HTMLElement | null;
 		el?.scrollIntoView({ block: 'nearest' });
 	});
+
+	/** In ordine d'uso comandi e skill si alternano: un titolo solo, li distingue l'icona. */
+	function commandsHeader(): string {
+		const skills = items.some((item: SuggestionItem) => item.kind === 'cmd' && item.isSkill);
+		const plain = items.some((item: SuggestionItem) => item.kind === 'cmd' && !item.isSkill);
+		if (skills && plain) return m.chat_v2_composer_commands_and_skills();
+		return skills ? m.chat_v2_composer_skills() : m.chat_v2_composer_commands();
+	}
 </script>
 
 {#snippet namedRow(
@@ -233,6 +241,7 @@
 <div
 	class="suggest-panel"
 	popover="manual"
+	data-passive
 	use:anchoredAtCaret={{ anchor: anchorEl, openBelow, left, bottom, top }}
 >
 	<div bind:this={listEl} class="suggest-list" role={items.length ? 'listbox' : 'status'} tabindex="-1">
@@ -255,12 +264,8 @@
 							? m.chat_v2_composer_recent_files()
 							: m.chat_v2_composer_project_files()}
 					</div>
-				{:else if item.kind === 'cmd' && (!prev || (prev.kind === 'cmd' && prev.isSkill !== item.isSkill))}
-					<div class="section-header">
-						{item.isSkill
-							? m.chat_v2_composer_skills()
-							: m.chat_v2_composer_commands()}
-					</div>
+				{:else if item.kind === 'cmd' && prev?.kind !== 'cmd'}
+					<div class="section-header">{commandsHeader()}</div>
 				{:else if item.kind === 'reference' && (!prev || prev.kind !== 'reference' || prev.category !== item.category)}
 					<div class="section-header">{REFERENCE_HEADERS[item.category as ReferenceKind]()}</div>
 				{:else if item.kind !== 'file' && item.kind !== 'cmd' && item.kind !== 'reference' && (!prev || prev.kind !== item.kind)}

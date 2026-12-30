@@ -3298,6 +3298,7 @@
   "chat_v2_composer_recent_files": "Recenti",
   "chat_v2_composer_project_files": "File del progetto",
   "chat_v2_composer_commands": "Comandi",
+  "chat_v2_composer_commands_and_skills": "Comandi e skill",
   "chat_v2_composer_skills": "Skill",
   "chat_v2_composer_immediate": "immediato",
   "chat_v2_composer_no_commands": "Nessun comando per “{query}”",

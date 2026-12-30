@@ -174,10 +174,10 @@
 					<h3 class="section-title">{label}</h3>
 					<div class="appearance" role="group" aria-label={label}>
 						{#if theme}
-							{#each ['studio', 'dark', 'light'] as mode}
+							{#each ['system', 'light', 'dark', 'studio'] as mode}
 								<button type="button" aria-pressed={appearance.mode === mode}
 									onclick={() => appearance.mode = mode as typeof appearance.mode}>
-									{mode === 'studio' ? 'Studio' : mode === 'dark' ? t('appearanceDark') : t('appearanceLight')}
+									{mode === 'system' ? t('appearanceSystem') : mode === 'studio' ? 'Studio' : mode === 'dark' ? t('appearanceDark') : t('appearanceLight')}
 								</button>
 							{/each}
 						{:else}

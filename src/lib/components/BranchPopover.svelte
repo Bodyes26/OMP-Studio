@@ -53,6 +53,7 @@
 <div
 	bind:this={root}
 	popover="manual"
+	data-passive
 	class="branch-popover"
 	role="group"
 	aria-label={name}

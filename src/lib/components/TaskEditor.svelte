@@ -72,6 +72,7 @@
 		isSkillName,
 		suggestKeyAction
 	} from '#lib/agent/suggestItems.ts';
+	import { commandUses } from '#lib/usage/commandUses.ts';
 	import { rvLift } from '#lib/agent/motion.ts';
 	import { fileDrop } from '#lib/ui/fileDrop.ts';
 	import { resolveContextWindow } from '#lib/agent/contextReport.ts';
@@ -969,7 +970,7 @@
 			if (session && session.availableCommands.length === 0) void loadAvailableCommands();
 			suggestItems = [
 				...directiveSuggestions(availableDirectives, options.directives, query),
-				...commandSuggestions(allCommands, query)
+				...commandSuggestions(allCommands, query, commandUses)
 			];
 			suggestIndex = 0;
 			return;

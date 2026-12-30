@@ -38,6 +38,8 @@ export interface OutcomeSample {
 	blocked: Array<{ branch: string; reason: string; behind: number }>;
 	/** Cima locale dopo il giro: due lotti da 3 commit sono due eventi. */
 	head: string | null;
+	/** Il progetto e' quello a schermo, da una qualunque delle sue copie. */
+	viewed: boolean;
 }
 
 export interface MachineAlertsState {
@@ -94,12 +96,18 @@ function presenceAlerts(state: MachineAlertsState, machines: readonly PresenceSa
  * anche «N commit arrivati». I commit che l'unione ha portato sono impliciti
  * nell'unione, e due avvisi in fila per lo stesso evento erano rumore
  * (S3-link-front-20).
+ *
+ * Fuori dal suo progetto un esito non si mostra, ma risulta comunque gia'
+ * emesso: tornando sul progetto non compare in ritardo (F41).
  */
 function outcomeAlerts(state: MachineAlertsState, outcomes: readonly OutcomeSample[]): MachineAlert[] {
 	const alerts: MachineAlert[] = [];
 	// Senza il primo campione non si conosce il passato: si registra e basta.
 	if (!state.initialized) return alerts;
 	for (const outcome of outcomes) {
+		const announce = (alert: MachineAlert) => {
+			if (outcome.viewed) alerts.push(alert);
+		};
 		const signature = `${outcome.advanced}|${outcome.head ?? ''}`;
 		if (outcome.merged) {
 			// Un'unione senza conflitti si annuncia come «Copie unite»; quando i
@@ -108,7 +116,7 @@ function outcomeAlerts(state: MachineAlertsState, outcomes: readonly OutcomeSamp
 			const key = `${outcome.journalOnly ? 'journal' : 'merged'}|${outcome.project}|${outcome.machine}`;
 			if (state.emitted[key] !== signature) {
 				state.emitted[key] = signature;
-				alerts.push({
+				announce({
 					kind: outcome.journalOnly ? 'journal' : 'merged',
 					machine: outcome.machine, name: outcome.name, project: outcome.project
 				});
@@ -120,7 +128,7 @@ function outcomeAlerts(state: MachineAlertsState, outcomes: readonly OutcomeSamp
 			const key = `advanced|${outcome.project}|${outcome.machine}`;
 			if (state.emitted[key] !== signature) {
 				state.emitted[key] = signature;
-				alerts.push({
+				announce({
 					kind: 'advanced', machine: outcome.machine, name: outcome.name,
 					project: outcome.project, count: outcome.advanced
 				});
@@ -131,7 +139,7 @@ function outcomeAlerts(state: MachineAlertsState, outcomes: readonly OutcomeSamp
 			const signature = `${blocked.reason}|${blocked.behind}`;
 			if (state.emitted[key] !== signature) {
 				state.emitted[key] = signature;
-				alerts.push({
+				announce({
 					kind: 'blocked', machine: outcome.machine, name: outcome.name,
 					project: outcome.project, reason: blocked.reason, count: blocked.behind
 				});

@@ -18,7 +18,7 @@ const pc: PresenceSample = { id: 'pc', name: 'PC', online: true };
 
 const outcome = (over: Partial<OutcomeSample> = {}): OutcomeSample => ({
 	machine: 'mac', name: 'MacBook', project: 'omp-studio', advanced: 0,
-	merged: false, journalOnly: false, blocked: [], head: 'abc', ...over
+	merged: false, journalOnly: false, blocked: [], head: 'abc', viewed: true, ...over
 });
 
 describe('Avvisi delle macchine (R-MI-51)', () => {
@@ -27,6 +27,24 @@ describe('Avvisi delle macchine (R-MI-51)', () => {
 		assert.deepEqual(first.alerts, [], 'nessun avviso per lo stato iniziale');
 		const second = reduceMachineAlerts(first.state, { machines: [mac, pc], outcomes: [] });
 		assert.deepEqual(second.alerts, [], 'nemmeno al secondo campione, se non cambia nulla');
+	});
+
+	it('un esito fuori dal suo progetto non si mostra, nemmeno in ritardo tornandoci (F41)', () => {
+		const start = reduceMachineAlerts(emptyAlertsState(), { machines: [mac], outcomes: [] }).state;
+		const events: Partial<OutcomeSample>[] = [
+			{ advanced: 3 },
+			{ advanced: 3, merged: true },
+			{ blocked: [{ branch: 'main', reason: 'busy', behind: 2 }] }
+		];
+		for (const event of events) {
+			const away = reduceMachineAlerts(start, { machines: [mac], outcomes: [outcome({ ...event, viewed: false })] });
+			assert.deepEqual(away.alerts, []);
+			const back = reduceMachineAlerts(away.state, { machines: [mac], outcomes: [outcome(event)] });
+			assert.deepEqual(back.alerts, []);
+		}
+		const away = reduceMachineAlerts(start, { machines: [mac], outcomes: [outcome({ advanced: 3, viewed: false })] });
+		const next = reduceMachineAlerts(away.state, { machines: [mac], outcomes: [outcome({ advanced: 1, head: 'def' })] });
+		assert.equal(next.alerts.length, 1, 'i commit arrivati dopo il ritorno si annunciano');
 	});
 
 	it('la macchina che cade e torna produce un avviso per ciascun cambio, non a ogni giro', () => {
