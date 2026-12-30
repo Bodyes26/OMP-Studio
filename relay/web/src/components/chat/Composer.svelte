@@ -51,6 +51,7 @@
 		statusText = null,
 		subagentCount = 0,
 		canSaveTask = false,
+		attentionOpen = false,
 		onOpenSteps,
 		onNotice,
 		onOpenImage,
@@ -81,6 +82,8 @@
 		subagentCount?: number;
 		/** La macchina accetta lavori in coda: abilita «Salva come lavoro». */
 		canSaveTask?: boolean;
+		/** C'e' una domanda aperta nel pannello sopra il campo: il testo vale come risposta. */
+		attentionOpen?: boolean;
 		onOpenSteps?: () => void;
 		onNotice?: (variant: 'info' | 'warning' | 'error', message: string) => void;
 		onOpenImage?: (url: string, mimeType?: string) => void;
@@ -150,6 +153,7 @@
 
 	const placeholder = $derived.by(() => {
 		if (disabled) return disabledReason ?? t('composerDisabled');
+		if (attentionOpen) return t('composerPlaceholderAnswer');
 		if (isWorking) return whileBusy === 'follow_up' ? t('composerPlaceholderQueued') : t('composerPlaceholderSteer');
 		return t('chatInputPlaceholder');
 	});

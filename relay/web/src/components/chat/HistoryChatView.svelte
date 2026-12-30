@@ -5,12 +5,13 @@
 -->
 <script lang="ts">
 	import type { HistoryChatRoute } from '../../navigation.svelte.ts';
-	import type { RemoteChatMessage, RemoteChatPage } from '../../../../src/protocol.ts';
+	import type { Feature, RemoteChatMessage, RemoteChatPage } from '../../../../src/protocol.ts';
 	import { t } from '../../i18n.ts';
 	import { connection } from '../../connection.svelte.ts';
 	import { navigation } from '../../navigation.svelte.ts';
 	import Transcript from './Transcript.svelte';
 	import { IconClose } from '../../icons.ts';
+	import { getLaneStatus } from '../../projectHelpers.ts';
 	import { PreviewStore, setPreviewContext } from '../../preview.svelte.ts';
 	import PreviewSurface from './PreviewSurface.svelte';
 
@@ -25,6 +26,8 @@
 	let activeImageModal = $state<{ url: string; mimeType?: string } | null>(null);
 	let imageDialogEl = $state<HTMLDialogElement | null>(null);
 	let expandPreview = $state(false);
+	let resuming = $state(false);
+	let resumeError = $state<string | null>(null);
 
 	const preview = new PreviewStore();
 	setPreviewContext(preview);
@@ -56,10 +59,67 @@
 	}
 
 	const host = $derived(connection.hosts.find((h) => h.id === route.hostId));
+	const hostName = $derived(host?.name ?? '');
+	const hostOnline = $derived(Boolean(host?.online));
+	const hostFeatures = $derived<Feature[]>(host?.features ?? []);
 	const hostState = $derived(connection.hostStates[route.hostId]?.state);
 	const project = $derived(
 		hostState?.projects.find((p) => p.id === route.projectId)
 	);
+	const mainLane = $derived(project?.lanes.find((lane) => lane.id === 'main'));
+	const mainStatus = $derived(
+		project && mainLane ? getLaneStatus(project, mainLane) : 'idle'
+	);
+	// Stessa regola del prototipo e dell'host: una Principale in attesa o al
+	// lavoro non si interrompe, la sessione riparte in un nuovo worktree.
+	const mainFree = $derived(Boolean(mainLane) && mainStatus === 'idle');
+	const supportsResume = $derived(hostFeatures.includes('resume_session'));
+	const resumeReason = $derived.by(() => {
+		if (!hostOnline) return t('historyResumeOffline', { machine: hostName });
+		if (!project) return t('historyResumeUnavailable');
+		if (mainFree) return t('historyResumeMain', { machine: hostName });
+		return mainStatus === 'question'
+			? t('historyResumeMainQuestion', { machine: hostName })
+			: t('historyResumeMainWorking', { machine: hostName });
+	});
+	const resumeLabel = $derived(
+		hostOnline && project && !mainFree
+			? t('historyResumeWorktreeAction')
+			: t('historyResumeMainAction')
+	);
+	const resumeDisabled = $derived(
+		!hostOnline || !project || resuming
+	);
+
+	function messageOf(err: unknown, fallback: string): string {
+		if (err instanceof Error && err.message) return err.message;
+		const message = (err as { message?: unknown } | null)?.message;
+		return typeof message === 'string' && message ? message : fallback;
+	}
+
+	async function handleResume() {
+		if (resumeDisabled || !supportsResume) return;
+		resuming = true;
+		resumeError = null;
+		try {
+			const res = (await connection.sendCommand(route.hostId, {
+				kind: 'resume_session',
+				projectId: route.projectId,
+				sessionId: route.sessionId
+			})) as { laneId?: string } | undefined;
+			const laneId = typeof res?.laneId === 'string' ? res.laneId : '';
+			if (!laneId) throw new Error(t('historyResumeFailed'));
+			navigation.openChat({
+				hostId: route.hostId,
+				projectId: route.projectId,
+				laneId
+			});
+		} catch (err) {
+			resumeError = messageOf(err, t('historyResumeFailed'));
+		} finally {
+			resuming = false;
+		}
+	}
 
 	async function loadHistoryInitial() {
 		const gen = ++activeGeneration;
@@ -168,6 +228,12 @@
 		</div>
 	{/if}
 
+	{#if resumeError}
+		<div class="chat-error-banner" role="alert">
+			<span>{resumeError}</span>
+		</div>
+	{/if}
+
 	<div class="history-content-split" class:expanded={expandPreview && preview.isOpen}>
 		<div class="history-stream-column">
 			<main class="chat-main">
@@ -192,13 +258,28 @@
 				{/if}
 			</main>
 
-			<!-- Footer in sola lettura: nessun composer -->
-			<footer class="history-footer safe-bottom">
+			<!-- Piede in sola lettura: la ripresa esplicita e' l'unica azione -->
+			<footer class="history-footer">
 				<div class="footer-inner readable">
-					<div class="readonly-banner">
-						<span class="readonly-tag">{t('readOnlyBadge')}</span>
-						<span class="readonly-desc">{t('archivedSessionBanner')}</span>
-					</div>
+					{#if supportsResume}
+						<div class="resume-bar">
+							<span class="resume-why">{resumeReason}</span>
+							<button
+								type="button"
+								class="ui-button ui-button-primary resume-btn"
+								disabled={resumeDisabled}
+								aria-busy={resuming}
+								onclick={handleResume}
+							>
+								{resuming ? t('historyResuming') : resumeLabel}
+							</button>
+						</div>
+					{:else}
+						<div class="readonly-banner">
+							<span class="readonly-tag">{t('readOnlyBadge')}</span>
+							<span class="readonly-desc">{t('archivedSessionBanner')}</span>
+						</div>
+					{/if}
 				</div>
 			</footer>
 		</div>
@@ -373,6 +454,7 @@
 		color: var(--danger);
 		font-size: var(--text-xs);
 		border-bottom: 1px solid color-mix(in oklch, var(--danger) 25%, transparent);
+		overflow-wrap: anywhere;
 	}
 
 	.chat-error-banner.warn {
@@ -382,14 +464,39 @@
 	}
 
 	.history-footer {
+		flex-shrink: 0;
 		background: var(--bg-raised);
 		border-top: 1px solid var(--line);
-		padding: 10px 16px;
+		padding: 10px 16px max(10px, var(--safe-bottom, 0px));
 	}
 
 	.footer-inner.readable {
+		width: 100%;
 		max-width: 720px;
 		margin: 0 auto;
+	}
+
+	.resume-bar {
+		display: flex;
+		flex-direction: column;
+		align-items: stretch;
+		gap: 8px;
+		text-align: center;
+	}
+
+	.resume-why {
+		font-size: var(--text-xs);
+		line-height: 1.45;
+		color: var(--ink-muted);
+		overflow-wrap: anywhere;
+	}
+
+	.resume-btn {
+		width: 100%;
+		min-height: 44px;
+		padding: 6px 16px;
+		line-height: 1.35;
+		white-space: normal;
 	}
 
 	.readonly-banner {
@@ -398,6 +505,7 @@
 		gap: 8px;
 		font-size: var(--text-xs);
 		color: var(--ink-muted);
+		flex-wrap: wrap;
 	}
 
 	.readonly-tag {

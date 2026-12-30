@@ -9,7 +9,7 @@
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { MachineFeedbackStore } from '../src/lib/stores/machineFeedback.svelte.ts';
+import { MachineFeedbackStore, QUEUE_LATE_MS } from '../src/lib/stores/machineFeedback.svelte.ts';
 
 /** Lo stato interno, quello che le viste leggono: `private` vale solo per i tipi. */
 function entriesOf(store: MachineFeedbackStore): unknown[] {
@@ -101,6 +101,37 @@ describe('Riscontro delle operazioni remote (IMP-006)', () => {
 		store.release(prompt);
 		store.release(prompt);
 		assert.equal(store.latestForWork('p1', 'mac'), null);
+	});
+
+	it('una coda confermata in tempo non si annuncia e non copre la riga precedente', (t) => {
+		const git = store.begin({ kind: 'git', machineId: 'mac', projectId: 'p1' });
+		store.setQueuePending({ t1: { machineId: 'mac', projectId: 'p1' } });
+		assert.equal(store.latestForWork('p1', 'mac')?.id, git);
+		assert.equal(store.activeFor('mac').length, 2, 'il pannello delle macchine la vede');
+
+		t.mock.timers.tick(1_000);
+		store.setQueuePending({}, { t1: Date.now() });
+		assert.equal(store.latestFor('mac')?.phase, 'confirmed');
+		t.mock.timers.tick(QUEUE_LATE_MS);
+		assert.equal(store.latestForWork('p1', 'mac')?.id, git);
+	});
+
+	it('una coda in ritardo si annuncia e tace alla conferma', (t) => {
+		store.setQueuePending({ t1: { machineId: 'mac', projectId: 'p1' } });
+		t.mock.timers.tick(QUEUE_LATE_MS - 1);
+		assert.equal(store.latestForWork('p1', 'mac'), null);
+		t.mock.timers.tick(1);
+		assert.equal(store.latestForWork('p1', 'mac')?.late, true);
+
+		store.setQueuePending({}, { t1: Date.now() });
+		assert.equal(store.latestForWork('p1', 'mac'), null);
+	});
+
+	it('un errore della coda si annuncia subito', () => {
+		const id = store.begin({ kind: 'queue', machineId: 'mac', projectId: 'p1' });
+		assert.equal(store.latestForWork('p1', 'mac'), null);
+		store.fail(id, 'macchina spenta');
+		assert.equal(store.latestForWork('p1', 'mac')?.phase, 'failed');
 	});
 
 	it('un errore non scade come una conferma', (t) => {

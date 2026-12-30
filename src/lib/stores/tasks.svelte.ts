@@ -1927,8 +1927,8 @@ class TaskStore {
 		if (target) this.moveTask(id, target.id);
 	}
 
-	moveTaskToIndex(id: string, toIndex: number) {
-		const source = this.taskById(id);
+	moveTaskToIndex(id: string, toIndex: number, projectPath?: string) {
+		const source = this.findTask(id, projectPath);
 		if (!source) return;
 		const ordered = this.tasksFor(source.projectPath).filter((task) => task.status === 'queued');
 		const from = ordered.findIndex((task) => task.id === id);

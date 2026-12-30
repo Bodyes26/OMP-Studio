@@ -25,14 +25,16 @@ const activeTrapStack: HTMLElement[] = [];
  * - il top layer dei `<dialog[open]>` (Dialog.svelte e ogni dialog nativo);
  * - lo stack di focusTrap (palette, cassetti, menu che intrappolano il fuoco);
  * - i popover nel top layer che si comportano da superficie, esclusi i tooltip
- *   (che seguono il puntatore e non devono sospendere la tastiera).
+ *   (che seguono il puntatore e non devono sospendere la tastiera) e quelli
+ *   marcati `data-passive`: il mazzo degli avvisi sta nel top layer solo per
+ *   essere visto, e ci resta anche vuoto.
  */
 export function anyModalSurfaceOpen(): boolean {
 	if (typeof document === 'undefined') return false;
 	if (activeTrapStack.length > 0) return true;
 	if (document.querySelector('dialog[open]') !== null) return true;
 	for (const el of document.querySelectorAll<HTMLElement>('[popover]')) {
-		if (el.getAttribute('role') === 'tooltip') continue;
+		if (el.getAttribute('role') === 'tooltip' || el.hasAttribute('data-passive')) continue;
 		// `:popover-open` e' l'unico modo per sapere se e' mostrato: non ha
 		// un attributo ne' una classe propri.
 		try {

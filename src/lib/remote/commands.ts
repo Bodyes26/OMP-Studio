@@ -142,6 +142,12 @@ export interface RemoteTaskPatch {
  * `handleRemoteCommand` prima di chiamarle.
  */
 export interface RemoteCommandExecutor {
+	resumeSession: (projectId: string, sessionId: string) => Promise<{ laneId: string }>;
+	design: (
+		path: string,
+		command: Extract<RemoteCommand, { kind: 'list_designs' | 'design_boards' | 'design_html' | 'design_feedback' }>,
+		check: () => Promise<void>
+	) => Promise<RemoteCommandData['list_designs' | 'design_boards' | 'design_html' | 'design_feedback']>;
 	runTask: (
 		projectId: string,
 		taskId: string,
@@ -285,7 +291,8 @@ export interface CommandTaskInfo {
 export interface CommandContext {
 	isEnabled: () => boolean;
 	findProject: (id: string) => CommandProjectInfo | undefined;
-	findTask: (id: string) => CommandTaskInfo | undefined;
+	/** Il task nella coda di `project`: lo stesso id vive anche negli specchi delle altre macchine. */
+	findTask: (id: string, project: CommandProjectInfo) => CommandTaskInfo | undefined;
 	/** Nome leggibile di una macchina collegata, per i messaggi d'errore. */
 	machineName?: (machineId: string) => string | undefined;
 	/** Id di questa macchina nel collegamento fra computer (per i suoi lavori). */
@@ -338,8 +345,26 @@ export function taskBelongsToProject(
 	return false;
 }
 
+/**
+ * Task di un comando nella coda del progetto indicato. Una coda condivisa fra
+ * computer tiene lo stesso id anche nello specchio dell'altra macchina: cercare
+ * solo per id poteva trovare quello e rifiutare l'avvio. Il ripiego serve al
+ * messaggio d'errore («non e' di questo progetto» invece di «non trovato»).
+ */
+export function findCommandTask(id: string, project: CommandProjectInfo): CommandTaskInfo | undefined {
+	const scoped = project.canonicalProjectPath
+		? taskStore.taskInProject(project.canonicalProjectPath, id)
+		: undefined;
+	return scoped ?? taskStore.taskById(id);
+}
+
 // Etichette risolte a ogni uso: la lingua cambia a runtime senza ricaricare la WebView.
 const ACTION_LABEL_KEYS: Record<RemoteCommand['kind'], () => string> = {
+	resume_session: () => m.remote_resumed(),
+	list_designs: () => m.design_title(),
+	design_boards: () => m.design_title(),
+	design_html: () => m.design_title(),
+	design_feedback: () => m.remote_design_feedback(),
 	respond_ui: () => m.l10n_lab_remote_action_respond_ui(),
 	run_task: () => m.l10n_lab_remote_action_run_task(),
 	wait_quota_reset: () => m.l10n_lab_remote_action_wait_quota_reset(),
@@ -373,11 +398,16 @@ const ACTION_LABEL_KEYS: Record<RemoteCommand['kind'], () => string> = {
 	session_history: () => m.l10n_lab_remote_action_session_history(),
 	mark_session_seen: () => m.l10n_lab_remote_action_mark_session_seen(),
 	get_artifact: () => m.l10n_lab_remote_action_get_artifact(),
+	capture_permission: () => m.phone_capture_title(),
 	capture_studio_window: () => m.l10n_lab_remote_action_capture_studio_window()
 };
 
 /** Le letture non lasciano traccia: avvisano solo le azioni che cambiano qualcosa. */
 const SILENT_KINDS: Partial<Record<RemoteCommand['kind'], true>> = {
+	capture_permission: true,
+	list_designs: true,
+	design_boards: true,
+	design_html: true,
 	chat_history: true,
 	list_project_folders: true,
 	composer_catalog: true,
@@ -500,6 +530,10 @@ async function stillAllowed(ctx: CommandContext, event: RemoteCommandEvent): Pro
 
 /** Letture e trasporto: la PWA e le istanze collegate li mandano da sole (USO-002). */
 const PASSIVE_COMMANDS: Partial<Record<RemoteCommand['kind'], true>> = {
+	capture_permission: true,
+	list_designs: true,
+	design_boards: true,
+	design_html: true,
 	list_project_folders: true,
 	read_queue: true,
 	write_queue: true,
@@ -658,6 +692,16 @@ export async function handleRemoteCommand(
 				await ctx.reportResult(commandId, true);
 				return;
 			}
+			case 'capture_permission': {
+				if (ctx.channel === 'desktop') throw new RemoteCommandFailure('unsupported', m.l10n_lab_remote_capture_unavailable());
+				await stillAllowed(ctx, event);
+				const phones = await remoteBridge.listPhones();
+				await stillAllowed(ctx, event);
+				await ctx.reportResult(commandId, true, undefined, {
+					allowed: phones.some(phone => phone.id === device.id && phone.captureAllowed)
+				});
+				return;
+			}
 			case 'capture_studio_window': {
 				// R-REM-39: richiesta esplicita del telefono sbloccato; il
 				// permesso per singolo dispositivo è verificato da Rust e non
@@ -686,7 +730,7 @@ export async function handleRemoteCommand(
 
 		// Un task arriva da un dispositivo: deve essere di questo progetto e ancora in coda.
 		const queuedTask = (taskId: string): CommandTaskInfo => {
-			const task = ctx.findTask(taskId);
+			const task = ctx.findTask(taskId, project);
 			if (!task) {
 				throw new RemoteCommandFailure('not_found', m.l10n_lab_remote_task_not_found({ task: taskId }));
 			}
@@ -925,6 +969,24 @@ export async function handleRemoteCommand(
 				await ctx.executor.setLaneThinking(command.projectId, command.laneId, command.level);
 				break;
 
+			case 'resume_session':
+			case 'list_designs':
+			case 'design_boards':
+			case 'design_html':
+			case 'design_feedback': {
+				if (ctx.channel === 'desktop' || !project.canonicalProjectPath) {
+					throw new RemoteCommandFailure('unsupported', m.design_chat_unavailable());
+				}
+				await stillAllowed(ctx, event);
+				const result = command.kind === 'resume_session'
+					? await ctx.executor.resumeSession(project.id, command.sessionId)
+					: await ctx.executor.design(project.canonicalProjectPath, command, () => stillAllowed(ctx, event));
+				await stillAllowed(ctx, event);
+				if ('laneId' in result) laneId = result.laneId;
+				data = result;
+				break;
+			}
+
 			case 'list_sessions':
 				data = await ctx.executor.listSessions(
 					command.projectId,
@@ -1029,7 +1091,7 @@ export async function setupRemoteCommands(
 	const prodContext: CommandContext = {
 		isEnabled: () => remoteStore.status.enabled,
 		findProject: (id) => projectStore.projects.find((p) => p.id === id && (!p.machineId || p.machineId === 'local')),
-		findTask: (id) => taskStore.taskById(id),
+		findTask: findCommandTask,
 		// Nome leggibile di una macchina collegata, per i messaggi d'errore.
 		machineName: (id) => linkStore.status.peers.find((peer) => peer.id === id)?.name,
 		selfMachineId: () => linkStore.status.machineId || null,

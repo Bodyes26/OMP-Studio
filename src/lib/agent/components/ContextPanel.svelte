@@ -120,6 +120,20 @@
 	const modelLabel = $derived(model?.name || model?.id || m.chat_v2_composer_context_model_fallback());
 	const providerLabel = $derived(model?.provider || '');
 
+	/** Frase sulla compattazione automatica: precisa se omp dice la soglia. */
+	const autoCompactNote = $derived.by(() => {
+		const boundaries = session.compactionBoundaries;
+		if (boundaries === undefined) return m.chat_v2_composer_context_auto_compact();
+		if (boundaries === null) return m.chat_v2_composer_context_auto_compact_off();
+		const threshold = m.chat_v2_composer_context_auto_compact_at({
+			percent: String(Math.round(boundaries.thresholdPercent)),
+			tokens: formatTokens(Math.round((maxCtx * boundaries.thresholdPercent) / 100))
+		});
+		return boundaries.speculationPercent === null
+			? threshold
+			: `${threshold} ${m.chat_v2_composer_context_auto_compact_prepares({ percent: String(Math.round(boundaries.speculationPercent)) })}`;
+	});
+
 	const sessionCost = $derived(session.sessionCost);
 	const subagentCost = $derived(session.subagentCost);
 	const hasCost = $derived(sessionCost !== null || subagentCost > 0);
@@ -150,13 +164,8 @@
 	const rows = $derived.by(() => {
 		const list: { id: string; fallback: string; tokens: number }[] = [];
 		if (report) {
-			const known = ['systemPrompt', 'systemTools', 'systemContext', 'instructionFiles', 'skills', 'messages'];
-			for (const id of known) {
-				const category = report.categories.find((row) => row.id === id);
-				list.push({ id, fallback: category?.label ?? '', tokens: category?.tokens ?? 0 });
-			}
 			for (const category of report.categories) {
-				if (known.includes(category.id) || category.tokens <= 0) continue;
+				if (category.tokens <= 0) continue;
 				list.push({ id: category.id, fallback: category.label, tokens: category.tokens });
 			}
 		} else {
@@ -203,6 +212,20 @@
 				return m.chat_v2_composer_context_skills();
 			case 'messages':
 				return m.chat_v2_composer_context_messages();
+			case 'builtInTools':
+				return m.chat_v2_composer_context_built_in_tools();
+			case 'customTools':
+				return m.chat_v2_composer_context_custom_tools();
+			case 'userMessages':
+				return m.chat_v2_composer_context_user_messages();
+			case 'assistantMessages':
+				return m.chat_v2_composer_context_assistant_messages();
+			case 'assistantThinking':
+				return m.chat_v2_composer_context_assistant_thinking();
+			case 'toolCalls':
+				return m.chat_v2_composer_context_tool_calls();
+			case 'toolOutput':
+				return m.chat_v2_composer_context_tool_output();
 			case 'autoCompact':
 				return m.chat_v2_composer_context_buffer();
 			case 'draft':
@@ -312,6 +335,10 @@
 						<span class="model-provider">{providerLabel}</span>
 					</span>
 				{/if}
+				{#if session.activePreset}
+					<span class="model-sep" aria-hidden="true">·</span>
+					<span>{m.chat_v2_composer_context_preset({ preset: session.activePreset })}</span>
+				{/if}
 			</div>
 		</div>
 
@@ -322,18 +349,27 @@
 			</span>
 		</div>
 
-		<div
-			class="meter-track"
-			role="img"
-			aria-label={m.chat_v2_composer_context_meter_aria({
-				used: formatTokens(totalUsed),
-				total: formatTokens(maxCtx),
-				percent: String(pct)
-			})}
-		>
-			{#each segments as segment (segment.id)}
-				<span class="meter-segment {segment.id}" style="width: {segment.width}%;"></span>
-			{/each}
+		<div class="meter">
+			<div
+				class="meter-track"
+				role="img"
+				aria-label={m.chat_v2_composer_context_meter_aria({
+					used: formatTokens(totalUsed),
+					total: formatTokens(maxCtx),
+					percent: String(pct)
+				})}
+			>
+				{#each segments as segment (segment.id)}
+					<span class="meter-segment {segment.id}" style="width: {segment.width}%;"></span>
+				{/each}
+			</div>
+			{#if session.compactionBoundaries}
+				<span
+					class="meter-threshold"
+					style="left: {Math.min(100, session.compactionBoundaries.thresholdPercent)}%;"
+					title={autoCompactNote}
+				></span>
+			{/if}
 		</div>
 
 		{#if hasCost && totalCost > 0}
@@ -529,7 +565,7 @@
 		<h3 id="ctx-compact-heading" class="section-heading">
 			{m.chat_v2_composer_context_compact_heading()}
 		</h3>
-		<p class="section-note">{m.chat_v2_composer_context_auto_compact()}</p>
+		<p class="section-note">{autoCompactNote}</p>
 		<p class="section-note">{m.chat_v2_composer_context_compact_tradeoff()}</p>
 
 		<button
@@ -639,6 +675,11 @@
 		color: var(--ink-muted);
 	}
 
+	.meter {
+		position: relative;
+		margin: 2px 0;
+	}
+
 	.meter-track {
 		display: flex;
 		height: 6px;
@@ -646,7 +687,18 @@
 		background: var(--bg-sunken);
 		border-radius: var(--radius-full);
 		overflow: hidden;
-		margin: 2px 0;
+	}
+
+	/* Punto in cui la chat si compatta da sola. */
+	.meter-threshold {
+		position: absolute;
+		top: -3px;
+		bottom: -3px;
+		width: 2px;
+		margin-left: -1px;
+		border-radius: 1px;
+		background: var(--ink);
+		box-shadow: 0 0 0 1px var(--bg-base);
 	}
 
 	.meter-segment {
@@ -660,12 +712,35 @@
 	.meter-segment.used,
 	.dot.used,
 	.meter-segment.messages,
-	.dot.messages {
+	.dot.messages,
+	.meter-segment.userMessages,
+	.dot.userMessages {
 		background: var(--ink);
 	}
 
+	.meter-segment.customTools,
+	.dot.customTools,
+	.meter-segment.assistantThinking,
+	.dot.assistantThinking {
+		background: color-mix(in oklab, var(--ink) 32%, transparent);
+	}
+
+	.meter-segment.assistantMessages,
+	.dot.assistantMessages {
+		background: color-mix(in oklab, var(--ink) 65%, transparent);
+	}
+
+	.meter-segment.toolOutput,
+	.dot.toolOutput {
+		background: color-mix(in oklab, var(--ink) 45%, transparent);
+	}
+
 	.meter-segment.systemTools,
-	.dot.systemTools {
+	.dot.systemTools,
+	.meter-segment.builtInTools,
+	.dot.builtInTools,
+	.meter-segment.toolCalls,
+	.dot.toolCalls {
 		background: var(--ink-muted);
 	}
 

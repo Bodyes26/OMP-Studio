@@ -82,7 +82,10 @@ export const FEATURES = [
 	'dispatch_confirm',
 	'quota_refresh',
 	'task_delivery',
-	'phone_capture'
+	'phone_capture',
+	'capture_permission',
+	'design',
+	'resume_session'
 ] as const;
 export type Feature = (typeof FEATURES)[number];
 
@@ -216,6 +219,7 @@ export interface RemoteLane {
 }
 
 export interface RemoteSessionSnapshot {
+	turnStartedAt?: number | null;
 	id: string | null;
 	title: string | null;
 	updatedAt: number | null;
@@ -580,7 +584,39 @@ export type RemoteLaneAction =
 	  }
 	| { op: 'land'; laneId: string; message?: string; interactive: boolean; confirmed?: boolean };
 
+export interface RemoteDesignRound {
+	rev: string;
+	number: number;
+	title: string;
+	approved: boolean;
+	sessionId: string | null;
+	toolCallId: string | null;
+	working: boolean;
+}
+
+export interface RemoteDesign {
+	id: string;
+	name: string;
+	rounds: RemoteDesignRound[];
+}
+
+export interface RemoteBoard {
+	id: string;
+	name: string;
+	width: number;
+	height: number;
+	interactive: boolean;
+	note?: string;
+	options: Array<{ id: string; label: string; type: 'toggle' | 'choice'; value: boolean | string; choices?: Array<{ value: string; label: string }> }>;
+	values: Record<string, boolean | string>;
+}
+
 export type RemoteCommand =
+	| { kind: 'resume_session'; projectId: string; sessionId: string }
+	| { kind: 'list_designs'; projectId: string }
+	| { kind: 'design_boards'; projectId: string; designId: string; rev: string }
+	| { kind: 'design_html'; projectId: string; designId: string; rev: string; boardId: string; offset: number }
+	| { kind: 'design_feedback'; projectId: string; designId: string; rev: string; boardId: string; action: 'approve' | 'choose' | 'comment'; note: string; point?: { x: number; y: number }; values?: Record<string, boolean | string> }
 	| { kind: 'respond_ui'; projectId: string; laneId: string | null; requestId: string; answer: RemoteAnswer }
 	/** `destination` (`task_options`) assente = `auto`. Risultato: `RemoteDispatchOutcome`. */
 	| { kind: 'run_task'; projectId: string; taskId: string; destination?: RemoteDispatchDestination }
@@ -690,10 +726,16 @@ export type RemoteCommand =
 	 * (R-REM-39). Il permesso è abilitato sul desktop per singolo dispositivo;
 	 * l'immagine torna solo nel risultato e il relay non la conserva.
 	 */
+	| { kind: 'capture_permission' }
 	| { kind: 'capture_studio_window' };
 
 /** Funzione che una macchina deve dichiarare perche' il comando le arrivi. */
 export const COMMAND_FEATURE: Record<RemoteCommand['kind'], Feature> = {
+	resume_session: 'resume_session',
+	list_designs: 'design',
+	design_boards: 'design',
+	design_html: 'design',
+	design_feedback: 'design',
 	respond_ui: 'respond_ui',
 	run_task: 'run_task',
 	wait_quota_reset: 'quota_actions',
@@ -727,6 +769,7 @@ export const COMMAND_FEATURE: Record<RemoteCommand['kind'], Feature> = {
 	session_history: 'fleet',
 	mark_session_seen: 'fleet',
 	get_artifact: 'artifacts',
+	capture_permission: 'capture_permission',
 	capture_studio_window: 'phone_capture'
 };
 
@@ -790,6 +833,20 @@ export interface RemoteTodoItem {
 }
 
 export interface RemoteToolCall {
+	toolCallId?: string;
+	ask?: {
+		state: 'waiting' | 'closed' | 'timed-out' | 'answered';
+		answers: Array<{
+			id: string; question: string; header?: string; kind: 'answered' | 'decided' | 'none';
+			choices: string[]; note?: string; clarification?: string; images: { data: string; mimeType: string }[];
+		}>;
+		headline: string;
+		extra: number;
+		hasAnswer: boolean;
+		clarificationOnly: boolean;
+		answerAvailable: boolean;
+		expandable: boolean;
+	};
 	category: RemoteToolCategory;
 	/** Verbo gia' nella lingua di Studio («Modifica», «Cerca»...). */
 	label: string;
@@ -813,6 +870,8 @@ export interface RemoteToolCall {
 	todos: RemoteTodoItem[] | null;
 	/** Anteprima prodotta dal tool (diagramma, SVG, prototipo): vedi `RemoteArtifact`. */
 	artifact?: RemoteArtifact | null;
+	/** Frase di `studio_headsup` (Gate R40), gia' ridotta a una riga. */
+	headsup?: string | null;
 }
 
 /** Tipi di anteprima che la PWA sa aprire nella superficie dedicata. */
@@ -939,6 +998,11 @@ export interface RemoteComposerCatalog {
 
 /** Dati restituiti in `command_result.data` dai comandi che ne hanno. */
 export interface RemoteCommandData {
+	resume_session: { laneId: string };
+	list_designs: { designs: RemoteDesign[]; previews: Array<{ laneId: string; messageId: string; artifact: RemoteArtifact }> };
+	design_boards: { boards: RemoteBoard[] };
+	design_html: { html: string; next: number | null };
+	design_feedback: { laneId: string };
 	/**
 	 * `dispatch` solo con `start`. `delivery` c'e' solo per un lavoro arrivato
 	 * dall'outbox a una macchina con `task_delivery`: dice che il task e' stato
@@ -965,6 +1029,7 @@ export interface RemoteCommandData {
 	session_history: RemoteChatPage;
 	mark_session_seen: { success: true };
 	get_artifact: { artifact: RemoteArtifact };
+	capture_permission: { allowed: boolean };
 	capture_studio_window: RemoteCaptureResult;
 	/** `lane` è il record della corsia come lo salva l'host; `archive` ne restituisce l'esito. */
 	lane_action: { lane?: Record<string, unknown>; outcome?: Record<string, unknown> };

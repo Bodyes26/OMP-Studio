@@ -18314,14 +18314,23 @@ function rememberMainSession(session) {
 function mainSession() {
   return globalThis[MAIN];
 }
+function isAskAnswer(entry) {
+  if (entry.type === "custom_message") return entry.customType === "studio-ask-answer";
+  const message = entry.message;
+  if (entry.type !== "message" || message?.role !== "toolResult" || message.toolName !== "ask" || message.isError) return false;
+  const details = message.details;
+  if (details?.timedOut || details?.results?.some((result) => result.timedOut)) return false;
+  return details?.answers?.length !== 0 || details.delegated !== void 0;
+}
 function currentTurn(own) {
   const session = mainSession() ?? own;
   const entries = session?.getBranch?.() ?? [];
   for (let index = entries.length - 1; index >= 0; index--) {
     const entry = entries[index];
     const message = entry.message;
-    if (entry.type !== "message" || message?.role !== "user" || message.attribution && message.attribution !== "user") continue;
-    const content = message.content;
+    const user = entry.type === "message" && message?.role === "user" && (!message.attribution || message.attribution === "user");
+    if (!user && !isAskAnswer(entry)) continue;
+    const content = user ? message.content : void 0;
     const text2 = typeof content === "string" ? content : Array.isArray(content) ? content.map((part) => part?.text ?? "").join(" ") : "";
     const turnSession = session?.getSessionId?.() ?? "";
     const since = entry.timestamp === void 0 ? NaN : new Date(entry.timestamp).getTime();

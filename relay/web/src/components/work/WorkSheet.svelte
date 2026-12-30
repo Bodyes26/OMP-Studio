@@ -1,11 +1,14 @@
 <!--
-  WorkSheet.svelte — Pannello «Nuovo lavoro» / «Lavoro in coda» (Gate R48, R-REM-09…12).
+  WorkSheet.svelte — Nuova chat a schermo intero, «Lavoro in coda» e
+  «Salva come lavoro» (F16, S-03, S-12, S-13, S-17, S-27).
 
-  Un foglio che parte dal testo. Sotto: immagini e direttive, poi progetto e
-  «Nuovo worktree» a meta' riga, poi ruolo e modello a tutta larghezza, una
-  riga che dice dove partira' il lavoro e le due azioni. Gli stessi controlli
-  modificano un lavoro in coda; programmazione, ordine ed eliminazione stanno
-  nel menu ⋯. Le conferme di Studio per un nuovo worktree si rispondono qui.
+  La nuova chat segue il composer di Studio (V3): sopra il campo progetto,
+  macchina, destinazione con la ragione e direttive; sotto ruolo, modello,
+  «Metti in coda» e programmazione. Senza progetto resta una chat vuota e il
+  progetto si sceglie senza far partire nulla (S-03). La bozza e' separata per
+  progetto di partenza (S-13). Il lavoro in coda e il salvataggio rapido
+  restano nel foglio che sale dal fondo, con gli stessi controlli di prima.
+  Le conferme di Studio per un nuovo worktree si rispondono qui.
   Montato una volta in App.svelte, sopra la chat.
 -->
 <script lang="ts">
@@ -18,7 +21,20 @@
 	import { getProjectStatus, sortProjects } from '../../projectHelpers.ts';
 	import { formatScheduleLabel } from '../../schedule.ts';
 	import ConfigChips from './ConfigChips.svelte';
-	import { IconClose, IconMore, IconImage, IconCheck, IconChevronDown, IconSchedule } from '../../icons.ts';
+	import {
+		IconArrowUp,
+		IconCheck,
+		IconChevronDown,
+		IconChevronLeft,
+		IconClose,
+		IconFolder,
+		IconGitBranch,
+		IconImage,
+		IconMore,
+		IconPlus,
+		IconQueue,
+		IconSchedule
+	} from '../../icons.ts';
 	import { scrim, bottomSheet, popFloat } from '../../motion.ts';
 	let promptEl = $state<HTMLTextAreaElement | null>(null);
 	let fileInput = $state<HTMLInputElement | null>(null);
@@ -35,6 +51,42 @@
 	const queuedIndex = $derived(workSheet.queuedTasks.findIndex((task) => task.id === workSheet.taskId));
 	const confirmation = $derived(workSheet.confirmation);
 	const canSubmitText = $derived(workSheet.prompt.trim().length > 0 && !workSheet.busy && !workSheet.loading);
+	const isNewChat = $derived(workSheet.isNewChat);
+	const mainBusy = $derived(workSheet.mainBusy);
+	const destinationIsNew = $derived(workSheet.newWorktree || mainBusy);
+	const destinationLabel = $derived(destinationIsNew ? t('workIsolatedWorktree') : t('laneMain'));
+	const machineName = $derived(workSheet.selectedMachine?.name ?? workSheet.hostName);
+	const hasText = $derived(workSheet.prompt.trim().length > 0);
+	const imagesReady = $derived(workSheet.newImages.every((image) => image.status === 'ready'));
+	const canSubmitNew = $derived(
+		hasText &&
+			!workSheet.busy &&
+			!workSheet.loading &&
+			imagesReady &&
+			(project ? workSheet.canStart || workSheet.canQueue : true)
+	);
+	const canQueueNew = $derived(
+		hasText &&
+			!workSheet.busy &&
+			!workSheet.loading &&
+			imagesReady &&
+			(project ? workSheet.canQueue : true)
+	);
+	const canScheduleNew = $derived(canQueueNew);
+	const machineOnline = $derived(
+		workSheet.selectedMachine
+			? workSheet.selectedMachine.online
+			: (connection.hosts.find((host) => host.id === workSheet.hostId)?.online ?? false)
+	);
+	const newHint = $derived.by(() => {
+		if (!project) return t('newChatPickProjectHint');
+		if (!workSheet.canStart) return t('workQueueHint');
+		const machine = machineName || project.name;
+		if (!machineOnline) return t('newChatDestOffline', { machine });
+		if (workSheet.newWorktree) return t('newChatDestNew', { machine });
+		if (mainBusy) return t('newChatDestBusy', { machine });
+		return t('newChatDestMain', { machine });
+	});
 	// Salvataggio rapido dalla chat: il progetto della chat in cima, gli altri nell'ordine della Home.
 	const quickProjects = $derived.by(() => {
 		const chatProjectId = workSheet.quick?.projectId;
@@ -94,6 +146,29 @@
 		workSheet.when = when;
 	}
 
+	/** «Metti in coda» con un tocco: sempre «quando lo avvio io» (R-REM-35). */
+	function queueNow(): void {
+		workSheet.when = 'manual';
+		workSheet.queueOrPickProject();
+	}
+
+	function openWhen(): void {
+		if (!hasText || workSheet.busy) return;
+		workSheet.view = 'when';
+	}
+
+	function sendNew(): void {
+		workSheet.submitNew();
+	}
+
+	function onPromptKeydown(event: KeyboardEvent): void {
+		if (!isNewChat || event.isComposing) return;
+		if (event.key !== 'Enter' || event.shiftKey) return;
+		if (window.matchMedia('(pointer: coarse)').matches) return;
+		event.preventDefault();
+		if (canSubmitNew) workSheet.submitNew();
+	}
+
 	function openScheduleView(): void {
 		const schedule = workSheet.task?.schedule;
 		workSheet.when = schedule ? schedule.kind : 'manual';
@@ -116,26 +191,7 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-{#if workSheet.isOpen}
-	<div
-		class="remote-backdrop backdrop"
-		transition:scrim
-		role="presentation"
-		onclick={(event) => {
-			if (event.target === event.currentTarget) workSheet.back();
-		}}
-	>
-		<div
-			class="remote-sheet sheet"
-			transition:bottomSheet
-			role="dialog"
-			aria-modal="true"
-			aria-busy={workSheet.busy}
-			aria-label={workSheet.view === 'quick' ? t('saveAsTaskTitle') : editing ? t('workEditTitle') : t('projectActionNewWork')}
-			data-testid="work-sheet"
-		>
-			<div class="remote-grip" aria-hidden="true"></div>
-
+{#snippet sheetBody()}
 			{#if workSheet.view === 'quick' && workSheet.quick}
 				<header class="head">
 					<div class="head-text">
@@ -236,7 +292,6 @@
 						>
 							<IconImage />
 						</button>
-						<input bind:this={fileInput} type="file" accept="image/*" multiple hidden onchange={pickFiles} />
 
 						<div class="thumbs">
 							{#each workSheet.keptImages as index (index)}
@@ -406,8 +461,10 @@
 			{:else if workSheet.view === 'project'}
 				<header class="head">
 					<div class="head-text">
-						<h2 class="remote-sheet-title">{workSheet.pendingQueue ? t('saveAsTaskInto') : t('workProject')}</h2>
-						<span class="remote-sheet-sub">{t('workOnMachine', { machine: workSheet.displayMachineName })}</span>
+						<h2 class="remote-sheet-title">{workSheet.pendingQueue ? t('saveAsTaskInto') : t('workProjectChoose')}</h2>
+						{#if project?.name}
+							<span class="remote-sheet-sub">{project.name}</span>
+						{/if}
 					</div>
 					<button
 						type="button"
@@ -667,8 +724,315 @@
 					<p class="error" role="alert">{workSheet.error}</p>
 				{/if}
 			{/if}
+{/snippet}
+
+{#if workSheet.isOpen}
+	<input bind:this={fileInput} type="file" accept="image/*" multiple hidden onchange={pickFiles} />
+	{#if isNewChat}
+		<div class="new-view safe-top" role="dialog" aria-modal="true" aria-label={t('newChatTitle')} data-testid="new-chat">
+			<header class="new-bar">
+				<button
+					type="button"
+					class="icon-btn"
+					disabled={workSheet.busy}
+					onclick={() => workSheet.back()}
+					aria-label={t('askBack')}
+					title={t('askBack')}
+					data-testid="new-chat-back"
+				>
+					<IconChevronLeft />
+				</button>
+				{#if workSheet.askProject}
+					<button
+						type="button"
+						class="new-title"
+						disabled={workSheet.busy}
+						onclick={() => workSheet.browseProjects()}
+						aria-label={project ? t('workProject') : t('workProjectChoose')}
+						data-testid="new-chat-title"
+					>
+						<strong class="trunc">{project?.name ?? t('newChatTitle')}</strong>
+						<span class="new-sub">
+							{#if project}
+								<span class="dot" aria-hidden="true"></span>
+								<span class="trunc">{destinationLabel}</span>
+								{#if machineName}
+									<span class="new-mac">
+										<MachineGlyph kind={workSheet.selectedMachine?.online ?? true ? 'remote' : 'offline'} size={11} />
+										<span class="trunc">{machineName}</span>
+									</span>
+								{/if}
+							{:else}
+								<span class="trunc">{t('workProjectChoose')}</span>
+								<IconChevronDown />
+							{/if}
+						</span>
+					</button>
+				{:else}
+					<div class="new-title static">
+						<strong class="trunc">{project?.name ?? t('newChatTitle')}</strong>
+						<span class="new-sub">
+							{#if project}
+								<span class="dot" aria-hidden="true"></span>
+								<span class="trunc">{destinationLabel}</span>
+								{#if machineName}
+									<span class="new-mac">
+										<MachineGlyph kind={workSheet.selectedMachine?.online ?? true ? 'remote' : 'offline'} size={11} />
+										<span class="trunc">{machineName}</span>
+									</span>
+								{/if}
+							{/if}
+						</span>
+					</div>
+				{/if}
+				<span class="new-bar-spacer" aria-hidden="true"></span>
+			</header>
+
+			<div class="new-body">
+				<div class="new-empty">
+					<p class="new-kicker">{t('newChatTitle')}</p>
+					<h2>{project?.name ?? t('newChatWhere')}</h2>
+					{#if project}
+						<p class="new-dest">
+							<MachineGlyph kind={workSheet.selectedMachine?.online ?? true ? 'remote' : 'offline'} size={15} />
+							<span>
+								{#if machineName}{t('workOnMachine', { machine: machineName })} · {/if}{destinationLabel}
+							</span>
+						</p>
+					{:else}
+						<button type="button" class="ui-button new-pick" onclick={() => workSheet.browseProjects()} data-testid="new-pick-project">
+							{t('workProjectChoose')}
+						</button>
+					{/if}
+				</div>
+			</div>
+
+			<footer class="new-footer">
+				<div class="new-footer-inner">
+					<div class="cp-root">
+						{#if workSheet.error}
+							<p class="error" role="alert">{workSheet.error}</p>
+						{/if}
+						{#if workSheet.promptLocked}
+							<p class="hint warn">{t('workPromptLocked')}</p>
+						{/if}
+						<div class="cp-start">
+							{#if workSheet.askProject}
+								<button
+									type="button"
+									class="chip"
+									class:cp-ask={!project}
+									disabled={workSheet.busy}
+									onclick={() => workSheet.browseProjects()}
+									data-testid="new-project-chip"
+								>
+									<IconFolder />
+									<span class="trunc">{project?.name ?? t('workProjectChoose')}</span>
+									<IconChevronDown />
+								</button>
+							{/if}
+							{#if project && workSheet.canChooseMachine}
+								<button
+									type="button"
+									class="chip"
+									disabled={workSheet.busy || workSheet.loading}
+									onclick={() => (workSheet.view = 'machine')}
+									aria-label={t('workMachineChoose')}
+									data-testid="new-machine-chip"
+								>
+									<MachineGlyph kind={workSheet.selectedMachine?.online ?? true ? 'remote' : 'offline'} size={12} />
+									<span class="trunc">
+										{workSheet.selectedMachine?.name ?? t('workMachine')}
+										{#if workSheet.selectedMachine && !workSheet.selectedMachine.online}
+											· {t('workMachineNotReachable')}
+										{/if}
+									</span>
+									<IconChevronDown />
+								</button>
+							{/if}
+							{#if project}
+								<button
+									type="button"
+									class="chip"
+									class:on={destinationIsNew}
+									aria-pressed={destinationIsNew}
+									disabled={workSheet.busy || workSheet.loading || !workSheet.canStart || mainBusy}
+									onclick={() => (workSheet.newWorktree = !workSheet.newWorktree)}
+									data-testid="new-worktree-chip"
+								>
+									{#if destinationIsNew}<IconGitBranch />{:else}<IconFolder />{/if}
+									<span class="trunc">{destinationLabel}</span>
+								</button>
+								{#if withOptions}
+									<button
+										type="button"
+										class="chip"
+										disabled={workSheet.busy || workSheet.loading || !workSheet.catalog}
+										onclick={() => (workSheet.view = 'directives')}
+										data-testid="new-directives-chip"
+									>
+										<IconQueue />
+										<span>
+											{workSheet.directiveIds.length > 0
+												? t('workDirectivesCount', { count: workSheet.directiveIds.length })
+												: t('workDirectives')}
+										</span>
+									</button>
+								{/if}
+							{/if}
+						</div>
+						<p class="cp-why">{newHint}</p>
+						{#if workSheet.newImages.length > 0}
+							<div class="cp-att">
+								{#each workSheet.newImages as image (image.id)}
+									<span class="att">
+										<img src={image.url} alt="" />
+										<span class="att-info">
+											<span class="trunc">{image.name}</span>
+											{#if image.status === 'staging'}
+												<span class="spinner" aria-hidden="true"></span>
+											{:else if image.status === 'error'}
+												<small class="bad">{image.error ?? t('chatAttachFailed')}</small>
+											{/if}
+										</span>
+										<button
+											type="button"
+											class="icon-btn att-remove"
+											disabled={workSheet.busy}
+											onclick={() => workSheet.removeNewImage(image.id)}
+											aria-label={t('workRemoveImage', { name: image.name })}
+										>
+											<IconClose />
+										</button>
+									</span>
+								{/each}
+							</div>
+						{/if}
+						<div class="cp-pill">
+							<button
+								type="button"
+								class="icon-btn cp-plus"
+								disabled={workSheet.busy || !project || workSheet.promptLocked}
+								onclick={() => fileInput?.click()}
+								aria-label={t('workAttachImage')}
+								title={t('workAttachImage')}
+								data-testid="new-attach"
+							>
+								<IconPlus />
+							</button>
+							<textarea
+								bind:this={promptEl}
+								bind:value={workSheet.prompt}
+								class="cp-input"
+								rows="1"
+								placeholder={t('workPromptPlaceholder')}
+								aria-label={t('workPromptPlaceholder')}
+								readonly={workSheet.promptLocked || workSheet.loading || workSheet.busy}
+								onkeydown={onPromptKeydown}
+								data-testid="new-prompt"
+							></textarea>
+							<button
+								type="button"
+								class="cp-round cp-send"
+								disabled={!canSubmitNew}
+								onclick={sendNew}
+								aria-label={t('send')}
+								title={t('send')}
+								data-testid="new-send"
+							>
+								<IconArrowUp />
+							</button>
+						</div>
+						<div class="cp-tools">
+							{#if !project || withOptions}
+								<ConfigChips
+									layout="inline"
+									catalog={workSheet.catalog}
+									role={display.role}
+									provider={display.provider}
+									modelId={display.modelId}
+									modelLabel={display.modelLabel}
+									thinking={display.thinking}
+									disabled={!project || workSheet.busy || workSheet.loading || !workSheet.catalog}
+									onRole={(roleId) => workSheet.setRole(roleId)}
+									onModel={(provider, modelId) => workSheet.setModel(provider, modelId)}
+									onThinking={(level) => workSheet.setThinking(level)}
+								/>
+							{/if}
+							<div class="cp-queue">
+								<button
+									type="button"
+									class="cp-queue-btn"
+									disabled={!canQueueNew}
+									onclick={queueNow}
+									data-testid="new-queue"
+								>
+									<IconQueue />
+									{t('workQueueBtn')}
+								</button>
+								<button
+									type="button"
+									class="icon-btn cp-when"
+									disabled={!canScheduleNew}
+									onclick={openWhen}
+									aria-label={t('workWhenTitle')}
+									title={t('workWhenTitle')}
+									data-testid="new-when"
+								>
+									<IconSchedule />
+								</button>
+							</div>
+						</div>
+					</div>
+				</div>
+			</footer>
 		</div>
-	</div>
+		{#if workSheet.view !== 'main'}
+			<div
+				class="remote-backdrop backdrop"
+				transition:scrim
+				role="presentation"
+				onclick={(event) => {
+					if (event.target === event.currentTarget) workSheet.back();
+				}}
+			>
+				<div
+					class="remote-sheet sheet"
+					transition:bottomSheet
+					role="dialog"
+					aria-modal="true"
+					aria-busy={workSheet.busy}
+					aria-label={t('newChatTitle')}
+					data-testid="work-sheet"
+				>
+					<div class="remote-grip" aria-hidden="true"></div>
+					{@render sheetBody()}
+				</div>
+			</div>
+		{/if}
+	{:else}
+		<div
+			class="remote-backdrop backdrop"
+			transition:scrim
+			role="presentation"
+			onclick={(event) => {
+				if (event.target === event.currentTarget) workSheet.back();
+			}}
+		>
+			<div
+				class="remote-sheet sheet"
+				transition:bottomSheet
+				role="dialog"
+				aria-modal="true"
+				aria-busy={workSheet.busy}
+				aria-label={workSheet.view === 'quick' ? t('saveAsTaskTitle') : editing ? t('workEditTitle') : t('projectActionNewWork')}
+				data-testid="work-sheet"
+			>
+				<div class="remote-grip" aria-hidden="true"></div>
+				{@render sheetBody()}
+			</div>
+		</div>
+	{/if}
 {/if}
 
 {#if workSheet.toast}
@@ -931,7 +1295,7 @@
 
 	.media-bar .chip {
 		flex-shrink: 0;
-		min-height: 36px;
+		min-height: 44px;
 		font-size: 13px;
 	}
 
@@ -1172,7 +1536,7 @@
 
 	.link {
 		align-self: center;
-		min-height: 40px;
+		min-height: 44px;
 		padding: 0 12px;
 		border: none;
 		background: transparent;
@@ -1210,5 +1574,425 @@
 
 	.spinner {
 		flex-shrink: 0;
+	}
+
+	/* Nuova chat a schermo intero (S-03, S-12, S-27). */
+	.new-view {
+		position: fixed;
+		top: var(--app-top, 0px);
+		left: 0;
+		right: 0;
+		height: var(--app-height, 100dvh);
+		z-index: 250;
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+		overflow: clip;
+		background: var(--bg-sunken);
+		color: var(--ink);
+		box-sizing: border-box;
+		padding-left: env(safe-area-inset-left, 0px);
+		padding-right: env(safe-area-inset-right, 0px);
+	}
+
+	@media (max-width: 1023px) {
+		.new-view.safe-top {
+			padding-top: max(0px, calc(var(--safe-top) - var(--app-top, 0px)));
+		}
+	}
+
+	.new-bar {
+		display: flex;
+		align-items: center;
+		gap: 2px;
+		min-height: 52px;
+		flex-shrink: 0;
+		padding: 4px;
+		background: var(--bg-sunken);
+		border-bottom: 1px solid var(--line);
+	}
+
+	.new-title {
+		flex: 1;
+		min-width: 0;
+		min-height: 44px;
+		display: flex;
+		flex-direction: column;
+		justify-content: center;
+		align-items: flex-start;
+		gap: 1px;
+		padding: 4px 6px;
+		border: none;
+		border-radius: var(--radius-md);
+		background: transparent;
+		color: var(--ink);
+		font: inherit;
+		text-align: left;
+		box-sizing: border-box;
+	}
+
+	button.new-title:not(:disabled):active {
+		background: var(--bg-hover);
+	}
+
+	.new-title strong {
+		display: block;
+		max-width: 100%;
+		font-size: var(--text-title);
+		font-weight: 600;
+		line-height: 1.25;
+		letter-spacing: -0.01em;
+	}
+
+	.new-sub {
+		display: flex;
+		align-items: center;
+		gap: 5px;
+		min-width: 0;
+		max-width: 100%;
+		font-size: 13px;
+		line-height: 1.25;
+		color: var(--ink-muted);
+	}
+
+	.new-sub :global(svg) {
+		--icon-size: 14px;
+	}
+
+	.new-mac {
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		min-width: 0;
+		flex-shrink: 1;
+	}
+
+	.new-bar-spacer {
+		width: 44px;
+		flex-shrink: 0;
+	}
+
+	.new-body {
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+	}
+
+	.new-empty {
+		margin: auto;
+		padding: 24px 20px;
+		max-width: 100%;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 6px;
+		text-align: center;
+		box-sizing: border-box;
+	}
+
+	.new-kicker {
+		margin: 0;
+		font-size: 13px;
+		color: var(--ink-muted);
+	}
+
+	.new-empty h2 {
+		margin: 0;
+		font-size: 22px;
+		letter-spacing: -0.02em;
+		overflow-wrap: anywhere;
+		max-width: 100%;
+	}
+
+	.new-dest {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 6px;
+		flex-wrap: wrap;
+		min-width: 0;
+		margin: 0;
+		font-size: 13px;
+		line-height: 1.4;
+		color: var(--ink-muted);
+	}
+
+	.new-pick {
+		margin-top: 12px;
+		min-height: 44px;
+	}
+
+	.new-footer {
+		flex-shrink: 0;
+		min-width: 0;
+		padding: 4px 12px max(8px, var(--safe-bottom, 0px));
+		box-sizing: border-box;
+	}
+
+	.new-footer-inner {
+		width: 100%;
+		max-width: 720px;
+		margin: 0 auto;
+		min-width: 0;
+	}
+
+	.cp-root {
+		width: 100%;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+	}
+
+	.cp-start {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+		min-width: 0;
+		padding-top: 4px;
+	}
+
+	.cp-start .chip {
+		flex: 1 1 auto;
+		max-width: 100%;
+		min-width: 0;
+		box-sizing: border-box;
+	}
+
+	.cp-start .chip span {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.cp-start .chip :global(svg) {
+		--icon-size: 16px;
+	}
+
+	.cp-start .chip.cp-ask {
+		border-color: var(--line-strong);
+		color: var(--brand-ink);
+	}
+
+	.cp-why {
+		margin: 0;
+		padding: 8px 4px;
+		font-size: 13px;
+		line-height: 1.4;
+		color: var(--ink-muted);
+		overflow-wrap: anywhere;
+	}
+
+	.cp-att {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+		max-height: 180px;
+		overflow-y: auto;
+		padding: 6px 0 8px;
+		min-width: 0;
+	}
+
+	.att {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		max-width: 100%;
+		min-width: 0;
+		padding-left: 8px;
+		border: 1px solid var(--line);
+		border-radius: var(--radius-md);
+		background: var(--bg-raised);
+		overflow: hidden;
+		box-sizing: border-box;
+	}
+
+	.att img {
+		width: 40px;
+		height: 40px;
+		flex-shrink: 0;
+		object-fit: cover;
+		border-radius: var(--radius-sm);
+	}
+
+	.att-info {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		font-size: 13px;
+	}
+
+	.att-info small {
+		font-size: 12px;
+		line-height: 1.3;
+		color: var(--ink-muted);
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.att-info small.bad {
+		color: var(--danger);
+	}
+
+	.att .spinner {
+		width: 14px;
+		height: 14px;
+	}
+
+	.att-remove {
+		flex-shrink: 0;
+		--icon-size: 16px;
+	}
+
+	.cp-pill {
+		display: flex;
+		align-items: flex-end;
+		gap: 2px;
+		width: 100%;
+		min-width: 0;
+		padding: 4px;
+		border: 1px solid var(--line);
+		border-radius: 27px;
+		background: var(--bg-raised);
+		box-shadow: var(--shadow-dock);
+		box-sizing: border-box;
+	}
+
+	.cp-pill:focus-within {
+		border-color: var(--line-strong);
+	}
+
+	.cp-plus {
+		border-radius: 50%;
+		--icon-size: 22px;
+	}
+
+	.cp-input {
+		flex: 1;
+		min-width: 0;
+		height: 44px;
+		min-height: 44px;
+		max-height: 337px;
+		margin: 0;
+		padding: 10px 4px;
+		border: 0;
+		border-radius: 0;
+		background: none;
+		resize: none;
+		color: var(--ink);
+		font: inherit;
+		font-size: var(--text-chat);
+		line-height: 24px;
+		overflow-y: auto;
+		scrollbar-width: none;
+		box-sizing: border-box;
+	}
+
+	.cp-input:focus {
+		outline: none;
+	}
+
+	.cp-input::placeholder {
+		color: var(--ink-faint);
+		white-space: nowrap;
+	}
+
+	.cp-round {
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 44px;
+		height: 44px;
+		padding: 0;
+		border: none;
+		border-radius: 50%;
+		cursor: pointer;
+		-webkit-touch-callout: none;
+		user-select: none;
+		touch-action: manipulation;
+		transition:
+			background-color var(--dur-fast) var(--ease-out),
+			opacity var(--dur-fast) var(--ease-out),
+			scale var(--dur-fast) var(--ease-out);
+	}
+
+	.cp-send {
+		background: var(--ink);
+		color: var(--bg-base);
+		--icon-size: 22px;
+	}
+
+	.cp-send:disabled {
+		opacity: 0.28;
+		cursor: default;
+	}
+
+	.cp-round:active:not(:disabled) {
+		scale: 0.94;
+	}
+
+	.cp-round:focus-visible,
+	.cp-queue-btn:focus-visible,
+	.new-title:focus-visible {
+		box-shadow: var(--focus-wash);
+	}
+
+	.cp-tools {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		min-width: 0;
+		padding-top: 8px;
+	}
+
+	.cp-queue {
+		display: flex;
+		justify-content: flex-end;
+		align-items: center;
+		gap: 4px;
+		min-width: 0;
+	}
+
+	.cp-queue-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		min-height: 44px;
+		padding: 0 12px;
+		border: none;
+		border-radius: var(--radius-md);
+		background: transparent;
+		color: var(--ink-muted);
+		font: inherit;
+		font-size: 14px;
+		font-weight: 500;
+		cursor: pointer;
+		--icon-size: 16px;
+		transition:
+			background-color var(--dur-fast) var(--ease-out),
+			color var(--dur-fast) var(--ease-out),
+			opacity var(--dur-fast) var(--ease-out);
+	}
+
+	.cp-queue-btn:hover:not(:disabled) {
+		background: var(--bg-hover);
+		color: var(--ink);
+	}
+
+	.cp-queue-btn:disabled {
+		opacity: 0.4;
+		cursor: default;
+	}
+
+	.cp-when {
+		color: var(--brand-ink);
+	}
+
+	.cp-when:disabled {
+		opacity: 0.35;
 	}
 </style>

@@ -13,6 +13,13 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Added
 
+- **Chat: Generated audio, video and 3D** — Listen to, watch or rotate what the agent generates right in the chat, below its work. Requires omp 19.9 (OMP-10).
+- **Remote: Design and history** — On your phone you can try boards, comment on a specific point, approve a version and resume a chat from history (R-REM-45, R-REM-47).
+
+- **Git: A new branch is an empty chat** — The + opens the normal chat right away: write and go. Branch and folder are created with your first message and Studio picks the name. From “Starts from main” you can change the base, open an existing branch or make it a prototype (RAM-029, RAM-030).
+- **Git: Merge into main in one click** — When the work is done the chat asks whether to merge. If main is working or waiting for your answer, Studio merges as soon as it can, before the next queued task and even with the window hidden (RAM-033, RAM-034).
+- **Git: Undo and restore branches** — “Undo” brings main, branch and folder back as they were. “All branches” keeps the recently closed ones for 30 days, merged or deleted, with their local files (RAM-036, RAM-037, RAM-038).
+- **Git: Conflicts resolved in the branch** — If main changed the same lines, the branch agent combines both versions and runs the tests again without touching main. Then you choose whether to discuss it with main or merge as is (RAM-035).
 - **Settings: Local intelligence on Mac** — On compatible Macs, use Apple Intelligence for lane and prototype names, task and session titles, and chat classification and rewriting. Choose Automatic, omp only or Local only under Background jobs (LOC-001…003). <!-- mostra: settings/backgroundJobs -->
 
 - **Questions: Answer later** — If you close Studio while a question is waiting, the form reopens by itself when you resume the session. The last unanswered question also has an “Answer now” button (ASK-033, ASK-034).
@@ -23,6 +30,9 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Changed
 
+- **Composer: More precise context** — The context panel separates messages, replies, thinking and tools, and the sum matches the total. It also shows when the chat compacts by itself and the active model preset. Requires omp 19.9 (OMP-08, OMP-09).
+- **Git: Cleaner branch bar** — Each branch shows its name and at most one sign: working, waiting, needs you, ready. Hover it to read the status and find the buttons (RAM-031).
+- **Git: Branches close on their own after merging** — Studio removes folder and branch without asking anything else, also on the other computer and on GitHub if there is no extra work there. If the computer is off, it happens when it is back online (RAM-036, RAM-039).
 - **Chat: Images in the sentence** — After you send a message, the thumbnail stays next to its name as in the composer, without changing line spacing. Open it with a click or the keyboard. Unreferenced photos stay inside the bubble (CMP-089).
 - **Design: Return to recent canvases** — When you switch projects, the last three canvases keep the open board, zoom and prototype state. On return, Studio checks for updates without reloading unchanged boards (SD-042).
 - **Queue: Cleaner task merging** — When you merge several tasks, the new one holds the numbered texts and the photos, with no codes. Saving removes the originals from the queue, on Remote and your other computers too, and “Undo” puts them back. If preparation is set to run on save, the rewrite starts by itself, takes the merge into account and also suggests the title. “Merge with…” and the switch for deleting the originals are gone (CMP-088).
@@ -39,13 +49,20 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Composer: Consistent line spacing** — Adding a `/` command, a file or an attachment no longer increases the space between lines, in chat and in the companion (CMP-087).
 - **Chat: Warnings only when needed** — The warning at the end of a reply appears for a failed check left unresolved, a question that timed out, or something the agent flags. A check merely mentioned in a script or a search no longer triggers it (Gate R40).
 - **Notifications: New toasts** — Toasts and notices above the composer share one style and stack up: you see the latest, the others peek out behind it, and pointing at them opens them all. The dotted background shrinks with the time left, from 3 to 5 seconds. They also show above open windows (GRA-025).
+- **Notifications: A single toast when you save a task** — On another computer's project you only see “Task saved”, for 3 seconds instead of 5. The queue alerts you only on an error or if the other computer doesn't confirm within 10 seconds (IMP-006).
 - **Remote: Only open branches** — On your phone, a project lists only the branches open in Studio, no longer the archived or closed ones (R-REM-40).
+- **Remote: Projects and new chat** — See active branches and questions at a glance, answer one question at a time above the composer and manage the project queue on its own screen (R-REM-41, R-REM-42, R-REM-43, R-REM-46).
 - **Machines: Fewer connection notices** — When your other computer drops or comes back while you aren't working on it, nothing appears. If it drops during work, only its chat says so after 30 seconds, and the notice goes away when it returns (R-MI-51, IMP-008).
 - **Companion: The outcome in one line** — Next to projects to read you see the beginning of the agent's reply instead of the end-of-turn warning. The summary on your phone does the same (CPN-008).
 
 ### Fixed
 
 - **Git: Context menu in All branches** — Right-click a branch to use the same commands as on its badge, even when it’s hidden from the bar, without opening it first (RAM-029).
+- **Queue: Starting tasks shared between computers** — Starting, editing, moving or deleting a task that exists on several computers from another computer or your phone always acts on the right copy. It could previously fail with “does not belong to project” (R-REM-19).
+- **Queue: Tasks always belong to the project** — A task saved by the agent while working on a branch goes to the project queue. Before, it stayed in the branch folder and could no longer be found (RAM-040).
+- **Git: Deleting a branch with local files** — After a merge, if the branch folder contains ignored files, the question lists them and lets you confirm. Before, every attempt failed with an error (RAM-015).
+- **Git: End-of-turn commit with ignored files** — A folder that Git starts ignoring during the work no longer blocks or slows down the automatic commit (R-MI-73).
+- **Remote: Live steps** — While the agent works, you see the last five steps as in Studio, without the last line of the reply appearing twice (R-REM-44).
 - **Design: New version after an answer** — When you answer the agent’s question, even after reopening Studio, the first change to the boards creates a new version instead of updating the previous one (SD-017).
 - **Agents: Plan and /loop after /reload** — With omp 19.8.15 and later, `/reload` no longer takes away the agent's tool for submitting the plan, and a `/loop` run stays paused without sending another round (OMP-03).
 - **Models: Images in custom models** — Models you add to a provider and free models found by Studio are no longer marked “text only”: omp decides, or you choose next to each model. Switch the ones you had added by hand to “Images: auto”.
@@ -70,6 +87,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Machines: History after a move** — A session moved to another computer has one row for each, and each row opens its own (F29).
 - **Machines: Branches that exist only elsewhere** — The full branch list also shows those that exist only on the other computer. They appear in the bar only if open there (RAM-005, RAM-017).
 - **Machines: Deleted branches staying in the list** — If the link drops while a branch changes on the other computer, the branch list now updates by itself on reconnection (RAM-005).
+- **Notifications: Shortcuts blocked after a notice** — After the first notice, Ctrl+Alt+K, Ctrl+Tab and the other global shortcuts stopped responding until restart. They now always work, even with a notice on screen (GRA-025, CMP-080).
 - **Notifications: Toasts that never went away** — After you closed a notice with the X, the following ones could stay on screen forever. The timer now always restarts.
 - **Machines: Readable errors from the other computer** — When an action fails on the other computer you see the reason instead of “[object Object]” (R-MI-79).
 - **Companion: Each project listed once** — With `#`, a project you have on several computers appears once, as in the project bar, and the task goes to this computer's copy. Moved or deleted folders no longer show up among closed projects (CPN-009).
@@ -82,6 +100,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Removed
 
+- **Git: “New branch” window** — Replaced by the empty chat the + opens. The notice above the branch bar and the “Delete the branch?” question after a merge from the bar are gone too (RAM-029, RAM-032, RAM-036).
 - **Chat: Warnings about pushes and sensitive files** — Studio no longer flags `git push`, deletions or edits to files such as `package.json`, and no longer adds a warning written by the smol model. Reply suggestions stay (Gate R40).
 
 ## [2.0.1] - 2026-12-28

@@ -61,6 +61,7 @@ mod task_context;
 mod test_fs;
 use projects::{
     file_git_head, file_git_rev, file_read, file_read_bytes, file_write, git_current_branch,
+    media_read_bytes,
     git_diff_stats,
     git_last_commit, git_recent_commits, git_working_numstat, path_create_directory,
     path_create_file, path_rename, path_trash, preview_file, project_content_search,
@@ -70,6 +71,8 @@ use projects::{
     worktree_delete_lane_branch,
     worktree_inspect, worktree_land, worktree_list, worktree_profile_scan, worktree_remove,
     worktree_review_inspect, worktree_undo_land,
+    worktree_close_branch, worktree_closed_restore, worktree_closed_undo, worktree_closed_delete_remote,
+    worktree_republish_branch, worktree_commit_contained, worktree_closed_list,
     worktree_lane_integration_state, worktree_lane_unintegrated_summary,
     worktree_attach_branch, worktree_list_branches,
 };
@@ -433,6 +436,7 @@ pub fn run() {
             path_trash,
             file_read,
             file_read_bytes,
+            media_read_bytes,
             file_write,
             file_git_head,
             project_git_status,
@@ -492,6 +496,13 @@ pub fn run() {
             worktree_review_inspect,
             worktree_land,
             worktree_undo_land,
+            worktree_close_branch,
+            worktree_closed_restore,
+            worktree_closed_undo,
+            worktree_closed_delete_remote,
+            worktree_republish_branch,
+            worktree_commit_contained,
+            worktree_closed_list,
             worktree_delete_lane_branch,
             worktree_lane_unintegrated_summary,
             worktree_lane_integration_state,

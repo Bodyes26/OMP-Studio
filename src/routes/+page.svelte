@@ -189,7 +189,8 @@
 	import { listRemoteProjectFolders, openRemoteProject, createRemoteProject } from '#lib/remote/projectCommands.ts';
 	import { createLaneConfigCommands } from '#lib/remote/laneConfigCommands.ts';
 	import { sessionCompletions } from '#lib/agent/completion.svelte.ts';
-	import { listRemoteSessions, remoteSessionHistory } from '#lib/remote/historicalCommands.ts';
+	import { listRemoteSessions, remoteSessionHistory, resumeRemoteSession } from '#lib/remote/historicalCommands.ts';
+	import { remoteDesign } from '#lib/remote/designCommands.ts';
 	import { markRemoteSessionSeen } from '#lib/remote/completion.svelte.ts';
 	import { dispatchConfirmationsStore } from '#lib/lanes/dispatchConfirmations.svelte.ts';
 	import { remoteConfirmations } from '#lib/remote/remoteConfirmations.svelte.ts';
@@ -1632,7 +1633,7 @@
 		const lane = reviewingLane;
 		if (!project || !lane) return;
 		reviewingLane = null;
-		await laneLanding.askLaneToResolveConflicts(project.id, lane.laneId, prompt);
+		await laneLanding.resolveInLane(project, lane.laneId, prompt);
 	}
 	// La replica conserva l'id: l'ordine degli specchi cambia a ogni riepilogo.
 	// L'editor appartiene alla coda scelta all'apertura, non al primo id trovato.
@@ -3124,6 +3125,8 @@
 			setLaneModel: remoteLaneConfig.setRemoteLaneModel,
 			setLaneThinking: remoteLaneConfig.setRemoteLaneThinking,
 			listSessions: listRemoteSessions,
+			resumeSession: resumeRemoteSession,
+			design: remoteDesign,
 			sessionHistory: remoteSessionHistory,
 			markSessionSeen: markRemoteSessionSeen,
 			captureStudioWindow: (device) => remoteStore.captureStudioWindow(device.id)
@@ -4285,8 +4288,10 @@
 		taskId: string,
 		options: { follow?: boolean }
 	): Promise<AgentLaneDispatchOutcome> {
-		const task = taskStore.taskById(taskId);
-		if (!project.canonicalProjectPath || !task) {
+		const task = project.canonicalProjectPath
+			? taskStore.taskInProject(project.canonicalProjectPath, taskId)
+			: undefined;
+		if (!task) {
 			return { kind: 'failed', message: m.lane_dispatch_agent_failed() };
 		}
 		return dispatchInNewLane(project, task, { follow: options.follow === true });

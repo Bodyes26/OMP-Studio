@@ -68,7 +68,51 @@ Fonte: sessione 01a292af, «Sì, sono d'accordo con te su C» e «un prototipo i
 
 **Implementazione autorizzata, 2026-12-20 (RAM-023…027):** «Si procedi pure e usa subagenti per lo sviluppo». Per RAM-025, la scelta D registrata in `docs/progetto/decisioni.md` comprende avvisi facoltativi su Companion e Remote. La scelta C iniziale riguarda solo OMP Studio. Per RAM-023 l’agente riusa il titolo esplicito `[lavoro …]` nel diario per continuare un obiettivo incompiuto; assegna un titolo distinto alla correzione di un lavoro concluso. Le sole date non dimostrano un legame.
 
-**RAM-029 · attivo · 2026-12-30.** Utente: «voglio che click destro faccia come click destro sul badge del ramo aperto». In «Tutti i rami», clic destro su un ramo anche nascosto: compaiono le azioni del suo badge, senza checkout e senza menu del browser. Restano le protezioni della copia principale e del ramo predefinito.
+### Rami in parallelo — 2026-12-29
+
+Fonte: sessione 01a2c319, Studio Design «Rami in parallelo», V3 approvata («approvato direi. procedi pure»). Richiesta: «L'obiettivo sarebbe avere la gestione più trasparente, liscia e veloce che ci sia, con feedback, interazioni, comunicazioni chiare e sistemi di correzione degli errori in automatico». Specifica S-01…S-31 nel design. Approvazione del design, non verifica nell'app.
+
+| ID | Stato | Requisito | Scenario |
+|---|---|---|---|
+| RAM-029 | attivo, implementato; prova reale da fare | Il + apre subito la chat vuota normale di un nuovo ramo. Ramo e cartella nascono all'invio del primo messaggio. «Parte da main» nel composer offre base, ramo esistente e prototipo. «deve essere una chat normale con lo stesso stato idle vuoto della chat main». | Premere + due volte: una sola scheda. Chiuderla senza scrivere: nessun ramo e nessuna cartella. |
+| RAM-030 | attivo, implementato; prova reale da fare | Il nome del ramo lo scrive un modello veloce dal primo messaggio, senza far aspettare l'agente. Se non risponde valgono le parole del messaggio; un nome scelto dall'utente vince. | «Correggi il pulsante Invia su iPad»: l'agente parte, poi il ramo prende un nome breve. |
+| RAM-031 | attivo, implementato; prova reale da fare; sostituisce la presentazione di RAM-005/019 | Nella barra solo il nome e al massimo un segno: anello che gira, anello fermo, punto ambra, spunta. Stato e azioni nel popover, con pulsanti a tutta larghezza uno per riga. «mi dà l'idea che diventa affollato, confusionario». File da salvare e commit da inviare si leggono nel popover e nella colonna Git. | Sette rami che fanno cose diverse: nessuna scritta di stato nella barra. |
+| RAM-032 | attivo, implementato; prova reale da fare | Tre forme: ciò che chiede una decisione è un blocco grande in chat; ciò che sta succedendo è una pillola degli avvisi con al massimo «Annulla»; ciò che è successo è una riga in chat. | Lavoro finito: «Vuoi unirlo in main?». Durante l'attesa resta solo la pillola. |
+| RAM-033 | attivo, implementato; prova reale da fare | L'unione la fa Studio, una alla volta, appena main finisce e prima del prossimo task in coda, anche a finestra nascosta. Scrivere ancora al ramo annulla la richiesta. | main lavora con un task in coda: finisce, il ramo si unisce, poi parte il task. |
+| RAM-034 | attivo, implementato; prova reale da fare | Se main ha una domanda aperta, anche dedotta a fine turno, l'unione aspetta. «Unisci adesso» è disponibile se i file sono diversi. Con modifiche non salvate sugli stessi file aspetta sempre. | main chiude il turno chiedendo una scelta: nessuna unione automatica finché non si risponde. |
+| RAM-035 | attivo, implementato; prova reale da fare; modifica il Gate R43 sui conflitti | L'agente del ramo risolve il conflitto solo nel ramo e rilancia i test. Poi serve l'utente: azione principale «Parlane con main», secondaria «Unisci così». | Stesse righe cambiate: main non cambia finché l'utente non ha deciso. |
+| RAM-036 | attivo, implementato; prova reale da fare; sostituisce RAM-015 dopo l'unione | Unito il ramo, Studio toglie cartella e ramo senza domande. «Annulla» ripristina main, ramo e cartella; se main è andato avanti propone un commit che toglie solo quelle modifiche. | Unire e annullare: il ramo torna con i suoi commit. |
+| RAM-037 | attivo, implementato; prova reale da fare; sostituisce il blocco di RAM-016 nelle chiusure dopo l'unione | I file locali rimasti nella cartella si conservano 30 giorni, recuperabili, e non bloccano la chiusura. | `.env` modificato nel ramo: il ramo si chiude e il file si ritrova. |
+| RAM-038 | attivo, implementato; prova reale da fare | «Chiusi di recente» in Tutti i rami, con «Ripristina» per 30 giorni. | Ramo eliminato ieri senza unirlo: Ripristina lo riporta. |
+| RAM-039 | attivo, implementato; prova reale da fare; precisa RAM-017 | Un ramo unito ed eliminato su un computer si elimina sull'altro solo se lì non c'è lavoro in più; se è spento, quando torna in linea. La copia su GitHub si elimina solo se identica a quella unita. | PC spento durante l'unione sul Mac: alla riaccensione il ramo si chiude; con 2 commit in più resta. |
+| RAM-040 | attivo, implementato il 2026-12-30; prova reale da fare | I task sono del progetto, mai di un ramo: «non voglio che i task siano divisi per ramo, li voglio sempre globali del progetto». Vale anche per i task salvati dall'agente (`project_tasks`) e per `/tasks`. | Da una chat su un ramo chiedere «salva un task»: compare subito nella coda del progetto e resta dopo la chiusura del ramo. |
+
+| Oggi | Esito | Destinazione |
+|---|---|---|
+| Finestra «Nuovo ramo» con casella worktree | rimossa, confermata il 2026-12-29 con domanda dedicata | RAM-029 |
+| Avviso flottante sopra la barra | rimosso, confermato il 2026-12-29 con domanda dedicata | RAM-032 |
+| Domanda «Eliminare il ramo?» dopo l'unione | rimossa, confermata il 2026-12-29 con domanda dedicata | RAM-036 |
+| Menu del + (nuovo ramo, ramo con agente, prototipo, tutti i rami) | spostato | RAM-029; «Tutti i rami» resta su «+N» |
+| Asterisco e ↑↓ nella barra | spostati | RAM-031 |
+| «Porta nella copia principale» | mantenuto | Menu contestuale del ramo |
+| Dialogo per eliminare a mano un ramo non unito | mantenuto | Invariato, con recupero da RAM-038 |
+
+**Verifiche del 2026-12-29** (sviluppo, prima della prova nell'app installata)
+
+| ID | Scenario eseguito | Risultato | Prova |
+|---|---|---|---|
+| RAM-029 | + due volte, × senza scrivere, doppio invio, cartella che non nasce | superato con Git e chat simulati | `test/branch-unions.test.ts`, «scheda nuovo ramo» |
+| RAM-030 | Nome dal modello, ripiego sulle parole, nome già preso | superato con modello simulato | `test/branch-unions.test.ts` |
+| RAM-031, RAM-032 | Barra con sei rami, popover col mouse e da tastiera, menu, blocchi, pillola e riga | visto nel browser con dati finti | sessione del 2026-12-29 |
+| RAM-033, RAM-034 | main al lavoro con coda, domanda a fine turno, stessi file non salvati, due rami insieme, ramo che riprende a lavorare | superato con Git e chat simulati | `test/branch-unions.test.ts`, «il giro completo» |
+| RAM-035 | Conflitto, test che non passa, confronto con main, decisione, unione | superato con Git e chat simulati | `test/branch-unions.test.ts` |
+| RAM-036, RAM-037, RAM-038 | Unire, chiudere, annullare subito o con main avanti, riunire dopo l'annullamento, ripristinare un ramo mai unito, file locali | superato su repository Git veri e temporanei | test Rust `chiusura_*`, `annulla_*`, `ripristino_*` in `worktrees.rs` |
+| RAM-039 | Copia remota eliminata solo se identica e ripubblicata | superato su un remoto Git locale | test Rust `copia_remota_*` |
+| RAM-039 | Due computer veri, uno spento durante l'unione; GitHub vero | **non eseguito** | serve la stessa Nightly su Mac e PC |
+
+Limiti noti: il + su un progetto che vive sull'altro computer crea subito ramo e cartella là, senza la scheda vuota. La domanda «Eliminare il ramo?» resta per le unioni fatte dalla colonna Git e per le PR. Dal 2026-12-30, se una cartella creata fuori da Studio contiene file ignorati, la domanda li elenca e chiede conferma: prima falliva a ogni tentativo (prova: `test/branch-unions.test.ts`; dialogo non provato nell'app).
+
+**RAM-041 · attivo · 2026-12-30** (già RAM-029 nel ramo `tasks`, da distinguere dalla chat vuota). Utente: «voglio che click destro faccia come click destro sul badge del ramo aperto». In «Tutti i rami», clic destro su un ramo anche nascosto: compaiono le azioni del suo badge, senza checkout e senza menu del browser. Restano le protezioni della copia principale e del ramo predefinito.
 
 ## Rimozioni confermate
 
@@ -86,7 +130,7 @@ Utente, 2026-12-13, domanda dedicata via `ask` (punto 8), tutte confermate:
 
 | Data | Requisiti | Scenario | Esito | Prova |
 |---|---|---|---|
-| 2026-12-30 | RAM-029 | Clic destro su main nella barra e nell’elenco, remoto seguito e non seguito, Esc e rinomina di un ramo nascosto | Menu equivalenti su main con eliminazione disabilitata; Esc lascia aperto l’elenco, la rinomina porta il focus sul nome corretto | WebKit su Vite, `LaneStrip` e `BranchPanel` con dati Git simulati; nessuna modifica su disco. |
+| 2026-12-30 | RAM-041 | Clic destro su main nella barra e nell’elenco, remoto seguito e non seguito, Esc e rinomina di un ramo nascosto | Menu equivalenti su main con eliminazione disabilitata; Esc lascia aperto l’elenco, la rinomina porta il focus sul nome corretto | WebKit su Vite, `LaneStrip` e `BranchPanel` con dati Git simulati; nessuna modifica su disco. |
 | 2026-12-29 | RAM-005, RAM-017 | Ramo che esiste solo sull'altro computer e lì non è aperto: presente nell'elenco completo, assente dalla barra. Scelta dell'utente del 2026-12-29: farli comparire | superata nella logica; non provata fra i due computer | `test/branch-pills.test.ts` |
 | 2026-12-29 | RAM-005, RAM-017 | Ramo chiuso o archiviato sul Mac: nella barra del PC resta solo il ramo ancora aperto | superata nella logica; non provata fra i due computer | `test/branch-pills.test.ts` |
 | 2026-12-29 | RAM-005 | Ramo eliminato sul Mac mentre cade il collegamento con il PC: alla riconnessione l'elenco sul PC non lo mostra più | superata con IPC simulato; non provata fra i due computer | `test/branch-link-recovery.test.ts` |

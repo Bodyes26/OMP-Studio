@@ -35,6 +35,8 @@
 	import CharWave from '#lib/ui/CharWave.svelte';
 	import CategoryIcon from './parts/CategoryIcon.svelte';
 	import WritePreview from './parts/WritePreview.svelte';
+	import MediaPreview from './parts/MediaPreview.svelte';
+	import { generatedMedia } from './media';
 	import JsonBlock from './parts/JsonBlock.svelte';
 	import RowBoundary from '../components/RowBoundary.svelte';
 	import Markdown from '../components/Markdown.svelte';
@@ -88,6 +90,10 @@
 		}
 		return out;
 	});
+
+	// Audio, video e 3D generati da una cella `eval`: sono il risultato chiesto
+	// dall'utente, quindi si vedono anche col gruppo chiuso.
+	const mediaPreviews = $derived(generatedMedia(toolEntries));
 
 	// Cronometro condiviso: attivo mentre c'è attività in corso
 	const onScreen = chatOnScreen();
@@ -399,6 +405,9 @@
 
 	{#each writePreviews as preview (preview.id)}
 		<WritePreview path={preview.path} kind={preview.kind} content={preview.content} origin={preview.origin} />
+	{/each}
+	{#each mediaPreviews as media (media.path)}
+		<MediaPreview path={media.path} kind={media.kind} origin={media.origin} />
 	{/each}
 </div>
 

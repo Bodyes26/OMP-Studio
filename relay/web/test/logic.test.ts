@@ -111,16 +111,16 @@ describe('ask answer building', () => {
 		}
 	];
 
-	it('initializes state with recommended option untouched', () => {
+	it('initializes state without preselecting the recommended option', () => {
 		const state = initializeAskState(sampleQuestions);
-		expect(state['q1'].selectedOptions).toEqual(['Approccio B']);
+		expect(state['q1'].selectedOptions).toEqual([]);
 		expect(state['q2'].selectedOptions).toEqual([]);
 
 		const answer = buildAskAnswer(sampleQuestions, state);
 		expect(answer).toEqual({
 			action: 'ask',
 			answers: [
-				{ id: 'q1', selectedOptions: ['Approccio B'] },
+				{ id: 'q1', selectedOptions: [] },
 				{ id: 'q2', selectedOptions: [] }
 			]
 		});
@@ -145,7 +145,7 @@ describe('ask answer building', () => {
 		expect(answer).toEqual({
 			action: 'ask',
 			answers: [
-				{ id: 'q1', selectedOptions: ['Approccio B'], customInput: 'mia risposta personalizzata' },
+				{ id: 'q1', selectedOptions: [], customInput: 'mia risposta personalizzata' },
 				{ id: 'q2', selectedOptions: ['Flag 1', 'Flag 3'] }
 			]
 		});

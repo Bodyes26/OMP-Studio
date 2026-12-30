@@ -3,9 +3,14 @@ import type { RemoteChatMessage, RemoteChatPage } from '../../src/protocol.ts';
 import {
 	applyChatEvent,
 	applyChatPage,
+	batchToolRows,
+	buildToolGroupRows,
+	classifySpecialTool,
 	deduceToolCategory,
 	groupMessages,
+	isParallelWithPrevious,
 	normalizeMessage,
+	sliceLiveWindow,
 } from '../src/chat/merge.ts';
 
 describe('chat message normalization & old host fallback', () => {
@@ -310,6 +315,287 @@ describe('tool grouping and turn footers', () => {
 		expect(items.map((item) => item.kind)).toEqual(['user', 'tool-group', 'assistant']);
 		const group = items[1];
 		expect(group.kind === 'tool-group' && group.messages.map((m) => m.id)).toEqual(['t1', 't2', 'a3', 't3']);
+	});
+});
+
+describe('righe autonome e parita con Studio', () => {
+	const toolMessage = (
+		id: string,
+		toolName: string,
+		over: Partial<NonNullable<RemoteChatMessage['tool']>> = {}
+	): RemoteChatMessage => ({
+		id,
+		role: 'tool',
+		text: id,
+		toolName,
+		timestamp: 1000,
+		tool: {
+			category: 'other',
+			label: toolName,
+			detail: null,
+			meta: null,
+			intent: null,
+			status: 'ok',
+			errorReason: null,
+			startedAt: 1000,
+			endedAt: 1100,
+			diffStats: null,
+			diff: null,
+			output: null,
+			todos: null,
+			...over
+		}
+	});
+
+	it('estrae ask, todo, task, corsia, anteprime, design e heads-up dal gruppo di strumenti', () => {
+		const messages: RemoteChatMessage[] = [
+			{ id: 'u1', role: 'user', text: 'Fammi vedere', toolName: null, timestamp: 900 },
+			toolMessage('t1', 'read', { category: 'read' }),
+			toolMessage('a1', 'ask', {
+				category: 'ask',
+				ask: {
+					state: 'answered',
+					answers: [{ id: 'q1', question: 'Procedo?', kind: 'answered', choices: ['Si'], images: [] }],
+					headline: 'Procedo?',
+					extra: 0,
+					hasAnswer: true,
+					clarificationOnly: false,
+					answerAvailable: true,
+					expandable: true
+				}
+			}),
+			toolMessage('td1', 'todo', {
+				category: 'todo',
+				todos: [{ text: 'Fatto', status: 'completed' }]
+			}),
+			toolMessage('tk1', 'task', { category: 'task' }),
+			toolMessage('c1', 'corsia_avvia', { category: 'other' }),
+			toolMessage('p1', 'studio_preview', {
+				artifact: { kind: 'html', title: 'Prova', bytes: 10, content: '<div/>' }
+			}),
+			toolMessage('d1', 'publish_boards', { toolCallId: 'd1' }),
+			toolMessage('h1', 'studio_headsup', { headsup: 'Manca una verifica.' }),
+			{ id: 'a2', role: 'assistant', text: 'Ecco fatto.', toolName: null, timestamp: 1200 }
+		];
+
+		const { items, turnFootersByIndex } = groupMessages(messages);
+		expect(items.map((item) => item.kind)).toEqual([
+			'user',
+			'tool-group',
+			'ask',
+			'todo',
+			'task',
+			'corsia',
+			'preview',
+			'design',
+			'assistant',
+			'headsup'
+		]);
+		const group = items[1];
+		expect(group.kind === 'tool-group' && group.messages.map((message) => message.id)).toEqual(['t1']);
+		const headsup = items[9];
+		expect(headsup.kind === 'headsup' && headsup.text).toBe('Manca una verifica.');
+		expect(turnFootersByIndex.get(items.length - 1)?.toolCallsCount).toBe(7);
+	});
+
+	it('un bash che invoca studio_headsup resta un passo e produce la frase a fine turno', () => {
+		const { items } = groupMessages([
+			{ id: 'u1', role: 'user', text: 'Verifica', toolName: null, timestamp: 900 },
+			toolMessage('b1', 'bash', { category: 'run', headsup: 'Attenzione: test non eseguiti' }),
+			{ id: 'a1', role: 'assistant', text: 'Fatto', toolName: null, timestamp: 1200 }
+		]);
+		expect(items.map((item) => item.kind)).toEqual(['user', 'tool-group', 'assistant', 'headsup']);
+		expect(items[1].kind === 'tool-group' && items[1].messages.map((m) => m.id)).toEqual(['b1']);
+		expect(items[3].kind === 'headsup' && items[3].text).toBe('Attenzione: test non eseguiti');
+	});
+
+	it('classifica i tool speciali anche con solo toolName o categoria', () => {
+		expect(classifySpecialTool(toolMessage('a', 'ask'))).toBe('ask');
+		expect(classifySpecialTool(toolMessage('t', 'todo'))).toBe('todo');
+		expect(classifySpecialTool(toolMessage('k', 'task'))).toBe('task');
+		expect(classifySpecialTool(toolMessage('c', 'corsia_stato'))).toBe('corsia');
+		expect(classifySpecialTool(toolMessage('p', 'studio_preview'))).toBe('corsia');
+		expect(
+			classifySpecialTool(
+				toolMessage('p', 'studio_preview', {
+					artifact: { kind: 'mermaid', title: 'D', bytes: 1, content: 'graph TD' }
+				})
+			)
+		).toBe('preview');
+		expect(classifySpecialTool(toolMessage('d', 'publish_boards'))).toBe('design');
+		expect(classifySpecialTool(toolMessage('h', 'studio_headsup', { headsup: 'Attenzione' }))).toBe('headsup');
+		expect(classifySpecialTool(toolMessage('b', 'bash', { headsup: 'Attenzione' }))).toBeNull();
+		expect(classifySpecialTool(toolMessage('r', 'read', { category: 'read' }))).toBeNull();
+	});
+
+	it('nasconde il pie del turno finche il lavoro o una domanda sono in corso', () => {
+		const completed: RemoteChatMessage[] = [
+			{ id: 'u1', role: 'user', text: 'Quanto fa?', toolName: null, timestamp: 1000 },
+			toolMessage('t1', 'read', { category: 'read', startedAt: 1100, endedAt: 1200 }),
+			{ id: 'a1', role: 'assistant', text: 'Due.', toolName: null, timestamp: 1300 }
+		];
+		expect(groupMessages(completed).turnFootersByIndex.has(2)).toBe(true);
+		expect(groupMessages(completed, { busy: true }).turnFootersByIndex.size).toBe(0);
+
+		const running = toolMessage('t1', 'bash', {
+			category: 'run',
+			status: 'running',
+			startedAt: 1100,
+			endedAt: null
+		});
+		expect(
+			groupMessages([
+				{ id: 'u1', role: 'user', text: 'Esegui', toolName: null, timestamp: 1000 },
+				running
+			]).turnFootersByIndex.size
+		).toBe(0);
+
+		const waitingAsk = toolMessage('a1', 'ask', {
+			category: 'ask',
+			status: 'running',
+			ask: {
+				state: 'waiting',
+				answers: [],
+				headline: 'Quale?',
+				extra: 0,
+				hasAnswer: false,
+				clarificationOnly: false,
+				answerAvailable: false,
+				expandable: false
+			}
+		});
+		expect(
+			groupMessages([
+				{ id: 'u1', role: 'user', text: 'Scegli', toolName: null, timestamp: 1000 },
+				waitingAsk,
+				{ id: 'a2', role: 'assistant', text: 'Aspetto.', toolName: null, timestamp: 1300 }
+			]).turnFootersByIndex.size
+		).toBe(0);
+	});
+
+	it('chiude il pie del turno precedente quando arriva il messaggio utente dopo', () => {
+		const { items, turnFootersByIndex } = groupMessages([
+			{ id: 'u1', role: 'user', text: 'Primo', toolName: null, timestamp: 1000 },
+			toolMessage('t1', 'read', { category: 'read', startedAt: 1000, endedAt: 1500 }),
+			{ id: 'a1', role: 'assistant', text: 'Fatto', toolName: null, timestamp: 1600 },
+			{ id: 'u2', role: 'user', text: 'Secondo', toolName: null, timestamp: 2000 },
+			toolMessage('t2', 'read', { category: 'read', status: 'running', startedAt: 2100, endedAt: null })
+		]);
+		expect(items[items.length - 1].kind).toBe('tool-group');
+		expect(turnFootersByIndex.get(2)?.assistantText).toBe('Fatto');
+		expect(turnFootersByIndex.has(items.length - 1)).toBe(false);
+	});
+
+	it('raggruppa solo da tre righe di sistema consecutive', () => {
+		const system = (id: string): RemoteChatMessage => ({
+			id,
+			role: 'system',
+			text: `nota ${id}`,
+			toolName: null,
+			timestamp: null
+		});
+		const two = groupMessages([system('s1'), system('s2')]).items;
+		expect(two.map((item) => item.kind)).toEqual(['system', 'system']);
+		const three = groupMessages([system('s1'), system('s2'), system('s3')]).items;
+		expect(three.length).toBe(1);
+		expect(three[0].kind).toBe('system-group');
+		expect(three[0].kind === 'system-group' && three[0].messages.map((m) => m.id)).toEqual([
+			's1',
+			's2',
+			's3'
+		]);
+		const interrupted = groupMessages([system('s1'), system('s2'), { id: 'a1', role: 'assistant', text: 'ciao', toolName: null, timestamp: 1 }, system('s3')]).items;
+		expect(interrupted.map((item) => item.kind)).toEqual(['system', 'system', 'assistant', 'system']);
+	});
+
+	it('conta chiamate e ragionamento separati, con errori e motivi', () => {
+		const messages: RemoteChatMessage[] = [
+			{
+				id: 'a0',
+				role: 'assistant',
+				text: '',
+				toolName: null,
+				timestamp: 1200,
+				blocks: [{ type: 'thinking', text: 'Ragiono' }]
+			},
+			toolMessage('t1', 'bash', {
+				category: 'run',
+				status: 'error',
+				errorReason: 'exit 1',
+				startedAt: 1000,
+				endedAt: 1500,
+				diffStats: [2, 1]
+			})
+		];
+		const summary = groupMessages([
+			{ id: 'u1', role: 'user', text: 'Fai', toolName: null, timestamp: 900 },
+			...messages
+		]).items.find((item) => item.kind === 'tool-group');
+		expect(summary?.kind).toBe('tool-group');
+		if (summary?.kind !== 'tool-group') return;
+		expect(summary.summary.totalCalls).toBe(1);
+		expect(summary.summary.activityCount).toBe(2);
+		expect(summary.summary.counts).toEqual({ think: 1, run: 1 });
+		expect(summary.summary.failedCount).toBe(1);
+		expect(summary.summary.failedReasons).toEqual(['exit 1']);
+		expect(summary.summary.durationMs).toBe(500);
+		expect(summary.summary.totalAdd).toBe(2);
+		expect(summary.summary.totalDel).toBe(1);
+	});
+
+	it('una risposta di solo ragionamento senza tool resta una risposta normale', () => {
+		const { items } = groupMessages([
+			{ id: 'u1', role: 'user', text: 'Pensa', toolName: null, timestamp: 900 },
+			{
+				id: 'a1',
+				role: 'assistant',
+				text: '',
+				toolName: null,
+				timestamp: 1000,
+				blocks: [{ type: 'thinking', text: 'Ci penso' }]
+			}
+		]);
+		expect(items.map((item) => item.kind)).toEqual(['user', 'assistant']);
+	});
+
+	it('raggruppa in batch le chiamate sovrapposte e applica la finestra delle ultime cinque', () => {
+		const messages: RemoteChatMessage[] = [
+			toolMessage('t1', 'read', { category: 'read', startedAt: 1000, endedAt: 1500 }),
+			toolMessage('t2', 'read', { category: 'read', startedAt: 1100, endedAt: 1600 }),
+			toolMessage('t3', 'read', { category: 'read', startedAt: 2000, endedAt: 2500 }),
+			toolMessage('t4', 'read', { category: 'read', startedAt: 2400, status: 'running', endedAt: null }),
+			{
+				id: 'th',
+				role: 'assistant',
+				text: '',
+				toolName: null,
+				timestamp: 2600,
+				blocks: [{ type: 'thinking', text: 'Ragiono' }]
+			},
+			toolMessage('t5', 'read', { category: 'read', startedAt: 2700, endedAt: 2800 }),
+			toolMessage('t6', 'read', { category: 'read', startedAt: 2900, endedAt: 3000 }),
+			toolMessage('t7', 'read', { category: 'read', startedAt: 3100, endedAt: 3200 })
+		];
+		const rows = buildToolGroupRows(messages);
+		expect(rows.map((row) => row.id)).toEqual(['t1', 't2', 't3', 't4', 'th', 't5', 't6', 't7']);
+		expect(isParallelWithPrevious(messages[0], messages[1])).toBe(true);
+		expect(isParallelWithPrevious(messages[1], messages[2])).toBe(false);
+		expect(isParallelWithPrevious(messages[2], messages[3])).toBe(true);
+		expect(isParallelWithPrevious(messages[4], messages[5])).toBe(false);
+		const batches = batchToolRows(rows);
+		expect(batches.map((batch) => batch.map((row) => row.id))).toEqual([
+			['t1', 't2'],
+			['t3', 't4'],
+			['th'],
+			['t5'],
+			['t6'],
+			['t7']
+		]);
+		const windowed = sliceLiveWindow(rows);
+		expect(windowed.visible.map((row) => row.id)).toEqual(['t4', 'th', 't5', 't6', 't7']);
+		expect(windowed.hidden.map((row) => row.id)).toEqual(['t1', 't2', 't3']);
+		expect(windowed.hiddenCount).toBe(3);
+		expect(sliceLiveWindow(rows.slice(0, 5)).hiddenCount).toBe(0);
 	});
 });
 

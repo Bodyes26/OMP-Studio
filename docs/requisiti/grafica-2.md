@@ -72,6 +72,7 @@ Codice scritto il 2026-12-25 per GRA-001…020. «Superata» vale per lo scenari
 | 2026-12-28 | GRA-023 | `ModelPickerList` vero in WebKit via Vite: apertura, ← →, «gpt 6», nessun risultato, scelta con Invio, campo con voce predefinita, spazio da 280 px, telefono a 390 px, catalogo da 600 modelli | superata sul componente, scuro e chiaro; per Remote una copia di `ConfigChips` nella stessa pagina. Da vedere nell'app installata e su un telefono |
 | 2026-12-28 | GRA-024 | Selettore modelli, palette `/`, testo a capo, percorso da destra a sinistra: scrivere, allungare, cancellare | superata; file, progetti, storico, rami, impostazioni e novità collegati ma non visti a schermo |
 | 2026-12-29 | GRA-025 | `NoticeDeck` vero in Chromium via Vite: tempi (3038 ms per 3 s), pausa e apertura col puntatore, X sotto il puntatore, uscita, dialogo modale, avviso fisso, chat stretta, fondo chiaro, movimento ridotto; `test/machine-alert-feed.test.ts` | superata sul componente; finestra principale di Studio e WebKit da provare |
+| 2026-12-30 | GRA-025, CMP-080 | Ctrl+Alt+K muto dopo il primo avviso (segnalato dall'utente). `NoticeDeck` vero in WebKit via Vite: avviso mostrato e poi chiuso, il popover resta aperto da vuoto ma non conta più come superficie modale; `test/modal-surface.test.ts` | superata sul componente; pressione dei tasti nell'app installata da provare |
 
 Scelte fatte nel codice: la percentuale della quota è visibile per impostazione iniziale, anche per chi aggiorna; un subagente fermato su richiesta ha un trattino e non tiene aperto il vassoio.
 

@@ -20,6 +20,8 @@ import { trackUsage } from '#lib/usage/track.ts';
 import { mainLaneReservations, type LaneDispatchSnapshot } from './queueDispatch';
 import { applyProfileToLane } from './laneProfile';
 import { m } from '#lib/paraglide/messages.js';
+import { noticeDeck, NOTICE_MS } from '#lib/ui/notices.svelte.ts';
+import { branchDrafts, isDraftLane } from './branchDrafts.svelte';
 import { archiveRemoteLane, requestRemoteLane } from './remoteLanes';
 import { gitLaneServesBranch, localBranchName } from './laneCleanup.ts';
 import { gitApiFor, isGitOpError } from '#lib/git/api.ts';
@@ -80,15 +82,6 @@ export interface BranchOpenOutcome {
 	reason: BranchOpenReason | null;
 }
 
-/** Avviso non bloccante della barra: «Aperto in worktree perche'…». */
-export interface BranchOpenNotice {
-	projectId: string;
-	branch: string;
-	laneId: string | null;
-	reason: BranchOpenReason | 'error';
-	message?: string;
-}
-
 const PRIMARY_FALLBACK_CODES: Readonly<Record<string, true>> = {
 	dirty: true,
 	busy_process: true,
@@ -101,8 +94,8 @@ export class LaneOrchestrator {
 	terminalBusy = $state<Record<string, boolean>>({});
 	switchingSurface = $state<Record<string, boolean>>({});
 	agentErrors = $state<Record<string, string | null>>({});
-	/** Ultimo ramo aperto in worktree e perche': la barra lo dice senza bloccare. */
-	branchNotice = $state<BranchOpenNotice | null>(null);
+	/** Progetti in cui un ramo si unisce appena main e' libera: la coda aspetta (RAM-033). */
+	private unionHolds = $state.raw<ReadonlySet<string>>(new Set());
 	private checkoutInFlight = new Set<string>();
 	/** Generazione delle aperture per progetto: una richiesta superata non cambia vista. */
 	private openGeneration = new Map<string, number>();
@@ -112,6 +105,11 @@ export class LaneOrchestrator {
 	 * attende la prima e poi riusa cio' che esiste.
 	 */
 	private branchOpenQueue = new Map<string, Promise<unknown>>();
+
+	setUnionHolds(projects: ReadonlySet<string>): void {
+		if (projects.size === this.unionHolds.size && [...projects].every((id) => this.unionHolds.has(id))) return;
+		this.unionHolds = projects;
+	}
 
 	private nextOpenGeneration(projectId: string): number {
 		const next = (this.openGeneration.get(projectId) ?? 0) + 1;
@@ -200,6 +198,11 @@ export class LaneOrchestrator {
 		this.terminalMeta[key] = { inputPending, sessionId, awaitingStart, progressActive };
 	}
 
+	/** Una scheda che cambia cartella o sparisce non riprende la chat di prima. */
+	forgetTerminalMeta(projectId: string, laneId: string): void {
+		delete this.terminalMeta[this.runtimeKey(projectId, laneId)];
+	}
+
 	handleTerminalState(project: Project, laneId: string, state: AgentState): void {
 		if (project.lane.laneId === laneId) {
 			projectStore.setAgentState(project.id, state);
@@ -218,7 +221,11 @@ export class LaneOrchestrator {
 	 */
 	getMountedLanes(project: Project): Array<AgentLane | LaneRecord> {
 		const records = laneStore.lanesFor(project.id as ProjectId);
-		const activeRecords = records.filter((l) => l.status !== 'archived' && l.status !== 'closed');
+		const activeRecords: Array<AgentLane | LaneRecord> = records.filter((l) => l.status !== 'archived' && l.status !== 'closed');
+		// La bozza resta montata anche quando si guarda un'altra scheda: il testo
+		// scritto nel suo composer non si perde (RAM-029).
+		const draft = branchDrafts.forProject(project.id)?.lane;
+		if (draft && !activeRecords.some((l) => l.laneId === draft.laneId)) activeRecords.push(draft);
 		if (activeRecords.length === 0) {
 			return [project.lane];
 		}
@@ -237,6 +244,7 @@ export class LaneOrchestrator {
 	 * `handleTerminalState`, per corsia.
 	 */
 	async saveLaneSnapshot(project: Project): Promise<void> {
+		if (isDraftLane(project.lane)) return;
 		const existing = laneStore.lanesFor(project.id as ProjectId).find(
 			(l) => l.laneId === project.lane.laneId
 		);
@@ -288,6 +296,7 @@ export class LaneOrchestrator {
 		let targetLane: AgentLane | LaneRecord | undefined = projectLanes.find(
 			(l) => l.laneId === targetLaneId && l.status !== 'archived' && l.status !== 'closed'
 		);
+		targetLane ??= branchDrafts.get(projectId, targetLaneId)?.lane;
 		if (!targetLane && targetLaneId === MAIN_LANE_ID) {
 			targetLane = createMainLane(
 				projectId,
@@ -357,7 +366,7 @@ export class LaneOrchestrator {
 	}
 
 	/** Superficie della corsia: quella attiva vive su `projectStore`, aggiornata in tempo reale. */
-	private laneSurface(project: Project, laneId: string): AgentSurface | undefined {
+	laneSurface(project: Project, laneId: string): AgentSurface | undefined {
 		if (project.lane.laneId === laneId) return project.lane.surface;
 		return this.laneRecord(project, laneId)?.surface;
 	}
@@ -509,7 +518,8 @@ export class LaneOrchestrator {
 			const key = this.runtimeKey(project.id, lane.laneId);
 			// Una consegna gia' decisa per la Principale la occupa da subito,
 			// prima ancora che la sessione risulti al lavoro.
-			const reserved = lane.laneId === MAIN_LANE_ID && mainLaneReservations.isReserved(String(project.id));
+			const reserved = lane.laneId === MAIN_LANE_ID &&
+				(mainLaneReservations.isReserved(String(project.id)) || this.unionHolds.has(String(project.id)));
 			return {
 				laneId: lane.laneId,
 				title: lane.title,
@@ -651,7 +661,6 @@ export class LaneOrchestrator {
 		if (primary === name) {
 			await this.switchLane(project.id as ProjectId, MAIN_LANE_ID);
 			void laneStore.touchBranch(project.id as ProjectId, name).catch(() => undefined);
-			this.branchNotice = null;
 			return { kind: 'primary', laneId: MAIN_LANE_ID, reason: null };
 		}
 
@@ -672,7 +681,6 @@ export class LaneOrchestrator {
 			}
 			await this.switchLane(project.id as ProjectId, existing.laneId);
 			void laneStore.touchBranch(project.id as ProjectId, name).catch(() => undefined);
-			this.branchNotice = null;
 			return {
 				kind: existing.laneId === MAIN_LANE_ID ? 'primary' : 'worktree',
 				laneId: existing.laneId,
@@ -692,12 +700,10 @@ export class LaneOrchestrator {
 				}
 				await this.switchLane(project.id as ProjectId, MAIN_LANE_ID);
 				void laneStore.touchBranch(project.id as ProjectId, name).catch(() => undefined);
-				this.branchNotice = null;
 				void branchStore.refresh(project, true);
 				return { kind: 'primary', laneId: MAIN_LANE_ID, reason: null };
 			} catch (error) {
 				if (!isGitOpError(error) || !PRIMARY_FALLBACK_CODES[error.code]) throw error;
-				this.branchNotice = null;
 				if (!this.isOpenCurrent(String(project.id), token)) {
 					return { kind: 'noop', laneId: null, reason: null };
 				}
@@ -729,12 +735,6 @@ export class LaneOrchestrator {
 			return { kind: 'noop', laneId: null, reason: null };
 		}
 		await this.switchLane(project.id as ProjectId, record.laneId as LaneId);
-		this.branchNotice = {
-			projectId: String(project.id),
-			branch,
-			laneId: record.laneId,
-			reason
-		};
 		void laneStore.touchBranch(project.id as ProjectId, branch).catch(() => undefined);
 		void branchStore.refresh(project, true);
 		return { kind: 'worktree', laneId: record.laneId, reason };
@@ -777,13 +777,7 @@ export class LaneOrchestrator {
 			(project.machineId ?? LOCAL_MACHINE) as MachineId
 		);
 		if (blocked || snapshot?.hasUncommitted) {
-			this.branchNotice = {
-				projectId: String(project.id),
-				branch,
-				laneId: null,
-				reason: 'error',
-				message: m.branch_notice_bring_blocked()
-			};
+			noticeDeck.show({ tone: 'error', text: m.branch_notice_bring_blocked(), duration: NOTICE_MS.read });
 			return false;
 		}
 		const lane = laneStore.laneForBranch(project.id as ProjectId, branch, 'local');
@@ -791,13 +785,7 @@ export class LaneOrchestrator {
 		if (lane) {
 			const outcome = await this.archiveLane(project.id as ProjectId, lane.laneId, 'rejected');
 			if (outcome.kind !== 'archived') {
-				this.branchNotice = {
-					projectId: String(project.id),
-					branch,
-					laneId: lane.laneId,
-					reason: 'error',
-					message: m.branch_notice_bring_blocked()
-				};
+				noticeDeck.show({ tone: 'error', text: m.branch_notice_bring_blocked(), duration: NOTICE_MS.read });
 				return false;
 			}
 			archived = true;
@@ -806,7 +794,6 @@ export class LaneOrchestrator {
 			await gitApiFor((project.machineId ?? LOCAL_MACHINE) as MachineId).switchBranch(project.canonicalProjectPath, branch);
 			await this.switchLane(project.id as ProjectId, MAIN_LANE_ID);
 			void laneStore.touchBranch(project.id as ProjectId, branch).catch(() => undefined);
-			this.branchNotice = null;
 			void branchStore.refresh(project, true);
 			return true;
 		} catch (error) {
@@ -817,13 +804,7 @@ export class LaneOrchestrator {
 					.openBranchLane(project, { branch, kind: 'local', activate: false })
 					.catch(() => undefined);
 			}
-			this.branchNotice = {
-				projectId: String(project.id),
-				branch,
-				laneId: null,
-				reason: 'error',
-				message: isGitOpError(error) ? error.message : String(error)
-			};
+			noticeDeck.show({ tone: 'error', text: isGitOpError(error) ? error.message : String(error), duration: NOTICE_MS.read });
 			return false;
 		}
 	}

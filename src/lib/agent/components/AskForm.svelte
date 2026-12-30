@@ -16,7 +16,7 @@
 <script lang="ts">
 	import AskDeck from './AskDeck.svelte';
 	import { m } from '#lib/paraglide/messages.js';
-	import { tick, untrack, type Component } from 'svelte';
+	import { tick, untrack, type Component, type Snippet } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import {
 		IconAsk,
@@ -70,6 +70,9 @@
 		supportsImages = true,
 		onOpenImage,
 		compact = false,
+		phone = false,
+		optionPreview,
+		step = $bindable(0),
 		imageBudget = ASK_FORM_IMAGE_BUDGET,
 		mermaid: Mermaid = undefined
 	}: {
@@ -83,6 +86,9 @@
 		/** Fuori dalla chat il visualizzatore di Studio non c'e': lo fornisce la superficie. */
 		onOpenImage?: (data: string, mimeType: string) => void;
 		compact?: boolean;
+		phone?: boolean;
+		optionPreview?: Snippet<[string]>;
+		step?: number;
 		imageBudget?: number;
 		mermaid?: MermaidRenderer;
 	} = $props();
@@ -194,7 +200,7 @@
 		return labels.includes('no') && labels.some(label => /^(s[iì]|yes)$/.test(label)) ? field : null;
 	});
 	let view = $state<Position>(untrack(() => positions.get(form) ?? {
-		index: 0, review: false, all: false, folded: false, details: false, history: []
+		index: phone ? step : 0, review: false, all: false, folded: false, details: phone, history: []
 	}));
 	let help = $state(false);
 	let correcting = $state(false);
@@ -329,6 +335,7 @@
 		correcting = fromReview;
 		view.index = index;
 		view.review = false;
+		if (phone) step = index;
 		void focusItem();
 	}
 
@@ -849,6 +856,41 @@
 		}
 	}
 
+	// Dal composer del telefono si risponde al campo visibile, mai al primo
+	// campo di testo del modulo o a una richiesta di consenso diversa.
+	export async function answerFromComposer(text: string): Promise<boolean> {
+		if (!phone || isBlocked || view.review || !text.trim()) return false;
+		const field = fields[view.index];
+		if (!field) {
+			const card = cards[cardIndex];
+			if (!card) return false;
+			const value = text.toLowerCase();
+			if (value === (card.yes || m.ask_deck_yes()).toLowerCase()) changeVote(view.index, true);
+			else if (value === (card.no || m.ask_deck_no()).toLowerCase()) changeVote(view.index, false);
+			else return false;
+		} else if (field.kind === 'text') {
+			if (doubt(field.name) !== undefined) clarify(field.name);
+			setTextValue(field.name, text);
+		} else {
+			const match = field.options.find(o => !o.disabled && plain(o.label).trim().toLowerCase() === text.toLowerCase());
+			if (match && !field.multi) selectRadio(field.name, match.value);
+			else if (match || field.other) {
+				const draft = copyAskFormDraft(localDraft);
+				if (draft.clarifications) delete draft.clarifications[field.name];
+				draft.data[field.name] = field.multi ? (match ? [match.value] : []) : '';
+				draft.other[field.name] = { enabled: !match, text: match ? '' : text };
+				commitDraft(draft);
+			} else clarify(field.name, text);
+		}
+		await tick();
+		if (issue(view.index)) return false;
+		if (view.index + 1 < total) {
+			go(view.index + 1);
+			return true;
+		}
+		return (await handleSubmit()) === true;
+	}
+
 	async function handleSubmit() {
 		if (isSubmitting) return;
 		if (isBlocked || pending.length || (quick && !answer(0))) {
@@ -868,14 +910,14 @@
 		isSubmitting = true;
 		try {
 			const submission = buildAskFormSubmission(form.form, localDraft, 'submit');
-			await onSubmit(submission);
+			return await onSubmit(submission);
 		} finally {
 			isSubmitting = false;
 		}
 	}
 
-	async function handleDelegate() {
-		if (isBlocked) return;
+	export async function handleDelegate() {
+		if (isBlocked || doubts) return;
 		isSubmitting = true;
 		try {
 			const submission = buildAskFormSubmission(form.form, localDraft, 'delegate');
@@ -1101,6 +1143,9 @@
 		<span class="choice-mark" class:box={field.multi} class:ring={!field.multi} aria-hidden="true">
 			<svg viewBox="0 0 16 16"><path d="M3.2 8.3 6.4 11.4 12.6 4.6" /></svg>
 		</span>
+		{#if opts.label && optionPreview && fields[view.index]?.name === field.name}
+			{@render optionPreview(plain(opts.label))}
+		{/if}
 		<span class="ask-opt-body">
 			{#if writable}
 				<input
@@ -1260,6 +1305,7 @@
 	tabindex="-1"
 	class:expanded
 	class:compact
+	class:phone
 	role="region"
 	aria-label={formTitle}
 	use:bindCardKeys
@@ -1292,6 +1338,7 @@
 			{/if}
 		</div>
 	{:else}
+	{#if !phone}
 	<header class="form-head">
 		<span class="head-icon" aria-hidden="true"><IconAsk /></span>
 		<h2 class="head-title ui-card-title" title={formTitle}>{view.review ? m.ask_flow_review() : formTitle}</h2>
@@ -1338,6 +1385,7 @@
 			{/if}
 		</div>
 	</header>
+	{/if}
 
 	{#if form.error}
 		<div class="form-banner-error" role="alert">
@@ -1364,7 +1412,7 @@
 			{@const targetField = index >= 0 ? itemName(index) : undefined}
 			{@const sectionLabel = plain(section.title) || (targetField ? itemTitle(index) : formTitle)}
 			{@const collapsed = index >= 0 && !view.all && index !== view.index}
-			{#if collapsed && !view.review}
+			{#if collapsed && !view.review && !phone}
 				{@render summaryRow(index)}
 			{/if}
 
@@ -1600,7 +1648,7 @@
 					onVote={vote} onGo={(i) => go(i + fields.length)} onUndo={undo}
 					onClear={() => clear(view.index)} content={cardContent} {note} />
 			</div>
-		{:else if deck && !view.review}
+		{:else if deck && !view.review && !phone}
 			{#each cards as _, i}
 				{@render summaryRow(fields.length + i)}
 			{/each}
@@ -1827,6 +1875,16 @@
 		{#if help}<div class="key-list">{m.ask_flow_shortcuts()}</div>{/if}
 	</div>
 	<footer class="form-foot">
+		{#if phone}
+			{#if view.index > 0 || view.review}
+				<button type="button" class="ui-button ui-button-ghost" onclick={() => go(view.review ? view.index : view.index - 1)}>{m.ask_flow_back()}</button>
+			{/if}
+			{#if !view.review && view.index + 1 < total}
+				<button type="button" class="ui-button ui-button-primary" disabled={isBlocked || !!issue(view.index)} onclick={() => go(view.index + 1)}>{m.chat_v2_ask_next()}</button>
+			{:else}
+				<button type="button" class="ui-button ui-button-primary" disabled={isBlocked} onclick={() => void handleSubmit()}>{m.chat_v2_ask_submit_one()}</button>
+			{/if}
+		{:else}
 		<div class="foot-left">
 			<button
 				type="button"
@@ -1867,6 +1925,7 @@
 				</button>
 			{/if}
 		</div>
+		{/if}
 	</footer>
 	{/if}
 </div>
@@ -1894,6 +1953,17 @@
 		max-height: min(85vh, 840px);
 	}
 	.ask-form-card.compact:not(.expanded) { max-height: min(75dvh, 540px); }
+	.ask-form-card.phone {
+		background: transparent;
+		border: none;
+		box-shadow: none;
+		min-height: 0;
+	}
+	.phone .form-body { padding: 4px; }
+	.phone .guide { display: none; }
+	.phone .form-foot { padding: 6px 0; gap: 4px; background: transparent; }
+	.phone .form-foot button, .phone .ask-opt { min-height: 44px; }
+	.phone .form-foot .ui-button-primary { margin-left: auto; }
 	.form-section[hidden] { display: none; }
 	.form-section:not([hidden]), .summary-row, .note-drawer, .doubt-input, .key-list {
 		animation: ask-open 190ms var(--ease-reveal);

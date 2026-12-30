@@ -1,5 +1,7 @@
 import { randomUUID } from '../utils/randomId.ts';
 import { attachEditorContext, splitMessageAndEditorContext, stripEditorContext } from '#lib/editor/editorContext.ts';
+import { branchDrafts } from '#lib/lanes/branchDrafts.svelte.ts';
+import { GIT_CONTEXT_MARKER } from '#lib/editor/editorContextParsing.ts';
 import { invoke as backendInvoke, LOCAL_MACHINE, type MachineId, type BackendCommand, type InvokeArgs } from '#lib/backend/ipc.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
 import { orchestratePromptPreflight, type PromptPreflightDeps } from './promptPreflight';
@@ -222,6 +224,9 @@ import {
 	type AskDialogAnswer,
 	type AskDialogQuestion,
 	type CancelSubagentResult,
+	type CompactionBoundaries,
+	type ContextBreakdown,
+	type ModelPresetsState,
 	modelSupportsImages,
 	StreamBatcher
 } from './wire';
@@ -267,6 +272,7 @@ import {
 import {
 	isContextReportText,
 	parseContextReport,
+	reportFromBreakdown,
 	type ContextReport
 } from './contextReport';
 import {
@@ -1143,6 +1149,10 @@ export class AgentSession {
 	 */
 	lastPickedRole = $state<string | null>(null);
 	contextUsage = $state<ContextUsage | null>(null);
+	/** `undefined`: il motore non la comunica (prima di omp 19.9). */
+	compactionBoundaries = $state<CompactionBoundaries | null | undefined>(undefined);
+	/** `null`: motore precedente alla 19.9, che non ha nemmeno `get_context_breakdown`. */
+	modelPresets = $state<ModelPresetsState | null>(null);
 	/** Ripartizione locale di omp, associata allo snapshot per cui e' stata richiesta. */
 	contextReport = $state<ContextReport | null>(null);
 	contextReportStatus = $state<'idle' | 'loading' | 'ready' | 'unavailable' | 'error'>('idle');
@@ -1388,7 +1398,8 @@ export class AgentSession {
 	 *  non piu' in `toolEntries` si tolgono pigramente al giro successivo. */
 	private readonly liveWaits = new Set<string>();
 	private renderedCustomKeys = new Set<string>();
-	readonly cwd: string;
+	/** Cambia una volta sola, quando la bozza di un ramo riceve la sua cartella. */
+	cwd = $state('');
 	private stateRefresh: Promise<void> | null = null;
 	private reconcilePending = false;
 	private opening: Promise<void> | null = null;
@@ -1796,7 +1807,7 @@ export class AgentSession {
 	 */
 	async reopen(
 		resume: string | null,
-		options?: { modelOverride?: string | null; restart?: boolean }
+		options?: { modelOverride?: string | null; restart?: boolean; fresh?: boolean }
 	): Promise<boolean> {
 		// PF-S3: la stessa conversazione gia' viva non si chiude e rilancia.
 		//
@@ -1842,7 +1853,7 @@ export class AgentSession {
 		}
 	}
 
-	async open(resume?: string | null, opts?: { modelOverride?: string | null; tail?: boolean; followHost?: 'auto' | 'recover' }) {
+	async open(resume?: string | null, opts?: { modelOverride?: string | null; tail?: boolean; followHost?: 'auto' | 'recover'; fresh?: boolean }) {
 		if (this.client.isOpen) return;
 		const requestedResume = resume ?? null;
 		const modelOverride = opts?.modelOverride ?? null;
@@ -1909,7 +1920,11 @@ export class AgentSession {
 				} else {
 					const project = projectStore.projects.find((p) => p.id === this.projectKey);
 					const isWorktreeLane = Boolean(this.laneId && this.laneId !== 'main');
-					const continueLast = isWorktreeLane && (project?.worktreeResumeChat ?? true);
+					// La bozza di un ramo gira nella cartella del progetto: riprendere
+					// «l'ultima chat» aprirebbe quella di main. Anche il ramo appena
+					// nato riparte da zero, pure se la cartella ha un nome gia' usato.
+					const continueLast = isWorktreeLane && !opts?.fresh &&
+						!branchDrafts.get(this.projectKey, this.laneId) && (project?.worktreeResumeChat ?? true);
 					// La memoria del viewer puo' indicare una chat precedente. Dopo il
 					// primo riepilogo conta il processo vivo, non quel resume.
 					const attachRpcId = opts?.followHost ? this.remoteTarget?.rpcId : null;
@@ -2242,6 +2257,9 @@ export class AgentSession {
 		if (!this.isReady || !this.isAttached || this.isStreaming || this.isCompacting) return null;
 		return this.contextReportStamp === this.contextStamp() ? this.contextReport : null;
 	}
+	get activePreset(): string | null {
+		return this.modelPresets?.active ?? null;
+	}
 	get contextReportVersion(): number {
 		return this.contextReportRevision;
 	}
@@ -2272,10 +2290,10 @@ export class AgentSession {
 	}
 
 	private canProbeContext(): boolean {
-		if (this.contextProbeInvokesAgent) return false;
 		if (!this.isReady || !this.isAttached || this.exited) return false;
 		if (this.isStreaming || this.isCompacting || this.isAborting || this.pendingUi) return false;
-		return this.availableCommands.some(
+		if (this.modelPresets) return true;
+		return !this.contextProbeInvokesAgent && this.availableCommands.some(
 			(command) => command.name === 'context' || command.aliases?.includes('context')
 		);
 	}
@@ -2317,20 +2335,28 @@ export class AgentSession {
 		this.contextProbedStamp = stamp;
 		this.contextReportStatus = 'loading';
 		this.contextReportCapture = null;
-		this.capturingContextReport = true;
+		const structured = this.modelPresets !== null;
+		this.capturingContextReport = !structured;
 		try {
-			const data = await this.client.send<{ agentInvoked?: boolean }>({
-				type: 'prompt',
-				message: '/context'
-			});
-			if (this.sessionId !== sessionId || this.contextStamp() !== stamp) return;
-			if (data?.agentInvoked === true) {
-				this.contextProbeInvokesAgent = true;
-				this.contextReportStatus = 'unavailable';
-				this.flashNotice('warning', messages.chat_v2_composer_context_probe_sent());
-				return;
+			let parsed: ContextReport | null;
+			if (structured) {
+				const data = await this.client.send<ContextBreakdown>({ type: 'get_context_breakdown' });
+				if (this.sessionId !== sessionId || this.contextStamp() !== stamp) return;
+				parsed = reportFromBreakdown(data);
+			} else {
+				const data = await this.client.send<{ agentInvoked?: boolean }>({
+					type: 'prompt',
+					message: '/context'
+				});
+				if (this.sessionId !== sessionId || this.contextStamp() !== stamp) return;
+				if (data?.agentInvoked === true) {
+					this.contextProbeInvokesAgent = true;
+					this.contextReportStatus = 'unavailable';
+					this.flashNotice('warning', messages.chat_v2_composer_context_probe_sent());
+					return;
+				}
+				parsed = this.contextReportCapture ? parseContextReport(this.contextReportCapture) : null;
 			}
-			const parsed = this.contextReportCapture ? parseContextReport(this.contextReportCapture) : null;
 			if (!parsed) {
 				this.contextReportStatus = 'unavailable';
 				return;
@@ -2758,6 +2784,8 @@ export class AgentSession {
 		if (state.model) this.model = state.model;
 		if (state.thinkingLevel) this.thinkingLevel = state.thinkingLevel;
 		if (state.contextUsage) this.contextUsage = state.contextUsage;
+		this.compactionBoundaries = state.compactionBoundaries;
+		this.modelPresets = state.modelPresets ?? null;
 		const isInitialSession = this.sessionId === null;
 		const sessionIdChanged = typeof state.sessionId === 'string' && state.sessionId !== this.sessionId;
 		const sessionFileChanged =
@@ -6734,6 +6762,35 @@ export class AgentSession {
 	 * Accoda il contesto della selezione editor al prompt. Punto unico per
 	 * invio grezzo e strutturato: entrambi passano da qui prima di spedire.
 	 */
+	/** Fatti accaduti fuori dalla chat, da dire all'agente col prossimo messaggio. */
+	private contextNotes: string[] = [];
+
+	addContextNote(note: string): void {
+		this.contextNotes.push(note);
+	}
+
+	private withContextNotes(message: string): string {
+		if (this.contextNotes.length === 0) return message;
+		const notes = this.contextNotes.join('\n\n');
+		this.contextNotes = [];
+		return `${message}\n\n${GIT_CONTEXT_MARKER}\n${notes}`;
+	}
+
+	/**
+	 * Modello e ragionamento scelti nella bozza, da portare nel processo che
+	 * nasce nella cartella del ramo; `null` = quelli predefiniti.
+	 */
+	get draftModelSelector(): string | null {
+		if (!this.model?.provider || !this.model.id) return null;
+		const current = `${this.model.provider}/${this.model.id}`;
+		const configured = modelSettingsStore.configFor(this.machineId, this.cwd)?.modelRoles?.default;
+		if (configured) {
+			const { base, thinking } = splitModelSelector(configured);
+			if (base === current && thinking === this.thinkingLevel) return null;
+		}
+		return this.thinkingLevel ? `${current}:${this.thinkingLevel}` : current;
+	}
+
 	withEditorContext(message: string): string {
 		const linkedProjectPath = this.labConfig?.projectPath?.trim() || null;
 		if (this.labConfig) {
@@ -6778,7 +6835,8 @@ export class AgentSession {
 		// va chiusa prima del messaggio, altrimenti omp resta in attesa del filo UI.
 		if (answeringAsk && !(await this.cancelPendingUi())) return 'failed';
 		if (answeringAsk && this.isStreaming) behavior = 'followUp';
-		if (this.laneId && this.laneId !== 'main') {
+		const draftGate = branchDrafts.gateFor(this.projectKey, this.laneId);
+		if (this.laneId && this.laneId !== 'main' && !draftGate) {
 			this.synthesizeLaneTitleOnFirstPrompt(trimmed);
 		}
 		if (trimmed && !this.entries.some((entry) => entry.kind === 'user')) {
@@ -6787,7 +6845,10 @@ export class AgentSession {
 		this.todoReminder = null;
 		this.blockedQuotaState = null;
 		this.suggestions.invalidate();
-		const gated = options.gate ? await this.runPromptGate(message, trimmed, images, options.gate, options.onShown) : null;
+		const gate = draftGate
+			? async (report: OriginProgress) => (await (options.gate?.(report) ?? true)) && (await draftGate(trimmed))
+			: options.gate;
+		const gated = gate ? await this.runPromptGate(message, trimmed, images, gate, options.onShown) : null;
 		if (gated === false) return 'failed';
 		// L'Invio si vede subito (CMP-085): il controllo del ramo sulle altre
 		// macchine, il contesto del progetto e la risposta di omp arrivano dopo.
@@ -6830,7 +6891,8 @@ export class AgentSession {
 			const id = shown.id;
 			if (!this.entries.some((entry) => entry.id === id)) shown = this.push(shown) as UserEntry;
 		}
-		const fullMessage = options.skipEditorContext ? enriched : this.withEditorContext(enriched);
+		const noted = this.withContextNotes(enriched);
+		const fullMessage = options.skipEditorContext ? noted : this.withEditorContext(noted);
 		const seed = this.seededPrompt;
 		const entryId = shown ? shown.id : seed ? seed.id : this.nextEntryId++;
 		if (seed) {
@@ -6946,8 +7008,12 @@ export class AgentSession {
 					studioLog.warn('receipts', `bozza ${deliveryId} confermata ma non cancellata: ${this.reason(deleteError)}`);
 				}
 			}
-			// Comando locale (slash builtin, estensione): nessun run partira'.
-			if (ack?.agentInvoked === false) this.applyRunActivity(runActivityOnPromptDropped(this.runActivity));
+			// Comando locale (slash builtin, estensione): nessun run partira', ma
+			// puo' aver cambiato lo stato (`/modelpreset switch`).
+			if (ack?.agentInvoked === false) {
+				this.applyRunActivity(runActivityOnPromptDropped(this.runActivity));
+				void this.reconcile();
+			}
 			if (feedback !== null) {
 				machineFeedback.confirm(feedback);
 				// La presa in carico e' vera ma provvisoria: si ritira appena la

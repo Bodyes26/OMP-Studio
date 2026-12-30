@@ -16,6 +16,7 @@
 //! sincronizzazione. Chi la trova occupata riprova per un paio di secondi e
 //! poi risponde `busy` invece di far fallire il turno.
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -620,16 +621,35 @@ fn commit_paths(dir: &Path, wanted: &[String], message: &str) -> Result<Vec<Stri
     // lasciava il vecchio file dov'era in HEAD con la cancellazione in stage
     // per sempre. `commit --only` parte da HEAD, quindi registra la
     // cancellazione se il percorso e' nell'elenco.
+    //
+    // Un elenco solo per tutti i percorsi: con un git per file, una cartella
+    // di build da migliaia di file teneva la guardia per minuti.
+    let tracked = listed(dir, &["ls-files", "-z"])?;
+    let mut addable: Option<HashSet<String>> = None;
+    let mut in_head: Option<HashSet<String>> = None;
     let mut paths: Vec<&str> = Vec::with_capacity(wanted.len());
     let mut untracked: Vec<&str> = Vec::new();
     for path in wanted.iter().map(String::as_str) {
-        if git(dir, &["ls-files", "--error-unmatch", "--", path]).is_ok() {
+        if tracked.contains(path) {
             paths.push(path);
         } else if dir.join(path).symlink_metadata().is_ok() {
-            paths.push(path);
-            untracked.push(path);
-        } else if in_head(dir, path) {
-            paths.push(path);
+            // Un file diventato ignorato durante il turno sparisce da `status`
+            // e sembra «tornato pulito», ma e' ancora sul disco: `git add` lo
+            // rifiuta e con lui cadrebbe tutto il commit.
+            if addable.is_none() {
+                addable = Some(listed(dir, &["ls-files", "-z", "--others", "--exclude-standard"])?);
+            }
+            if addable.as_ref().is_some_and(|files| files.contains(path)) {
+                paths.push(path);
+                untracked.push(path);
+            }
+        } else {
+            if in_head.is_none() {
+                in_head = Some(listed(dir, &["ls-tree", "-r", "-z", "--name-only", "HEAD"])?);
+            }
+            if in_head.as_ref().is_some_and(|files| files.contains(path)) {
+                paths.push(path);
+            }
         }
     }
     if paths.is_empty() {
@@ -659,11 +679,13 @@ fn commit_paths(dir: &Path, wanted: &[String], message: &str) -> Result<Vec<Stri
         })
 }
 
-/// Vero se il percorso esiste in HEAD: una cancellazione in stage o l'origine
-/// di una rinomina non sono ne' nell'indice ne' sul disco, ma HEAD le ha
-/// ancora.
-fn in_head(dir: &Path, path: &str) -> bool {
-    git(dir, &["cat-file", "-e", &format!("HEAD:{path}")]).is_ok()
+/// Percorsi stampati da un git con `-z`, relativi alla radice del worktree.
+fn listed(dir: &Path, args: &[&str]) -> Result<HashSet<String>, String> {
+    Ok(run_git(dir, args, &[], true, None)?
+        .split(|byte| *byte == 0)
+        .filter(|raw| !raw.is_empty())
+        .map(|raw| String::from_utf8_lossy(raw).into_owned())
+        .collect())
 }
 
 /// Ripete un git che scrive finche' l'indice e' di qualcun altro. L'attesa e'
@@ -1714,6 +1736,30 @@ mod tests {
             .expect("nessun timeout");
         assert!(out.status.success());
         assert!(!out.stdout.is_empty());
+    }
+
+    /// Una cartella di build nata prima della sua regola in `.gitignore`: era
+    /// nell'istantanea, poi `status` non la elenca piu' ma i file ci sono.
+    #[test]
+    fn i_file_diventati_ignorati_non_fermano_il_commit() {
+        let repo = TempRepo::new();
+        repo.write("a.txt", "a");
+        repo.commit_all("base");
+        repo.write("target-wt/uno.o", "1");
+        repo.write("target-wt/due.o", "2");
+        let baseline = snapshot(&repo.0).unwrap();
+        assert_eq!(baseline.len(), 2);
+        repo.write(".gitignore", "/target-wt/\n");
+        repo.write("a.txt", "cambiato");
+        assert_eq!(blocking_commit(&repo.0, &baseline, "Studio · Mac · chat"), Ok(2));
+        let mut files = repo.tracked(&head_commit(&repo.0).unwrap());
+        files.sort();
+        assert_eq!(files, vec![".gitignore".to_string(), "a.txt".to_string()]);
+        assert_eq!(repo.run(&["status", "--porcelain"]), "");
+
+        // Solo file ignorati: niente da committare, non un errore.
+        let error = blocking_commit(&repo.0, &baseline, "Studio · Mac · chat").unwrap_err();
+        assert!(is_nothing_to_commit(&error), "{error}");
     }
 
     /// Un `commit.gpgsign=true` senza chiave farebbe fallire o chiedere una

@@ -1,11 +1,13 @@
 /**
- * Rapporto testuale di `/context` (omp `buildContextReportText`).
+ * Ripartizione della finestra di contesto.
  *
- * `get_state.contextUsage` porta solo il totale ancorato al provider.
- * La ripartizione (prompt di sistema, strumenti, contesto, skill, messaggi,
- * riserva di compattazione, libero) esiste solo in quel comando, che in RPC
- * risponde in locale con un frame `command_output` e non chiama il modello.
+ * `get_state.contextUsage` porta solo il totale ancorato al provider. Il
+ * dettaglio per categoria arriva da `get_context_breakdown` (omp 19.9+); i
+ * motori precedenti, anche sull'altra macchina, lo danno solo come testo di
+ * `/context` (omp `buildContextReportText`), che in RPC risponde in locale con
+ * un frame `command_output` e non chiama il modello.
  */
+import type { ContextBreakdown } from './wire';
 
 const ANSI = /\u001b\[[0-9;]*m/g;
 
@@ -38,6 +40,24 @@ export interface ContextReport {
 	autoCompactBufferTokens: number;
 	freeTokens: number;
 	notes: string[];
+}
+
+/** Categorie gia' pronte di omp 19.9+: la loro somma coincide col totale del provider. */
+export function reportFromBreakdown(data: ContextBreakdown | null | undefined): ContextReport | null {
+	if (!data || !(data.contextWindow > 0) || !Array.isArray(data.categories)) return null;
+	return {
+		contextWindow: data.contextWindow,
+		usedPercent: Math.round((data.usedTokens / data.contextWindow) * 100),
+		categories: data.categories.map(({ id, label, tokens }) => ({
+			// `built-in-tools` → `builtInTools`: stessa forma degli id di Studio.
+			id: id.replace(/-(\w)/g, (_, letter: string) => letter.toUpperCase()),
+			label,
+			tokens
+		})),
+		autoCompactBufferTokens: data.autoCompactBufferTokens,
+		freeTokens: data.freeTokens,
+		notes: []
+	};
 }
 
 export function stripAnsi(text: string): string {

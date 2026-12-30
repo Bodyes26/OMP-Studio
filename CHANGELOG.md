@@ -13,6 +13,13 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Added
 
+- **Chat: Audio, video e 3D generati** — Quello che l'agente genera si ascolta, si guarda o si ruota direttamente in chat, sotto il suo lavoro. Serve omp 19.9 (OMP-10).
+- **Remote: Design e storico** — Dal telefono puoi provare le tavole, commentare un punto, approvare una versione e riprendere una chat dallo storico (R-REM-45, R-REM-47).
+
+- **Git: Un ramo nuovo è una chat vuota** — Il + apre subito la chat normale: scrivi e parti. Ramo e cartella nascono col primo messaggio e il nome lo sceglie Studio. Da «Parte da main» cambi base, apri un ramo esistente o ne fai un prototipo (RAM-029, RAM-030).
+- **Git: Unisci in main con un clic** — A lavoro finito la chat ti chiede se unire. Se main sta lavorando o aspetta una tua risposta, Studio unisce appena può, prima del prossimo task in coda e anche con la finestra nascosta (RAM-033, RAM-034).
+- **Git: Annulla e ripristina i rami** — «Annulla» riporta main, ramo e cartella com'erano. In «Tutti i rami» trovi per 30 giorni quelli chiusi di recente, uniti o eliminati, con i loro file locali (RAM-036, RAM-037, RAM-038).
+- **Git: Conflitti risolti nel ramo** — Se main ha cambiato le stesse righe, l'agente del ramo mette insieme le due versioni e rifà i test senza toccare main. Poi scegli tu se parlarne con main o unire così (RAM-035).
 - **Impostazioni: Intelligenza locale sul Mac** — Sui Mac compatibili puoi usare Apple Intelligence per nomi di corsie e prototipi, titoli di task e sessioni, classificazione e riscrittura in chat. Scegli Automatica, Solo omp o Solo locale in Processi in background (LOC-001…003). <!-- mostra: settings/backgroundJobs -->
 
 - **Domande: Rispondi più tardi** — Se chiudi Studio con una domanda in attesa, alla ripresa della sessione il modulo si riapre da solo. L'ultima domanda rimasta senza risposta ha anche il pulsante «Rispondi ora» (ASK-033, ASK-034).
@@ -23,6 +30,9 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Changed
 
+- **Composer: Contesto più preciso** — Il pannello del contesto separa messaggi, risposte, ragionamento e strumenti, e la somma coincide col totale. Mostra anche a che punto la chat si compatta da sola e il preset dei modelli attivo. Serve omp 19.9 (OMP-08, OMP-09).
+- **Git: Barra dei rami più pulita** — Ogni ramo mostra il nome e al massimo un segno: al lavoro, in attesa, aspetta te, pronto. Passaci sopra per leggere lo stato e trovare i pulsanti (RAM-031).
+- **Git: Rami chiusi da soli dopo l'unione** — Studio toglie cartella e ramo senza chiederti altro, anche sull'altro computer e su GitHub se lì non c'è lavoro in più. Se il computer è spento lo fa quando torna in linea (RAM-036, RAM-039).
 - **Chat: Immagini nella frase** — Dopo l’invio, la miniatura resta accanto al nome come nel composer, senza allargare le righe. Puoi aprirla con un clic o da tastiera. Le foto senza richiamo restano dentro la bolla (CMP-089).
 - **Design: Ritorno alle lavagne recenti** — Quando cambi progetto, le ultime tre lavagne restano pronte con la tavola aperta, lo zoom e lo stato del prototipo. Al ritorno Studio controlla se ci sono novità senza ricaricare le tavole invariate (SD-042).
 - **Coda: Unione dei task più pulita** — Quando unisci più task, il nuovo contiene i testi numerati e le foto, senza codici. Al salvataggio gli originali escono dalla coda, anche su Remote e sugli altri computer, e «Annulla» li rimette. Se la preparazione è «Al salvataggio», la riscrittura parte da sola, tiene conto dell'unione e propone anche il titolo. Non ci sono più «Unisci con…» e l'interruttore per eliminare gli originali (CMP-088).
@@ -38,14 +48,21 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Design: Prototipi più rapidi** — L'agente scrive gli stili comuni una volta per design e corregge una sola parte senza rimandare l'intera tavola (SD-036).
 - **Composer: Righe sempre alla stessa distanza** — Quando inserisci un comando con `/`, un file o un allegato, lo spazio tra le righe non aumenta più, in chat e nel companion (CMP-087).
 - **Chat: Avvisi solo quando serve** — L'avviso a fine risposta compare per una verifica fallita e non risolta, una domanda scaduta o qualcosa che l'agente ti segnala. Una verifica solo citata in uno script o in una ricerca non lo fa più comparire (Gate R40).
+- **Notifiche: Un solo toast quando salvi un task** — Su un progetto di un altro computer vedi solo «Task salvato», per 3 secondi invece di 5. La coda ti avvisa soltanto se c'è un errore o se l'altro computer non conferma entro 10 secondi (IMP-006).
 - **Notifiche: Nuovi toast** — Toast e avvisi sopra il composer hanno un solo stile e si impilano: vedi il più recente, gli altri spuntano dietro e col puntatore si apre tutto. Lo sfondo a puntini si ritira con il tempo che resta, da 3 a 5 secondi. Si vedono anche sopra le finestre aperte (GRA-025).
 - **Remote: Solo i rami aperti** — Sul telefono l'elenco di un progetto mostra solo i rami aperti in Studio, non più quelli archiviati o chiusi (R-REM-40).
+- **Remote: Progetti e nuova chat** — Vedi subito i rami attivi e le domande, rispondi un passo alla volta sopra il campo di scrittura e gestisci la coda del progetto in una schermata dedicata (R-REM-41, R-REM-42, R-REM-43, R-REM-46).
 - **Macchine: Meno avvisi di connessione** — Se l'altro computer cade o torna in linea mentre non ci lavori, non compare più nulla. Se cade durante un lavoro, lo dice solo la sua chat dopo 30 secondi, e l'avviso sparisce quando torna (R-MI-51, IMP-008).
 - **Companion: L'esito in una riga** — Accanto ai progetti da leggere vedi l'inizio della risposta dell'agente, non più l'avviso di fine turno. Vale anche per il riepilogo sul telefono (CPN-008).
 
 ### Fixed
 
 - **Git: Menu contestuale in Tutti i rami** — Con il clic destro puoi gestire un ramo come dal suo badge, anche se è nascosto dalla barra, senza prima aprirlo (RAM-029).
+- **Coda: Avvio dei task condivisi fra computer** — Avviare, modificare, spostare o eliminare da un altro computer o dal telefono un task presente su più computer agisce sempre sulla copia giusta. Prima poteva fallire con «does not belong to project» (R-REM-19).
+- **Coda: Task sempre del progetto** — Un task salvato dall'agente mentre lavora su un ramo finisce nella coda del progetto. Prima restava nella cartella del ramo e non si trovava più (RAM-040).
+- **Git: Eliminare un ramo con file locali** — Dopo un'unione, se la cartella del ramo contiene file ignorati, la domanda li elenca e puoi confermare. Prima dava errore a ogni tentativo (RAM-015).
+- **Git: Commit di fine turno con file ignorati** — Una cartella che Git comincia a ignorare durante il lavoro non blocca più il commit automatico e non lo rallenta (R-MI-73).
+- **Remote: Passaggi in diretta** — Mentre l’agente lavora, vedi gli ultimi cinque passaggi come in Studio, senza la ripetizione dell’ultima riga della risposta (R-REM-44).
 - **Design: Nuova versione dopo una risposta** — Quando rispondi a una domanda dell’agente, anche dopo aver riaperto Studio, la prima modifica alle tavole crea una nuova versione invece di aggiornare la precedente (SD-017).
 - **Agenti: Piano e /loop dopo /reload** — Con omp 19.8.15 e successivi `/reload` non toglie più all'agente lo strumento per inviare il piano, e un ciclo `/loop` resta in pausa senza inviare un altro giro (OMP-03).
 - **Modelli: Immagini nei modelli personalizzati** — I modelli che aggiungi a un provider e quelli gratuiti trovati da Studio non sono più segnati «solo testo»: decide omp, oppure scegli tu accanto a ogni modello. Quelli che avevi aggiunto a mano vanno portati su «Immagini: auto».
@@ -70,6 +87,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Macchine: Storico dopo uno spostamento** — Una sessione spostata su un altro computer ha una riga per ciascuno, e ogni riga apre la sua (F29).
 - **Macchine: Rami presenti solo altrove** — L'elenco completo dei rami mostra anche quelli che esistono solo sull'altro computer. In barra compaiono solo se là sono aperti (RAM-005, RAM-017).
 - **Macchine: Rami eliminati che restavano in elenco** — Se il collegamento cade mentre un ramo cambia sull'altro computer, alla riconnessione l'elenco dei rami si aggiorna da solo (RAM-005).
+- **Notifiche: Scorciatoie bloccate dopo un avviso** — Dopo il primo avviso Ctrl+Alt+K, Ctrl+Tab e le altre scorciatoie globali smettevano di rispondere fino al riavvio. Ora funzionano sempre, anche con un avviso a schermo (GRA-025, CMP-080).
 - **Notifiche: Toast che non sparivano** — Se chiudevi un avviso con la X, quelli dopo potevano restare a schermo per sempre. Ora il tempo riparte sempre.
 - **Macchine: Errori leggibili dall'altro computer** — Quando un'azione non riesce sull'altro computer vedi il motivo, non più «[object Object]» (R-MI-79).
 - **Companion: Ogni progetto una volta sola** — Con `#` un progetto presente su più computer compare una volta, come nella barra, e il task va nella copia di questo computer. Le cartelle spostate o cancellate non compaiono più fra i progetti chiusi (CPN-009).
@@ -82,6 +100,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Removed
 
+- **Git: Finestra «Nuovo ramo»** — Sostituita dalla chat vuota che apre il +. Tolti anche l'avviso sopra la barra dei rami e la domanda «Eliminare il ramo?» dopo un'unione dalla barra (RAM-029, RAM-032, RAM-036).
 - **Chat: Avvisi su push e file delicati** — Studio non segnala più `git push`, cancellazioni e modifiche a file come `package.json`, né aggiunge un avviso scritto dal modello smol. I suggerimenti di risposta restano (Gate R40).
 
 ## [2.0.1] - 2026-12-28

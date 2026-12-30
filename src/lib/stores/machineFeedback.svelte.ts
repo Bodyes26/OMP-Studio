@@ -34,7 +34,16 @@ export interface MachineOp {
 	/** Testo della destinazione o dell'errore; `null` mentre si aspetta. */
 	detail: string | null;
 	at: number;
+	/** Coda ancora senza conferma dopo `QUEUE_LATE_MS`: solo allora si avvisa. */
+	late?: boolean;
 }
+
+/**
+ * Una consegna della coda che va bene dura poco e non si annuncia. Oltre
+ * questo tempo e' in ritardo, anche quando l'invio fallisce: la coda riprova
+ * da sola e non produce mai un errore definitivo.
+ */
+export const QUEUE_LATE_MS = 10_000;
 
 /**
  * Quanto resta visibile una conferma prima di consumarsi, per tipo.
@@ -94,7 +103,16 @@ export class MachineFeedbackStore {
 				at: Date.now()
 			}
 		];
+		if (input.kind === 'queue') this.watchQueue(id);
 		return id;
+	}
+
+	/** Segna in ritardo una consegna della coda rimasta senza risposta. */
+	private watchQueue(id: number): void {
+		setTimeout(() => {
+			if (!this.entries.some((op) => op.id === id && op.phase === 'waiting')) return;
+			this.patch(id, (op) => ({ ...op, late: true }));
+		}, QUEUE_LATE_MS);
 	}
 
 	/** La destinazione ha risposto. `detail` è la sua conferma, non la nostra. */
@@ -170,6 +188,7 @@ export class MachineFeedbackStore {
 				}
 			];
 			next.set(taskId, id);
+			this.watchQueue(id);
 		}
 		const confirmedIds = new Set<number>();
 		const droppedIds = new Set<number>();
@@ -200,17 +219,18 @@ export class MachineFeedbackStore {
 	}
 
 	/**
-	 * Ultima operazione del lavoro aperto: quelle del progetto, piu' quelle
-	 * senza progetto eseguite sulla macchina che lo ospita. Sono il riscontro
-	 * accanto al composer; un'operazione di un altro progetto della stessa
-	 * macchina non compare qui (S3-link-front-14).
+	 * Ultima operazione da annunciare nel lavoro aperto. Un'operazione di un
+	 * altro progetto della stessa macchina non compare qui (S3-link-front-14).
+	 * La coda conta solo se fallisce o ritarda: quando va bene si salta, senza
+	 * coprire l'operazione che la precede.
 	 */
 	latestForWork(projectId: string, machineId: string): MachineOp | null {
 		const ops = this.live();
 		for (let index = ops.length - 1; index >= 0; index--) {
 			const op = ops[index];
-			if (op.machineId !== machineId) continue;
-			if (op.projectId === projectId) return op;
+			if (op.machineId !== machineId || op.projectId !== projectId) continue;
+			if (op.kind === 'queue' && op.phase !== 'failed' && !(op.phase === 'waiting' && op.late)) continue;
+			return op;
 		}
 		return null;
 	}

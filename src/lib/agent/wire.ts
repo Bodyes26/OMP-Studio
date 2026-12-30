@@ -48,6 +48,7 @@ export type RpcCommand =
 	| { type: 'get_available_commands' }
 	| { type: 'get_messages_page'; cursor?: string; limit?: number }
 	| { type: 'get_session_stats' }
+	| { type: 'get_context_breakdown' }
 	| { type: 'get_available_models' }
 	| { type: 'set_model'; provider: string; modelId: string }
 	| { type: 'cycle_model' }
@@ -194,6 +195,32 @@ export interface RpcSessionState {
 	isSettled?: boolean;
 	/** omp 19.8.9+: `dictation_start` puo' partire (stt attivo e modello compatibile). Assente sui motori precedenti. */
 	dictationAvailable?: boolean;
+	/** omp 19.9+: preset salvati e quello della sessione. */
+	modelPresets?: ModelPresetsState;
+	/** omp 19.9+: dove scatta la compattazione automatica; `null` se non scatterebbe. */
+	compactionBoundaries?: CompactionBoundaries | null;
+}
+
+export interface ModelPresetsState {
+	names: string[];
+	/** `null` anche quando la sessione ha modificato i ruoli del preset. */
+	active: string | null;
+}
+
+/** Posizioni in percentuale (0-100) della finestra di contesto. */
+export interface CompactionBoundaries {
+	thresholdPercent: number;
+	/** Da qui omp prepara il riassunto in anticipo; `null` se non lo fa. */
+	speculationPercent: number | null;
+}
+
+/** Risposta di `get_context_breakdown` (omp 19.9+). */
+export interface ContextBreakdown {
+	contextWindow: number;
+	usedTokens: number;
+	autoCompactBufferTokens: number;
+	freeTokens: number;
+	categories: { id: string; label: string; tokens: number }[];
 }
 
 /* ------------------------------------------------- coda, limiti, obiettivi */

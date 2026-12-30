@@ -339,7 +339,7 @@ fn is_ancestor(cwd: &Path, ancestor: &str, descendant: &str) -> Result<bool, Wor
     }
 }
 
-fn resolve_commit(cwd: &Path, revision: &str) -> Result<String, WorktreeError> {
+pub(super) fn resolve_commit(cwd: &Path, revision: &str) -> Result<String, WorktreeError> {
     let spec = format!("{revision}^{{commit}}");
     Ok(git_text(cwd, &["rev-parse", "--verify", &spec])?.to_ascii_lowercase())
 }
@@ -518,7 +518,7 @@ fn abort_merge(cwd: &Path) -> Result<(), WorktreeError> {
     }
 }
 
-fn clear_receipt(context: &super::RepositoryContext, branch: &str) {
+pub(super) fn clear_receipt(context: &super::RepositoryContext, branch: &str) {
     for suffix in [
         RECEIPT_COMMIT,
         RECEIPT_SOURCE,
@@ -621,6 +621,24 @@ fn read_trailer_receipt(
     }))
 }
 
+/// Il commit unito e' stato poi annullato sul target? Le sue modifiche non ci
+/// sono piu', quindi la ricevuta non prova niente e il ramo si puo' riunire.
+fn reverted_on_target(root: &Path, commit: &str, reference: &str) -> Result<bool, WorktreeError> {
+    let output = run_git(
+        root,
+        &git_args(&[
+            "log",
+            "-1",
+            "--format=%H",
+            "--fixed-strings",
+            "--grep",
+            &format!("This reverts commit {commit}"),
+            &format!("{commit}..{reference}"),
+        ]),
+    )?;
+    Ok(output.status.success() && !output.stdout.trim_ascii().is_empty())
+}
+
 fn receipt_on_target(
     context: &super::RepositoryContext,
     lane_branch: &str,
@@ -629,12 +647,16 @@ fn receipt_on_target(
 ) -> Result<Option<IntegrationReceipt>, WorktreeError> {
     let reference = format!("refs/heads/{target_branch}");
     if let Some(receipt) = read_config_receipt(context, lane_branch)? {
-        if is_ancestor(&context.repository_root, &receipt.commit, &reference)? {
+        if is_ancestor(&context.repository_root, &receipt.commit, &reference)?
+            && !reverted_on_target(&context.repository_root, &receipt.commit, &reference)?
+        {
             return Ok(Some(receipt));
         }
     }
     if let Some(receipt) = read_trailer_receipt(context, target_branch, lane_sha)? {
-        if is_ancestor(&context.repository_root, &receipt.commit, &reference)? {
+        if is_ancestor(&context.repository_root, &receipt.commit, &reference)?
+            && !reverted_on_target(&context.repository_root, &receipt.commit, &reference)?
+        {
             write_receipt(context, lane_branch, &receipt)?;
             return Ok(Some(receipt));
         }
@@ -1349,22 +1371,14 @@ pub(crate) fn land_sync(args: WorktreeLandArgs) -> Result<WorktreeLandOutcome, W
     })?;
     let is_adopted = super::config_get(&context, &lane_branch, "ompStudioAdopted")?
         .is_some_and(|v| v.eq_ignore_ascii_case("true"));
-    if is_adopted {
-        let reg_lane_id = super::config_get(&context, &lane_branch, "ompStudioLaneId")?;
-        if reg_lane_id.as_deref() != Some(lane_id.as_str()) {
-            return Err(WorktreeError::new(
-                WorktreeErrorCode::InvalidLaneId,
-                crate::tr!("Il branch della corsia non corrisponde all'identificatore confermato", "The lane branch does not match the confirmed identifier"),
-            ));
-        }
-    } else {
-        let expected_branch = format!("{LANE_BRANCH_PREFIX}{lane_id}");
-        if lane_branch != expected_branch {
-            return Err(WorktreeError::new(
-                WorktreeErrorCode::InvalidLaneId,
-                crate::tr!("Il branch della corsia non corrisponde all'identificatore confermato", "The lane branch does not match the confirmed identifier"),
-            ));
-        }
+    // Il nome del ramo cambia (nome scritto dal modello, rinomina dell'utente):
+    // l'identita' della corsia e' l'id registrato, non `omp/lane-<id>`.
+    let registered_lane = super::config_get(&context, &lane_branch, "ompStudioLaneId")?;
+    if registered_lane.as_deref() != Some(lane_id.as_str()) {
+        return Err(WorktreeError::new(
+            WorktreeErrorCode::InvalidLaneId,
+            crate::tr!("Il branch della corsia non corrisponde all'identificatore confermato", "The lane branch does not match the confirmed identifier"),
+        ));
     }
     let target_branch = resolve_target_name(
         &context,
@@ -1877,6 +1891,105 @@ pub(crate) fn undo_land_sync(
     })
 }
 
+/// Toglie da un target andato avanti solo le modifiche di `commit`, con un
+/// commit nuovo. Il calcolo e' un merge a tre vie in memoria che ha `commit`
+/// come base e `previous` come altra parte: vale per squash, merge e
+/// fast-forward e non tocca il checkout se non riesce.
+pub(super) fn revert_on_target(
+    context: &super::RepositoryContext,
+    target_branch: &str,
+    commit: &str,
+    previous: &str,
+    title: &str,
+) -> Result<String, WorktreeError> {
+    let _lock = worktree_mutation_lock();
+    let root = &context.repository_root;
+    let commit = require_explicit_sha(commit, WorktreeErrorCode::TargetMoved, "commit")?;
+    let previous = require_explicit_sha(previous, WorktreeErrorCode::TargetMoved, "previous")?;
+    if attached_branch(root)?.as_deref() != Some(target_branch) {
+        return Err(WorktreeError::new(
+            WorktreeErrorCode::CheckoutMismatch,
+            crate::tr!("Il checkout principale non e' sul branch target", "The main checkout is not on the target branch"),
+        ));
+    }
+    if let Some(name) = pending_operation(root, None) {
+        return Err(operation_in_progress_error(root, name));
+    }
+    let head = resolve_commit(root, &format!("refs/heads/{target_branch}"))?;
+    if !is_ancestor(root, &commit, &head)? || !is_ancestor(root, &previous, &commit)? {
+        return Err(WorktreeError::new(
+            WorktreeErrorCode::TargetMoved,
+            crate::tr!("Le modifiche di questo ramo non sono piu' nel ramo di destinazione", "The changes of this branch are no longer in the target branch"),
+        ));
+    }
+    let output = run_git(
+        root,
+        &git_args(&[
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            "--no-messages",
+            &format!("--merge-base={commit}"),
+            &head,
+            &previous,
+        ]),
+    )?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut lines = stdout.lines();
+    let first = lines.next().unwrap_or("").trim().to_string();
+    match output.status.code() {
+        Some(0) => {}
+        Some(1) => {
+            return Err(WorktreeError::with_detail(
+                WorktreeErrorCode::ConflictsPresent,
+                crate::tr!("Dopo l'unione le stesse righe sono cambiate ancora: non posso toglierle da solo", "The same lines changed again after the merge: I cannot remove them automatically"),
+                lines.take_while(|line| !line.is_empty()).collect::<Vec<_>>().join(", "),
+            ));
+        }
+        _ => {
+            return Err(WorktreeError::with_detail(
+                WorktreeErrorCode::GitCommandFailed,
+                crate::tr!("Git non ha calcolato l'annullamento", "Git did not compute the undo"),
+                output_detail(&output),
+            ));
+        }
+    }
+    let tree = require_explicit_sha(&first, WorktreeErrorCode::GitCommandFailed, "tree")?;
+    if tree == resolve_tree(root, &head)? {
+        return Ok(head);
+    }
+    let subject = crate::tr!(format!("Toglie: {title}"), format!("Revert: {title}"));
+    let message = format!("{subject}\n\nThis reverts commit {commit}.\n");
+    let reverted = commit_tree(root, &tree, &head, &message)?;
+
+    let dirty = porcelain_files(root)?;
+    let changed = diff_name_only_z(root, &head, &reverted)?;
+    let overlapping = overlapping_paths(&dirty, &changed);
+    if !overlapping.is_empty() {
+        return Err(WorktreeError::with_detail(
+            WorktreeErrorCode::TargetDirty,
+            crate::tr!("I file modificati localmente nel target si sovrappongono alle modifiche da annullare", "The files changed locally in the target overlap the changes to undo"),
+            overlapping.join(", "),
+        ));
+    }
+    ensure_no_ignored_overwrite(root, &changed)?;
+    update_ref(root, target_branch, &reverted, &head)?;
+    let synced = if dirty.is_empty() {
+        sync_checkout(root, target_branch, &head, &reverted)
+    } else {
+        sync_checkout_preserving(root, target_branch, &head, &reverted)
+    };
+    if let Err(failure) = synced {
+        update_ref(root, target_branch, &head, &reverted)?;
+        if failure.touched {
+            restore_checkout(root, &dirty, &reverted, &head)
+                .map_err(|error| checkout_left_halfway(format!("{}; {}", failure.error.message, error.message)))?;
+        }
+        return Err(failure.error);
+    }
+    Ok(reverted)
+}
+
 /// Stato del branch di corsia rispetto all'integrazione, in sola lettura.
 struct LaneBranchState {
     branch: String,
@@ -2096,7 +2209,7 @@ pub(crate) fn lane_integration_state_sync(
     })
 }
 
-fn delete_branch(
+pub(super) fn delete_branch(
     context: &super::RepositoryContext,
     branch: &str,
     force: bool,

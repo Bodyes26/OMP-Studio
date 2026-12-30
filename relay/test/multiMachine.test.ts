@@ -20,6 +20,29 @@ function connectHost(credential: string, features = ['task_edit', 'run_task']): 
 	return relay.connectHost(credential, features);
 }
 
+test('Remote V3: un host precedente non riceve richieste di tavole, ripresa o permessi', async () => {
+	const hostId = '55555555-5555-4555-8555-555555555555';
+	const cookie = await pairDevice('Phone V3');
+	const credential = await pairHost(cookie, hostId, 'Studio precedente');
+	const host = await connectHost(credential, ['chat', 'fleet', 'phone_capture', 'artifacts']);
+	const client = await connectClient(cookie);
+	try {
+		const commands: RemoteCommand[] = [
+			{ kind: 'capture_permission' },
+			{ kind: 'list_designs', projectId: 'p' },
+			{ kind: 'resume_session', projectId: 'p', sessionId: 's' }
+		];
+		for (const command of commands) {
+			client.send({ type: 'command', commandId: command.kind, hostId, command });
+			const result = await client.next(m => m.type === 'command_result' && m.commandId === command.kind);
+			expect(result).toMatchObject({ ok: false, error: { code: 'unsupported' } });
+		}
+	} finally {
+		client.close();
+		host.close();
+	}
+});
+
 describe('R-REM-24: comandi del collegamento fra computer rifiutati dal telefono', () => {
 	test('ogni PEER_ONLY_COMMANDS torna unsupported e non arriva alla macchina', async () => {
 		const cookie = await pairDevice('Phone24');

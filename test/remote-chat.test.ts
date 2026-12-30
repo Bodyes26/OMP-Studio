@@ -433,6 +433,89 @@ describe('remote chat history & session commands', () => {
 		assert.equal(entryToRemoteMessage(notice)!.id, 'e_24');
 	});
 
+	it('entryToRemoteMessage: domanda ask leggera, toolCallId e heads-up', () => {
+		const askTool: ToolEntry = {
+			id: 41,
+			kind: 'tool',
+			toolCallId: 'call_ask_41',
+			toolName: 'ask',
+			args: { html: '<form></form>' },
+			running: false,
+			startedAt: 1000,
+			endedAt: 2000,
+			result: {
+				details: {
+					answers: [{ name: 'layout', question: 'Misure delle colonne', answer: 'Condivise' }],
+					annotations: [{ field: 'layout', note: 'solo mobile', imageIndices: [1] }],
+					delegated: false
+				},
+				content: [
+					{ type: 'text', text: 'Risposta pronta' },
+					{ type: 'image', data: 'QUJD', mimeType: 'image/png' }
+				]
+			}
+		};
+		const askMsg = entryToRemoteMessage(askTool)!;
+		assert.equal(askMsg.tool?.toolCallId, 'call_ask_41');
+		assert.equal(askMsg.tool?.ask?.state, 'answered');
+		assert.equal(askMsg.tool?.ask?.headline, 'Misure delle colonne');
+		assert.deepEqual(askMsg.tool?.ask?.answers[0].choices, ['Condivise']);
+		assert.equal(askMsg.tool?.ask?.answers[0].note, 'solo mobile');
+		// Le immagini pesanti restano fuori dal messaggio: il riepilogo basta.
+		assert.deepEqual(askMsg.tool?.ask?.answers[0].images, []);
+
+		const headsupTool: ToolEntry = {
+			id: 42,
+			kind: 'tool',
+			toolCallId: 'call_headsup_42',
+			toolName: 'studio_headsup',
+			args: { text: '  Manca   una verifica ' },
+			running: false,
+			startedAt: 1000,
+			endedAt: 1100
+		};
+		const headsupMsg = entryToRemoteMessage(headsupTool)!;
+		assert.equal(headsupMsg.tool?.headsup, 'Manca una verifica');
+
+		const publishTool: ToolEntry = {
+			id: 43,
+			kind: 'tool',
+			toolCallId: 'call_design_43',
+			toolName: 'publish_boards',
+			args: {},
+			running: false,
+			startedAt: 1000,
+			endedAt: 1100
+		};
+		const publishMsg = entryToRemoteMessage(publishTool)!;
+		assert.equal(publishMsg.id, 'call_design_43');
+		assert.equal(publishMsg.tool?.toolCallId, 'call_design_43');
+	});
+
+	it('entryToRemoteMessage: allinea ritentativi, messaggi fra agenti e risultati in background', () => {
+		const retry = entryToRemoteMessage({ id: 51, kind: 'retry', message: 'Riprovo tra poco' })!;
+		assert.equal(retry.role, 'system');
+		assert.equal(retry.text, 'Riprovo tra poco');
+		const irc = entryToRemoteMessage({ id: 52, kind: 'irc', direction: 'in', peer: 'mac', body: 'Fatto' })!;
+		assert.equal(irc.role, 'system');
+		assert.equal(irc.text, 'mac: Fatto');
+		const result = entryToRemoteMessage({
+			id: 53,
+			kind: 'subagent-result',
+			jobs: [
+				{
+					jobId: 'j1',
+					jobType: 'task',
+					statusKind: 'completed',
+					label: 'Analisi',
+					raw: ''
+				}
+			]
+		} as unknown as Parameters<typeof entryToRemoteMessage>[0])!;
+		assert.equal(result.role, 'system');
+		assert.equal(result.text, 'Analisi · completed');
+	});
+
 	it('entryToRemoteMessage: user text hides the context Studio appends for the model', () => {
 		const user: UserEntry = {
 			id: 31,

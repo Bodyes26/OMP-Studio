@@ -82,6 +82,7 @@ export { default as IconFileLock } from '@lucide/svelte/icons/file-lock';
 export { default as IconFileTerminal } from '@lucide/svelte/icons/file-terminal';
 export { default as IconFileMusic } from '@lucide/svelte/icons/file-music';
 export { default as IconFileVideo } from '@lucide/svelte/icons/file-video-camera';
+export { default as IconFileModel } from '@lucide/svelte/icons/box';
 export { default as IconFileSpreadsheet } from '@lucide/svelte/icons/file-spreadsheet';
 export { default as IconDatabase } from '@lucide/svelte/icons/database';
 export { default as IconCopy } from '@lucide/svelte/icons/copy';

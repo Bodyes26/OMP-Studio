@@ -34,6 +34,7 @@
 	}
 
 	let searchQuery = $state('');
+	let searchInput = $state<HTMLInputElement | null>(null);
 	/** Sessioni di tutte le copie raggiungibili, unite per id di sessione. */
 	let sessions = $state<SessionRow[]>([]);
 	/** Cursore di pagina per macchina: ogni copia ha il suo storico. */
@@ -45,6 +46,14 @@
 
 	const copies = $derived(reachableCopies(group));
 	const offlineHosts = $derived(group.copies.filter((copy) => !copy.online).map((copy) => copy.hostName));
+	const trimmedSearch = $derived(searchQuery.trim());
+	const offlineNotice = $derived.by(() => {
+		if (offlineHosts.length === 0) return '';
+		if (offlineHosts.length === 1) {
+			return t('historyMachineOfflineOne', { machine: offlineHosts[0] });
+		}
+		return t('historyMachineOfflineMany', { machines: offlineHosts.join(', ') });
+	});
 
 	// Sessioni agganciate alle corsie del progetto: sono quelle in corso, non storico.
 	const activeSessionIds = $derived.by<Set<string>>(() => {
@@ -181,6 +190,11 @@
 		onClose();
 	}
 
+	function clearSearch(): void {
+		searchQuery = '';
+		searchInput?.focus();
+	}
+
 	function formatDate(ts: number): string {
 		if (!ts) return '';
 		const d = new Date(ts);
@@ -219,20 +233,32 @@
 			</button>
 		</div>
 
-		<div class="search-box">
-			<span class="search-icon"><IconSearch /></span>
+		<div class="search-box" class:has-query={searchQuery.length > 0}>
+			<span class="search-icon" aria-hidden="true"><IconSearch /></span>
 			<input
+				bind:this={searchInput}
 				type="search"
 				class="search-input"
 				placeholder={t('projectHistorySearchPlaceholder')}
 				bind:value={searchQuery}
 				aria-label={t('projectHistorySearchPlaceholder')}
 			/>
+			{#if searchQuery}
+				<button
+					type="button"
+					class="clear-btn"
+					onclick={clearSearch}
+					aria-label={t('historySearchClear')}
+					title={t('historySearchClear')}
+				>
+					<IconClose />
+				</button>
+			{/if}
 		</div>
 
 		<div class="sheet-body">
-			{#if offlineHosts.length > 0}
-				<p class="offline-notice">{t('historyMachineOffline')}</p>
+			{#if offlineNotice}
+				<p class="offline-notice" role="status">{offlineNotice}</p>
 			{/if}
 			{#if isLoading}
 				<div class="loading-state">
@@ -242,12 +268,23 @@
 			{:else if errorMessage}
 				<div class="error-msg">{errorMessage}</div>
 			{:else if displaySessions.length === 0}
-				<p class="empty-text">{t('noHistorySessions')}</p>
+				{#if trimmedSearch}
+					<p class="empty-text">{t('noHistorySessionsQuery', { query: trimmedSearch })}</p>
+				{:else if copies.length === 0 && offlineHosts.length > 0}
+					<p class="empty-text">{t('noHistorySessionsMachinesOff')}</p>
+				{:else}
+					<p class="empty-text">{t('noHistorySessions')}</p>
+				{/if}
 			{:else}
 				<div class="sessions-list">
 					{#each displaySessions as row (row.session.sessionId)}
 						{@const s = row.session}
 						{@const title = s.title || (s.prompt.length > 60 ? s.prompt.slice(0, 59) + '…' : s.prompt)}
+						{@const matchesTitle =
+							trimmedSearch.length > 0 && title.toLowerCase().includes(trimmedSearch.toLowerCase())}
+						{@const showPrompt =
+							trimmedSearch.length > 0 && !matchesTitle && s.prompt.length > 0 &&
+							s.prompt.toLowerCase().includes(trimmedSearch.toLowerCase())}
 						<button
 							type="button"
 							class="session-item"
@@ -255,15 +292,20 @@
 						>
 							<div class="session-info">
 								<span class="session-title" use:matchBands={phraseHits(searchQuery, title)}>{title}</span>
+								{#if showPrompt}
+									<span class="session-prompt" use:matchBands={phraseHits(searchQuery, s.prompt)}>{s.prompt}</span>
+								{/if}
 								<span class="session-meta">
-									<MachineGlyph kind="remote" size={10} />
-									<span class="session-machine">{row.hostName}</span>
-									<span class="sep">·</span>
-									<span class="session-date">{formatDate(s.createdAt)}</span>
-									{#if s.laneTitle}
-										<span class="sep">·</span>
-										<span class="session-lane">{s.laneTitle}</span>
-									{/if}
+									<MachineGlyph kind={row.online ? 'remote' : 'offline'} size={11} />
+									<span class="meta-text">
+										<span class="session-machine">{row.hostName}</span>
+										<span class="sep"> · </span>
+										<span class="session-date">{formatDate(s.createdAt)}</span>
+										{#if s.laneTitle}
+											<span class="sep"> · </span>
+											<span class="session-lane">{s.laneTitle}</span>
+										{/if}
+									</span>
 								</span>
 							</div>
 							<span class="chev" aria-hidden="true"><IconChevronRight /></span>
@@ -305,18 +347,26 @@
 		flex-shrink: 0;
 	}
 
+	.head-titles {
+		min-width: 0;
+	}
+
 	.head-titles h2 {
 		font-size: 17px;
 		font-weight: 600;
 		letter-spacing: -0.01em;
 		color: var(--ink);
 		margin: 0;
+		overflow-wrap: anywhere;
 	}
 
 	.head-titles .sub {
 		font-size: var(--text-xs);
 		color: var(--ink-muted);
 		margin: 2px 0 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.icon-btn {
@@ -324,6 +374,7 @@
 		height: 44px;
 		display: grid;
 		place-items: center;
+		flex-shrink: 0;
 		background: transparent;
 		border: none;
 		color: var(--ink-muted);
@@ -348,8 +399,13 @@
 		pointer-events: none;
 	}
 
+	.search-box.has-query .search-input {
+		padding-right: 44px;
+	}
+
 	.search-input {
 		width: 100%;
+		min-width: 0;
 		height: 44px;
 		padding: 0 12px 0 38px;
 		border-radius: var(--radius-md);
@@ -358,6 +414,22 @@
 		font-size: var(--text-sm);
 		color: var(--ink);
 		outline: none;
+	}
+
+	.clear-btn {
+		position: absolute;
+		right: 0;
+		top: 0;
+		width: 44px;
+		height: 44px;
+		display: grid;
+		place-items: center;
+		border: none;
+		background: transparent;
+		color: var(--ink-muted);
+		cursor: pointer;
+		border-radius: var(--radius-md);
+		--icon-size: 16px;
 	}
 
 	.search-input:focus {
@@ -406,9 +478,19 @@
 	}
 
 	.session-title {
+		display: block;
 		font-size: var(--text-sm);
 		font-weight: 500;
 		color: var(--ink);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.session-prompt {
+		display: block;
+		font-size: var(--text-xs);
+		color: var(--ink-muted);
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -420,6 +502,14 @@
 		display: flex;
 		align-items: center;
 		gap: 4px;
+		min-width: 0;
+	}
+
+	.meta-text {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.sep {
@@ -435,7 +525,8 @@
 
 	.load-more-btn {
 		width: 100%;
-		min-height: 40px;
+		min-height: 44px;
+		padding: 6px 12px;
 		margin-top: 8px;
 		background: transparent;
 		border: 1px dashed var(--line);
@@ -458,6 +549,8 @@
 		background: color-mix(in oklch, var(--warn) 10%, transparent);
 		color: var(--warn);
 		font-size: var(--text-xs);
+		line-height: 1.45;
+		overflow-wrap: anywhere;
 	}
 
 	.session-machine {
