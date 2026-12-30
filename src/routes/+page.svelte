@@ -370,7 +370,8 @@
 				const session = registeredSessionFor(project, lane.laneId);
 				if (session
 					? session.isStreaming || session.automationSnapshot.runActive || session.automationSnapshot.awaitingRun || session.backgroundPending
-					: terminalBusy[runtimeKey(project, lane.laneId)] || laneOrchestrator.laneAgentState(project, lane.laneId) === 'working') {
+					: terminalBusy[runtimeKey(project, lane.laneId)] || laneOrchestrator.laneAgentState(project, lane.laneId) === 'working' ||
+						linkStore.laneWorkingRemotely(project.id, lane.laneId)) {
 					interactiveAgentCount++;
 				}
 			}

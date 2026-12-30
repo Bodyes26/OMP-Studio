@@ -383,6 +383,17 @@ export class LaneOrchestrator {
 	 */
 	laneAgentState(project: Project, laneId: string): AgentState {
 		const key = this.runtimeKey(project.id, laneId);
+		const session = sessionRegistry.getLaneSession(project.id, laneId);
+		// Corsia di un'altra macchina: lo stato vivo lo dice il suo riepilogo.
+		const hosted = projectStore.remoteLaneStates[project.id]?.find((summary) => summary.laneId === laneId);
+		// Una domanda viene prima di tutto (ASK-035): il run che aspetta la
+		// risposta e' ancora vivo, e «lavora» la nasconderebbe. A turno chiuso
+		// una chat agganciata qui sa da se' se resta qualcosa da decidere.
+		if (
+			session?.pendingUi ||
+			linkStore.laneQuestionRemotely(String(project.id), laneId) ||
+			(hosted?.attention && (!session?.isAttached || session.isStreaming || session.settle.running))
+		) return 'attention';
 		// Copre la finestra fra la spedizione di un task e il primo evento
 		// dell'agente, quando la sessione non trasmette ancora.
 		if (this.terminalBusy[key] === true) return 'working';
@@ -392,9 +403,10 @@ export class LaneOrchestrator {
 		// potrebbe avviare un secondo lavoro sopra il primo (R-MI-18).
 		if (linkStore.laneWorkingRemotely(String(project.id), laneId)) return 'working';
 		if (this.laneSurface(project, laneId) === 'gui') {
-			const session = sessionRegistry.getLaneSession(project.id, laneId);
+			// Chat non aperta in questa finestra: senza il riepilogo dell'altra
+			// macchina il ramo sembrerebbe fermo mentre l'agente lavora.
+			if (hosted && !session?.isAttached) return hosted.agentState;
 			if (!session) return 'unknown';
-			if (session.pendingUi) return 'attention';
 			// Il run vivo (fra un giro di tool e l'altro `isStreaming` e' spento)
 			// e il prompt appena ammesso contano come lavoro: senza, la coda
 			// vedeva `Principale` libera nelle pause del run.

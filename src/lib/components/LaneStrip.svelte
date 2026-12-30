@@ -10,6 +10,7 @@
 	import { laneStore, type LaneRecord } from '#lib/stores/lanes.svelte.ts';
 	import { branchStore } from '#lib/stores/branches.svelte.ts';
 	import { projectSettle } from '#lib/stores/projectSettle.svelte.ts';
+	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
 	import { gitApiFor, isGitOpError } from '#lib/git/api.ts';
 	import { deleteBranchFlow } from '#lib/git/branchDelete.ts';
@@ -387,7 +388,15 @@
 	}
 
 	function stateOf(pill: BranchPill): AgentState {
-		return pill.laneId ? laneOrchestrator.laneAgentState(project, pill.laneId) : pill.agentState;
+		if (pill.laneId) return laneOrchestrator.laneAgentState(project, pill.laneId);
+		// Ramo aperto solo su un altro computer: la domanda va cercata nella sua
+		// copia, altrimenti il `!` del progetto non dice da dove viene (ASK-035).
+		for (const peer of pill.peers) {
+			if (!peer.online || !peer.laneId || !peer.projectId) continue;
+			const copy = copies.find((entry) => entry.project.id === peer.projectId)?.project;
+			if (copy) return laneOrchestrator.laneAgentState(copy, peer.laneId);
+		}
+		return pill.agentState;
 	}
 
 	function cleanupOf(pill: BranchPill): string | null {
@@ -720,7 +729,8 @@
 			return;
 		}
 		const owner = project;
-		if (lane.kind === 'git' && laneOrchestrator.laneAgentState(owner, lane.laneId) === 'working') {
+		if (lane.kind === 'git' && (laneOrchestrator.laneAgentState(owner, lane.laneId) === 'working' ||
+			linkStore.laneWorkingRemotely(owner.id, lane.laneId))) {
 			fail(m.lane_landing_agent_busy());
 			return;
 		}

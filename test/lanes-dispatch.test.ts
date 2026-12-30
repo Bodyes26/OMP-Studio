@@ -17,7 +17,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { linkStore } from '../src/lib/backend/link.svelte.ts';
 import { LaneOrchestrator } from '../src/lib/lanes/laneOrchestrator.svelte.ts';
-import type { Project } from '../src/lib/stores/projects.svelte.ts';
+import { projectStore, type Project } from '../src/lib/stores/projects.svelte.ts';
 import {
 	decideAutoDispatch,
 	decideQueueRoute,
@@ -90,6 +90,29 @@ describe('W09 — Routing della coda verso le corsie', () => {
 				worktreeCapable: true
 			});
 			assert.deepEqual(route, { kind: 'main' });
+		});
+
+		it('una domanda in attesa vince sul lavoro in corso, anche se la chat e\' di un altro computer (ASK-035)', (t) => {
+			const orchestrator = new LaneOrchestrator();
+			const project = dispatchProject('gui');
+			// Progetto di questa macchina, chat guidata da un'altra: run vivo e domanda insieme.
+			let working = true;
+			let question = true;
+			t.mock.method(linkStore, 'laneWorkingRemotely', () => working);
+			t.mock.method(linkStore, 'laneQuestionRemotely', () => question);
+			assert.equal(orchestrator.laneAgentState(project, 'main'), 'attention');
+			question = false;
+			assert.equal(orchestrator.laneAgentState(project, 'main'), 'working');
+
+			// Progetto dell'altra macchina, ramo mai aperto qui: parla il suo riepilogo.
+			working = false;
+			t.after(() => { projectStore.remoteLaneStates = {}; });
+			const summary = { projectId: PROJECT_ID, laneId: 'main', agentState: 'working' as const, attention: false, headsUp: null, turn: null };
+			projectStore.remoteLaneStates = { [PROJECT_ID]: [summary] };
+			assert.equal(orchestrator.laneAgentState(project, 'main'), 'working');
+			projectStore.remoteLaneStates = { [PROJECT_ID]: [{ ...summary, attention: true }] };
+			assert.equal(orchestrator.laneAgentState(project, 'main'), 'attention');
+			assert.equal(orchestrator.laneAgentState(project, 'wt-1'), 'unknown');
 		});
 
 		it('non chiede una corsia isolata per una Principale aperta da remoto ma ferma', (t) => {

@@ -940,29 +940,67 @@ describe('Modulo ask dopo un reload (ASK-003)', () => {
 		await promptBus.cancelRequest('ui-4', undefined, true);
 	});
 
-	it('una ricostruzione che porta l ask nello storico sblocca il modulo parcheggiato', async () => {
-		const { session, client } = openSession('/tmp/ask-ricostruzione');
-		// All'inizio lo storico non ha l'ask: la richiesta viene parcheggiata.
-		client.pageResponder = async () => ({ messages: [{ role: 'user', content: 'ciao', timestamp: 1 }] });
+	/** omp fermo sulla domanda: `session_busy` finche' nessuno risponde. */
+	function busyOnQuestion(client: FakeClient): void {
+		const original = client.send.bind(client);
+		client.send = async <T,>(command: { type: string }): Promise<T> => {
+			if (command.type === 'get_state') return { sessionId: 'S', isStreaming: true, messageCount: 2 } as T;
+			if (command.type === 'get_messages_page') {
+				client.sent.push(command.type);
+				throw Object.assign(new Error('busy'), { code: 'session_busy' });
+			}
+			return original<T>(command);
+		};
+	}
+
+	it('agganciandosi a domanda gia posta il modulo si apre anche se omp nega lo storico (ASK-035)', async () => {
+		const { session, client } = openSession('/tmp/ask-storico-negato');
+		busyOnQuestion(client);
+		Object.assign(session, {
+			invoke: async (command: string) => command === 'read_historical_session_messages' ? historyWithAsk() : null
+		});
 		client.emit({ type: 'ready' });
-		await until(() => session.isAttached && userTexts(session).length > 0, 'storico ricostruito');
 		client.emit({ type: 'extension_ui_request', id: 'ui-5', method: 'editor', ...formRequest(TOOL_CALL) });
-		assert.equal(session.pendingUi, null);
 
-		// Una ricostruzione successiva (es. dopo una compattazione) porta la
-		// tool call nell'elenco. `tool_execution_start` non arriva mai: e' il
-		// caso in cui il parcheggio restava per sempre.
-		client.pageResponder = async () => ({ messages: historyWithAsk(), totalMessages: 2 });
-		client.emit({ type: 'auto_compaction_start' } as AgentSessionEvent);
-		client.emit({ type: 'auto_compaction_end' } as AgentSessionEvent);
+		await until(() => session.pendingUi !== null, 'la domanda deve comparire senza aspettare la fine del turno');
+		assert.equal(session.agentState, 'attention');
+		assert.equal(client.sent.filter((type) => type === 'get_messages_page').length, 1, 'niente nuovi tentativi a vuoto');
+		await until(() => userTexts(session).length > 0, 'la conversazione fino alla domanda viene dal file');
+		assert.deepEqual(userTexts(session), ['prepara il modulo']);
+		assert.ok(!session.entries.some((entry) => entry.kind === 'notice'));
 
-		await until(() => session.pendingUi !== null, 'la ricostruzione deve sbloccare il modulo');
-		assert.equal(session.pendingUi?.requestId, 'ui-5');
-		assert.equal(promptBus.hasPending('ui-5'), true);
+		// La risposta aggiorna la card arrivata dal file, senza duplicarla.
+		client.emit({
+			type: 'tool_execution_end', toolCallId: TOOL_CALL, toolName: 'ask',
+			result: { content: [{ type: 'text', text: 'ok' }] }
+		} as AgentSessionEvent);
+		const asks = session.entries.filter((entry) => entry.kind === 'tool' && entry.toolCallId === TOOL_CALL);
+		assert.equal(asks.length, 1);
+		assert.ok(asks[0]?.kind === 'tool' && asks[0].result);
 		await promptBus.cancelRequest('ui-5', undefined, true);
+		await session.close();
 	});
 
-	it('senza un ask corrispondente nello storico la richiesta resta in attesa della sua tool call', async () => {
+	it('la domanda compare anche se il file della sessione non risponde o l insediamento fallisce (ASK-035)', async () => {
+		const slow = openSession('/tmp/ask-file-muto');
+		busyOnQuestion(slow.client);
+		Object.assign(slow.session, { invoke: () => new Promise(() => {}) });
+		slow.client.emit({ type: 'ready' });
+		slow.client.emit({ type: 'extension_ui_request', id: 'ui-6', method: 'editor', ...formRequest(TOOL_CALL) });
+		await until(() => slow.session.pendingUi !== null, 'il file lento non deve trattenere la domanda');
+		await promptBus.cancelRequest('ui-6', undefined, true);
+		await slow.session.close();
+
+		const failed = openSession('/tmp/ask-insediamento-fallito');
+		failed.client.send = async () => { throw new Error('get_state scaduto'); };
+		failed.client.emit({ type: 'ready' });
+		failed.client.emit({ type: 'extension_ui_request', id: 'ui-7', method: 'editor', ...formRequest(TOOL_CALL) });
+		await until(() => failed.session.pendingUi !== null, 'un insediamento fallito non deve perdere la domanda');
+		await promptBus.cancelRequest('ui-7', undefined, true);
+		await failed.session.close();
+	});
+
+	it('la domanda che anticipa la sua tool call si apre subito e una volta sola', async () => {
 		const { session, client } = openSession('/tmp/ask-senza-storico');
 		client.pageResponder = async () => ({ messages: [{ role: 'user', content: 'ciao', timestamp: 1 }] });
 		client.emit({ type: 'ready' });
@@ -971,11 +1009,12 @@ describe('Modulo ask dopo un reload (ASK-003)', () => {
 		const request = formRequest('call-mai-vista');
 		client.emit({ type: 'extension_ui_request', id: 'ui-3', method: 'editor', ...request });
 
-		assert.equal(session.pendingUi, null, 'nessun modulo senza una tool call sua');
-		// La tool call arriva dopo (race condition): il modulo si apre allora.
+		const opened = session.pendingUi;
+		assert.ok(opened);
 		client.emit({ type: 'agent_start' });
 		client.emit({ type: 'tool_execution_start', toolCallId: 'call-mai-vista', toolName: 'ask', args: {} });
-		assert.ok(session.pendingUi, 'la tool call in ritardo sblocca la richiesta parcheggiata');
+		assert.equal(session.pendingUi, opened);
+		assert.equal(session.agentState, 'attention', 'gli eventi del turno non nascondono la domanda');
 		assert.equal(promptBus.hasPending('ui-3'), true);
 		await promptBus.cancelRequest('ui-3', undefined, true);
 	});

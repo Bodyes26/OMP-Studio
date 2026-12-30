@@ -1257,7 +1257,6 @@ export class AgentSession {
 	pendingUi = $state<PendingUiRequest | null>(null);
 	/** Solo anteprima: nessuna risposta parte finche' omp non emette extension_ui_request. */
 	streamAsk = $state<{ toolCallId: string | null; state: StreamAskState } | null>(null);
-	private deferredFormUiRequest: { id: string; formRequest: AskFormRequest; timeout?: number } | null = null;
 	private readonly askTracker = new AskStreamTracker();
 	/** SD-031: la tavola di `publish_boards` che il modello sta scrivendo. */
 	private readonly liveBuild = new LiveBuildFeed(() => ({ projectKey: this.projectKey, machine: this.machineId }));
@@ -2122,9 +2121,13 @@ export class AgentSession {
 			// perche' i prompt devono poter partire lo stesso: e' lo storico a
 			// mancare, non il processo.
 			if (generation === this.attachGeneration) {
+				// Le domande non si scartano: l'hub le ripete solo all'aggancio e
+				// l'agente resterebbe fermo senza che nessuno lo sappia (ASK-035).
+				const requests = this.attachEventQueue.filter((event) => event.type === 'extension_ui_request');
 				this.isAttaching = false;
 				this.attachEventQueue = [];
 				this.isAttached = true;
+				for (const request of requests) this.reduce(request);
 			}
 			this.pushNotice('error', notice);
 			if (generation === this.attachGeneration) await this.flushStartupPrompts();
@@ -3017,33 +3020,55 @@ export class AgentSession {
 		// La scelta esplicita di un'altra sessione svuota subito la vista: la
 		// conversazione che si lascia non resta a fingersi attuale.
 		if (explicit) this.provisionalOverride = true;
-		const sessionId = resume;
-		const projectPath = this.cwd;
-		if (!sessionId || !projectPath) return;
-		const worktreePaths = laneStore
-			.lanesFor(this.projectKey as ProjectId)
-			.map((lane) => lane.workspacePath)
-			.filter((path) => typeof path === 'string' && path.length > 0)
-			.map((path) => String(path));
-		void this.invoke<unknown>('read_historical_session_messages', {
-			projectPath,
-			sessionId,
-			knownWorktreePaths: worktreePaths,
-			tail: TRANSCRIPT_TAIL_ENTRIES
-		})
+		if (!resume || !this.cwd) return;
+		void this.readSessionTail(resume)
 			.then((raw) => {
 				// Una lettura superata (altra scelta, storia gia' arrivata) non
 				// si mostra: senza, comparirebbe la coda di un'altra sessione.
 				if (token !== this.tailToken) return;
 				if (!this.provisionalOverride && this.entries.length > 0) return;
-				if (!Array.isArray(raw) || raw.length === 0) return;
-				const mapped = this.mapHistory(raw as AgentMessage[], { tools: new Map(), waitContexts: new Map() });
+				if (raw.length === 0) return;
+				const mapped = this.mapHistory(raw, { tools: new Map(), waitContexts: new Map() });
 				if (token !== this.tailToken) return;
 				this.provisionalEntries = mapped;
 			})
 			.catch(() => {
 				// File assente o non autorizzato: la vista aspetta la prima pagina.
 			});
+	}
+
+	/** Ultimi messaggi dal file della sessione: non passa da omp, quindi risponde anche a turno in corso. */
+	private async readSessionTail(sessionId: string): Promise<AgentMessage[]> {
+		const raw = await this.invoke<unknown>('read_historical_session_messages', {
+			projectPath: this.cwd,
+			sessionId,
+			knownWorktreePaths: laneStore
+				.lanesFor(this.projectKey as ProjectId)
+				.map((lane) => lane.workspacePath)
+				.filter((path) => typeof path === 'string' && path.length > 0)
+				.map((path) => String(path)),
+			tail: TRANSCRIPT_TAIL_ENTRIES
+		});
+		return Array.isArray(raw) ? (raw as AgentMessage[]) : [];
+	}
+
+	/**
+	 * Contesto della domanda quando omp nega lo storico (ASK-035): il turno
+	 * finisce solo dopo la risposta, quindi «compare a fine turno» vorrebbe
+	 * dire rispondere alla cieca. Non si attende: la domanda viene prima. A
+	 * fine turno la ricostruzione rimette lo storico completo.
+	 */
+	private async showTailBehindQuestion(seq: number): Promise<void> {
+		const tail = this.sessionId && this.cwd
+			? await this.readSessionTail(this.sessionId).catch((): AgentMessage[] => [])
+			: [];
+		if (seq !== this.viewSeq) return;
+		if (tail.length === 0) {
+			this.pushNotice('info', messages.ui_ts_session_storico_a_fine_turno());
+			return;
+		}
+		this.entries = [...this.mapHistory(tail, { tools: new Map(), waitContexts: new Map() }), ...this.entries];
+		this.indexRunningTools();
 	}
 
 	/** La storia autorevole e' arrivata: via le righe provvisorie. */
@@ -3081,6 +3106,8 @@ export class AgentSession {
 		this.isRebuildingTranscript = true;
 		/** omp rifiuta lo storico perche' un turno e' in corso, non per un guasto. */
 		let busyRun = false;
+		/** Il turno e' fermo su una domanda: ritentare lo storico e' inutile. */
+		let asking = false;
 		try {
 			for (let attempt = 1; attempt <= REBUILD_ATTEMPTS; attempt++) {
 				if (seq !== this.viewSeq) return;
@@ -3189,15 +3216,6 @@ export class AgentSession {
 					// Le card ricostruite devono restare aggiornabili dalla diretta:
 					// nella mappa vanno le istanze reattive, prese dopo l'assegnazione.
 					this.indexRunningTools();
-					// Un modulo parcheggiato perche' la UI ha anticipato la sua
-					// `tool_execution_start` si apre qui se lo storico lo conferma:
-					// `Resume::Fresh` non ripete quell'evento, e senza questo
-					// controllo l'agente aspettava senza scadenza (ASK-003).
-					const parked = this.deferredFormUiRequest;
-					if (parked && !this.pendingUi && this.historyAskAwaiting(parked.formRequest.toolCallId)) {
-						this.deferredFormUiRequest = null;
-						this.activateFormUi(parked.id, parked.formRequest);
-					}
 					this.optimisticUser = null;
 					this.visibleCount = RENDER_WINDOW;
 					this.restoreGuidedGoalEntries();
@@ -3210,10 +3228,13 @@ export class AgentSession {
 					busyRun = false;
 					break;
 				}
-				busyRun = failed === 'session_busy' && this.runAlive;
-				// Tutto cio' che c'e' e' gia' arrivato in diretta: aspettare terrebbe
-				// solo ferma la chat.
-				if (busyRun && progressive && !this.attachMissesHistory) break;
+				asking = progressive && this.attachEventQueue.some((event) =>
+					event.type === 'extension_ui_request' && typeof event.method === 'string' &&
+					ANSWERABLE_UI_METHODS[event.method] === true);
+				busyRun = failed === 'session_busy' && (asking || this.runAlive);
+				// Tutto cio' che c'e' e' gia' arrivato in diretta, o il turno
+				// aspetta una risposta: ritentare terrebbe solo ferma la chat.
+				if (busyRun && progressive && (asking || !this.attachMissesHistory)) break;
 				const { promise, resolve } = Promise.withResolvers<void>();
 				window.setTimeout(resolve, 400 * attempt);
 				await promise;
@@ -3232,7 +3253,11 @@ export class AgentSession {
 			if (busyRun && !missing) return;
 			if (busyRun) {
 				this.rebuildAfterRun = true;
-				this.pushNotice('info', messages.ui_ts_session_storico_a_fine_turno());
+				if (asking && !this.entries.some((entry) => entry.kind === 'user' || entry.kind === 'assistant')) {
+					void this.showTailBehindQuestion(seq);
+				} else {
+					this.pushNotice('info', messages.ui_ts_session_storico_a_fine_turno());
+				}
 				return;
 			}
 			this.pushNotice('warning', messages.ui_ts_session_transcript_storico_non_ricostruito_la_sessione_e_1030());
@@ -3400,24 +3425,6 @@ export class AgentSession {
 			machine: this.machineId,
 			title: this.sessionName
 		};
-	}
-
-	/**
-	 * L'`ask` dello storico che aspetta ancora il suo modulo. Dopo un reload o
-	 * un attach remoto `Resume::Fresh` non ripete `tool_execution_start`: la
-	 * card arriva dalla storia con `running: false`, quindi nessuna card viva
-	 * corrisponde al modulo e la richiesta restava parcheggiata in
-	 * `deferredFormUiRequest` per sempre (ASK-003). La corrispondenza e'
-	 * sull'id della tool call e sul risultato assente: nessun altro `ask`
-	 * puo' pretendere il modulo di questa.
-	 */
-	private historyAskAwaiting(toolCallId: string): ToolEntry | undefined {
-		for (let index = this.entries.length - 1; index >= 0; index--) {
-			const entry = this.entries[index];
-			if (entry.kind !== 'tool' || entry.result) continue;
-			if (entry.toolCallId === toolCallId && entry.toolName === 'ask') return entry;
-		}
-		return undefined;
 	}
 
 	private askEntry(toolCallId: string): ToolEntry | undefined {
@@ -3973,13 +3980,6 @@ export class AgentSession {
 				// reattiva, non quella grezza appena costruita.
 				this.toolEntries.set(event.toolCallId, this.push(entry) as ToolEntry);
 				if (entry.waitContext) this.liveWaits.add(event.toolCallId);
-				if (event.toolName === 'ask' && this.deferredFormUiRequest) {
-					if (this.deferredFormUiRequest.formRequest.toolCallId === event.toolCallId) {
-						const deferred = this.deferredFormUiRequest;
-						this.deferredFormUiRequest = null;
-						this.activateFormUi(deferred.id, deferred.formRequest, entry);
-					}
-				}
 				this.publishRemoteEntry(entry);
 				// Riga di attivita' per la companion: l'intento dichiarato dice
 				// cosa sta facendo l'agente, il nome del tool e' il ripiego.
@@ -5718,15 +5718,9 @@ export class AgentSession {
 				const runningAsk = Array.from(this.toolEntries.values())
 					.reverse()
 					.find((t) => t.running && t.toolName === 'ask');
-				const streamingAskId = this.streamAsk?.toolCallId ?? null;
 
-				// 1. Tool ask attivo in esecuzione:
-				if (runningAsk) {
-					if (runningAsk.toolCallId === formRequest.toolCallId) {
-						this.activateFormUi(id, formRequest, runningAsk);
-						return;
-					}
-					// Identità diversa con tool ask attivo: rifiuto esplicito anti-spoofing
+				// Identità diversa con tool ask attivo: rifiuto esplicito anti-spoofing
+				if (runningAsk && runningAsk.toolCallId !== formRequest.toolCallId) {
 					void this.client.respondUi({
 						type: 'extension_ui_response',
 						id,
@@ -5741,30 +5735,12 @@ export class AgentSession {
 					return;
 				}
 
-				// 2. Coincide con l'ask identificato nello streaming dell'assistant:
-				if (streamingAskId && streamingAskId === formRequest.toolCallId) {
-					this.activateFormUi(id, formRequest, undefined);
-					return;
-				}
-
-				// 3. Reload o attach remoto: `Resume::Fresh` non ripete
-				// `tool_execution_start`, ma il replay dell'hub ripete questo
-				// frame. Se lo storico ha l'`ask` senza risultato, il modulo e'
-				// suo e va aperto adesso: parcheggiarlo lo perdeva per sempre e
-				// l'agente aspettava senza scadenza (ASK-003).
-				const rebuiltAsk = this.historyAskAwaiting(formRequest.toolCallId);
-				if (rebuiltAsk) {
-					this.activateFormUi(id, formRequest, rebuiltAsk);
-					return;
-				}
-
-				// 4. Race condition: UI request ha anticipato tool_execution_start.
-				// Differisce in memoria senza MAI mostrare il JSON grezzo nell'editor.
-				this.deferredFormUiRequest = {
-					id,
-					formRequest,
-					timeout: typeof event.timeout === 'number' ? Date.now() + event.timeout : undefined
-				};
+				// Il modulo si apre sempre, anche se la sua tool call non e' (ancora)
+				// nota: chi si aggancia a domanda gia' posta non riceve
+				// `tool_execution_start`, e omp nega lo storico finche' il turno
+				// aspetta proprio questa risposta. Attendere una conferma era uno
+				// stallo: agente fermo e chat su «sta pensando» (ASK-035).
+				this.activateFormUi(id, formRequest, runningAsk ?? this.askEntry(formRequest.toolCallId));
 				return;
 			}
 			// Titolo del modulo ask ma busta illeggibile (blocco che questa
@@ -5966,7 +5942,6 @@ export class AgentSession {
 		}
 		this.pendingUi = null;
 		this.askDraft = null;
-		this.deferredFormUiRequest = null;
 		if (this.agentState === 'attention') this.agentState = this.isStreaming ? 'working' : 'idle';
 		if (!rebind && reqId && promptBus.hasPending(reqId)) {
 			// Chiusura locale: il bus non deve richiamare il responder, che

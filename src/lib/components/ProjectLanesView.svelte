@@ -20,6 +20,7 @@
 	import { createProjectBackend } from '#lib/backend/projectScope.ts';
 	import { laneStore } from '#lib/stores/lanes.svelte.ts';
 	import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
+	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
 	import { laneCreations } from '#lib/lanes/laneCreations.svelte.ts';
 	import { gitDiffStore } from '#lib/stores/gitDiff.svelte.ts';
@@ -473,7 +474,8 @@
 
 	async function closeOpenLane(lane: AgentLane | LaneRecord) {
 		if (busyKey) return;
-		if (lane.kind === 'git' && agentStateOf(lane) === 'working') {
+		if (lane.kind === 'git' && (agentStateOf(lane) === 'working' ||
+			linkStore.laneWorkingRemotely(project.id, lane.laneId))) {
 			notice = m.lane_landing_agent_busy();
 			return;
 		}
