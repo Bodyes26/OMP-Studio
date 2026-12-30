@@ -60,7 +60,8 @@
 		type DesignView
 	} from './archive.ts';
 	import { boardKey, defaultValues, KEY_OWNERS, type BoardKey, type OptionValues } from './boards.ts';
-	import { IS_MAC } from '#lib/utils/platform.ts';
+	import { SPACE_OWNERS, zoomKey, type ZoomCommand } from './navigation.ts';
+	import { IS_MAC, MOD_LABEL } from '#lib/utils/platform.ts';
 	import { approvalMessage, implementMessage, optionsMessage, type DesignRef } from './chatMessage.ts';
 	import { boardStatus, nextStreams, progressOf, showsConstruction, showsStreams, streamBoards, type BoardStatus, type StreamBoard, type WorkingMark } from './construction.ts';
 	import { containsEmbed, newDesign, pageFrames, type FrameBox } from './document.ts';
@@ -146,7 +147,7 @@
 	/** Vero da quando apre una tavola: da li' la versione non cambia da sola. */
 	let held = $state(false);
 	let openId = $state<string | null>(null);
-	let zoom = $state<number | null>(null);
+	let zoom = $state<number | 'fit' | null>(null);
 	/** Scelte salvate con la versione, fissate quando la si apre. */
 	let initial = $state.raw<Record<string, OptionValues>>({});
 	let values = $state<Record<string, OptionValues>>({});
@@ -162,6 +163,7 @@
 	let failure = $state.raw<{ message: string; retry: () => void } | null>(null);
 	let tasks = $state.raw<Partial<Record<Action, Task>>>({});
 	let canvas = $state<DesignCanvas | null>(null);
+	let sideCanvas = $state<DesignCanvas | null>(null);
 	let sidePane = $state<HTMLElement | null>(null);
 	let surface = $state<HTMLDivElement | null>(null);
 	const previousKeys = IS_MAC ? 'Ctrl+Fn+↑' : m.design_keys_previous();
@@ -694,6 +696,66 @@
 		event.preventDefault();
 	}
 
+	// ---- zoom, trascinamento e scorrimento collegato (SD-043…SD-047) -----------
+	/** Barra spaziatrice premuta: vale per entrambe le tele. */
+	let grab = $state(false);
+	/** Con questa pressione si e' trascinato: il pulsante col fuoco non deve scattare. */
+	let dragged = false;
+	/** Il riquadro che l'utente sta usando: l'altro lo segue. */
+	let leader: 'main' | 'side' = 'main';
+
+	function follow() {
+		const [from, to] = leader === 'main' ? [canvas, sideCanvas] : [sideCanvas, canvas];
+		const point = from?.position();
+		if (point) to?.moveTo(point);
+	}
+
+	// Aprendo il confronto o cambiando tavola, scala o spazio si riparte dallo stesso punto.
+	$effect(() => {
+		void openId;
+		void sideId;
+		leader = 'main';
+	});
+	$effect(() => {
+		if (!canvas || !sideCanvas) return;
+		void openId;
+		void sideId;
+		void canvas.scale();
+		void sideCanvas.scale();
+		void tick().then(follow);
+	});
+
+	function runZoom(command: ZoomCommand) {
+		leader = 'main';
+		canvas?.command(command);
+	}
+
+	function setGrab(held: boolean) {
+		if (held && !grab) dragged = false;
+		grab = held;
+	}
+
+	/** Il tasto riguarda la tela: fuoco qui dentro, o nessun fuoco e puntatore qui sopra. */
+	function onWindowKeydown(event: KeyboardEvent) {
+		if (!active || event.defaultPrevented || !surface || !(event.target instanceof Element)) return;
+		if (!surface.contains(event.target) && !(event.target === document.body && surface.matches(':hover'))) return;
+		const command = zoomKey(event);
+		if (command) {
+			event.preventDefault();
+			return runZoom(command);
+		}
+		if (event.key !== ' ' || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.target.closest(SPACE_OWNERS)) return;
+		// Un pulsante col fuoco scatta al rilascio, se nel frattempo non si e' trascinato.
+		if (!event.target.closest('button, summary, [role="button"]')) event.preventDefault();
+		setGrab(true);
+	}
+
+	function onWindowKeyup(event: KeyboardEvent) {
+		if (event.key !== ' ' || !grab) return;
+		grab = false;
+		if (dragged) event.preventDefault();
+	}
+
 	/** Un altro design: nella sua scheda, o qui nella finestra che non ne ha. */
 	function chooseDesign(id: string, name: string) {
 		moreOpen = false;
@@ -980,6 +1042,8 @@
 		return () => clearInterval(timer);
 	});
 </script>
+
+<svelte:window onkeydown={onWindowKeydown} onkeyup={onWindowKeyup} onblur={() => (grab = false)} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div bind:this={surface} class="design-surface" tabindex="-1" onkeydown={onKeydown}>
@@ -1273,7 +1337,8 @@
 			</div>
 		{:else}
 			<!-- La tela principale resta sempre la stessa: affiancare non ricarica la prova. -->
-			<section class="pane" aria-label={m.design_canvas_label()}>
+			<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+			<section class="pane" aria-label={m.design_canvas_label()} onpointerenter={() => (leader = 'main')} onfocusin={() => (leader = 'main')}>
 				{#if side && shown}
 					<header class="pane-head">
 						<strong>V{shown.number}</strong>
@@ -1304,6 +1369,11 @@
 							onValues={(id, next) => (values[id] = next)}
 							onKey={onPrototypeKey}
 							onBack={leaveBoard}
+							grab={grab && active}
+							onGrab={setGrab}
+							onPan={() => (dragged = true)}
+							onCommand={runZoom}
+							onScroll={() => leader === 'main' && follow()}
 						/>
 					{/key}
 					{#if previousBoard && nextBoard}
@@ -1319,18 +1389,22 @@
 						</span>
 					{/if}
 					<span class="zoom">
-						<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_zoom_out()} onclick={() => canvas?.zoomBy(1 / 1.25)}>−</button>
-						<Tooltip text={m.design_fit()}>
-							<button type="button" class="ui-button ui-button-ghost percent" aria-label={m.design_fit()} onclick={() => canvas?.fit()}>{Math.round((canvas?.scale() ?? 1) * 100)}%</button>
+						<Tooltip text={`${m.design_zoom_out()} · ${MOD_LABEL}−`} placement="top">
+							<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_zoom_out()} onclick={() => runZoom('out')}>−</button>
 						</Tooltip>
-						<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_zoom_in()} onclick={() => canvas?.zoomBy(1.25)}>+</button>
+						<Tooltip text={`${canvas?.atFullSize() ? m.design_fit() : m.design_full_size()} · ${MOD_LABEL}0`} placement="top">
+							<button type="button" class="ui-button ui-button-ghost percent" aria-label={canvas?.atFullSize() ? m.design_fit() : m.design_full_size()} onclick={() => runZoom('toggle')}>{Math.round((canvas?.scale() ?? 1) * 100)}%</button>
+						</Tooltip>
+						<Tooltip text={`${m.design_zoom_in()} · ${MOD_LABEL}+`} placement="top-end">
+							<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_zoom_in()} onclick={() => runZoom('in')}>+</button>
+						</Tooltip>
 					</span>
 				</div>
 			</section>
 			{#if side}
 				{@const other = sideShown!}
 				<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-				<section bind:this={sidePane} class="pane second" tabindex="-1" onkeydown={onSideKeydown} aria-label={m.design_compare_right()} transition:rvLift={{ x: 16, distance: 0 }}>
+				<section bind:this={sidePane} class="pane second" tabindex="-1" onkeydown={onSideKeydown} onpointerenter={() => (leader = 'side')} onfocusin={() => (leader = 'side')} aria-label={m.design_compare_right()} transition:rvLift={{ x: 16, distance: 0 }}>
 					<header class="pane-head">
 						<select class="ui-select pick" aria-label={m.design_compare_right()} value={other.round.key} onchange={(e) => { const next = rounds.find((r) => r.key === e.currentTarget.value); if (next) void beside(next); }}>
 							{#each rounds as round (round.key)}
@@ -1346,7 +1420,7 @@
 						<button type="button" class="ui-button ui-button-ghost" aria-label={m.design_beside_close()} onclick={() => (side = null)}><IconClose /></button>
 					</header>
 					{#if sideId && other.view.meta[sideId]?.note}<p class="note">{other.view.meta[sideId]!.note}</p>{/if}
-					<DesignCanvas doc={other.view.doc} versionKey={other.view.hash} meta={other.view.meta} bind:openId={sideId} bind:zoom initialValues={other.initial} label={m.design_compare_right()} paused={!active} onKey={stepSide} />
+					<DesignCanvas bind:this={sideCanvas} grab={grab && active} onGrab={setGrab} onPan={() => (dragged = true)} onCommand={runZoom} onScroll={() => leader === 'side' && follow()} doc={other.view.doc} versionKey={other.view.hash} meta={other.view.meta} bind:openId={sideId} bind:zoom initialValues={other.initial} label={m.design_compare_right()} paused={!active} onKey={stepSide} />
 				</section>
 			{/if}
 			{#if !side && specOpen && spec && shotUrl}

@@ -24,7 +24,9 @@
   dove gira solo lo script di Studio. Si scava solo cio' che c'e' davvero.
 
   Griglia: rotella sposta, Ctrl/Cmd + rotella (o pizzico) zooma, clic apre.
-  Lettura: il prototipo riceve subito puntatore e tastiera.
+  Lettura: il prototipo riceve subito puntatore e tastiera; la tavola scorre
+  come una pagina. In entrambe si trascina con Spazio o col tasto centrale
+  (SD-043…SD-047); cio' che arriva al prototipo torna qui da navigation.ts.
 -->
 <script lang="ts" module>
 	let nextCanvasInstance = 0;
@@ -51,6 +53,7 @@
 	import { listParts, type Part } from './parts.ts';
 	import { LayerStack, type BoardSource, type Layer } from './layers.ts';
 	import { gridLayout, type GridCell } from './layout.ts';
+	import { gridAreas, keepInView, NAV_MESSAGE, wheelFactor, type View, type ZoomCommand } from './navigation.ts';
 
 	let {
 		doc,
@@ -70,7 +73,12 @@
 		label,
 		onValues,
 		onKey,
-		onBack
+		onBack,
+		grab = false,
+		onGrab,
+		onPan,
+		onCommand,
+		onScroll
 	}: {
 		doc: PaperDocument;
 		/** Hash del commit della versione mostrata. */
@@ -78,8 +86,11 @@
 		meta?: BoardsMeta;
 		/** Tavola aperta in lettura; null: la griglia. */
 		openId?: string | null;
-		/** Scala della lettura; null: adattata alla larghezza. */
-		zoom?: number | null;
+		/**
+		 * Scala della lettura; null: adattata alla larghezza, mai oltre il 100%.
+		 * `fit`: chiesta dall'utente, riempie lo spazio anche ingrandendo.
+		 */
+		zoom?: number | 'fit' | null;
 		/** Scelte salvate con la versione, per tavola. */
 		initialValues?: Record<string, OptionValues>;
 		/**
@@ -109,6 +120,16 @@
 		onKey?: (key: BoardKey) => void;
 		/** Doppio clic sullo sfondo con una tavola aperta. */
 		onBack?: () => void;
+		/** Barra spaziatrice premuta: il puntatore trascina ovunque. */
+		grab?: boolean;
+		/** Barra spaziatrice premuta o lasciata dentro il prototipo. */
+		onGrab?: (held: boolean) => void;
+		/** Un trascinamento ha spostato la vista. */
+		onPan?: () => void;
+		/** Tasto di zoom premuto dentro il prototipo. */
+		onCommand?: (command: ZoomCommand) => void;
+		/** La tavola aperta e' scorsa. */
+		onScroll?: () => void;
 	} = $props();
 
 	const MIN_ZOOM = 0.03;
@@ -121,8 +142,6 @@
 	/** PERF: la tavola in scrittura si ridisegna al massimo cinque volte al secondo. */
 	const STREAM_INTERVAL_MS = 200;
 
-	type View = { zoom: number; x: number; y: number };
-
 	let viewport = $state<HTMLDivElement | null>(null);
 	let world = $state<HTMLDivElement | null>(null);
 	let width = $state(0);
@@ -131,6 +150,8 @@
 	let panning = $state(false);
 	/** Vero finche' l'utente non sposta o ingrandisce: la griglia segue lo spazio. */
 	let autoFit = $state(true);
+	/** «Adatta» chiesto dall'utente: la griglia riempie lo spazio anche oltre il 100%. */
+	let fill = false;
 
 	const frames = $derived(pageFrames(doc));
 	// ---- costruzione a vista ---------------------------------------------------
@@ -187,9 +208,22 @@
 		return [...sized, ...fresh];
 	});
 	const grid = $derived(gridLayout(laidFrames, meta, width > 0 && height > 0 ? width / height : 1.4));
+	const areas = $derived(gridAreas(grid));
 	const reading = $derived(openId === null ? null : (laidFrames.find((f) => f.id === openId) ?? null));
-	const fitReadScale = (boardWidth: number) => zoom ?? Math.min(1, Math.max(0.1, (width - FIT_PADDING * 2) / boardWidth));
-	const readScale = $derived(reading ? fitReadScale(reading.width) : 1);
+	/** Margine sopra e sotto la tavola aperta: `--space-4` nel CSS. */
+	let readPadding = $state(0);
+	$effect(() => {
+		if (viewport) readPadding = Number.parseFloat(getComputedStyle(viewport).getPropertyValue('--space-4')) || 0;
+	});
+
+	function scaleFor(board: { width: number; height: number }): number {
+		if (typeof zoom === 'number') return zoom;
+		const across = (width - FIT_PADDING * 2) / board.width;
+		if (zoom === null || across < 1) return Math.min(1, Math.max(0.1, across));
+		// In larghezza ci sta gia': «Adatta» la mostra intera, grande quanto si puo'.
+		return Math.min(MAX_ZOOM, Math.max(0.1, Math.min(across, (height - readPadding * 2) / board.height)));
+	}
+	const readScale = $derived(reading ? scaleFor(reading) : 1);
 	const interactiveFrames = $derived(new Set(frames.filter((f) => containsEmbed(doc, f.id)).map((f) => f.id)));
 	/** Anche l'ultima posizione delle tavole tolte, che devono uscire da dove stavano. */
 	const rememberedCells = new Map<string, GridCell>();
@@ -257,7 +291,7 @@
 		// Una tavola con un Embed annidato deve poter eseguire lo script del
 		// prototipo, come nello snapshot; resta comunque isolata (niente
 		// allow-same-origin).
-		const board = { frameId: frame.id, html: frameSource(source, frame.id, data), width: frame.width, height: frame.height, interactive: containsEmbed(source, frame.id) };
+		const board = { frameId: frame.id, html: frameSource(source, frame.id, data, undefined, true), width: frame.width, height: frame.height, interactive: containsEmbed(source, frame.id) };
 		byFrame.set(frame.id, { meta: data, board });
 		return board;
 	}
@@ -715,13 +749,17 @@
 	function onMessage(event: MessageEvent) {
 		const type = event.data?.type;
 		if (type === STREAM_BOTTOM_MESSAGE) return onStreamMessage(event);
-		if (type !== OPTIONS_MESSAGE && type !== KEY_MESSAGE && type !== PARTS_MESSAGE) return;
+		if (type !== OPTIONS_MESSAGE && type !== KEY_MESSAGE && type !== PARTS_MESSAGE && type !== NAV_MESSAGE) return;
 		const layer = stack.layers.find((l) => frameEls[l.id]?.contentWindow === event.source);
 		if (!layer) return;
 		// Le misure servono anche al livello che sta ancora caricando.
 		if (type === PARTS_MESSAGE) return onPartsMessage(layer, event.data.parts);
 		// Solo il livello a video parla per la tavola: quelli tenuti vivi no.
 		if (stack.visible(layer.frameId) !== layer) return;
+		if (type === NAV_MESSAGE) {
+			if (!paused && layer.frameId === openId) onNavigation(layer, event.data);
+			return;
+		}
 		if (type === KEY_MESSAGE) {
 			// Solo l'utente preme tasti: scheda davanti e fuoco in quell'iframe.
 			if (paused || document.activeElement !== frameEls[layer.id]) return;
@@ -796,8 +834,8 @@
 
 	/** La trasformazione, nelle coordinate della griglia, che porta la tavola dove sta in lettura. */
 	function readingTransform(cell: GridCell, scroll: { x: number; y: number }): string {
-		const scale = fitReadScale(cell.width);
-		const top = Number.parseFloat(getComputedStyle(viewport!).getPropertyValue('--space-4')) || 0;
+		const scale = scaleFor(cell);
+		const top = readPadding;
 		const left = FIT_PADDING + Math.max(0, (width - FIT_PADDING * 2 - cell.width * scale) / 2);
 		const x = (left - scroll.x - view.x) / view.zoom - cell.x;
 		const y = (top - scroll.y - view.y) / view.zoom - cell.y;
@@ -830,6 +868,7 @@
 			void tick().then(() => {
 				stop();
 				viewport?.scrollTo(0, 0);
+				onScroll?.();
 			});
 		};
 		main.onfinish = finishMotion;
@@ -901,7 +940,7 @@
 		finishMotion();
 		if (viewAnimation) settleView();
 		autoFit = false;
-		queued = update(queued ?? view);
+		queued = keepInView(update(queued ?? view), areas, width, height);
 		panFrame ||= requestAnimationFrame(() => {
 			panFrame = 0;
 			if (queued) view = queued;
@@ -912,7 +951,7 @@
 	function applyFit(smooth: boolean) {
 		if (!width || !height || !grid.width) return;
 		autoFit = true;
-		const scale = Math.min(1, Math.max(MIN_ZOOM, Math.min((width - FIT_PADDING * 2) / grid.width, (height - FIT_PADDING * 2 - LABEL_SPACE) / grid.height)));
+		const scale = Math.min(fill ? MAX_ZOOM : 1, Math.max(MIN_ZOOM, Math.min((width - FIT_PADDING * 2) / grid.width, (height - FIT_PADDING * 2 - LABEL_SPACE) / grid.height)));
 		setView({ zoom: scale, x: (width - grid.width * scale) / 2, y: Math.max(FIT_PADDING + LABEL_SPACE, (height - grid.height * scale) / 2) }, smooth);
 	}
 
@@ -923,37 +962,97 @@
 
 	const readZoom = (factor: number) => Math.min(MAX_ZOOM, Math.max(0.1, readScale * factor));
 
-	/** Cambia la scala in lettura facendo crescere la tavola dalla misura di prima. */
-	async function resizeReading(next: number | null) {
+	/** Un punto dello schermo e la parte della tavola aperta che ci sta sotto, in frazioni. */
+	interface Anchor {
+		x: number;
+		y: number;
+		across: number;
+		down: number;
+		at: number;
+	}
+	/** Una serie di eventi sullo stesso punto tiene lo stesso ancoraggio: gli arrotondamenti non si sommano. */
+	const ANCHOR_MS = 250;
+	let anchor: Anchor | null = null;
+
+	function anchorAt(box: DOMRect, x: number, y: number): Anchor {
+		return { x, y, across: (x - box.left) / box.width, down: (y - box.top) / box.height, at: performance.now() };
+	}
+
+	/** Scorre finche' la parte ancorata torna sotto il suo punto dello schermo. */
+	function holdAnchor(node: HTMLElement, { x, y, across, down }: Anchor) {
+		if (!viewport || !node.isConnected) return;
+		const box = node.getBoundingClientRect();
+		viewport.scrollLeft += box.left + across * box.width - x;
+		viewport.scrollTop += box.top + down * box.height - y;
+		onScroll?.();
+	}
+
+	/** Zoom diretto in lettura, fermo sul puntatore. */
+	async function zoomReading(factor: number, x: number, y: number) {
 		finishMotion();
-		const node = openId === null || motionReduced() ? null : slotEl(openId);
-		const from = node?.getBoundingClientRect();
-		zoom = next;
-		if (!node || !from) return;
+		const node = slotEl(openId!);
+		if (!node) return;
+		// Dal prototipo le coordinate arrivano intere nella sua scala: a schermo ballano di un pixel di tavola.
+		const slack = Math.max(1, readScale) + 1;
+		if (anchor && Math.abs(anchor.x - x) < slack && Math.abs(anchor.y - y) < slack && performance.now() - anchor.at < ANCHOR_MS) anchor.at = performance.now();
+		else anchor = anchorAt(node.getBoundingClientRect(), x, y);
+		const held = anchor;
+		zoom = readZoom(factor);
 		await tick();
+		holdAnchor(node, held);
+	}
+
+	/** Cambia la scala in lettura facendo crescere la tavola dalla misura di prima, ferma sul centro. */
+	async function resizeReading(next: number | 'fit') {
+		finishMotion();
+		anchor = null;
+		const node = slotEl(openId!);
+		if (!node || !viewport) return;
+		const from = node.getBoundingClientRect();
+		const area = viewport.getBoundingClientRect();
+		const held = anchorAt(from, area.left + width / 2, area.top + height / 2);
+		zoom = next;
+		await tick();
+		holdAnchor(node, held);
 		const to = node.getBoundingClientRect();
-		if (to.width) animate(node, [{ transform: `translate(${from.x - to.x}px, ${from.y - to.y}px) scale(${from.width / to.width})` }, { transform: 'none' }], '--dur-base');
+		if (to.width && !motionReduced()) animate(node, [{ transform: `translate(${from.x - to.x}px, ${from.y - to.y}px) scale(${from.width / to.width})` }, { transform: 'none' }], '--dur-base');
 	}
 
-	/** In griglia inquadra tutto; in lettura torna alla larghezza adattata. */
-	export function fit() {
-		if (reading) void resizeReading(null);
-		else {
-			finishMotion();
-			applyFit(true);
-		}
-	}
-
-	/** Zoom della vista corrente dai comandi della barra. */
-	export function zoomBy(factor: number) {
+	/** Zoom morbido della vista corrente, attorno al centro. */
+	function zoomBy(factor: number) {
 		if (reading) return void resizeReading(readZoom(factor));
 		finishMotion();
 		autoFit = false;
-		setView(zoomed(queued ?? view, factor, width / 2, height / 2), true);
+		setView(keepInView(zoomed(queued ?? view, factor, width / 2, height / 2), areas, width, height), true);
+	}
+
+	/** I comandi di pulsanti e tastiera. */
+	export function command(name: ZoomCommand) {
+		if (name !== 'toggle') return zoomBy(name === 'in' ? 1.25 : 1 / 1.25);
+		if (!atFullSize()) return zoomBy(1 / scale());
+		if (reading) return void resizeReading('fit');
+		finishMotion();
+		fill = true;
+		applyFit(true);
 	}
 
 	export function scale(): number {
 		return reading ? readScale : view.zoom;
+	}
+
+	/** Vero al 100%: da qui il comando centrale adatta, altrimenti porta al 100%. */
+	export function atFullSize(): boolean {
+		return Math.abs(scale() - 1) < 0.005;
+	}
+
+	/** L'angolo in alto a sinistra della vista, in pixel della tavola aperta. */
+	export function position(): { x: number; y: number } | null {
+		return viewport && layoutId !== null ? { x: viewport.scrollLeft / readScale, y: viewport.scrollTop / readScale } : null;
+	}
+
+	/** Porta la tavola aperta nel punto di quella affiancata. */
+	export function moveTo(point: { x: number; y: number }) {
+		if (layoutId !== null) viewport?.scrollTo(point.x * readScale, point.y * readScale);
 	}
 
 	let fittedKey: string | null = null;
@@ -966,23 +1065,70 @@
 		untrack(() => {
 			// Solo una versione o una tavola nuova si inquadra con dolcezza; il ridimensionamento segue subito.
 			if (autoFit) applyFit(fittedKey !== null && key !== fittedKey);
+			else view = keepInView(view, areas, width, height);
 			fittedKey = key;
 		});
 	});
 
+	/** Zoom diretto attorno a un punto della finestra: rotella, pizzico o prototipo. */
+	function zoomAt(factor: number, x: number, y: number) {
+		if (reading) return void zoomReading(factor, x, y);
+		const rect = viewport!.getBoundingClientRect();
+		direct((v) => zoomed(v, factor, x - rect.left, y - rect.top));
+	}
+
+	let rest = { x: 0, y: 0 };
+
+	/** Trascinamento diretto: sposta la griglia o scorre la tavola aperta. */
+	function panBy(dx: number, dy: number) {
+		if (reading) {
+			finishMotion();
+			anchor = null;
+			if (!viewport) return;
+			// Lo scorrimento si arrotonda: il resto passa al movimento dopo, tranne a fine corsa.
+			const left = viewport.scrollLeft - dx + rest.x;
+			const top = viewport.scrollTop - dy + rest.y;
+			viewport.scrollTo(left, top);
+			rest = { x: left - viewport.scrollLeft, y: top - viewport.scrollTop };
+			if (Math.abs(rest.x) >= 1) rest.x = 0;
+			if (Math.abs(rest.y) >= 1) rest.y = 0;
+		} else direct((v) => ({ ...v, x: v.x + dx, y: v.y + dy }));
+	}
+
+	// WebKit annuncia il pizzico con eventi suoi, non come rotella con Ctrl.
+	let pinch = 1;
+	function onGestureStart(event: Event) {
+		event.preventDefault();
+		pinch = 1;
+	}
+	function onGestureChange(raw: Event) {
+		const event = raw as Event & { scale: number; clientX: number; clientY: number };
+		event.preventDefault();
+		zoomAt(event.scale / pinch, event.clientX, event.clientY);
+		pinch = event.scale;
+	}
+
+	/** Cio' che il prototipo ha ricevuto al posto della tela. I valori arrivano da codice dell'agente. */
+	function onNavigation(layer: Layer, data: Record<string, unknown>) {
+		const { zoom: factor, x, y, panX, panY, command: name, grab: held } = data;
+		if (typeof held === 'boolean') onGrab?.(held);
+		else if (name === 'in' || name === 'out' || name === 'toggle') onCommand?.(name);
+		else if (Number.isFinite(panX) && Number.isFinite(panY)) panBy(panX as number, panY as number);
+		else if (Number.isFinite(factor) && (factor as number) > 0 && Number.isFinite(x) && Number.isFinite(y)) {
+			const box = frameEls[layer.id]!.getBoundingClientRect();
+			// La scala disegnata: quella dello stato puo' essere gia' avanti di un evento.
+			const drawn = box.width / layer.width;
+			zoomAt(factor as number, box.left + (x as number) * drawn, box.top + (y as number) * drawn);
+		}
+	}
+
 	function onWheel(event: WheelEvent) {
 		if (event.ctrlKey || event.metaKey) {
 			event.preventDefault();
-			const factor = Math.exp(-event.deltaY * 0.01);
-			if (reading) {
-				finishMotion();
-				zoom = readZoom(factor);
-				return;
-			}
-			const rect = viewport!.getBoundingClientRect();
-			direct((v) => zoomed(v, factor, event.clientX - rect.left, event.clientY - rect.top));
+			zoomAt(wheelFactor(event.deltaY, event.ctrlKey), event.clientX, event.clientY);
 		} else if (reading) {
 			finishMotion();
+			anchor = null;
 		} else {
 			event.preventDefault();
 			direct((v) => ({ ...v, x: v.x - event.deltaX, y: v.y - event.deltaY }));
@@ -1012,12 +1158,11 @@
 	}
 
 	function onPointerDown(event: PointerEvent) {
-		downs = [downs[1]!, reading !== null && event.button === 0 && onBackdrop(event)];
-		if (reading) return;
-		// Solo lo sfondo (o il tasto centrale ovunque) sposta la vista.
-		if (!(onBackdrop(event) && event.button === 0) && event.button !== 1) return;
+		downs = [downs[1]!, reading !== null && event.button === 0 && !grab && onBackdrop(event)];
+		// Il tasto centrale e Spazio trascinano ovunque; da solo il sinistro sposta la griglia dallo sfondo.
+		if (event.button !== 1 && !(event.button === 0 && (grab || (!reading && onBackdrop(event))))) return;
 		finishMotion();
-		settleView();
+		if (!reading) settleView();
 		panning = true;
 		last = { x: event.clientX, y: event.clientY };
 		viewport?.setPointerCapture(event.pointerId);
@@ -1025,10 +1170,14 @@
 
 	function onPointerMove(event: PointerEvent) {
 		if (!panning || !last) return;
-		const dx = event.clientX - last.x;
-		const dy = event.clientY - last.y;
-		direct((v) => ({ ...v, x: v.x + dx, y: v.y + dy }));
+		panBy(event.clientX - last.x, event.clientY - last.y);
 		last = { x: event.clientX, y: event.clientY };
+		onPan?.();
+	}
+
+	function onMouseDown(event: MouseEvent) {
+		// Niente scorrimento automatico di Windows col tasto centrale; con Spazio il fuoco resta dov'e'.
+		if (event.button === 1 || grab) event.preventDefault();
 	}
 
 	function onPointerUp() {
@@ -1041,9 +1190,13 @@
 		const node = viewport;
 		if (!node) return;
 		node.addEventListener('wheel', onWheel, { passive: false });
+		node.addEventListener('gesturestart', onGestureStart);
+		node.addEventListener('gesturechange', onGestureChange);
 		window.addEventListener('message', onMessage);
 		return () => {
 			node.removeEventListener('wheel', onWheel);
+			node.removeEventListener('gesturestart', onGestureStart);
+			node.removeEventListener('gesturechange', onGestureChange);
 			window.removeEventListener('message', onMessage);
 		};
 	});
@@ -1071,10 +1224,13 @@
 	bind:clientWidth={width}
 	bind:clientHeight={height}
 	class="viewport"
+	class:grab
 	class:panning
 	class:reading={layoutId !== null}
 	role="group"
 	aria-label={label ?? m.design_canvas_label()}
+	onscroll={() => layoutId !== null && onScroll?.()}
+	onmousedown={onMouseDown}
 	onpointerdown={onPointerDown}
 	onpointermove={onPointerMove}
 	onpointerup={onPointerUp}
@@ -1198,14 +1354,24 @@
 		background: var(--bg-sunken);
 	}
 
-	.viewport.panning {
-		cursor: grabbing;
-	}
-
 	.viewport.reading {
 		overflow: auto;
 		touch-action: auto;
 		cursor: default;
+	}
+
+	.viewport.grab {
+		cursor: grab;
+	}
+
+	.viewport.panning {
+		cursor: grabbing;
+	}
+
+	/* Mentre si trascina, tavole e prototipi non ricevono il puntatore. */
+	.viewport.grab .slot,
+	.viewport.panning .slot {
+		pointer-events: none;
 	}
 
 	.world {

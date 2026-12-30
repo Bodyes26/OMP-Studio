@@ -26,6 +26,7 @@ import {
 } from './core.ts';
 import { keysScript, optionsScript, partsScript, type BoardMeta, type OptionValues } from './boards.ts';
 import { hasPartMarkers, headStart } from './parts.ts';
+import { navigationScript } from './navigation.ts';
 import { liftRootTokens } from './tokens.ts';
 
 /** Colore della tela quando la pagina non ne ha uno (lo stesso di OpenPaper). */
@@ -368,7 +369,7 @@ export function frameDocumentHtml(doc: PaperDocument, nodeId: string): string {
  * Il nucleo disegnerebbe l'Embed come iframe verso il server di OpenPaper,
  * che in Studio non c'e'.
  */
-export function frameSource(doc: PaperDocument, frameId: string, meta?: BoardMeta, values?: OptionValues): string {
+export function frameSource(doc: PaperDocument, frameId: string, meta?: BoardMeta, values?: OptionValues, navigation = false): string {
 	const node = doc.nodes[frameId];
 	if (node?.component !== 'Embed') return frameDocumentHtml(doc, frameId);
 	// Misura della tavola per lo snapshot, tasti fra tavole e opzioni prima di
@@ -376,7 +377,8 @@ export function frameSource(doc: PaperDocument, frameId: string, meta?: BoardMet
 	// dell'agente. L'HTML salvato nell'archivio resta il suo.
 	const size = `<meta name="studio-design-frame" content="${pxValue(node.styles.width) ?? FALLBACK.width} ${pxValue(node.styles.height) ?? FALLBACK.height}">`;
 	const html = node.html ?? '';
-	const head = size + keysScript() + (meta?.options?.length ? optionsScript(meta.options, values) : '') + (hasPartMarkers(html) ? partsScript() : '');
+	// Zoom e spostamento solo sulla tela di Studio: sul telefono e nelle prove non c'e' chi li riceve.
+	const head = size + keysScript() + (navigation ? navigationScript() : '') + (meta?.options?.length ? optionsScript(meta.options, values) : '') + (hasPartMarkers(html) ? partsScript() : '');
 	const cut = headStart(html);
 	return html.slice(0, cut) + head + html.slice(cut);
 }

@@ -42,6 +42,7 @@ Citazioni di Maurizio, 2026-12-21 (sessione di questa chat, moduli `ask`):
 
 - **F29 — Segno di lavoro durante una domanda (2026-12-29, chat):** «c'è qualche bug sul riconoscimento di quando l'agente sta lavorando su design perché anche se aveva finito e mi chiedeva già altro continua a dire che è in lavorazione». Precisa SD-031: quando l'agente apre una domanda la versione non è più in lavorazione; lo torna al salvataggio successivo.
 - **F30 — Versioni dopo una risposta (2026-12-29, chat):** «se la modifica segue una risposta a una domanda col tool non la conti come nuova versione». Precisa SD-017: dopo una risposta, anche differita, il primo aggiornamento apre una versione e i salvataggi successivi della stessa richiesta restano insieme. La sola risposta non crea una versione.
+- **F31 — Zoom e scorrimento (2026-12-30, chat e modulo `ask`):** «dobbiamo gestire meglio i comandi di zoom e scorrimento su studio design». Scelti nel modulo tutti gli interventi proposti: zoom graduale, fermo sul puntatore, sopra i prototipi, pizzico sul Mac, trascinamento con Spazio o tasto centrale, tastiera, limiti. In griglia la rotella scorre; la tavola aperta scorre come una pagina; le versioni affiancate scorrono insieme. Nota: «dove c'è il comando dello zoom a schermo il click al centro lo porta al 100%, vorrei che invece alternasse tra 100% e fit».
 
 ## Evidenze
 
@@ -96,6 +97,11 @@ Citazioni di Maurizio, 2026-12-21 (sessione di questa chat, moduli `ask`):
 | SD-040 | attivo, approvato (F28); precisa SD-031 e SD-036 | **Design aperto dall'inizio.** La scheda si apre quando l'agente comincia a scrivere, anche per un design nuovo. Le tavole nuove si scrivono direttamente nello strumento, non in un file; i file servono per i ritocchi. | Primo design di un progetto: la scheda compare con la pietra mentre l'agente scrive; se si interrompe, la scheda vuota si chiude. |
 | SD-041 | attivo, approvato (F28) | **Niente doppio lavoro nel browser.** L'apertura nel browser dell'agente di una tavola, o della sua bozza su file, viene fermata con l'indicazione dello strumento da usare. Il browser resta libero per l'app vera e per i siti. | `browser.open` su `/tmp/picker/A.html` dopo averla pubblicata: fermato; su `http://localhost:5173`: passa. |
 | SD-042 | attivo, approvato il 2026-12-29 («ok facciamolo», proposta di conservare le lavagne recenti) | Al cambio di progetto le ultime tre lavagne restano pronte. Quelle nascoste sospendono i controlli; al ritorno si aggiorna solo ciò che è cambiato. Chiudere una scheda libera la sua lavagna. | A → B → A: stessa tavola, zoom e stato interattivo senza ricaricamento. Se A è cambiata, compare la nuova versione. Alla quarta lavagna si libera la meno recente senza chiuderne la scheda. |
+| SD-043 | attivo, approvato (F31) | **Zoom.** `Ctrl/Cmd`+rotella e pizzico ingrandiscono in modo graduale (circa 12% a scatto del mouse) tenendo fermo il punto sotto il puntatore, in griglia, con una tavola aperta e sopra un prototipo interattivo che non usa quei gesti. | Tavola interattiva aperta: rotella con `Ctrl` su un pulsante del prototipo; il pulsante resta sotto il puntatore. |
+| SD-044 | attivo, approvato (F31) | **100% e adattato.** Il clic sulla percentuale e `Ctrl/Cmd+0` alternano 100% e adattato; da un'altra scala portano al 100%. «Adatta» riempie lo spazio: a larghezza se la tavola è più larga, altrimenti intera, anche oltre il 100%. `Ctrl/Cmd` con `+` e `−` ingrandisce e riduce. `Ctrl/Cmd+1`, proposto nel modulo per il 100%, resta ai progetti. | Tavola piccola al 100%: un clic la ingrandisce fino a riempire lo spazio, un altro la riporta al 100%. |
+| SD-045 | attivo, approvato (F31) | **Trascinamento.** `Spazio` o il tasto centrale trascinano la griglia e la tavola aperta. `Spazio` resta a campi, controlli e pulsanti che lo usano. | Tavola al 200%: `Spazio` e trascinamento scoprono l'angolo in basso; in un campo del prototipo `Spazio` scrive uno spazio. |
+| SD-046 | attivo, approvato (F31) | **Limiti.** In griglia la rotella scorre e la vista non esce dalle tavole; si può attraversare lo spazio fra una e l'altra. | Scorrendo a lungo verso destra un bordo della griglia resta visibile. |
+| SD-047 | attivo, approvato (F31); precisa SD-005 e SD-020 | **Versioni affiancate.** Le due tavole scorrono insieme e restano sullo stesso punto anche ingrandendo. | V2 e V3 affiancate: scorrendo l'una, l'altra mostra la stessa zona. |
 
 ## Cutover
 
@@ -213,6 +219,18 @@ Nessun requisito chiuso: manca la prova in Studio installato con un agente vero.
 ### SD-017 (F30) — 2026-12-29
 
 Superato con estensione e archivio Git reali, messaggi di sessione simulati: V1 → risposta → V2 con due salvataggi → risposta differita → V3. Errori, scadenze e risvegli automatici non separano i salvataggi. Il segno di lavoro riparte sulla nuova versione. Prove: `test/design-versions.test.ts`, `test/design-working.test.ts`. Non verificato in Studio installato.
+
+### SD-043…SD-047 — 2026-12-30
+
+Nessun requisito chiuso: manca la prova in Studio installato, con un mouse e un trackpad veri. Prove su `/design-prova` e `test/design-navigation.test.ts`.
+
+| Requisiti | Scenario e risultato |
+|---|---|
+| SD-043 | Chromium: uno scatto da 100 porta la griglia dal 37% al 42% col punto fermo; sul prototipo Composer, dal 100% al 400%, sotto il puntatore resta lo stesso pixel della tavola. WebKit: pizzico con eventi simulati in griglia e in lettura, punto fermo. Superato. Pizzico sopra un prototipo e gesto reale: non provati. |
+| SD-044 | Chromium: clic alternati 37% ↔ 100% in griglia e 100% ↔ 193% sul Composer; `Ctrl+0` anche col fuoco nel prototipo. Superato. |
+| SD-045 | Chromium: `Spazio` e tasto centrale in griglia, sopra le tavole e nel prototipo; la tavola non si apre al rilascio e nel campo si scrive «a b». Superato. |
+| SD-046 | Chromium: 30.000 px di scorrimento a destra, l'ultima tavola resta visibile. Al 400% si raggiunge ogni tavola (test). Superato. |
+| SD-047 | Chromium: V3 e V2 affiancate, scorrimento e zoom da entrambi i lati, stessa posizione; a fine corsa la tavola più lunga prosegue. Superato. |
 
 ### SD-042 — 2026-12-29
 

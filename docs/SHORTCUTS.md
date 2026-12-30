@@ -67,6 +67,10 @@ Le scorciatoie globali catturate dall'app vivono dietro il modificatore **`Ctrl+
 | `Ctrl+0` | Diagramma a fuoco | Adatta il diagramma alla finestra |
 | `→` / `←` | Diagramma con percorso attivo | Passo successivo (non sceglie ai bivi) / precedente; `Esc` chiude il percorso |
 | `←` / `→` / `Esc` | Studio Design, tavola aperta | Tavola precedente / successiva; `Esc` torna alla griglia, come il doppio clic fuori dalla tavola. Dentro il prototipo valgono se non li usa lui |
+| `Ctrl++` / `Ctrl+-` | Studio Design | Ingrandisce / riduce, anche col fuoco nel prototipo. Su Mac `⌘+` / `⌘-` |
+| `Ctrl+0` | Studio Design | Alterna 100% e adattato allo spazio, come il clic sulla percentuale. Su Mac `⌘0` |
+| `Ctrl`+rotella / pizzico | Studio Design | Zoom fermo sul puntatore. Su Mac anche `⌘`+rotella |
+| `Spazio`+trascinamento / tasto centrale | Studio Design | Sposta la griglia o la tavola aperta. Nei campi di testo e sui pulsanti del prototipo `Spazio` resta loro |
 | `Ctrl+PagSu` / `Ctrl+PagGiù` | Studio Design, tavola aperta | Tavola precedente / successiva, anche mentre si scrive in un campo. Su Mac `Ctrl+Fn+↑` / `Ctrl+Fn+↓` |
 | `Ctrl+O` | Editor / Globale | Apre uno o più file tramite il selettore del sistema operativo |
 | `Ctrl+S` | Editor | Salva il file corrente e lo notifica |

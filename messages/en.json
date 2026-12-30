@@ -6437,6 +6437,7 @@
   "design_zoom_out": "Zoom out",
   "design_zoom_in": "Zoom in",
   "design_fit": "Fit",
+  "design_full_size": "Zoom to 100%",
   "design_untitled": "Untitled",
   "design_approved": "Approved",
   "design_approve": "Mark V{number} as approved",
