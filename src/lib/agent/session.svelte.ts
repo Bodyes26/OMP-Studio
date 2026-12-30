@@ -189,6 +189,7 @@ import {
 	hasEarlierEntries
 } from './transcriptWindow';
 import type { SubagentTraceEvidence } from './subagentFailure';
+import type { SubagentTranscript } from './subagentDetail';
 import {
 	ANSWERABLE_UI_METHODS,
 	type AgentMessage,
@@ -8962,6 +8963,13 @@ export class AgentSession {
 			this.pushNotice('error', messages.subagent_notice_steer_failed({ id: subagentId, error: this.reason(error) }), 'subagent');
 			return false;
 		}
+	}
+
+	/** Righe nuove della trascrizione di un subagente; `null` se non c'e' piu'. */
+	async readSubagentTranscript(subagentId: string, fromByte: number): Promise<SubagentTranscript | null> {
+		const file = this.sessionFile;
+		if (!file) return null;
+		return this.invoke<SubagentTranscript | null>('session_subagent_transcript', { sessionFile: file, subagentId, fromByte });
 	}
 
 	/** Ultimo passo e file modificati di un subagente fermo (VSUB-010). */

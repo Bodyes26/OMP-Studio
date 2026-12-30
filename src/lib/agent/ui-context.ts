@@ -7,7 +7,6 @@
 // componente intermedio sarebbe rumore che non aggiunge tipi.
 
 import { getContext, hasContext, setContext } from 'svelte';
-import type { SubagentTraceEvidence } from './subagentFailure';
 import type { BrowserPath } from './tools/browserPath';
 
 const KEY = Symbol('studio-agent-ui');
@@ -40,10 +39,10 @@ export interface AgentUiHooks {
 	readMedia?(path: string): Promise<ArrayBuffer>;
 	/** Apre la vista grande del percorso nel browser (BRW-008). */
 	openBrowserPath?(request: BrowserPathRequest): void;
-	/** Apre il cassetto del transcript di un subagent. */
+	/** Apre un subagente nel riquadro del composer. */
 	openSubagent(subagentId: string): void;
-	/** Ultimo passo e file di un subagente fermo; assente dove i transcript non si leggono. */
-	readSubagentTrace?(subagentId: string, untilMs?: number): Promise<SubagentTraceEvidence | null>;
+	/** Come `openSubagent` per piu' subagenti: apre l'elenco dei soli richiesti. */
+	openSubagents?(subagentIds: readonly string[]): void;
 	/** Interrompe l'esecuzione di un subagent attivo. */
 	cancelSubagent?(subagentId: string): void;
 	/** Passa alla scheda TERMINAL di questo progetto. */

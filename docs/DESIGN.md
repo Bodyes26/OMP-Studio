@@ -668,9 +668,9 @@ porta l'informazione: nella stessa riga di traccia «Lettura» è in sans e
 **The Two Voices Rule.** Leggere e scrivere un prompt completo usano la voce (15/24);
 operare usa l'officina (13 px e meno). Una superficie che contiene un prompt da
 scrivere o rileggere parla con la voce anche fuori dalla chat. Tre eccezioni:
-il pannello laterale del singolo subagente (`SubagentDrawer`) è un ispettore e mostra
-il transcript in traccia (12,5/1.5) con markdown, come il riquadro di contesto sopra una
-domanda nel Companion; i task in coda restano densi, 11 px in
+il riquadro dei subagenti (`SubagentPanel`) è un ispettore e mostra
+richieste e risposte a 13,5/21 con markdown; il riquadro di contesto sopra una
+domanda nel Companion resta in traccia (12,5/1.5); i task in coda restano densi, 11 px in
 vista compatta e 12 px in vista card, **anche nel dettaglio espanso** («Leggi tutto»
 allunga il blocco, non ingrandisce il testo); i titoli di sessione troncati a una
 riga nelle liste dello storico sono
@@ -1091,8 +1091,8 @@ Una regia dei lavori, non un secondo editor: una sola conversazione alla volta, 
 
 ### Pannello «Rami»
 
-- **Superficie:** la stessa del cassetto dei subagenti: dialog laterale a destra sopra la chat (85%, massimo 520 px), `--bg-overlay`, `--shadow-overlay`, fondale `--backdrop`, `rv-lift` 240 ms con blur 3 px, Esc chiude e il fuoco torna al composer. Testata 13 px con `IconGitBranch` `--brand-ink`, titolo in etichetta 12/600, conteggio dei punti di diramazione in `.ui-count`, Aggiorna e Chiudi iconici da 28 px con `Tooltip`.
-- **Righe:** traccia 12,5/1.45 (è un ispettore, come `SubagentDrawer`), padding `6px 8px`, `--radius-md`, hover `--bg-hover`. Un nodo per messaggio utente: punto da 9 px vuoto (`--ink-faint`) fuori dal ramo attivo, pieno `--brand` sul ramo attivo; «sei qui» in `--brand-ink` e fondo `--bg-active` sull'ultimo nodo del ramo attivo. Ora in meta tabulare a destra, label di omp in chip mono `--bg-hover`.
+- **Superficie:** dialog laterale a destra sopra la chat (85%, massimo 520 px), `--bg-overlay`, `--shadow-overlay`, fondale `--backdrop`, `rv-lift` 240 ms con blur 3 px, Esc chiude e il fuoco torna al composer. Testata 13 px con `IconGitBranch` `--brand-ink`, titolo in etichetta 12/600, conteggio dei punti di diramazione in `.ui-count`, Aggiorna e Chiudi iconici da 28 px con `Tooltip`.
+- **Righe:** traccia 12,5/1.45 (è un ispettore), padding `6px 8px`, `--radius-md`, hover `--bg-hover`. Un nodo per messaggio utente: punto da 9 px vuoto (`--ink-faint`) fuori dal ramo attivo, pieno `--brand` sul ramo attivo; «sei qui» in `--brand-ink` e fondo `--bg-active` sull'ultimo nodo del ramo attivo. Ora in meta tabulare a destra, label di omp in chip mono `--bg-hover`.
 - **Rami:** il ramo attivo è una rotaia verticale dritta da 1 px (`--brand` al 55% su `--line`); i rami alternativi rientrano di 16 px e si staccano con un gomito arrotondato in `--line`. Nessun colore per ramo: la posizione dice il ramo, il riempimento dice quello attivo.
 - **Interazione:** `role="tree"` con roving tabindex (frecce, Home/End, `Shift+F10` o tasto menu per le azioni). Clic su un ramo inattivo = lo apre come nuova sessione; sul ramo attivo apre il menu delle azioni; «…» per riga al passaggio. Piede `--bg-surface` con la nota in meta che aprire un ramo crea una sessione nuova e «Passa al Terminale» `.ui-button-ghost`.
 
@@ -1127,23 +1127,24 @@ La memoria leggera del turno.
 ### Righe di stato nel racconto
 
 Todo, subagenti e job in background lasciano nel transcript righe di traccia
-(`TodoTraceRow`, `SubagentTrace`, `TaskRow`, `SubagentResultCard`) con lo stesso
+(`TodoTraceRow`, `SubagentTrace`, `SubagentOutcomes`, `TaskRow`, `SubagentResultCard`) con lo stesso
 vocabolario del vassoio.
 
 - **Segni:** sempre `StatusMark`, mai glifi Unicode; l'elenco dei todo usa `IconQueue`. I passi già raccontati restano fermi (`active={false}`): lo stato vivo sta nel vassoio.
+- **Subagenti:** creazione, fine e arresto sono una riga ciascuno con `FleetSign`; il clic apre il riquadro dei subagenti, mai un elenco in chat. I messaggi fra agenti non compaiono.
 - **Numero di fase:** testo meta mono `--ink-faint` tabulare prima dell'etichetta.
 - **Esito:** il completato non ha testo, lo dice il disco neutro (resta l'etichetta `sr-only`); fallito e bloccato in meta `--danger` senza fondo; annullato in meta `--ink-muted` con lo `StatusMark` `aborted` neutro, mai la croce rossa del fallito.
 - **Apertura:** elenchi e dettagli si piegano con `tray-in`/`tray-out`; chevron con `--dur-fast`/`--ease-out`.
 - **Avvio della sessione:** `StatusMark` `running` accanto all'etichetta `.text-shimmer` a 13,5 px; cronometro in meta tabulare.
 
-### Pannello del subagente
+### Riquadro dei subagenti
 
-Pannello laterale a tutta altezza, aperto dal nome di un subagente nel vassoio o nel transcript.
+Vive nel vassoio (`SubagentPanel`), aperto dai segni sopra il composer o da una riga in chat. Senza composer sta in un riquadro proprio in fondo alla chat.
 
-- **Superficie:** `--bg-overlay`, angoli vivi sul bordo destro, velo a `--z-backdrop`, pannello a `--z-dialog`.
-- **Contenuto:** transcript in traccia 12,5/1.5 con `Markdown` (eccezione documentata alla Two Voices Rule), ruoli in meta mono, chiamate ai tool in traccia.
-- **Movimento e tastiera:** entra ed esce da destra con `rvLift` (`x: 12`, 240 ms, blur 3 px); `trapFocus` tiene Tab dentro, Esc chiude e il fuoco torna a chi l'ha aperto.
-
+- **Livelli:** elenco, poi il subagente al suo posto, poi la lettura intera di richiesta, risposta, messaggi o passaggi. Il pulsante in testa ed Esc tornano indietro di un livello; il fuoco torna alla voce lasciata e, alla chiusura, a chi ha aperto.
+- **Elenco:** due righe per subagente, nome e modello con durata, poi la frase dell'agente e il tempo sul passaggio. Falliti per primi.
+- **Dettaglio:** «Adesso», risposta o causa dell'errore per prime; richiesta e risposta in estratto con «Leggi tutta…». Testo 13,5/21 con `Markdown`. Testa e piede fermi, scorre il corpo.
+- **Colore:** solo per errori e avvisi. L'attesa, anche lunga, è testo neutro.
 
 ### Colonna centrale e visualizzatori (Editor, ImageViewer, PreviewViewer, DiagramViewer)
 

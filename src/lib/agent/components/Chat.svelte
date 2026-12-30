@@ -75,7 +75,9 @@
 	import GuidedGoalStrip from './GuidedGoalStrip.svelte';
 	import { modelSupportsImages, type Goal } from '../wire';
 	import QueueChips from './QueueChips.svelte';
-	import SubagentDrawer from './SubagentDrawer.svelte';
+	import SubagentPanel from './SubagentPanel.svelte';
+	import { SubagentPeek } from '../subagentPeek.svelte';
+	import { collectOutcomes, subagentRoster } from '../subagentDetail';
 	import SuggestionChips from './SuggestionChips.svelte';
 	import QuoteSelection from './QuoteSelection.svelte';
 	import Transcript from './Transcript.svelte';
@@ -238,9 +240,9 @@
 			browserPathRequest = request;
 		},
 		openSubagent: (id) => {
-			activeSubagentId = id;
+			subagentPeek.show([id]);
 		},
-		readSubagentTrace: (id, untilMs) => session.readSubagentTrace(id, untilMs),
+		openSubagents: (ids) => subagentPeek.show(ids),
 		cancelSubagent: (id) => {
 			void session.cancelSubagent(id);
 		},
@@ -408,7 +410,17 @@
 		});
 		return unsub;
 	});
-	let activeSubagentId = $state<string | null>(null);
+	const subagentPeek = new SubagentPeek();
+	const subagentOutcomes = $derived(collectOutcomes(subagentPeek.open ? session.entries : []));
+	// Falliti per primi, come i segni sopra il composer.
+	const SUBAGENT_ORDER = ['failed', 'running', 'pending', 'completed', 'aborted'];
+	const peekSubagents = $derived.by(() => {
+		if (!subagentPeek.open) return [];
+		const list = subagentPeek.ids === null
+			? [...session.subagents]
+			: subagentRoster(subagentPeek.ids, session.subagents, session.entries, subagentOutcomes, session.isStreaming || session.backgroundPending);
+		return list.sort((a, b) => SUBAGENT_ORDER.indexOf(a.status ?? 'pending') - SUBAGENT_ORDER.indexOf(b.status ?? 'pending'));
+	});
 
 	/** Client esterno che conduce questa conversazione (R-AGA-27). */
 	const controller = $derived(readOnly ? null : agentControl.controllerOf(session.sessionId));
@@ -2118,6 +2130,20 @@
 	{/if}
 	</div>
 
+	{#snippet subagentPanel()}
+		<SubagentPanel peek={subagentPeek} subagents={peekSubagents} outcomes={subagentOutcomes} {session} {visible} {readOnly} />
+	{/snippet}
+	<!-- Senza composer (sola lettura, piano da approvare) il riquadro sta da solo. -->
+	{#if subagentPeek.open && peekSubagents.length > 0 && (readOnly || composerCovered)}
+		<div class="subagent-host" class:readable={readableColumn} role="region" aria-label={m.free_subagents_title()}>
+			<div class="subagent-host-bar">
+				<strong>{m.free_subagents_title()}</strong>
+				<button type="button" class="ui-button ui-button-ghost ui-button-sm" onclick={() => subagentPeek.close()}>{m.common_close()}</button>
+			</div>
+			{@render subagentPanel()}
+		</div>
+	{/if}
+
 	{#if !readOnly}
 	<div class="footer-stack" class:content-below={userScrolledUp}>
 		<div
@@ -2191,14 +2217,14 @@
 					quota={quotaInfo}
 					phases={session.todoPhases}
 					reminder={session.todoReminder}
-					subagents={session.subagents}
+					subagents={session.subagents.length > 0 ? session.subagents : peekSubagents}
 					working={session.isStreaming || session.backgroundPending}
 					queueCount={session.queuedChips.length}
 					queue={queuedRows}
 					btw={btwTray}
 					questionOpen={session.pendingUi !== null}
-					onOpenSubagent={(id) => (activeSubagentId = id)}
-					onCancelSubagent={(id) => void session.cancelSubagent(id)}
+					peek={composerCovered ? undefined : subagentPeek}
+					{subagentPanel}
 					questionMinimized={askMinimized && session.pendingUi
 						? {
 								title: session.pendingUi.form?.title || session.pendingUi.title,
@@ -2341,14 +2367,6 @@
 				session.branchPanelOpen = false;
 				focusComposerSoon();
 			}}
-		/>
-	{/if}
-
-	{#if activeSubagentId}
-		<SubagentDrawer
-			{session}
-			subagentId={activeSubagentId}
-			onClose={() => (activeSubagentId = null)}
 		/>
 	{/if}
 
@@ -2952,6 +2970,21 @@
 	.composer-under-ask { display: none; }
 	/* Posto per gli avvisi che restano: senza, coprirebbero la fine della chat. */
 	.notice-room { transition: height var(--dur-tray) var(--ease-reveal); }
+
+	.subagent-host {
+		flex: none;
+		container-type: inline-size;
+		box-sizing: border-box;
+		width: calc(100% - 2 * var(--space-3));
+		margin: 0 auto var(--space-3);
+		border: 1px solid var(--line-strong);
+		border-radius: var(--radius-lg);
+		background: var(--bg-raised);
+		overflow: hidden;
+	}
+	.subagent-host.readable { width: min(calc(720px - 2 * var(--space-3)), calc(100% - 56px)); }
+	.subagent-host-bar { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px 2px 16px; font-size: var(--text-label); }
+	.subagent-host-bar strong { font-weight: 600; }
 
 	.footer-inner {
 		position: relative;

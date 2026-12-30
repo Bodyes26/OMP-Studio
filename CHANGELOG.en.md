@@ -13,6 +13,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Added
 
+- **Agents: Subagents and exhausted quota** — If a subagent's model is out of quota, Studio switches to the fallback right away and tells you when it resets. If you asked for that model yourself, the agent asks you first (SUB-010…012).
 - **Chat: Generated audio, video and 3D** — Listen to, watch or rotate what the agent generates right in the chat, below its work. Requires omp 19.9 (OMP-10).
 - **Remote: Design and history** — On your phone you can try boards, comment on a specific point, approve a version and resume a chat from history (R-REM-45, R-REM-47).
 
@@ -30,6 +31,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Changed
 
+- **Agents: Readable subagents** — Above the composer you see what each subagent is doing, what it was asked, what it answered and who it talks to. Finishes and errors in chat take one line: a click, also on the creation line, opens the details there, even in reopened chats (VSUB-013…022).
 - **Composer: More precise context** — The context panel separates messages, replies, thinking and tools, and the sum matches the total. It also shows when the chat compacts by itself and the active model preset. Requires omp 19.9 (OMP-08, OMP-09).
 - **Queue: Run in the open branch** — When you press “Run” in a new or idle branch, the task starts there, even if it was saved for main. If that branch is working, Studio creates a new one. With two computers, update both (RAM-040).
 - **Git: Cleaner branch bar** — Each branch shows its name and at most one sign: working, waiting, needs you, ready. Hover it to read the status and find the buttons (RAM-031).
@@ -58,6 +60,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- **Chat: No messages between agents** — Messages subagents exchange, such as “Irc Relay”, no longer show up in the chat: you read them in the subagent (VSUB-014).
 - **Chat: Subagent count** — The subagents row uses the singular when there is only one and no longer counts failed or stopped ones as completed: they are shown separately (VSUB-020).
 - **Git: Context menu in All branches** — Right-click a branch to use the same commands as on its badge, even when it’s hidden from the bar, without opening it first (RAM-029).
 - **Queue: Starting tasks shared between computers** — Starting, editing, moving or deleting a task that exists on several computers from another computer or your phone always acts on the right copy. It could previously fail with “does not belong to project” (R-REM-19).

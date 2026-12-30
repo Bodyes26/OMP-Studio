@@ -331,6 +331,8 @@ pub const LOOP_EXTENSION_TS: &str = include_str!("../../../extensions/studio-loo
 pub const GOAL_EXTENSION_TS: &str = include_str!("../../../extensions/studio-goal.ts");
 /// Tool `studio_headsup` (Gate R40): una frase di fine turno dall'agente.
 pub const HEADSUP_EXTENSION_TS: &str = include_str!("../../../extensions/studio-headsup.ts");
+/// Quota dei subagenti (SUB-010): riserva o domanda prima del lancio.
+pub const QUOTA_EXTENSION_TS: &str = include_str!("../../../extensions/studio-quota.ts");
 /// Tool `project_docs` e comando `/diario` (Gate R41): diario e documenti di progetto.
 pub const DOCS_EXTENSION_TS: &str = include_str!("../../../extensions/studio-docs.ts");
 /// Tool `studio_automations` (AUT-086 / AUT-106): gestione e bozze delle automazioni Studio.
@@ -719,6 +721,7 @@ pub(crate) fn open_session(
     let plan_extension_arg = write_extension("studio-plan.ts", PLAN_EXTENSION_TS);
     let loop_extension_arg = write_extension("studio-loop.ts", LOOP_EXTENSION_TS);
     let headsup_extension_arg = write_extension("studio-headsup.ts", HEADSUP_EXTENSION_TS);
+    let quota_extension_arg = write_extension("studio-quota.ts", QUOTA_EXTENSION_TS);
     let docs_extension_arg = write_extension("studio-docs.ts", DOCS_EXTENSION_TS);
     let automations_extension_arg =
         write_extension("studio-automations.ts", AUTOMATIONS_EXTENSION_TS);
@@ -762,6 +765,10 @@ pub(crate) fn open_session(
             launch_args.push(ext.clone());
         }
         if let Some(ext) = &headsup_extension_arg {
+            launch_args.push("-e".to_string());
+            launch_args.push(ext.clone());
+        }
+        if let Some(ext) = &quota_extension_arg {
             launch_args.push("-e".to_string());
             launch_args.push(ext.clone());
         }
@@ -837,6 +844,7 @@ pub(crate) fn open_session(
                 &plan_extension_arg,
                 &loop_extension_arg,
                 &headsup_extension_arg,
+                &quota_extension_arg,
                 &docs_extension_arg,
                 &automations_extension_arg,
             ]

@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { flip } from 'svelte/animate';
 	import { m } from '#lib/paraglide/messages.js';
-	// Tessera per i risultati dei job eseguiti in background (task, bash, eval).
+	// Tessera per i risultati dei comandi in background (bash, eval): quelli dei
+	// subagenti stanno in `SubagentOutcomes`.
 	// Permette di leggere lo stato, la durata e il sommario di ogni operazione
 	// asincrona tramite il primitivo unificato TaskRow.
 	import { agentUiHooks } from '../ui-context';
@@ -11,20 +12,18 @@
 	import { formatDuration } from '../tools/types';
 	import OutputBlock from '../tools/parts/OutputBlock.svelte';
 	import TaskRow from './TaskRow.svelte';
-	import SubagentFailure from './SubagentFailure.svelte';
-	import { groupFailures, isStoppedSubagent } from '../subagentFailure';
+	import { splitJobs } from '../subagentDetail';
 	import {
 		asyncJobToTaskRow,
 		type AsyncJobData,
 		type TaskRowModel
 	} from '../taskRow';
-	import { IconFile, IconTerminal } from '#lib/icons.ts';
+	import { IconTerminal } from '#lib/icons.ts';
 
 	let { entry }: { entry: SubagentResultEntry } = $props();
 
 	const hooks = agentUiHooks();
-	const failures = $derived(groupFailures(entry.jobs));
-	const jobs = $derived(entry.jobs.filter((job) => !isStoppedSubagent(job)));
+	const jobs = $derived(splitJobs(entry.jobs).others);
 
 	function resolveStatusKind(
 		job: JobResult
@@ -121,12 +120,8 @@
 	}
 
 	function buildTaskRowModel(job: JobResult, idx: number): TaskRowModel {
-		const subagentId =
-			job.agentId ??
-			job.envelope?.id ??
-			(job.jobType === 'task' && job.jobId && job.jobId !== 'unknown' ? job.jobId : undefined);
-		const key = (job.jobId !== 'unknown' && job.jobId) || subagentId || String(idx);
-		const jobName = subagentId || job.jobId || `job-${idx + 1}`;
+		const key = (job.jobId !== 'unknown' && job.jobId) || String(idx);
+		const jobName = job.jobId || `job-${idx + 1}`;
 		const statusKind = resolveStatusKind(job);
 		const duration = resolveDuration(job);
 		const summary = resolveSummary(job);
@@ -142,32 +137,12 @@
 
 		const base = asyncJobToTaskRow(asyncData, idx);
 
-		const hasDetails = Boolean(
-			bodyContent ||
-				job.envelope?.mergeSummary ||
-				job.jobType === 'task' ||
-				job.jobType === 'bash' ||
-				Boolean(subagentId) ||
-				metaSize
-		);
-
-		const distinctJobId =
-			job.jobId && job.jobId !== 'unknown' && subagentId && job.jobId !== subagentId
-				? job.jobId
-				: undefined;
-		const subtitle = job.envelope?.agent
-			? distinctJobId
-				? `[${job.envelope.agent}] · ${distinctJobId}`
-				: `[${job.envelope.agent}]`
-			: distinctJobId
-				? `job ${distinctJobId}`
-				: undefined;
+		const hasDetails = Boolean(bodyContent || job.jobType === 'bash' || metaSize);
 
 		return {
 			...base,
 			key,
 			label: jobName,
-			subtitle,
 			ringNumber: idx + 1,
 			metric: duration,
 			expandable: hasDetails,
@@ -188,18 +163,10 @@
 		</div>
 	{/if}
 
-	{#each failures as group (group.key)}
-		<SubagentFailure {group} stoppedAt={entry.at} />
-	{/each}
-
 	{#if jobs.length > 0}
 	<div class="jobs-list" role="list">
-		{#each jobs as job, idx ((job.jobId !== 'unknown' && job.jobId) || job.agentId || job.envelope?.id || idx)}
+		{#each jobs as job, idx ((job.jobId !== 'unknown' && job.jobId) || idx)}
 			{@const model = buildTaskRowModel(job, idx)}
-			{@const subagentId =
-				job.agentId ??
-				job.envelope?.id ??
-				(job.jobType === 'task' && job.jobId && job.jobId !== 'unknown' ? job.jobId : undefined)}
 			{@const bodyContent = job.envelope?.body || job.raw}
 			{@const metaSize = resolveMetaSize(job.envelope?.lines, job.envelope?.size)}
 			<div
@@ -216,34 +183,12 @@
 						</div>
 					{/if}
 
-					{#if job.envelope?.mergeSummary}
-						<div class="meta-row merge">
-							<span class="meta-label">{m.subagent_result_merge()}</span>
-							<span class="meta-value">{job.envelope.mergeSummary}</span>
-						</div>
-					{/if}
-
-					{#if subagentId || job.jobType === 'bash'}
+					{#if job.jobType === 'bash'}
 						<div class="job-actions">
-							{#if subagentId}
-								<button
-									type="button"
-									class="action-btn"
-									onclick={() => hooks.openSubagent(subagentId)}
-								>
-									<IconFile aria-hidden="true" />
-									<span>{m.ui_subagentresultcard_apri_transcript_e1cb()}</span>
-								</button>
-							{:else if job.jobType === 'bash'}
-								<button
-									type="button"
-									class="action-btn terminal-btn"
-									onclick={() => hooks.switchToTerminal()}
-								>
-									<IconTerminal aria-hidden="true" />
-									<span>{m.project_popover_open_terminal()}</span>
-								</button>
-							{/if}
+							<button type="button" class="action-btn terminal-btn" onclick={() => hooks.switchToTerminal()}>
+								<IconTerminal aria-hidden="true" />
+								<span>{m.project_popover_open_terminal()}</span>
+							</button>
 						</div>
 					{/if}
 
@@ -320,11 +265,6 @@
 
 	.meta-row.size {
 		color: var(--ink-faint);
-	}
-
-	/* Gli esiti di riga sono testo meta, senza riquadro ne' sfondo. */
-	.meta-row.merge {
-		color: var(--ink-muted);
 	}
 
 	.meta-label {

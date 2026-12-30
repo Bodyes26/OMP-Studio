@@ -13,6 +13,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Added
 
+- **Agenti: Subagenti e quota esaurita** — Se il modello di un subagente non ha più quota, Studio usa subito il ripiego e ti dice quando si azzera. Se quel modello lo hai chiesto tu, l'agente ti domanda prima cosa fare (SUB-010…012).
 - **Chat: Audio, video e 3D generati** — Quello che l'agente genera si ascolta, si guarda o si ruota direttamente in chat, sotto il suo lavoro. Serve omp 19.9 (OMP-10).
 - **Remote: Design e storico** — Dal telefono puoi provare le tavole, commentare un punto, approvare una versione e riprendere una chat dallo storico (R-REM-45, R-REM-47).
 
@@ -30,6 +31,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Changed
 
+- **Agenti: Subagenti leggibili** — Sopra il composer vedi per ogni subagente cosa sta facendo, cosa gli è stato chiesto, cosa ha risposto e con chi parla. Fine ed errori in chat sono una riga: un clic, anche su quella di creazione, apre lì il dettaglio, pure nelle chat riaperte (VSUB-013…022).
 - **Composer: Contesto più preciso** — Il pannello del contesto separa messaggi, risposte, ragionamento e strumenti, e la somma coincide col totale. Mostra anche a che punto la chat si compatta da sola e il preset dei modelli attivo. Serve omp 19.9 (OMP-08, OMP-09).
 - **Coda: Avvia nel ramo aperto** — Se premi «Avvia» in un ramo nuovo o fermo, il task parte lì, anche se era salvato per main. Se quel ramo sta lavorando, Studio ne crea uno nuovo. Fra due computer, aggiornali entrambi (RAM-040).
 - **Git: Barra dei rami più pulita** — Ogni ramo mostra il nome e al massimo un segno: al lavoro, in attesa, aspetta te, pronto. Passaci sopra per leggere lo stato e trovare i pulsanti (RAM-031).
@@ -58,6 +60,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- **Chat: Niente messaggi fra agenti** — I messaggi che i subagenti si scambiano, come «Irc Relay», non compaiono più nella chat: li leggi nel subagente (VSUB-014).
 - **Chat: Conteggio dei subagenti** — La riga dei subagenti usa il singolare quando è uno solo e non conta più quelli falliti o fermati fra i completati: li indica a parte (VSUB-020).
 - **Git: Menu contestuale in Tutti i rami** — Con il clic destro puoi gestire un ramo come dal suo badge, anche se è nascosto dalla barra, senza prima aprirlo (RAM-029).
 - **Coda: Avvio dei task condivisi fra computer** — Avviare, modificare, spostare o eliminare da un altro computer o dal telefono un task presente su più computer agisce sempre sulla copia giusta. Prima poteva fallire con «does not belong to project» (R-REM-19).

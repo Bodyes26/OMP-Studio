@@ -153,6 +153,7 @@
 	"session_credential_pins": ["routed", "read"],
 	"session_subagent_cost": ["routed", "read"],
 	"session_subagent_trace": ["routed", "read"],
+	"session_subagent_transcript": ["routed", "read"],
 	"read_historical_session_messages": ["routed", "read"],
 	"session_index_refresh": ["routed", "agents"],
 	"session_index_untitled": ["routed", "read"],

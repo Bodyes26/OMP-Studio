@@ -183,6 +183,7 @@ commands.allow = [
     "session_credential_pins",
     "session_subagent_cost",
     "session_subagent_trace",
+    "session_subagent_transcript",
     "read_historical_session_messages",
     "stats_summary",
     "stats_sync",

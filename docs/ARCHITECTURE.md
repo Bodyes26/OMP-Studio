@@ -204,7 +204,8 @@ lib/
       AskCard.svelte    Card di risposta interattiva con roving tabindex
       ThinkingBlock.svelte Accordion per blocchi di ragionamento con indicatore tempo
       TodoStrip.svelte  Visualizzatore fasi e task del tool todo
-      SubagentPanel.svelte Visualizzatore e drawer per subagenti concorrenti
+      SubagentPanel.svelte Riquadro dei subagenti nel vassoio; legge `session_subagent_transcript` a pezzi
+      SubagentOutcomes.svelte Riga di fine o arresto dei subagenti in chat
     tools/
       ToolGroup.svelte  Raggruppamento unificato sequenze tool e blocchi di ragionamento
       ToolCard.svelte   Involucro standard per le card degli strumenti

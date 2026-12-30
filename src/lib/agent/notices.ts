@@ -606,7 +606,11 @@ export function classifySystemMessage(input: ClassifyInput): ClassifiedNotice | 
 		};
 	}
 
-	// 4. Messaggio IRC in entrata
+	// 4. Messaggi fra subagenti: omp ne copia uno alla sessione principale solo per
+	// mostrarlo. Stanno nel riquadro del subagente, mai nella chat (VSUB-020).
+	if (customType === 'irc:relay' || customType === 'irc:workpool') return null;
+
+	// 4b. Messaggio IRC in entrata
 	if (customType === 'irc:incoming') {
 		let peer = '';
 		let body = '';

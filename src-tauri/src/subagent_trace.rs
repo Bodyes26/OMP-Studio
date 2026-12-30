@@ -27,7 +27,7 @@ pub struct SubagentTrace {
 /// Strumenti di servizio: non dicono a che punto era il lavoro.
 const SERVICE_TOOLS: [&str; 4] = ["yield", "todo", "wait", "report_issue"];
 
-fn transcript_path(session_file: &str, subagent_id: &str) -> Option<PathBuf> {
+pub(crate) fn transcript_path(session_file: &str, subagent_id: &str) -> Option<PathBuf> {
     let plain = !subagent_id.is_empty()
         && !subagent_id.starts_with('.')
         && !subagent_id.contains(['/', '\\', ':']);
@@ -35,7 +35,7 @@ fn transcript_path(session_file: &str, subagent_id: &str) -> Option<PathBuf> {
     plain.then(|| Path::new(stem).join(format!("{subagent_id}.jsonl")))
 }
 
-fn text(value: &Value, key: &str) -> Option<String> {
+pub(crate) fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key)?.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
 }
 

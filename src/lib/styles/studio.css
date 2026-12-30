@@ -385,6 +385,11 @@
   animation: tray-in var(--dur-tray) var(--ease-reveal) backwards;
 }
 
+/* Piega conclusa (`releaseFold` nel vassoio): l'altezza torna a seguire il contenuto. */
+.tray-in[data-unfolded] {
+  display: block;
+}
+
 .tray-out {
   display: grid;
   grid-template-rows: 1fr;

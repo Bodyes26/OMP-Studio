@@ -87,6 +87,11 @@ export interface SubagentModelInfo {
 	retry?: { attempt: number; max: number; error?: string };
 }
 
+/** omp puo' lasciare il ragionamento in coda al selettore: ha gia' la sua voce. */
+function withoutEffort(model: string | undefined): string | undefined {
+	return model?.replace(/(:(off|minimal|low|medium|high|xhigh|max|auto))+$/, '');
+}
+
 /**
  * Metadati del modello di un subagente per la riga sotto nome e attivita'.
  * Il selettore di omp e' `provider/modello`: si taglia alla prima barra perche'
@@ -104,6 +109,7 @@ export function describeSubagentModel(progress: AgentProgress, shownName?: strin
 		} else {
 			model = selector;
 		}
+		model = withoutEffort(model);
 	}
 
 	const tokens = progress.contextTokens;

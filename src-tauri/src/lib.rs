@@ -184,7 +184,9 @@ use doctor_ops::run_studio_doctor;
 mod subagent_cost;
 use subagent_cost::session_subagent_cost;
 mod subagent_trace;
+mod subagent_transcript;
 use subagent_trace::session_subagent_trace;
+use subagent_transcript::session_subagent_transcript;
 
 pub mod lab;
 use lab::{
@@ -521,6 +523,7 @@ pub fn run() {
             session_credential_pins,
             session_subagent_cost,
             session_subagent_trace,
+            session_subagent_transcript,
             read_historical_session_messages,
             get_omp_version,
             check_omp_update,

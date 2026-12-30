@@ -472,6 +472,8 @@ export interface AgentProgress {
 	resolvedThinkingLevel?: string;
 	/** Vero se omp ha servito un modello di ripiego al posto di quello richiesto. */
 	resolvedModelIsFallback?: boolean;
+	/** Perche' Studio ha cambiato modello al lancio (`studio-quota.ts`, SUB-010). */
+	resolvedModelRoute?: string;
 	contextTokens?: number;
 	contextWindow?: number;
 	/** Retry automatico in corso; omp lo azzera (campo assente) a retry concluso. */
@@ -488,7 +490,9 @@ export interface AgentProgress {
 	tokens?: number;
 	cost?: number;
 	durationMs?: number;
-	/** Radice del payload, non di `progress`: serve al cassetto per leggere. */
+	/** Inizio dello strumento in corso; assente fra un passaggio e l'altro. */
+	currentToolStartMs?: number;
+	/** Radice del payload, non di `progress`. */
 	sessionFile?: string;
 	parentToolCallId?: string;
 }

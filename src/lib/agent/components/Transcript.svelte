@@ -11,6 +11,7 @@
 		AssistantEntry,
 		Block,
 		NoticeEntry,
+		SubagentResultEntry,
 		SystemChipEntry,
 		ToolEntry,
 		TranscriptEntry
@@ -47,7 +48,9 @@
 	import TodoTraceRow from './TodoTraceRow.svelte';
 	import SubagentTrace from './SubagentTrace.svelte';
 	import AskTrace from './AskTrace.svelte';
-	import IrcMessageCard from './IrcMessageCard.svelte';
+	import SubagentOutcomes from './SubagentOutcomes.svelte';
+	import type { JobResult } from '../notices';
+	import { awaitedOutcomes, collectOutcomes, splitJobs } from '../subagentDetail';
 	import LaneLandingCard from './LaneLandingCard.svelte';
 	import PlanEntryView from './PlanEntryView.svelte';
 	import PlanApprovedCard from './PlanApprovedCard.svelte';
@@ -167,6 +170,7 @@
 		| { kind: 'system-group'; id: number; entries: (SystemChipEntry | NoticeEntry)[] }
 		| { kind: 'todo-trace'; id: string; entry: ToolEntry; trace: TodoTraceItem; countTool: boolean }
 		| { kind: 'subagent-trace'; id: number; entry: ToolEntry }
+		| { kind: 'subagent-outcome'; id: number; entries: (SubagentResultEntry | ToolEntry)[]; jobs: JobResult[] }
 		| { kind: 'ask-trace'; id: number; entry: ToolEntry }
 		| { kind: 'corsia-trace'; id: number; entry: ToolEntry }
 		// /loop: giro chiuso ripiegato (o intestazione del giro aperto), separatore
@@ -270,6 +274,11 @@
 			}
 			if (isExecutionEntry(entry)) {
 				currentSegment.push(entry as ToolGroupEntry);
+				const awaited = entry.kind === 'tool' ? awaitedOutcomes(entry) : [];
+				if (awaited.length > 0) {
+					flushSegment();
+					items.push({ kind: 'subagent-outcome', id: entry.id, entries: [entry as ToolEntry], jobs: awaited.map((outcome) => outcome.job) });
+				}
 			} else {
 				flushSegment();
 				items.push({ kind: 'single', entry });
@@ -283,7 +292,7 @@
 		//    diagnostica `showInternalAgentMessages` e' disattivata.
 		// 2. Accorpa le righe di sistema consecutive in un `system-group` quando sono
 		//    3 o piu'. Con 1 o 2 restano `single`. Contano come riga di sistema solo
-		//    `system-chip` e `notice`. Tessere come `subagent-result` e `irc` non
+		//    `system-chip` e `notice`. Tessere come `subagent-result` non
 		//    entrano nel gruppo: sono contenuto primario e interrompono la sequenza.
 		const showInternal = Boolean(settingsStore.general?.showInternalAgentMessages);
 		const filteredItems: DisplayItem[] = [];
@@ -294,6 +303,20 @@
 				item.entry.internal &&
 				!showInternal
 			) {
+				continue;
+			}
+			// I messaggi fra agenti stanno nel riquadro del subagente.
+			if (item.kind === 'single' && item.entry.kind === 'irc') continue;
+			if (item.kind === 'single' && item.entry.kind === 'subagent-result') {
+				const { subagents, others } = splitJobs(item.entry.jobs);
+				const previous = filteredItems.at(-1);
+				if (subagents.length > 0 && previous?.kind === 'subagent-outcome') {
+					previous.entries.push(item.entry);
+					previous.jobs.push(...subagents);
+				} else if (subagents.length > 0) {
+					filteredItems.push({ kind: 'subagent-outcome', id: item.entry.id, entries: [item.entry], jobs: subagents });
+				}
+				if (others.length > 0) filteredItems.push(item);
 				continue;
 			}
 			filteredItems.push(item);
@@ -345,7 +368,7 @@
 	}
 	function sameItem(a: DisplayItem, b: DisplayItem): boolean {
 		if (a.kind !== b.kind) return false;
-		if (a.kind === 'tool-group' || a.kind === 'system-group') {
+		if (a.kind === 'tool-group' || a.kind === 'system-group' || a.kind === 'subagent-outcome') {
 			const before: readonly TranscriptEntry[] = a.entries;
 			const after: readonly TranscriptEntry[] = (b as typeof a).entries;
 			return before.length === after.length && before.every((entry, i) => entry === after[i]);
@@ -464,6 +487,7 @@
 	}
 
 	const uiHooks = agentUiHooks();
+	const outcomes = $derived(collectOutcomes(session.entries));
 	setBrowserTurnContext((toolCallId) => browserTurnPath(session.entries, toolCallId));
 
 	/**
@@ -808,6 +832,9 @@
 					recordEntries([item.entry]);
 				} else if (item.kind === 'tool-group' || item.kind === 'system-group') {
 					recordEntries(item.entries as unknown as TranscriptEntry[]);
+				} else if (item.kind === 'subagent-outcome') {
+					// Un `wait` e' gia' contato nel suo gruppo di strumenti.
+					recordEntries(item.entries.filter((entry) => entry.kind !== 'tool'));
 				} else if ((item.kind === 'todo-trace' && item.countTool) || item.kind === 'subagent-trace' || item.kind === 'ask-trace') {
 					recordEntries([item.entry]);
 				} else if (item.kind === 'corsia-trace') {
@@ -846,10 +873,10 @@
 		// (messaggio utente) merita piu' distacco dal turno precedente; le
 		// righe di sistema consecutive (notice/system-chip/system-group/retry/ttsr/compaction)
 		// restano ravvicinate perche' sono note a margine; le tessere di contenuto
-		// (tool-group, subagent-result, irc) prendono il respiro pieno di --space-3.
+		// (tool-group, subagent-outcome, subagent-result) prendono il respiro pieno di --space-3.
 		if (item.kind === 'tool-group') return 'content';
 		if (item.kind === 'system-group') return 'system';
-		if (item.kind === 'todo-trace' || item.kind === 'subagent-trace' || item.kind === 'ask-trace' || item.kind === 'corsia-trace') return 'content';
+		if (item.kind === 'todo-trace' || item.kind === 'subagent-trace' || item.kind === 'subagent-outcome' || item.kind === 'ask-trace' || item.kind === 'corsia-trace') return 'content';
 		if (item.kind === 'loop-giro' || item.kind === 'loop-sep' || item.kind === 'loop-end') return 'system';
 		const k = item.entry.kind;
 		if (k === 'user') return 'user';
@@ -861,7 +888,7 @@
 			return 'content';
 		}
 		if (k === 'notice' || k === 'system-chip' || k === 'compaction' || k === 'retry' || k === 'ttsr') return 'system';
-		if (k === 'subagent-result' || k === 'irc') return 'content';
+		if (k === 'subagent-result') return 'content';
 		if (k === 'plan' && (item.entry.kind === 'plan') && (item.entry.variant === 'enter' || item.entry.variant === 'exit')) return 'system';
 		return 'content';
 	}
@@ -918,6 +945,7 @@
 	}
 	function rowId(item: DisplayItem): number | undefined {
 		if ('entry' in item) return item.entry.id;
+		if (item.kind === 'subagent-outcome') return item.id;
 		if (item.kind === 'tool-group') return item.entries.find(entry => entry.kind === 'tool')?.id;
 	}
 	const effectiveTimelineMarks = $derived.by((): TimelineMark[] => {
@@ -1085,7 +1113,10 @@
 				{:else if item.kind === 'todo-trace'}
 					<TodoTraceRow trace={item.trace} />
 				{:else if item.kind === 'subagent-trace'}
-					<SubagentTrace entry={item.entry} subagents={session.subagents} />
+					<SubagentTrace entry={item.entry} subagents={session.subagents} {outcomes}
+						busy={session.isStreaming || session.backgroundPending} />
+				{:else if item.kind === 'subagent-outcome'}
+					<RowBoundary name="subagent-outcome"><SubagentOutcomes jobs={item.jobs} /></RowBoundary>
 				{:else if item.kind === 'ask-trace'}
 					<AskTrace entry={item.entry} />
 				{:else if item.kind === 'corsia-trace'}
@@ -1141,8 +1172,6 @@
 					<ToolGroup entries={[item.entry]} activeAssistantId={session.activeAssistantId} liveTurn={item.entry.running} />
 				{:else if item.entry.kind === 'subagent-result'}
 					<RowBoundary name="subagent-result"><SubagentResultCard entry={item.entry} /></RowBoundary>
-				{:else if item.entry.kind === 'irc'}
-					<RowBoundary name="irc"><IrcMessageCard entry={item.entry} /></RowBoundary>
 				{:else if item.entry.kind === 'system-chip'}
 					<SystemChip entry={item.entry} fresh={!disableAnimations} />
 				{:else if item.entry.kind === 'notice'}

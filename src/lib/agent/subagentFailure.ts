@@ -6,7 +6,7 @@
 import type { JobResult } from './notices.ts';
 import { isQuotaExhaustedText } from './quotaRecovery.ts';
 
-export type FailureKind = 'cancelled' | 'requests' | 'denied' | 'credits' | 'limit' | 'retries' | 'network' | 'silent' | 'other';
+export type FailureKind = 'cancelled' | 'held' | 'requests' | 'denied' | 'credits' | 'limit' | 'retries' | 'network' | 'silent' | 'other';
 
 export interface FailureCause {
 	kind: FailureKind;
@@ -47,6 +47,9 @@ export function failureCause(job: JobResult): FailureCause {
 	const text = source.split('\n').find((line) => line.trim())?.trim().slice(0, 240) ?? '';
 	const cause = (kind: FailureKind, extra: Partial<FailureCause> = {}): FailureCause => ({ kind, provider, text, ...extra });
 
+	// Fermato da `studio-quota.ts`: il modello lo aveva chiesto l'utente (SUB-012).
+	const held = /Studio did not start this subagent: ([^\s/]+)\/\S+ is out of quota/.exec(source);
+	if (held) return cause('held', { provider: held[1] });
 	const budget = /request budget exceeded \((\d+) requests; budget (\d+)\)/i.exec(source);
 	if (budget) return cause('requests', { count: Number(budget[1]), max: Number(budget[2]) });
 	if (job.statusKind === 'aborted' && /cancelled by caller|stopped by parent|interrupted by user/i.test(source)) return cause('cancelled');

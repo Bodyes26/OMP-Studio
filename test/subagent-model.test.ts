@@ -12,6 +12,11 @@ import { describeSubagentModel, formatSubagentCost } from '../src/lib/agent/suba
 import type { AgentProgress } from '../src/lib/agent/wire.ts';
 
 describe('describeSubagentModel', () => {
+	it('non ripete il ragionamento in coda al selettore', () => {
+		assert.equal(describeSubagentModel({ resolvedModel: 'opencode-go/deepseek-v4.1-flash:high' }).model, 'deepseek-v4.1-flash');
+		assert.equal(describeSubagentModel({ resolvedModel: 'ollama/llama3:8b' }).model, 'llama3:8b');
+	});
+
 	it('divide provider e modello alla prima barra', () => {
 		const info = describeSubagentModel({ resolvedModel: 'openrouter/anthropic/claude-sonnet-4-5' });
 		assert.equal(info.providerId, 'openrouter');
