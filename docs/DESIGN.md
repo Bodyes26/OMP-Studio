@@ -427,7 +427,7 @@ Fonte: `docs/requisiti/grafica-2.md`. Pochi riquadri, linee e caratteri al posto
 - **Misure:** `Meter` (`value`, `cells`, `tone`, `stretch`). Caratteri o barra piena secondo `data-meters` su `:root`; il valore è sempre scritto accanto.
 - **Lavoro in corso:** `CharWave` per la durata ignota, un solo movimento per riga (niente `text-shimmer` accanto). `GhostText` per il testo in arrivo. `ErodedLine` per separare i turni e per il vuoto.
 - **Subagenti:** `FleetSign`; la forma dice lo stato, il colore lo ripete.
-- **Contenuti in chat:** `ContentCard` con testata comune; riferimenti a targhetta neutra. Mai decorazioni dietro testo, codice o terminale.
+- **Contenuti in chat:** `ContentCard` con testata comune; per le tabelle la testata diventa un menu integrato nella vista del contenuto (GRA-026). Riferimenti a targhetta neutra. Mai decorazioni dietro testo, codice o terminale.
 - **Controlli:** `--radius-md` 4 px, azione principale piena in `--brand-ink` con testo `--bg-sunken`, scelta segnata da una linea sotto l'etichetta, caselle squadrate, interruttori a pillola (GRA-021). Un solo pulsante pieno per superficie.
 - **Barre:** comandi e conteggi senza bordi; solo il progetto attivo ha un fondo, nella sua tinta.
 

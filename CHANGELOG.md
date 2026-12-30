@@ -13,6 +13,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Added
 
+- **Chat: Tabelle che si adattano al contenuto** — Leggi spiegazioni, esiti, quote e confronti anche in una chat stretta. Dal menu a tre punti puoi tornare alla griglia, cercare, copiare o scaricare. Nei casi dubbi Studio invia un estratto a `@smol`, salvo in modalità Solo locale (GRA-026, GRA-027).
+
 - **Agenti: Subagenti e quota esaurita** — Se il modello di un subagente non ha più quota, Studio usa subito il ripiego e ti dice quando si azzera. Se quel modello lo hai chiesto tu, l'agente ti domanda prima cosa fare (SUB-010…012).
 - **Chat: Audio, video e 3D generati** — Quello che l'agente genera si ascolta, si guarda o si ruota direttamente in chat, sotto il suo lavoro. Serve omp 19.9 (OMP-10).
 - **Remote: Design e storico** — Dal telefono puoi provare le tavole, commentare un punto, approvare una versione e riprendere una chat dallo storico (R-REM-45, R-REM-47).

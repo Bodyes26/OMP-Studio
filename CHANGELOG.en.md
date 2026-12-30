@@ -13,6 +13,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Added
 
+- **Chat: Tables adapt to their content** — Read explanations, results, shares and comparisons even in a narrow chat. Use the three-dot menu to switch to the grid, search, copy or download. When unsure, Studio sends a sample to `@smol` unless Local only is selected (GRA-026, GRA-027).
+
 - **Agents: Subagents and exhausted quota** — If a subagent's model is out of quota, Studio switches to the fallback right away and tells you when it resets. If you asked for that model yourself, the agent asks you first (SUB-010…012).
 - **Chat: Generated audio, video and 3D** — Listen to, watch or rotate what the agent generates right in the chat, below its work. Requires omp 19.9 (OMP-10).
 - **Remote: Design and history** — On your phone you can try boards, comment on a specific point, approve a version and resume a chat from history (R-REM-45, R-REM-47).

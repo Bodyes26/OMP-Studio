@@ -6,7 +6,7 @@
 	// Modalita' blur, stream e final secondo impostazioni;
 	// resa statica (senza animazioni) per messaggi conclusi e storici.
 	// Tipografia della prosa a 15px / 28px (DESIGN §7.14).
-	import { onDestroy, untrack } from 'svelte';
+	import { onDestroy, setContext, untrack } from 'svelte';
 	import { agentUiHooks, chatOnScreen } from '../ui-context';
 	import { IncrementalMarkdownLexer, lexMarkdown, lexMarkdownInline, lexMarkdownStreaming, type Token, type Tokens } from '../markdown';
 	import { announcementText, parseReveal, splitSentences, type RevealBlock, type RevealResult } from '../reveal';
@@ -34,6 +34,7 @@
 
 	const hooks = agentUiHooks();
 	const onScreen = chatOnScreen();
+	setContext('assistant-table-ready', () => !streaming && onScreen());
 
 	function handleMessageMenu(event: MouseEvent) {
 		if (!hooks.handoffToPhone || !(hooks.canHandoffToPhone?.() ?? true)) return;

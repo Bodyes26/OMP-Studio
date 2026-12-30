@@ -89,6 +89,15 @@ Nessuna funzione viene tolta. Cambiano posto o aspetto:
 | CMP-067, CMP-068, CMP-079 | mantenuto | Larghezze stabili, ruolo mai ridotto a un pallino, barra che non scorre |
 | CMP-059 (tacche navigabili) | mantenuto | Invariate |
 
+## Tabelle in chat — 30/12/2026
+
+Fonte: Maurizio, «non che ogni tabella sia uguale ma in base al contenuto si mostri nel modo migliore», Design “Tabelle in chat” V2 e tavola 08 A, «teniamo pure smol […] Implementa». Approvati, attivi:
+
+- GRA-026 — Per le tabelle GRA-016 sposta la testata nel menu integrato. In chat leggere domande, descrizioni, interventi, esiti, scorciatoie, quote, variazioni e confronti; a 340 px ogni alternativa mostra insieme vantaggi e limiti. Tornare alla griglia, cercare, ordinare, sfogliare, copiare ed esportare senza perdere le celle.
+- GRA-027 — Prima le regole locali; per una tabella dubbia alla volta usare solo `@smol`, non Apple Intelligence. Riaprendo la chat riusare la scelta; se manca una risposta valida mostrare la griglia. Nessuna riscrittura del messaggio.
+
+Verifica 30/12/2026 — GRA-026: in WebKit, `Markdown` con esempi dello storico a 340 e 620 px, sette viste, confronto verticale a 340 px, menu → griglia → ricerca «Memoria» (una riga) → Esc → confronto. GRA-027: `test/table-view.test.ts` e `test/table-inference.test.ts`, 21 test superati inclusi riuso, serializzazione, Solo locale e risposta non valida al confine IPC. Prova separata del ruolo su 134 casi singoli (diario del 30/12); non verificato il ciclo completo in una sessione desktop.
+
 ## Scartati (F2)
 
 Linea del tempo (T2), Console (T3), schede per subagente (T5 nella prima forma), riga «Al lavoro» sopra il composer (T8), impronta delle chiamate (C2), bilancio a segni (C3), richiesta senza bolla (C5), codice senza card (C6), tacche dense (C7), sigilli dei subagenti (C9, F4), barra marcata e riferimenti sottolineati (F7), composer ad angoli vivi (K1), ragionamento per densità (K3), invio squadrato (K5), vassoio a caratteri (K6).

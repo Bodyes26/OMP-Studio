@@ -11,8 +11,12 @@
 	import { i18n } from '#lib/i18n/i18n.svelte.ts';
 	import type { Token } from '../markdown';
 	import MarkdownInline from '../components/MarkdownInline.svelte';
-	import Tooltip from '../../ui/Tooltip.svelte';
-	import ContentCard from '../components/ContentCard.svelte';
+	import { getContext, tick } from 'svelte';
+	import MenuButton from '../../ui/MenuButton.svelte';
+	import { chatPreview } from '#lib/backend/remotePreview.svelte.ts';
+	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
+	import { tableView, changePercent, type TableView } from './tableView.ts';
+	import { inferTable } from './tableInference.ts';
 	import { splitInlineText } from '../markdownReferences';
 	import { matchBands } from '#lib/matchBands.ts';
 	import { phraseHits } from '#lib/textHits.ts';
@@ -21,7 +25,8 @@
 		IconArrowUp,
 		IconArrowDown,
 		IconCheck,
-		IconRows2,
+		IconMore,
+		IconClose,
 		IconChevronLeft,
 		IconChevronRight
 	} from '../../icons';
@@ -41,6 +46,63 @@
 		rows: TableCellItem[][];
 		onOpenFile?: (path: string) => void;
 	} = $props();
+
+	const ready = getContext<(() => boolean) | undefined>('assistant-table-ready');
+	const source = chatPreview();
+	let host = $state<HTMLElement>();
+	let menu = $state(false);
+	let searching = $state(false);
+	let input = $state<HTMLInputElement>();
+	let grid = $state(false);
+	const data = $derived.by(() => {
+		const labels = header.map(c => c.text);
+		const values = rows.map(row => row.map(c => c.text));
+		return { labels, values, view: tableView(labels, values) };
+	});
+	let inferred = $state<TableView>('grid');
+	const automatic = $derived(data.view ?? inferred);
+	const view = $derived(grid ? 'grid' : automatic);
+
+	$effect(() => {
+		const { labels, values, view: local } = data;
+		inferred = 'grid';
+		if (local || !ready?.() || !host) return;
+		const machine = source?.().machine ?? LOCAL_MACHINE;
+		const controller = new AbortController();
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const observer = new IntersectionObserver(([entry]) => {
+			clearTimeout(timer);
+			if (!entry.isIntersecting) return;
+			timer = setTimeout(() => {
+				observer.disconnect();
+				void inferTable(labels, values, machine, controller.signal).then(result => {
+					if (!controller.signal.aborted) inferred = result;
+				});
+			}, 250);
+		});
+		observer.observe(host);
+		return () => {
+			controller.abort();
+			clearTimeout(timer);
+			observer.disconnect();
+		};
+	});
+
+	async function toggleSearch() {
+		menu = false;
+		searching = !searching;
+		searchQuery = '';
+		currentPage = 0;
+		await tick();
+		input?.focus();
+	}
+
+	function resultMark(value: string) {
+		const text = value.replace(/[*`]/g, '').trim();
+		if (/^[\u2705✓\u274c✗⚠]/u.test(text)) return '';
+		if (/\b(?:fallit[oi]|error[ei]?|failed|failure|errors)\b/i.test(text.replace(/\b0 (?:error[ei]?|errors|falliti|failed)\b/gi, ''))) return '×';
+		return /\b(?:superat[ieoa]|passat[ieoa]|verificat[ieoa]|passed|success|ok)\b/i.test(text) ? '✓' : '';
+	}
 
 	let searchQuery = $state('');
 	let sortCol = $state<number | null>(null);
@@ -166,47 +228,50 @@
 	}
 </script>
 
-<ContentCard icon={IconRows2} title={m.content_card_table()} meta={m.smart_table_rows_count({ count: sortedRows.length })}>
-	{#snippet actions()}
-		<label class="search-box">
+<div bind:this={host} class="smart" data-view={view}>
+	<div class="actions">
+		{#if copiedFormat}<span role="status" aria-label={m.diagram_copied()}><IconCheck /></span>{/if}
+		<MenuButton open={menu} title={m.smart_table_menu()} align="right" width="max-content"
+			onToggle={() => menu = !menu} onClose={() => menu = false}>
+			{#snippet trigger()}<IconMore />{/snippet}
+			{#snippet children()}
+				<div class="options">
+					{#if automatic !== 'grid' || grid}
+						<button type="button" role="menuitem" onclick={() => { grid = !grid; menu = false; }}>
+							{grid ? m.smart_table_auto() : m.smart_table_grid()}
+						</button>
+					{/if}
+					<button type="button" role="menuitem" onclick={toggleSearch}>{searching ? m.common_close() : m.smart_table_find()}</button>
+					<button type="button" role="menuitem" onclick={() => { menu = false; void copyMd(); }}>{m.smart_table_copy_md()}</button>
+					<button type="button" role="menuitem" onclick={() => { menu = false; void copyCsv(); }}>{m.smart_table_copy_csv()}</button>
+					<button type="button" role="menuitem" onclick={() => { menu = false; downloadCsv(); }}>{m.smart_table_download_csv()}</button>
+				</div>
+			{/snippet}
+		</MenuButton>
+	</div>
+	{#if searching}
+		<div class="search-box">
 			<span class="search-icon" aria-hidden="true"><IconSearch /></span>
-			<input
-				type="search"
-				bind:value={searchQuery}
-				oninput={() => (currentPage = 0)}
-				placeholder={m.smart_table_search_placeholder()}
-				aria-label={m.smart_table_search_placeholder()}
-				class="search-input"
-			/>
-		</label>
-		<Tooltip text={copiedFormat === 'csv' ? m.diagram_copied() : m.smart_table_copy_csv()} placement="top">
-			<button type="button" class="cc-act" onclick={copyCsv} aria-label={m.smart_table_copy_csv()}>
-				{#if copiedFormat === 'csv'}<IconCheck />{/if}CSV
-			</button>
-		</Tooltip>
-		<Tooltip text={copiedFormat === 'md' ? m.diagram_copied() : m.smart_table_copy_md()} placement="top">
-			<button type="button" class="cc-act" onclick={copyMd} aria-label={m.smart_table_copy_md()}>
-				{#if copiedFormat === 'md'}<IconCheck />{/if}Markdown
-			</button>
-		</Tooltip>
-		<Tooltip text={m.smart_table_download_csv()} placement="top">
-			<button type="button" class="cc-act" onclick={downloadCsv} aria-label={m.smart_table_download_csv()}>
-				{m.context_menu_item_save()}
-			</button>
-		</Tooltip>
-	{/snippet}
-
-	<div class="table-scroll-container">
-		<table class="data-table">
+			<input type="search" bind:this={input} bind:value={searchQuery} oninput={() => currentPage = 0}
+				onkeydown={e => { if (e.key === 'Escape') { e.stopPropagation(); void toggleSearch(); } }}
+				placeholder={m.smart_table_search_placeholder()} aria-label={m.smart_table_search_placeholder()} class="search-input" />
+			<small>{m.smart_table_rows_count({ count: sortedRows.length })}</small>
+			<button class="page-nav-btn" type="button" aria-label={m.common_close()} onclick={toggleSearch}><IconClose /></button>
+		</div>
+	{/if}
+	<div class="table-scroll-container" class:framed={view === 'grid'}>
+		<table class="data-table" class:stacked={view === 'questions' || view === 'description'}
+			class:flat={view === 'shortcuts' || ((view === 'jobs' || view === 'checks') && header.length === 2)}
+			class:responsive={view === 'comparison' || ((view === 'jobs' || view === 'checks') && header.length > 2)}>
 			<thead>
 				<tr>
 					{#each header as cell, ci}
 						<th
 							style={cell.align ? `text-align: ${cell.align}` : undefined}
-							class="th-sortable"
-							onclick={() => handleSort(ci)}
+							aria-sort={sortCol === ci ? (sortAsc ? 'ascending' : 'descending') : undefined}
 						>
-							<div class="th-content" class:center={cell.align === 'center'} class:right={cell.align === 'right'}>
+							<button type="button" class="th-content" class:center={cell.align === 'center'} class:right={cell.align === 'right'}
+								onclick={() => handleSort(ci)}>
 								<span class="th-text">
 									{#if cell.tokens}
 										<MarkdownInline tokens={cell.tokens} {onOpenFile} />
@@ -223,7 +288,7 @@
 										{/if}
 									{/if}
 								</span>
-							</div>
+							</button>
 						</th>
 					{/each}
 				</tr>
@@ -240,12 +305,29 @@
 						<tr>
 							{#each row as cell, ci}
 								{@const plain = plainText(cell)}
-								<td style={cell.align ? `text-align: ${cell.align}` : undefined}>
-									{#if plain === null}
-										<MarkdownInline tokens={cell.tokens} {onOpenFile} />
-									{:else}
-										<span use:matchBands={phraseHits(searchQuery, plain)}>{plain}</span>
+								<td style:text-align={view === 'grid' ? cell.align : null}>
+									{#if ci > 0}
+										<span class="field">{header[ci]?.text}</span>
 									{/if}
+									<div class="value">
+										{#if view === 'checks' && ci === row.length - 1}
+											{@const mark = resultMark(cell.text)}
+											{#if mark}<span aria-hidden="true" class:failed={mark === '×'} class="mark">{mark}</span>{/if}
+										{:else if view === 'shares' && ci === 2}
+											<span class="track" aria-hidden="true"><span style:width={cell.text.replace(/[*` ]/g, '').replace(',', '.')}></span></span>
+										{/if}
+										{#if plain === null}
+											<MarkdownInline tokens={cell.tokens} {onOpenFile} />
+										{:else}
+											<span use:matchBands={phraseHits(searchQuery, plain)}>{plain}</span>
+										{/if}
+										{#if view === 'changes' && ci === 2}
+											{@const delta = changePercent(row[1].text, cell.text)}
+											{#if delta !== null}
+												<span class="delta" aria-label={m.smart_table_change()}>{delta > 0 ? '+' : ''}{Math.round(delta)}%</span>
+											{/if}
+										{/if}
+									</div>
 								</td>
 							{/each}
 						</tr>
@@ -282,16 +364,117 @@
 			</div>
 		</div>
 	{/if}
-</ContentCard>
+</div>
 
 <style>
+	.smart {
+		container-type: inline-size;
+		position: relative;
+		margin: var(--space-2) 0;
+		line-height: 1.45;
+		font-variant-numeric: tabular-nums;
+	}
+	.actions {
+		position: absolute;
+		top: 1px;
+		right: 2px;
+		display: flex;
+		align-items: center;
+		z-index: 4;
+		--icon-size: 15px;
+		color: var(--success);
+	}
+	.options button {
+		display: block;
+		width: 100%;
+		text-align: left;
+		padding: 6px 10px;
+		border: none;
+		border-radius: var(--radius-md);
+		background: transparent;
+		color: var(--ink);
+		cursor: pointer;
+		font: inherit;
+		font-size: var(--text-body);
+	}
+	.options button:is(:hover, :focus-visible) { background: var(--bg-hover); }
+	.framed { border: 1px solid var(--line); border-radius: var(--radius-md); }
+	.framed :is(th,td) + :is(th,td) { border-left: 1px solid var(--line); }
+	.data-table th:last-child { padding-right: 38px; }
+	.data-table td { overflow-wrap: anywhere; }
+	.field { display: none; }
+	.mark { color: var(--success); margin-right: 4px; }
+	.failed { color: var(--danger); }
+	.smart:not([data-view="grid"]) thead { background: var(--bg-base); }
+	.smart:not([data-view="grid"]) :is(td,th) { padding-inline-start: 4px; }
+	.smart:not([data-view="grid"]) th { white-space: normal; }
+	.smart:not([data-view="grid"]) .sort-indicator:empty { display: none; }
+	.smart:is([data-view="shares"],[data-view="changes"]) :is(th,td):not(:first-child) {
+		text-align: right;
+		white-space: nowrap;
+		width: 1%;
+	}
+	.smart:is([data-view="shares"],[data-view="changes"]) td:last-child {
+		padding-right: 38px;
+		font-weight: 600;
+	}
+	.track {
+		display: inline-block;
+		vertical-align: middle;
+		width: min(16cqi, 128px);
+		height: 7px;
+		border-radius: 2px;
+		background: var(--bg-hover);
+		margin-right: 12px;
+		overflow: hidden;
+	}
+	.track span { display: block; height: 100%; background: var(--brand-ink); }
+	.delta { display: inline-block; min-width: 5ch; margin-left: 10px; font-weight: 450; color: var(--ink-muted); }
+	.smart[data-view="comparison"] td:first-child { font-weight: 600; }
+	.smart[data-view="checks"] .flat td:last-child { text-align: right; color: var(--ink-muted); }
+	.smart[data-view="jobs"] .flat td:first-child { font: var(--text-label)/1.5 var(--font-mono); color: var(--ink-muted); }
+	.smart[data-view="shortcuts"] td:first-child .value {
+		display: inline-block;
+		font-family: var(--font-mono);
+		border: 1px solid var(--line);
+		border-radius: var(--radius-sm);
+		padding: 1px 5px;
+		background: var(--bg-raised);
+	}
+	.flat thead, .stacked thead { display: none; }
+	.flat tr:first-child td { border-top: 0; }
+	.flat td:last-child { padding-right: 38px; }
+	.stacked, .stacked tbody, .stacked tr, .stacked td { display: block; }
+	.stacked tr { padding: 5px 0 10px; }
+	.stacked tr:first-child { padding-right: 36px; }
+	.data-table.stacked td { padding: 0; border: 0; font-size: var(--text-prose); }
+	.stacked td:first-child { font-weight: 600; }
+	.stacked td + td { margin-top: 3px; color: var(--ink-muted); }
+	@container (max-width: 520px) {
+		.responsive, .responsive tbody, .responsive tr { display: block; }
+		.responsive thead { display: none; }
+		.responsive tr { border-bottom: 1px solid var(--line); padding: 6px 0 10px; }
+		.data-table.responsive td { display: block; padding: 2px 0; border: none; }
+		.data-table.responsive td:first-child { font-weight: 600; padding-right: 36px; }
+		.data-table.responsive td + td {
+			display: grid;
+			grid-template-columns: minmax(0, 25%) minmax(0, 1fr);
+			gap: 8px;
+		}
+		.field { color: var(--ink-muted); font-size: var(--text-label); }
+		.responsive .field { display: block; }
+		.smart:is([data-view="shares"],[data-view="changes"]) td:last-child { padding-right: 5px; }
+		.track { display: block; margin: 0 0 2px auto; height: 4px; }
+		.delta { display: block; }
+	}
 	.search-box {
 		display: flex;
 		align-items: center;
 		gap: 6px;
-		flex: 1 1 110px;
-		min-width: 0;
-		max-width: 200px;
+		min-height: 32px;
+		margin-right: 38px;
+		white-space: nowrap;
+		font-size: var(--text-label);
 		border-bottom: 1px solid var(--line-strong);
 	}
 
@@ -352,16 +535,19 @@
 		user-select: none;
 	}
 
-	.th-sortable {
-		cursor: pointer;
-	}
-
-	.th-sortable:hover {
+	.th-content:hover {
 		color: var(--ink);
 	}
 
 	.th-content {
 		display: inline-flex;
+		border: none;
+		background: transparent;
+		cursor: pointer;
+		color: inherit;
+		font: inherit;
+		text-align: inherit;
+		padding: 0;
 		align-items: center;
 		gap: 4px;
 	}
@@ -470,8 +656,8 @@
 			height: 40px;
 		}
 
-		.data-table th:first-child,
-		.data-table td:first-child {
+		.framed th:first-child,
+		.framed td:first-child {
 			position: sticky;
 			left: 0;
 			z-index: 2;
@@ -479,11 +665,11 @@
 			border-right: 1px solid var(--line);
 		}
 
-		.data-table tbody tr:hover td:first-child {
+		.framed tbody tr:hover td:first-child {
 			background: var(--bg-hover);
 		}
 
-		.data-table th:first-child {
+		.framed th:first-child {
 			z-index: 3;
 		}
 	}
