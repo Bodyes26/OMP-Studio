@@ -65,6 +65,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- **Git: Merge status in branch chat** — After you click Merge, the button is disabled and the chat shows progress in Studio’s language, even when another computer handles the merge (RAM-042).
 - **Chat: Images in tasks** — When you start a task, previews stay where you inserted the images in the composer, without repeating the filename in the text (CMP-089).
 - **Chat: No messages between agents** — Messages subagents exchange, such as “Irc Relay”, no longer show up in the chat: you read them in the subagent (VSUB-014).
 - **Chat: Subagent count** — The subagents row uses the singular when there is only one and no longer counts failed or stopped ones as completed: they are shown separately (VSUB-020).

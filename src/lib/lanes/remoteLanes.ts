@@ -76,5 +76,28 @@ export async function archiveRemoteLane(
 export async function landRemoteLane(project: Project, action: Extract<RemoteLaneAction, { op: 'land' }>): Promise<LandResult> {
 	const data = await send(project, action);
 	if (!data?.outcome) throw new Error('The other machine did not return the integration result');
-	return data.outcome as unknown as LandResult;
+	const result = data.outcome as unknown as LandResult;
+	// L'host puo' parlare un'altra lingua. Il testo per l'agente non e' testo per la GUI.
+	if (action.interactive) {
+		switch (result.kind) {
+			case 'queued':
+				result.agentText = result.reason === 'target_overlap'
+					? m.l10n_state_landing_queued_local_changes({ files: result.files.join(', ') })
+					: m.l10n_state_landing_queued_busy();
+				break;
+			case 'nothing':
+				result.agentText = m.l10n_state_landing_nothing({ branch: result.targetBranch });
+				break;
+			case 'conflicts':
+				result.agentText = m.lanereview_gate_conflicts();
+				break;
+			case 'awaiting_confirm':
+				result.agentText = m.l10n_state_landing_awaiting_confirm();
+				break;
+			case 'error':
+				result.agentText = m.l10n_state_landing_error({ error: result.error.message });
+				break;
+		}
+	}
+	return result;
 }

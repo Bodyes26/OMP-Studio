@@ -1,7 +1,6 @@
 <!--
-	Il ramo nella sua chat (RAM-029, RAM-032). Tre forme sole:
-	un blocco quando serve una decisione, una pillola nel mazzo degli avvisi per
-	cio' che sta succedendo, una riga nella chat di main quando e' successo.
+	Il ramo nella sua chat (RAM-029, RAM-032, RAM-042). La richiesta di unione
+	resta nel blocco fino alla chiusura; il risultato si legge in main.
 -->
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
@@ -58,22 +57,17 @@
 	useNotices(() => {
 		if (!visible) return [];
 		if (draft?.creating && !draft.consent) return [{ key: 'draft', tone: 'info', text: m.branch_draft_creating(), closable: false }];
-		if (!union || !project) return [];
-		const waits = isWaiting(union.stage) && union.stage !== 'main_question';
-		if (!waits && union.stage !== 'merging' && union.stage !== 'closing' && union.stage !== 'resolving') return [];
-		const projectId = project.id;
-		return [{
-			key: 'union',
-			tone: 'info',
-			text: unionText(union),
-			closable: false,
-			actions: waits ? [{ label: m.common_cancel(), run: () => laneLanding.cancel(projectId, laneId) }] : []
-		}];
+		return [];
 	});
 
+	const remote = $derived(lane?.remoteUnion);
+	const progress = $derived(union ?? (remote ? { ...remote, target } : null));
+	const pending = $derived(progress && (isWaiting(progress.stage) || progress.stage === 'merging' ||
+		progress.stage === 'closing' || progress.stage === 'resolving') ? progress : null);
+
 	const review = () => { if (project) agentLanes.requestReview(project.id, laneId); };
-	const reviewAction = { label: m.union_action_changes(), run: review };
-	const cancelAction = { label: m.union_action_cancel(), run: () => laneLanding.cancel(session.projectKey, laneId) };
+	const reviewAction = $derived({ label: m.union_action_changes(), run: review });
+	const cancelAction = $derived({ label: m.union_action_cancel(), run: () => laneLanding.cancel(session.projectKey, laneId) });
 
 	async function unite(options: { force?: boolean; confirmed?: boolean } = {}) {
 		if (project) await laneLanding.request(project, laneId, options);
@@ -125,10 +119,13 @@
 	<ChatAskBlock title={m.union_failed_title()} text={union.error ?? undefined}
 		primary={{ label: m.union_action_retry(), run: () => unite({ confirmed: union.confirmed }) }}
 		secondary={[reviewAction, cancelAction]} />
-{:else if canAsk}
-	<ChatAskBlock title={m.union_ask_title({ target })}
-		primary={{ label: m.union_action_merge({ target }), run: () => unite() }}
-		secondary={[reviewAction]} />
+{:else if pending || canAsk || (!isMain && lane?.status === 'integrating')}
+	{@const locked = !!pending || lane?.status === 'integrating'}
+	<ChatAskBlock title={pending ? unionText(pending) : locked ? m.union_merging({ target }) : m.union_ask_title({ target })}
+		primary={{ label: m.union_action_merge({ target }), busyLabel: locked ? undefined : m.union_merging({ target }), disabled: locked, run: () => unite() }}
+		secondary={union && isWaiting(union.stage) ? [reviewAction, cancelAction] :
+			remote?.stage === 'main_question' ? [{ label: m.union_action_answer_main({ target }), run: openMain }] :
+			pending?.stage === 'closing' ? [] : [reviewAction]} />
 {/if}
 
 {#each reverts as record (record.id)}

@@ -1,4 +1,5 @@
 import { asRecord } from '../agent/tools/types.ts';
+import type { UnionStage } from '#lib/lanes/unionRules.ts';
 import {
 	canonicalProjectPath,
 	laneId,
@@ -33,6 +34,12 @@ export type LaneArchiveReason =
 	| 'workspace_missing';
 
 export interface LaneRecord extends AgentLane {
+	/** Solo nella proiezione desktop: l'unione resta in carico all'host. */
+	remoteUnion?: {
+		stage: UnionStage;
+		after: string | null;
+		fileCount: number;
+	};
 	sessionId: string | null;
 	headCommit: string | null;
 	recoveryState: LaneRecoveryState;

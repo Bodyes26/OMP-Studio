@@ -1,7 +1,7 @@
 <!--
 	«Ti chiede»: blocco in fondo alla chat quando Studio ha bisogno di una
 	decisione dell'utente (RAM-032). Una domanda, un pulsante largo consigliato e
-	al massimo due alternative. Cio' che non chiede niente non usa questa forma.
+	al massimo due alternative. Durante l'unione mostra l'avanzamento (RAM-042).
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
@@ -15,7 +15,7 @@
 	let { title, text, primary, secondary = [], children }: {
 		title: string;
 		text?: string;
-		primary: AskAction;
+		primary: AskAction & { disabled?: boolean; busyLabel?: string };
 		secondary?: readonly AskAction[];
 		children?: Snippet;
 	} = $props();
@@ -35,11 +35,11 @@
 </script>
 
 <section class="ask-block" aria-label={title} transition:chatReveal={{ duration: 220, blur: 4, distance: 3 }}>
-	<h3>{title}</h3>
+	<h3 aria-live={primary.disabled !== undefined ? 'polite' : undefined}>{title}</h3>
 	{#if text}<p>{text}</p>{/if}
 	{@render children?.()}
-	<button type="button" class="main-action ui-press" disabled={busy !== null} aria-busy={busy === primary.label} onclick={() => void run(primary)}>
-		{primary.label}
+	<button type="button" class="main-action ui-press" disabled={primary.disabled || busy !== null} aria-busy={busy === primary.label} onclick={() => void run(primary)}>
+		{busy === primary.label && primary.busyLabel ? primary.busyLabel : primary.label}
 	</button>
 	{#if secondary.length > 0}
 		<div class="others">

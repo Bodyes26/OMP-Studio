@@ -17,6 +17,7 @@ import { projectStore } from '#lib/stores/projects.svelte.ts';
 import { projectOrder } from '#lib/stores/projectOrder.svelte.ts';
 import { dispatchConfirmationsStore } from '#lib/lanes/dispatchConfirmations.svelte.ts';
 import { laneStore } from '#lib/stores/lanes.svelte.ts';
+import { laneLanding } from '#lib/lanes/laneLanding.svelte.ts';
 import { companionStore } from '#lib/stores/companion.svelte.ts';
 import { taskStore } from '#lib/stores/tasks.svelte.ts';
 import { scheduleStore } from '#lib/stores/schedule.svelte.ts';
@@ -339,7 +340,12 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 			platform: linkStore.status.platform,
 			projectRoot: projectStore.projectRoot,
 			projects: desktopProjects,
-			lanes,
+			lanes: lanes.map((lane) => {
+				const union = laneLanding.unionFor(lane.projectId, lane.laneId);
+				if (!union) return lane;
+				const { stage, after, files } = union;
+				return { ...lane, remoteUnion: { stage, after, fileCount: files.length } };
+			}),
 			tasks,
 			sessions: desktopSessions,
 			laneStates,

@@ -424,8 +424,21 @@ export class LaneLandingService {
 	}
 
 	private async requestRemote(project: Project, laneId: LaneId): Promise<void> {
+		const key = unionKey(project.id, laneId);
+		if (this.landing.has(key)) return;
+		this.landing.add(key);
 		try {
 			const result = await landRemoteLane(project, { op: 'land', laneId, interactive: true });
+			const lane = this.lane(project, laneId);
+			if (lane && (result.kind === 'queued' || result.kind === 'conflicts')) {
+				// La risposta puo' precedere il riepilogo. Non retrocedere se e' gia' arrivato.
+				lane.remoteUnion ??= {
+					stage: result.kind === 'conflicts' ? 'resolving' : result.reason === 'target_overlap' ? 'waiting_files' : 'waiting_main',
+					after: null, fileCount: result.files.length
+				};
+				const active = projectStore.activeProject;
+				if (active?.id === project.id && active.lane.laneId === laneId) return;
+			}
 			noticeDeck.show({
 				tone: result.kind === 'error' ? 'error' : 'info',
 				text: result.kind === 'integrated' || result.kind === 'already_integrated'
@@ -435,6 +448,8 @@ export class LaneLandingService {
 			});
 		} catch (error) {
 			noticeDeck.show({ tone: 'error', text: parseWorktreeError(error).message, duration: NOTICE_MS.read });
+		} finally {
+			this.landing.delete(key);
 		}
 	}
 
