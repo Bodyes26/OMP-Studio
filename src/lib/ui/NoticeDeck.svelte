@@ -207,6 +207,7 @@
 		class="notice-deck"
 		class:on-composer={place !== null}
 		popover="manual"
+		data-passive
 		style:left={place && `${place.left}px`}
 		style:width={place && `${place.width}px`}
 		style:bottom={place && `${place.bottom}px`}

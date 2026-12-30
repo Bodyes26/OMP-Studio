@@ -86,6 +86,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Macchine: Storico dopo uno spostamento** — Una sessione spostata su un altro computer ha una riga per ciascuno, e ogni riga apre la sua (F29).
 - **Macchine: Rami presenti solo altrove** — L'elenco completo dei rami mostra anche quelli che esistono solo sull'altro computer. In barra compaiono solo se là sono aperti (RAM-005, RAM-017).
 - **Macchine: Rami eliminati che restavano in elenco** — Se il collegamento cade mentre un ramo cambia sull'altro computer, alla riconnessione l'elenco dei rami si aggiorna da solo (RAM-005).
+- **Notifiche: Scorciatoie bloccate dopo un avviso** — Dopo il primo avviso Ctrl+Alt+K, Ctrl+Tab e le altre scorciatoie globali smettevano di rispondere fino al riavvio. Ora funzionano sempre, anche con un avviso a schermo (GRA-025, CMP-080).
 - **Notifiche: Toast che non sparivano** — Se chiudevi un avviso con la X, quelli dopo potevano restare a schermo per sempre. Ora il tempo riparte sempre.
 - **Macchine: Errori leggibili dall'altro computer** — Quando un'azione non riesce sull'altro computer vedi il motivo, non più «[object Object]» (R-MI-79).
 - **Companion: Ogni progetto una volta sola** — Con `#` un progetto presente su più computer compare una volta, come nella barra, e il task va nella copia di questo computer. Le cartelle spostate o cancellate non compaiono più fra i progetti chiusi (CPN-009).

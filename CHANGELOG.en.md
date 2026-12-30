@@ -86,6 +86,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Machines: History after a move** — A session moved to another computer has one row for each, and each row opens its own (F29).
 - **Machines: Branches that exist only elsewhere** — The full branch list also shows those that exist only on the other computer. They appear in the bar only if open there (RAM-005, RAM-017).
 - **Machines: Deleted branches staying in the list** — If the link drops while a branch changes on the other computer, the branch list now updates by itself on reconnection (RAM-005).
+- **Notifications: Shortcuts blocked after a notice** — After the first notice, Ctrl+Alt+K, Ctrl+Tab and the other global shortcuts stopped responding until restart. They now always work, even with a notice on screen (GRA-025, CMP-080).
 - **Notifications: Toasts that never went away** — After you closed a notice with the X, the following ones could stay on screen forever. The timer now always restarts.
 - **Machines: Readable errors from the other computer** — When an action fails on the other computer you see the reason instead of “[object Object]” (R-MI-79).
 - **Companion: Each project listed once** — With `#`, a project you have on several computers appears once, as in the project bar, and the task goes to this computer's copy. Moved or deleted folders no longer show up among closed projects (CPN-009).

@@ -101,6 +101,16 @@ describe('Superfici modali e scorciatoie del guscio (S6-01, S6-10)', () => {
 		assert.equal(anyModalSurfaceOpen(), false);
 	});
 
+	it('il mazzo degli avvisi aperto non sospende le scorciatoie, ma non nasconde le altre superfici', () => {
+		const deck = fakeElement({ popoverOpen: true, hasAttribute: (name) => name === 'data-passive' });
+		cleanups.push(installDocument({ popovers: [deck] }));
+		assert.equal(anyModalSurfaceOpen(), false);
+
+		const surface = fakeElement({ role: 'dialog', popoverOpen: true });
+		cleanups.push(installDocument({ popovers: [deck, surface] }));
+		assert.equal(anyModalSurfaceOpen(), true);
+	});
+
 	it('lo stack di focusTrap conta anche quando il nodo non e un dialog', () => {
 		cleanups.push(installDocument());
 		// Il finto elemento espone solo cio' che `trapFocus` legge: il cast e'
