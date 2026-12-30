@@ -251,13 +251,36 @@ describe('guida di design', () => {
 });
 
 describe('specifica', () => {
+	it('il via libera in chat conferma solo la versione scelta e la relativa specifica', async () => {
+		const c = chat('approvazione');
+		c.ask('Fammi la chat');
+		await publish(c, { name: 'Chat', title: 'Prima', boards: [board('A', 'uno')] });
+		c.ask('Prova il secondo layout');
+		await publish(c, { title: 'Seconda', boards: [board('A', 'due')] });
+		const rows = [{ kind: 'size', text: 'Azioni da 26 px' }];
+		const chatApproval = 'ok perfetto implementa';
+		const params = { rows, version: 'V1', chatApproval };
+		assert.ok((await c.call('write_spec', params)).isError);
+		c.ask(`Preferisco la prima, ${chatApproval}`);
+		assert.ok((await c.call('write_spec', { rows, chatApproval })).isError);
+		assert.ok((await c.call('write_spec', { ...params, version: 'hash-estraneo' })).isError);
+		assert.ok(!(await c.call('write_spec', params)).isError);
+		assert.deepEqual(versions().map(v => [v.number, v.approved]), [[2, false], [1, true]]);
+		const spec = text(await c.call('get_spec', {}));
+		assert.match(spec, /"confirmedByUser": true/);
+		assert.ok(spec.includes(versions()[1]!.hash));
+		c.ask('Mi piace anche la seconda');
+		assert.ok((await c.call('write_spec', { ...params, version: 'V2' })).isError);
+		assert.equal(versions()[0]!.approved, false);
+	});
+
 	it('resta aperta finche\' ogni riga non ha una prova o non la esclude l\'utente; sopravvive alle scritture dopo', async () => {
 		const c = chat('spec');
 		c.ask('a');
 		await publish(c, { name: 'Chat', title: 'V1', boards: [board('A', 'uno')] });
 		const rows = [{ kind: 'size', text: 'Opzioni da 44 px' }, { kind: 'shortcut', text: 'Tasti 1-9 visibili' }];
 		assert.ok(!(await c.call('write_spec', { version: 'V1', rows })).isError);
-		assert.match(text(await c.call('get_spec', {})), /NOT confirmed/);
+		assert.match(text(await c.call('get_spec', {})), /"confirmedByUser": false/);
 		assert.match(text(await c.call('check_spec', { rows: [{ id: 'S-01', status: 'met' }] })), /without evidence/);
 		assert.match(text(await c.call('check_spec', { rows: [{ id: 'S-01', status: 'met', evidence: 'Ask.svelte:10' }] })), /1 rows are still open \(S-02\)/);
 		await publish(c, { title: 'V1', boards: [board('A', 'ritocco')] });

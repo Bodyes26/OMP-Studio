@@ -298,6 +298,12 @@ Fonte: sessione 01a2b8a1, Studio Design `task-dall-idea-all-avvio` V2, S-01…06
 - CMP-087: WebKit con Vite, `ComposerEditor` reale a 600 px, tre righe con un badge nella seconda, per ogni tipo di badge in linea: altezza uguale al solo testo (72 px, scarto sotto 0,1 px). Prima della compensazione allegati e citazioni aggiungevano 1 px. Da rivedere nella finestra desktop.
 - CMP-090: `test/command-suggestions.test.ts` (`/pu`, senza usi, nome intero, alias, conteggio immediato); Remote in `relay/web/test/suggest.test.ts` e `test/usage.test.ts`. Con due computer e nella finestra desktop da provare.
 
+## Messaggi in attesa — 2026-12-30
+
+**CMP-092 · attivo**, precisa CMP-060, CMP-064 e CMP-070. Studio Design «Messaggi in attesa» V4, C2, S-01…04: «i comandi dentro la bubble […] a destra», «ok meglio, implementa pure». In chat, sopra il composer, una bolla a destra per messaggio, con momento di invio esterno e azioni interne quadrate da 26 px. Scenario: accodare uno steer e due follow-up, richiudere e riaprire, anticipare un follow-up, modificarne uno e ritirare l'ultimo. Con domanda aperta resta il conteggio compatto; a coda vuota non resta nulla.
+
+Verifica CMP-092, 2026-12-30: WebKit con `QueueChips` e `ComposerTray` isolati, tre messaggi, chiusura e anteprima, domanda, anticipo, modifica dal testo e dalla matita, ritiro. Otto azioni misurate a 26 × 26 px. `queue-restore` e `queue-replication` superati. Non provato il turno desktop con agente collegato.
+
 ## Decisioni aperte
 
 - CMP-049: confermare come individuare il composer di arrivo con più finestre o progetti aperti.

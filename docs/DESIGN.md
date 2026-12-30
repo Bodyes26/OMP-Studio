@@ -844,6 +844,8 @@ Ogni ricerca evidenzia ciò che ha trovato con l'azione `matchBands` (GRA-024): 
 
 Lo stato vivo del turno, agganciato sopra il composer.
 
+I messaggi in attesa stanno fuori dal vassoio, subito sopra il composer (CMP-092). A domanda aperta il vassoio ne conserva solo il conteggio nella traccia compatta.
+
 - **Superficie:** rientro di 12 px, bordo `--line` senza lato inferiore, `12px 12px 0 0`, vetro funzionale (§ Elevation). Sezioni separate da 1 px; apertura e chiusura `tray-in`/`tray-out` con `--dur-tray`.
 - **Intestazione di sezione:** pulsante a tutta larghezza `8px 12px`, titolo 12 px/600, conteggio mono 11,5 px tabulare, chevron che ruota di 180°. A sezione chiusa mostra l'attività corrente in traccia; un subagente al lavoro ha il titolo in `.text-shimmer`.
 - **Riga di attenzione:** fondo `color-mix(in oklch, var(--warn) 15%, transparent)` (22% in hover), testo `--ink`, punto `--warn` da 10 px con ping, testo su una riga e «Rispondi ›».
@@ -1083,6 +1085,8 @@ Una regia dei lavori, non un secondo editor: una sola conversazione alla volta, 
 - **Domande e heads-up:** le domande riusano `CompanionAskBody` e le parti di `AskCard`, senza etichette «Tool ask» o pulsanti di nuovo task. La testata mostra il nome completo del progetto. Il contesto carica il transcript della corsia: ultimo messaggio completo dell'agente senza label, renderer `AssistantText`/`UserMessage` condivisi con la GUI e «Carica messaggi precedenti» sopra per espandere lo storico completo. Caricamento ed errori sono espliciti, senza ripiegare su estratti troncati. Domanda e opzioni conservano i controlli esistenti. La riga piccola accanto al progetto mostra l'inizio della risposta finale in Da leggere e l'attività corrente in Lavori in corso; gli heads-up restano in chat e nella notifica (CPN-008).
 
 ### Bolla dell'utente
+
+- **In attesa (CMP-092):** bolla a destra con «Turno attuale» o «A fine turno» a sinistra. Dentro, dopo il testo, anticipa (solo a fine turno), modifica e ritira: 26 × 26 px, con spazio sopra e sotto, hover neutro e tinta `--danger` sulla X. Da due messaggi, conteggio richiudibile con anteprima del primo.
 
 - **Bolla:** a destra, larga al massimo l'80%, `--bg-raised`, bordo `--line`, `16px 16px 6px 16px`, padding `10px 14px`, voce chat. Entra con `rv-lift`.
 - **Immagini (CMP-089):** nella frase, con la targhetta neutra del composer (`.chat-badge`, 0,86 em, miniatura quadrata da 1,5 em, nome con ellissi). Il passo resta 24 px. Le immagini senza richiamo stanno dentro la bolla, dopo il testo. Clic o Invio/Spazio aprono la foto. Ingresso, passaggio del puntatore, fuoco e pressione non spostano il testo e rispettano il movimento ridotto.

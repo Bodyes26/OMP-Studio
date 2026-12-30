@@ -17,6 +17,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Changed
 
+- **Chat: Messaggi in attesa** — Sopra il composer vedi quando partirà ogni messaggio. Puoi modificarlo, ritirarlo o anticiparlo direttamente nella bolla (CMP-092).
+- **Design: Approva dalla chat** — Se approvi la proposta o chiedi di implementarla, l’agente registra il via libera sulla versione scelta e sulla specifica senza chiederti un altro clic (SD-048).
 - **Composer: Immagini uguali ovunque** — Companion, task e Remote trattano le immagini come la chat: il badge nel testo, senza miniature sopra. Con più allegati si apre la raccolta (CMP-091).
 - **Macchine: Sposta una chat anche se l'agente lavora** — Scegli «Interrompi e continua»: agente e subagenti si fermano, chat e modifiche passano sull'altra macchina e il lavoro riprende lì da solo. Oppure aspetti che finisca, come prima (R-MI-101).
 

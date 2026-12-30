@@ -995,13 +995,14 @@ function registerSpecTools(pi: StudioDesignApi): void {
 	const z = pi.zod;
 	const read = (ctx: ToolContext | undefined, fileId: string | undefined) => attempt(() => openFile(ctx, fileId));
 
-	pi.registerTool<{ fileId?: string; version?: string; rows: Array<{ kind?: string; text?: string; board?: string }> }>({
+	pi.registerTool<{ fileId?: string; version?: string; chatApproval?: string; rows: Array<{ kind?: string; text?: string; board?: string }> }>({
 		name: "write_spec",
 		label: "Studio Design",
-		description: "After the user approves a design, freeze that version and write what the app must have: one row per element, state, size, shortcut, text, token or behavior, precise enough to be checked one by one (\"options are 44 px high\", \"keys 1-9 visible\"). The user reviews and confirms it in Studio Design before the implementation starts. Calling it again replaces the rows; unchanged rows keep id and status.",
+		description: "Freeze the chosen version with one checkable row per element, state, size, shortcut, text, token or behavior. When the user explicitly approves or asks to implement it in chat, pass version and chatApproval: this approves the design and confirms the spec together, no extra click. Otherwise leave it for review. Replaces rows; unchanged rows keep id and status.",
 		parameters: z.object({
 			rows: z.array(z.object({ kind: z.enum(SPEC_KINDS), text: z.string(), board: z.string().optional().describe("Board name where it is visible.") })),
 			version: z.string().optional().describe('Approved version, e.g. "V5". Defaults to the latest.'),
+			chatApproval: z.string().optional().describe("Exact quote from the current user message explicitly approving this version or directing implementation. Never infer from praise, quoted examples, proposed changes or ambiguous references."),
 			fileId: z.string().optional().describe(FILE_ID_OPTIONAL)
 		}),
 		approval: "write",
@@ -1010,24 +1011,38 @@ function registerSpecTools(pi: StudioDesignApi): void {
 			if (isResult(file)) return file;
 			try {
 				const rounds = versionsOf(savesOf(file));
+				const confirmed = params.chatApproval !== undefined;
+				if (confirmed) {
+					const quote = params.chatApproval?.trim().replace(/\s+/g, " ");
+					const request = currentTurn(ctx?.sessionManager, Infinity);
+					if (isSub(ctx) || !quote || !request.prompt?.includes(quote)) {
+						return errorResult("Chat approval requires the main agent and a direct quote from the current user request.", file);
+					}
+					if (!params.version) return errorResult("Specify the exact version the user approved in chat.", file);
+				}
 				const rev = params.version ? resolveVersion(savesOf(file), params.version) : (rounds.find((r) => r.approved) ?? rounds[0])?.hash;
 				if (!rev) return errorResult("This design has no version yet.", file);
 				// Le regole di traduzione si congelano con la versione: l'implementazione le legge da qui (SD-010).
 				const { root, mainRoot } = projectRoots(cwdOf(ctx));
 				const rules = readRules(rulesPath(root, mainRoot));
-				const saved = guardedUpdate(ctx, file.store, file.id, (current) => {
+				const saved = guardedUpdate(ctx, file.store, file.id, (current, archive) => {
 					if (!current) throw new StoreError(`File not found: "${file.id}".`);
+					// Mai trasferire il consenso a un ritocco arrivato mentre si congelava la versione.
+					if (confirmed && !versionsOf(archive).some(round => round.hash === rev)) {
+						throw new StoreError("The approved revision is not a current version of this design. Check get_version_history.");
+					}
 					const old = parseSpec(current.studio.get(SPEC_FILE));
-					const spec: DesignSpec = { rev, confirmed: false, rows: mergeRows(old?.rows ?? [], params.rows ?? []) };
+					const spec: DesignSpec = { rev, confirmed, rows: mergeRows(old?.rows ?? [], params.rows ?? []) };
 					if (!spec.rows.length) throw new Error("The spec needs at least one row.");
 					const studio = new Map(current.studio);
 					studio.set(SPEC_FILE, specText(spec));
 					if (rules) studio.set("studio/rules.json", `${JSON.stringify({ text: rules }, null, 2)}\n`);
-					return { state: { doc: current.doc, studio }, origin: { ...originOf(ctx, toolCallId, "write_spec", "Specification"), event: { kind: "spec", rev } }, result: spec };
+					return { state: { doc: current.doc, studio }, origin: { ...originOf(ctx, toolCallId, "write_spec", confirmed ? "Approved in chat" : "Specification"), event: { kind: confirmed ? "approve" : "spec", rev } }, result: spec };
 				});
 				const { root: projectRoot, mainRoot: main } = projectRoots(cwdOf(ctx));
 				const result = dataResult(file.id, file.doc, describeSpec(saved.result, rounds));
-				result.content.push({ type: "text", text: `The user now reviews the rows in Studio Design. Wait for their confirmation before implementing.\n\n${documentAdvice(projectRoot, main)}` });
+				const next = confirmed ? "Approved in chat. Implement from get_spec without another confirmation." : "Pending review. If the user explicitly approves or requests implementation in chat, call write_spec with version and chatApproval instead of asking for a click.";
+				result.content.push({ type: "text", text: `${next}\n\n${documentAdvice(projectRoot, main)}` });
 				return result;
 			} catch (error) {
 				return errorResult(error instanceof Error ? error.message : String(error), file);
@@ -1055,7 +1070,7 @@ function registerSpecTools(pi: StudioDesignApi): void {
 			const result = dataResult(file.id, file.doc, { ...describeSpec(spec, rounds), boards: pageFrames(frozen).map((f) => ({ id: f.id, name: f.name, width: f.width, height: f.height })), translationRules: rules ?? "none" });
 			result.content.push({
 				type: "text",
-				text: `${spec.confirmed ? "Confirmed by the user." : "NOT confirmed by the user yet: ask them to review it in Studio Design before implementing."} Look at the frozen boards with get_screenshot and version "${spec.rev}". When done, report every row with check_spec: the work is finished only when no row is open.`
+				text: `${spec.confirmed ? "Confirmed by the user." : "Pending review. Explicit chat approval or a request to implement counts: call write_spec with the chosen version, rows and chatApproval; never require another click."} Look at the frozen boards with get_screenshot and version "${spec.rev}". When done, report every row with check_spec: the work is finished only when no row is open.`
 			});
 			return result;
 		}

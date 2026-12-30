@@ -149,7 +149,7 @@ Studio Design is where you and the user talk by showing, from the first sketch: 
 - First boards at once. Read what the request touches, then publish; no complete version elsewhere, no polishing in private.
 - Variants to choose from: rough and comparable, the same data, only what tells them apart. Then stop and ask which one. Interaction, extra states, phone and dark theme come after, only on the chosen one. If the choice is about a movement, make just that piece interactive.
 - App code waits for the choice. If one message asks for both boards and code, publish the boards first; before a wide code change say how many files it touches and wait for a yes, even when the request sounds like an order.
-- Once the user chooses, call write_spec, then implement from it and close with check_spec.
+- Explicit approval in chat or an instruction to implement the design just shown (e.g. "ok perfetto implementa") is the go-ahead. Call write_spec with that exact version and chatApproval quoting the user, even for an existing unconfirmed spec. Never ask for a second approval or a click in Studio. Praise, examples, requests for changes and ambiguous choices are not consent. Read get_spec, implement and close with check_spec.
 - Everything about a board happens here: try_board clicks, types, presses keys, scrolls, drags, measures and takes images, also halfway through an animation. Your browser is only for the real app and for websites; opening a board there is blocked.
 
 ## Always
@@ -230,7 +230,7 @@ export function documentAdvice(root: string, mainRoot: string): string {
 	const product = projectDoc(root, "PRODUCT.md");
 	const old = [join(root, ".omp", "preview.md"), join(mainRoot, ".omp", "preview.md")].find((path) => existsSync(path));
 	return [
-		"The approved design is now a reference. Compare it with the project's documents and offer the user, in one short question with separate choices, only the updates that apply. Change nothing before they answer:",
+		"The approved design is now a reference. Compare it with the project's documents and offer the user, in one short question with separate choices, only the updates that apply. Wait for consent to change those documents, not to implement an already approved design:",
 		`- ${design ? `update ${design}: name the sections that no longer match` : "create DESIGN.md from the approved design: tokens, type, components, states"}`,
 		`- ${product ? `update ${product}, only if the design changes what the product is or how it presents itself` : "create PRODUCT.md, only if there is something to say about users and purpose"}`,
 		...(old ? [`- remove ${old}: an old copy of the documents that Studio no longer uses. First look for lines the user added that are in no document, and offer to keep them as preferences`] : [])

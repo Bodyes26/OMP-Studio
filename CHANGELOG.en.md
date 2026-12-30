@@ -17,6 +17,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Changed
 
+- **Chat: Queued messages** — Above the composer, see when each message will be sent. Edit, remove or move it to the current turn directly from its bubble (CMP-092).
+- **Design: Approve in chat** — When you approve a design or ask to implement it, the agent marks the chosen version and its spec as approved without asking for another click (SD-048).
 - **Composer: Images work the same everywhere** — Companion, tasks and Remote handle images like the chat: a badge in the text, no thumbnails above. With several attachments you get the collection (CMP-091).
 - **Machines: Move a chat even while the agent works** — Choose "Stop and continue": agent and subagents stop, the chat and its changes move to the other machine and the work resumes there by itself. Or wait for it to finish, as before (R-MI-101).
 

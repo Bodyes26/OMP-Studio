@@ -2168,14 +2168,6 @@
 					</Tooltip>
 				</div>
 			{/if}
-			{#snippet queuedRows()}
-				<QueueChips
-					chips={session.queuedChips}
-					onEdit={editQueuedMessage}
-					onRemove={removeQueuedMessage}
-					onPromote={promoteQueuedMessage}
-				/>
-			{/snippet}
 			{#if session.btw.open && visible}
 				<BtwPopover btw={session.btw} onUseInMessage={focusComposerSoon} onClose={focusComposerSoon} />
 			{/if}
@@ -2220,7 +2212,6 @@
 					subagents={session.subagents.length > 0 ? session.subagents : peekSubagents}
 					working={session.isStreaming || session.backgroundPending}
 					queueCount={session.queuedChips.length}
-					queue={queuedRows}
 					btw={btwTray}
 					questionOpen={session.pendingUi !== null}
 					peek={composerCovered ? undefined : subagentPeek}
@@ -2297,6 +2288,14 @@
 						{session}
 						onClose={focusComposerSoon}
 					/>
+				{#if !session.pendingUi || askMinimized}
+					<QueueChips
+						chips={session.queuedChips}
+						onEdit={editQueuedMessage}
+						onRemove={removeQueuedMessage}
+						onPromote={promoteQueuedMessage}
+					/>
+				{/if}
 				<Composer
 					bind:this={composerRef}
 					{session}

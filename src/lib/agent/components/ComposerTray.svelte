@@ -2,7 +2,7 @@
   ComposerTray.svelte (Gate R32 — C13/C14, Conversazione III).
 
   Stato vivo del turno integrato nel composer: una riga sola con le sole superfici
-  popolate (todo, subagenti come segni, coda) e un pannello espandibile che mostra
+  popolate (todo, subagenti come segni) e un pannello espandibile che mostra
   i contenuti reali e le azioni esistenti. A turno finito todo e subagenti si
   chiudono da soli, salvo un subagente fallito. Quando il composer ospita una
   scheda domanda, le superfici si riducono a una riga di traccia non interattiva.
@@ -13,7 +13,7 @@
 	import type { Snippet } from 'svelte';
 	import { onDestroy } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
-	import { AutoOpen, Lingering, motionReduced } from '../motionState.svelte';
+	import { Lingering, motionReduced } from '../motionState.svelte';
 	import type { AgentProgress, TodoItem, TodoPhase } from '../wire';
 	import { describeSubagentActivity } from '../subagentActivity';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
@@ -64,7 +64,6 @@
 		reminder = null,
 		subagents = [],
 		queueCount = 0,
-		queue,
 		questionMinimized,
 		questionOpen = false,
 		peek,
@@ -78,7 +77,6 @@
 		reminder?: { attempt: number; max: number } | null;
 		subagents?: AgentProgress[];
 		queueCount?: number;
-		queue?: Snippet;
 		questionMinimized?: QuestionMinimized;
 		questionOpen?: boolean;
 		/** Riquadro dei subagenti: lo aprono anche le righe in chat. */
@@ -98,7 +96,6 @@
 	// mentre si piega ha ancora il suo contenuto.
 	const todoLinger = new Lingering<TodoPhase[]>();
 	const subsLinger = new Lingering<AgentProgress[]>();
-	const queueLinger = new Lingering<number>();
 	const shownPhases = $derived<TodoPhase[]>(todoLinger.shown ?? phases);
 	const shownSubagents = $derived<AgentProgress[]>(subsLinger.shown ?? subagents);
 
@@ -179,13 +176,10 @@
 		return { tool: described.tool, args: described.args, running: described.running };
 	}
 
-	// Una sola superficie aperta alla volta. Todo e subagenti partono chiusi; la
-	// coda si apre da sola solo se e' l'unica superficie e non c'e' una domanda
-	// aperta, cosi' resta visibile lo stato del turno.
-	type DockPanel = 'todo' | 'subs' | 'queue';
+	// Una sola superficie aperta alla volta.
+	type DockPanel = 'todo' | 'subs';
 	let todoOpen = $state(false);
 	const subsOpen = $derived(peek?.open === true);
-	const queueOpen = new AutoOpen(false);
 
 	// Turno finito (GRA-014): il vassoio si chiude, salvo un fallimento da vedere
 	// o un elenco che l'utente sta leggendo.
@@ -201,8 +195,7 @@
 		!settled && (phases as TodoPhase[]).some((phase) => (phase.tasks?.length ?? 0) > 0)
 	);
 	const hasSubs = $derived(!settled && subagents.length > 0);
-	const hasQueue = $derived(queue !== undefined && queueCount > 0);
-	const asking = $derived(questionOpen || questionMinimized !== undefined);
+	const hasQueue = $derived(queueCount > 0);
 	let quotaDetailsOpen = $state(false);
 	const hasSurfaces = $derived(hasTodo || hasSubs || hasQueue);
 	// Compatto solo a scheda aperta: ridotta, la domanda e' gia' una riga
@@ -226,7 +219,6 @@
 	const activePanel = $derived.by((): DockPanel | null => {
 		if (subsOpen && hasSubs) return 'subs';
 		if (todoOpen && hasTodo) return 'todo';
-		if (queueOpen.open && hasQueue) return 'queue';
 		return null;
 	});
 
@@ -234,16 +226,12 @@
 		if (todoOpen && (!hasTodo || subsOpen)) todoOpen = false;
 		if (subsOpen && !hasSubs) peek?.close();
 	});
-	$effect.pre(() => {
-		queueOpen.sync(hasQueue && !hasTodo && !hasSubs && !asking && !compactForAsk);
-	});
 
 	function togglePanel(panel: DockPanel) {
 		const opening = activePanel !== panel;
 		if (panel === 'subs') peek?.toggle();
 		else if (subsOpen) peek?.close(false);
 		todoOpen = opening && panel === 'todo';
-		if (queueOpen.open !== (opening && panel === 'queue')) queueOpen.toggle();
 	}
 
 	// Voci della riga: compaiono solo se la superficie ha dati reali.
@@ -251,7 +239,6 @@
 		const tabs: DockPanel[] = [];
 		if (todoLinger.shown !== undefined) tabs.push('todo');
 		if (subsLinger.shown !== undefined) tabs.push('subs');
-		if (queueLinger.shown !== undefined) tabs.push('queue');
 		return tabs;
 	});
 
@@ -292,7 +279,6 @@
 	}
 	let todoKey = '\u0000';
 	let subsKey = '\u0000';
-	let queueKey = '\u0000';
 	let askKey = '\u0000';
 	let btwKey = '\u0000';
 	let panelKey = '\u0000';
@@ -311,14 +297,6 @@
 		if (key === subsKey) return;
 		subsKey = key;
 		subsLinger.update(value);
-	});
-	$effect(() => {
-		if (!visible) return;
-		const value = hasQueue ? queueCount : undefined;
-		const key = contentKey(value);
-		if (key === queueKey) return;
-		queueKey = key;
-		queueLinger.update(value);
 	});
 	$effect(() => {
 		if (!visible) return;
@@ -347,7 +325,6 @@
 	onDestroy(() => {
 		todoLinger.dispose();
 		subsLinger.dispose();
-		queueLinger.dispose();
 		askLinger.dispose();
 		btwLinger.dispose();
 		panelLinger.dispose();
@@ -359,8 +336,6 @@
 				return m.chat_v2_tray_todo_title();
 			case 'subs':
 				return m.chat_v2_tray_subagents_running();
-			case 'queue':
-				return m.chat_v2_tray_queue_title();
 			default:
 				return m.chat_v2_tray_aria_label();
 		}
@@ -379,7 +354,6 @@
 			compactForAsk ||
 			todoLinger.shown !== undefined ||
 			subsLinger.shown !== undefined ||
-			queueLinger.shown !== undefined ||
 			askLinger.shown !== undefined ||
 			btwLinger.shown !== undefined
 	);
@@ -389,7 +363,6 @@
 			!compactForAsk &&
 			(todoLinger.shown === undefined || todoLinger.leaving) &&
 			(subsLinger.shown === undefined || subsLinger.leaving) &&
-			(queueLinger.shown === undefined || queueLinger.leaving) &&
 			(askLinger.shown === undefined || askLinger.leaving) &&
 			(btwLinger.shown === undefined || btwLinger.leaving)
 	);
@@ -570,7 +543,7 @@
 												{reminder.attempt}/{reminder.max}
 											</span>
 										{/if}
-									{:else if tab === 'subs'}
+									{:else}
 										<span class="fleet-signs" aria-hidden="true">
 											{#each sortedSubagents as sub, idx (sub.id ?? sub.index ?? idx)}
 												<span
@@ -593,9 +566,6 @@
 										<span class="dock-chevron" class:open={activePanel === tab} aria-hidden="true">
 											<IconChevronDown />
 										</span>
-									{:else}
-										<span>{m.chat_v2_tray_queue_title()}</span>
-										<span class="dock-tab-count">{queueLinger.shown}</span>
 									{/if}
 								</button>
 							{/each}
@@ -641,10 +611,6 @@
 										{/each}
 									{:else if panelLinger.shown === 'subs' && subsLinger.shown}
 										{@render subagentPanel?.()}
-									{:else if panelLinger.shown === 'queue' && hasQueue && queue}
-										<div class="dock-queue-body">
-											{@render queue()}
-										</div>
 									{/if}
 								</div>
 							</div>
@@ -780,10 +746,6 @@
 	.dock-tab[data-tab='subs'] {
 		flex: 0 1 auto;
 		min-width: 0;
-	}
-	/* La coda chiude la riga, dopo lo spazio dell'attivita' in corso. */
-	.dock-tab[data-tab='queue'] {
-		order: 2;
 	}
 	.dock-tab-count {
 		flex-shrink: 0;
@@ -938,9 +900,6 @@
 		max-height: none;
 		overflow: visible;
 		padding: 0;
-	}
-	.dock-queue-body {
-		padding: 2px 0;
 	}
 	.todo-phase {
 		padding: var(--space-1) 0;

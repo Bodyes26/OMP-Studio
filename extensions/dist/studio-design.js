@@ -18297,7 +18297,7 @@ Studio Design is where you and the user talk by showing, from the first sketch: 
 - First boards at once. Read what the request touches, then publish; no complete version elsewhere, no polishing in private.
 - Variants to choose from: rough and comparable, the same data, only what tells them apart. Then stop and ask which one. Interaction, extra states, phone and dark theme come after, only on the chosen one. If the choice is about a movement, make just that piece interactive.
 - App code waits for the choice. If one message asks for both boards and code, publish the boards first; before a wide code change say how many files it touches and wait for a yes, even when the request sounds like an order.
-- Once the user chooses, call write_spec, then implement from it and close with check_spec.
+- Explicit approval in chat or an instruction to implement the design just shown (e.g. "ok perfetto implementa") is the go-ahead. Call write_spec with that exact version and chatApproval quoting the user, even for an existing unconfirmed spec. Never ask for a second approval or a click in Studio. Praise, examples, requests for changes and ambiguous choices are not consent. Read get_spec, implement and close with check_spec.
 - Everything about a board happens here: try_board clicks, types, presses keys, scrolls, drags, measures and takes images, also halfway through an animation. Your browser is only for the real app and for websites; opening a board there is blocked.
 
 ## Always
@@ -18379,7 +18379,7 @@ function documentAdvice(root, mainRoot) {
   const product = projectDoc(root, "PRODUCT.md");
   const old = [join(root, ".omp", "preview.md"), join(mainRoot, ".omp", "preview.md")].find((path) => existsSync(path));
   return [
-    "The approved design is now a reference. Compare it with the project's documents and offer the user, in one short question with separate choices, only the updates that apply. Change nothing before they answer:",
+    "The approved design is now a reference. Compare it with the project's documents and offer the user, in one short question with separate choices, only the updates that apply. Wait for consent to change those documents, not to implement an already approved design:",
     `- ${design ? `update ${design}: name the sections that no longer match` : "create DESIGN.md from the approved design: tokens, type, components, states"}`,
     `- ${product ? `update ${product}, only if the design changes what the product is or how it presents itself` : "create PRODUCT.md, only if there is something to say about users and purpose"}`,
     ...old ? [`- remove ${old}: an old copy of the documents that Studio no longer uses. First look for lines the user added that are in no document, and offer to keep them as preferences`] : []
@@ -18402,7 +18402,7 @@ function isAskAnswer(entry) {
   if (details?.timedOut || details?.results?.some((result) => result.timedOut)) return false;
   return details?.answers?.length !== 0 || details.delegated !== void 0;
 }
-function currentTurn(own) {
+function currentTurn(own, promptLimit = 80) {
   const session = mainSession() ?? own;
   const entries = session?.getBranch?.() ?? [];
   for (let index = entries.length - 1; index >= 0; index--) {
@@ -18414,7 +18414,7 @@ function currentTurn(own) {
     const text2 = typeof content === "string" ? content : Array.isArray(content) ? content.map((part) => part?.text ?? "").join(" ") : "";
     const turnSession = session?.getSessionId?.() ?? "";
     const since = entry.timestamp === void 0 ? NaN : new Date(entry.timestamp).getTime();
-    return { turn: `${turnSession}:${entry.id ?? index}`, turnSession, prompt: promptLine(text2) || void 0, since: Number.isNaN(since) ? void 0 : since };
+    return { turn: `${turnSession}:${entry.id ?? index}`, turnSession, prompt: promptLine(text2, promptLimit) || void 0, since: Number.isNaN(since) ? void 0 : since };
   }
   return {};
 }
@@ -20350,10 +20350,11 @@ function registerSpecTools(pi) {
   pi.registerTool({
     name: "write_spec",
     label: "Studio Design",
-    description: 'After the user approves a design, freeze that version and write what the app must have: one row per element, state, size, shortcut, text, token or behavior, precise enough to be checked one by one ("options are 44 px high", "keys 1-9 visible"). The user reviews and confirms it in Studio Design before the implementation starts. Calling it again replaces the rows; unchanged rows keep id and status.',
+    description: "Freeze the chosen version with one checkable row per element, state, size, shortcut, text, token or behavior. When the user explicitly approves or asks to implement it in chat, pass version and chatApproval: this approves the design and confirms the spec together, no extra click. Otherwise leave it for review. Replaces rows; unchanged rows keep id and status.",
     parameters: z.object({
       rows: z.array(z.object({ kind: z.enum(SPEC_KINDS), text: z.string(), board: z.string().optional().describe("Board name where it is visible.") })),
       version: z.string().optional().describe('Approved version, e.g. "V5". Defaults to the latest.'),
+      chatApproval: z.string().optional().describe("Exact quote from the current user message explicitly approving this version or directing implementation. Never infer from praise, quoted examples, proposed changes or ambiguous references."),
       fileId: z.string().optional().describe(FILE_ID_OPTIONAL)
     }),
     approval: "write",
@@ -20362,24 +20363,37 @@ function registerSpecTools(pi) {
       if (isResult(file)) return file;
       try {
         const rounds = versionsOf(savesOf(file));
+        const confirmed = params.chatApproval !== void 0;
+        if (confirmed) {
+          const quote = params.chatApproval?.trim().replace(/\s+/g, " ");
+          const request = currentTurn(ctx?.sessionManager, Infinity);
+          if (isSub(ctx) || !quote || !request.prompt?.includes(quote)) {
+            return errorResult("Chat approval requires the main agent and a direct quote from the current user request.", file);
+          }
+          if (!params.version) return errorResult("Specify the exact version the user approved in chat.", file);
+        }
         const rev = params.version ? resolveVersion(savesOf(file), params.version) : (rounds.find((r2) => r2.approved) ?? rounds[0])?.hash;
         if (!rev) return errorResult("This design has no version yet.", file);
         const { root, mainRoot } = projectRoots(cwdOf(ctx));
         const rules = readRules(rulesPath(root, mainRoot));
-        const saved = guardedUpdate(ctx, file.store, file.id, (current) => {
+        const saved = guardedUpdate(ctx, file.store, file.id, (current, archive) => {
           if (!current) throw new StoreError(`File not found: "${file.id}".`);
+          if (confirmed && !versionsOf(archive).some((round2) => round2.hash === rev)) {
+            throw new StoreError("The approved revision is not a current version of this design. Check get_version_history.");
+          }
           const old = parseSpec(current.studio.get(SPEC_FILE));
-          const spec = { rev, confirmed: false, rows: mergeRows(old?.rows ?? [], params.rows ?? []) };
+          const spec = { rev, confirmed, rows: mergeRows(old?.rows ?? [], params.rows ?? []) };
           if (!spec.rows.length) throw new Error("The spec needs at least one row.");
           const studio = new Map(current.studio);
           studio.set(SPEC_FILE, specText(spec));
           if (rules) studio.set("studio/rules.json", `${JSON.stringify({ text: rules }, null, 2)}
 `);
-          return { state: { doc: current.doc, studio }, origin: { ...originOf(ctx, toolCallId, "write_spec", "Specification"), event: { kind: "spec", rev } }, result: spec };
+          return { state: { doc: current.doc, studio }, origin: { ...originOf(ctx, toolCallId, "write_spec", confirmed ? "Approved in chat" : "Specification"), event: { kind: confirmed ? "approve" : "spec", rev } }, result: spec };
         });
         const { root: projectRoot, mainRoot: main } = projectRoots(cwdOf(ctx));
         const result = dataResult(file.id, file.doc, describeSpec(saved.result, rounds));
-        result.content.push({ type: "text", text: `The user now reviews the rows in Studio Design. Wait for their confirmation before implementing.
+        const next = confirmed ? "Approved in chat. Implement from get_spec without another confirmation." : "Pending review. If the user explicitly approves or requests implementation in chat, call write_spec with version and chatApproval instead of asking for a click.";
+        result.content.push({ type: "text", text: `${next}
 
 ${documentAdvice(projectRoot, main)}` });
         return result;
@@ -20409,7 +20423,7 @@ ${documentAdvice(projectRoot, main)}` });
       const result = dataResult(file.id, file.doc, { ...describeSpec(spec, rounds), boards: pageFrames(frozen).map((f3) => ({ id: f3.id, name: f3.name, width: f3.width, height: f3.height })), translationRules: rules ?? "none" });
       result.content.push({
         type: "text",
-        text: `${spec.confirmed ? "Confirmed by the user." : "NOT confirmed by the user yet: ask them to review it in Studio Design before implementing."} Look at the frozen boards with get_screenshot and version "${spec.rev}". When done, report every row with check_spec: the work is finished only when no row is open.`
+        text: `${spec.confirmed ? "Confirmed by the user." : "Pending review. Explicit chat approval or a request to implement counts: call write_spec with the chosen version, rows and chatApproval; never require another click."} Look at the frozen boards with get_screenshot and version "${spec.rev}". When done, report every row with check_spec: the work is finished only when no row is open.`
       });
       return result;
     }

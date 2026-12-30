@@ -102,6 +102,9 @@ Citazioni di Maurizio, 2026-12-21 (sessione di questa chat, moduli `ask`):
 | SD-045 | attivo, approvato (F31) | **Trascinamento.** `Spazio` o il tasto centrale trascinano la griglia e la tavola aperta. `Spazio` resta a campi, controlli e pulsanti che lo usano. | Tavola al 200%: `Spazio` e trascinamento scoprono l'angolo in basso; in un campo del prototipo `Spazio` scrive uno spazio. |
 | SD-046 | attivo, approvato (F31) | **Limiti.** In griglia la rotella scorre e la vista non esce dalle tavole; si può attraversare lo spazio fra una e l'altra. | Scorrendo a lungo verso destra un bordo della griglia resta visibile. |
 | SD-047 | attivo, approvato (F31); precisa SD-005 e SD-020 | **Versioni affiancate.** Le due tavole scorrono insieme e restano sullo stesso punto anche ingrandendo. | V2 e V3 affiancate: scorrendo l'una, l'altra mostra la stessa zona. |
+| SD-048 | attivo, 2026-12-30; precisa SD-009 e SD-038. Utente: «se io scrivo in chat che è approvato, di procedere con l'implementazione […] segnare approvato il design del discorso» | L'agente registra il via libera esplicito in chat sulla versione discussa e conferma la relativa specifica senza un secondo clic. Resta disponibile la conferma manuale. | Dopo C2, «ok perfetto implementa» approva quella versione e permette di partire. Un apprezzamento, una richiesta di modifiche o una versione diversa non ereditano il consenso. |
+
+Verifica SD-048, 2026-12-30: `test/design-versions.test.ts` supera l'approvazione di V1 con V2 presente, il rifiuto della citazione assente e della revisione estranea. Archivio reale «Messaggi in attesa» V4 aggiornato tramite `DesignStore`: `get_version_history` restituisce `approved: true`, `get_spec` restituisce `confirmedByUser: true`. L'estensione già caricata nella sessione non espone ancora il nuovo parametro.
 
 ## Cutover
 

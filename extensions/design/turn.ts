@@ -49,7 +49,7 @@ function isAskAnswer(entry: SessionEntry): boolean {
 }
 
 /** `since`: quando l'utente ha scritto quel messaggio, in millisecondi. */
-export function currentTurn(own: TurnSession | undefined): { turn?: string; turnSession?: string; prompt?: string; since?: number } {
+export function currentTurn(own: TurnSession | undefined, promptLimit = 80): { turn?: string; turnSession?: string; prompt?: string; since?: number } {
 	const session = mainSession() ?? own;
 	const entries = (session?.getBranch?.() ?? []) as SessionEntry[];
 	for (let index = entries.length - 1; index >= 0; index--) {
@@ -62,7 +62,7 @@ export function currentTurn(own: TurnSession | undefined): { turn?: string; turn
 		const text = typeof content === "string" ? content : Array.isArray(content) ? content.map((part: { text?: string }) => part?.text ?? "").join(" ") : "";
 		const turnSession = session?.getSessionId?.() ?? "";
 		const since = entry.timestamp === undefined ? NaN : new Date(entry.timestamp).getTime();
-		return { turn: `${turnSession}:${entry.id ?? index}`, turnSession, prompt: promptLine(text) || undefined, since: Number.isNaN(since) ? undefined : since };
+		return { turn: `${turnSession}:${entry.id ?? index}`, turnSession, prompt: promptLine(text, promptLimit) || undefined, since: Number.isNaN(since) ? undefined : since };
 	}
 	return {};
 }
