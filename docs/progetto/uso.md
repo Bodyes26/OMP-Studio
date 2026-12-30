@@ -69,3 +69,5 @@ In «Tutti i rami» fai clic destro su una riga per gestire il ramo senza aprirl
 CMP-089 — Le immagini inserite nel testo dal composer mantengono il badge anche salvando il messaggio come task e avviandolo dalla coda. Nei task precedenti senza posizione salvata le immagini restano sotto il testo. [sessione 01a2c6a6]
 
 RAM-042: dopo Unisci, leggi lo stato nella chat del ramo. Non serve premere di nuovo: Studio aspetta che main sia libera. Fuori dalla chat del ramo l’avviso di attesa usa la lingua del tuo Studio. [sessione 01a2c6c6]
+
+Tabelle in chat (GRA-026/027): nei tre punti trovi la griglia, il ritorno alla vista automatica, ricerca, copia Markdown o CSV e download CSV. Per confronti stretti vantaggi e limiti rimangono insieme. Per riconoscere una tabella dubbia Studio può inviare le intestazioni e un estratto delle prime tre righe al modello del ruolo @smol, mai ad Apple Intelligence. In Solo locale usa solo le regole. [sessione 01a2c6a6]
