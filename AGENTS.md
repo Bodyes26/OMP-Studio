@@ -89,8 +89,8 @@ Il working tree contiene **spesso modifiche non committate dell'utente**. Regole
   senza richiesta esplicita su nessun ramo. Fuori dalla pubblicazione, mai
   `git add -A`/`git commit -a`: elenca i percorsi esatti (`git add <file1> <file2>`).
   **Eccezione — pubblicazione (Nightly o stabile)**: il commit include **tutte** le
-  modifiche presenti nel working tree, comprese quelle parcheggiate da lavori
-  precedenti (anche di altre chat), non solo il lavoro corrente. Vedi §3.
+  modifiche ancora presenti nel working tree, anche di lavori precedenti o di altre
+  chat, non solo il lavoro corrente. Vedi §3.
 - A fine lavoro mostra `git status --short` e `git diff --stat` dei soli file toccati,
   così la modifica è ispezionabile.
 
@@ -102,7 +102,7 @@ e nei worktree, e anche per modifiche di sola documentazione o tooling.
 - **Qualunque ramo diverso da `main`: sempre commit e push sul ramo corrente, senza
   chiedere conferma.** Dopo le verifiche mirate e il changelog quando dovuto, committa
   solo le modifiche del lavoro svolto e inviale al ramo remoto omonimo (al primo push:
-  `git push -u origin <ramo>`). Non proporre Nightly, stabile o parcheggio. Nessuna
+  `git push -u origin <ramo>`). Non proporre le opzioni A–D del punto 3. Nessuna
   build, pubblicazione, modifica di versione o tag. Non fare merge e non inviare
   modifiche a `main`: a lavoro concluso sarà Studio a proporre all’utente il merge
   su `main`. Se il push fallisce, segnala il problema senza forzarlo.
@@ -133,15 +133,21 @@ delle due è vuota o se la versione esiste già in uno dei due file.
 3. **Solo su `main`: chiedi all'utente cosa pubblicare usando sempre il tool `ask`** (MAI solo come testo in chat), proponendo le opzioni nell'ordine:
    - **A — Pubblica Nightly (predefinita)** (`data-recommended`): non cambia la versione stabile e
      lascia il changelog in `[Unreleased]`. L'agente committa **tutte** le
-     modifiche del working tree (lavoro corrente e lavori parcheggiati prima),
+     modifiche del working tree (lavoro corrente e lavori mai committati),
      esegue il push su `main`, esegue `npm run nightly` (build locale
      rapida per l'OS in uso) e verifica la prerelease `nightly` con installer e
      `nightly.json`.
    - **B — Rilascia stabile ora**: bump della versione indicata (per un fix:
      patch, es. `1.1.0 → 1.1.1`). L'agente esegue autonomamente bump, commit di
-     tutte le modifiche (parcheggiate incluse), tag annotato, push e verifica
+     tutte le modifiche rimaste nel working tree, tag annotato, push e verifica
      degli installer pubblicati.
-   - **C — Parcheggia**: resta in `[Unreleased]`, senza commit o pubblicazione.
+   - **C — Commit e push senza build**: il lavoro resta in `[Unreleased]` e uscirà con la
+     prossima Nightly o stabile. L'agente crea un commit dedicato con le sole modifiche di
+     questo lavoro, voci dei due changelog comprese, ed esegue il push su `main`. Nessuna
+     build, pubblicazione, modifica di versione o tag. Il messaggio dice cosa cambia, con
+     gli ID dei requisiti: serve a ricostruire il changelog alla pubblicazione. Se un file
+     contiene anche modifiche di altri lavori (spesso i changelog), committa solo le
+     proprie righe. Se il push fallisce, segnala il problema senza forzarlo.
    - **D — Versione stabile specifica**: l'utente indica il numero (o tramite opzione libera del tool `ask`); alla
      conferma l'agente esegue l'intera pipeline fino alla verifica degli
      installer pubblicati.
@@ -151,7 +157,7 @@ delle due è vuota o se la versione esiste già in uno dei due file.
    Includi sempre la bozza della voce di
    changelog e l'indicazione che Nightly non chiude `[Unreleased]`.
 4. **Solo su `main`:** non fare mai commit, push o bump senza risposta esplicita. Se l'utente non
-   risponde, il lavoro resta parcheggiato.
+   risponde, il lavoro resta nel working tree e in `[Unreleased]`, senza commit.
 ### Criteri di numerazione delle versioni stabili
 
 | Tipo di lavoro | Bump |
@@ -171,8 +177,8 @@ contiene comandi, preflight e verifica degli installer per Nightly e stabile. No
 leggerlo per gli altri lavori. Valgono sempre queste regole:
 
 - Si pubblica solo dopo la risposta esplicita dell'utente (§2).
-- Nightly e stabile includono **tutte** le modifiche del working tree, parcheggiate
-  comprese. Controlla `git status --short` senza filtri ed escludi solo file estranei al
+- Nightly e stabile includono i lavori già su `main` (opzione C) e **tutte** le modifiche
+  del working tree. Controlla `git status --short` senza filtri ed escludi solo file estranei al
   progetto (segreti, dump, temporanei); nel dubbio chiedi con `ask`.
 - La Nightly non cambia i file di versione e non chiude `[Unreleased]`.
 - Prima del commit esegui solo `npm run verify:nightly -- --quick`: i gate completi li esegue

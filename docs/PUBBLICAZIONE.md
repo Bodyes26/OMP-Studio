@@ -29,11 +29,14 @@ blocca** (NLC-013): nessuno aspetta il suo run e un errore si recupera alla Nigh
 Il PC collegato compila Windows solo con `--remote` o se GitHub non accetta il run.
 Lanciata dal PC, la Nightly segue ancora il percorso in serie, più lento.
 
-**La build contiene tutto il lavoro parcheggiato.** Scegliere Nightly alla fine di un
-lavoro significa pubblicare lo stato completo del working tree: ogni modifica
-parcheggiata in precedenza (opzione C, anche da altre chat) entra nello stesso
-commit, push e build, insieme al lavoro corrente. Prima del commit:
+**La build contiene tutto il lavoro in attesa.** I lavori chiusi con l'opzione C («Commit e
+push senza build») sono già su `main`, ciascuno con il suo commit. Le modifiche ancora nel
+working tree, anche di altre chat, entrano nel commit di pubblicazione insieme al lavoro
+corrente; se il working tree è pulito quel commit non serve. Prima di pubblicare:
 
+- `git log --no-merges --oneline <ultima pubblicazione>..HEAD` per l'elenco dei lavori già
+  committati: per la Nightly parti dal commit indicato nel `nightly.json` pubblicato, per la
+  stabile dall'ultimo tag `v*`;
 - `git status --short` (senza filtro di percorso) per vedere tutto ciò che entra;
 - `npm run verify:nightly -- --quick`: versioni, spazi, icone, catalogo e setup di omp in
   pochi secondi. **Non eseguire prima il preflight completo**: la pubblicazione ripete
@@ -42,7 +45,8 @@ commit, push e build, insieme al lavoro corrente. Prima del commit:
   Se fallisce il catalogo o l'impronta del setup di omp consulta `docs/COMMANDS.md`
   (§ 3 e § 6); se fallisce un altro gate correggi la causa, senza cancellare test
   o forzare prove verdi.
-- controlla che ogni voce di `[Unreleased]` corrisponda a codice presente e viceversa;
+- controlla che ogni voce di `[Unreleased]` corrisponda a codice presente e viceversa,
+  confrontandola con i commit elencati sopra;
 - escludi solo file estranei al progetto (segreti, dump, file temporanei come
   `.release-notes.md`): se un file ha dubbia natura, chiedi con `ask` prima di committare.
 - il messaggio di commit riassume tutti i lavori inclusi, non solo l'ultimo.
@@ -53,7 +57,7 @@ Il comando non committa e non pubblica. Il diario reale e le sessioni personali
 non sono input dei test: si verifica la funzione Diario con fixture isolate.
 
 ```bash
-# 1. Commit di tutte le modifiche del working tree (lavori parcheggiati inclusi)
+# 1. Commit di tutte le modifiche rimaste nel working tree (salta se è pulito)
 git status --short
 git add -A
 git commit -m "riepilogo di tutti i lavori inclusi"
@@ -89,8 +93,8 @@ node scripts/release.mjs --notes    # note bilingui dell'ultima versione rilasci
 ```
 
 Quando l'utente richiede o conferma il rilascio, l'agente esegue la pipeline. Come per
-la Nightly, il rilascio include **tutte** le modifiche del working tree, parcheggiate
-comprese. Prima del bump basta `npm run verify:nightly -- --quick` (rimando a
+la Nightly, il rilascio include i lavori già su `main` e **tutte** le modifiche del working
+tree. Prima del bump basta `npm run verify:nightly -- --quick` (rimando a
 `docs/COMMANDS.md` se fallisce il catalogo o l'impronta del setup di omp): tutti i gate
 li esegue `release:macos`, senza riusare quelli della Nightly:
 ```bash
