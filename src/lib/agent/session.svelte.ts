@@ -7410,9 +7410,11 @@ export class AgentSession {
 			}
 		}
 
+		const knownSubagents: string[] = [];
 		for (let i = 0; i < this.subagents.length; i++) {
 			const sub = this.subagents[i];
 			if (sub.status === 'running' || sub.status === 'pending') {
+				if (sub.id) knownSubagents.push(sub.id);
 				this.subagents[i] = { ...sub, status: 'aborted' };
 			}
 		}
@@ -7459,7 +7461,38 @@ export class AgentSession {
 			this.restoreQueueToComposer([...restored.steering, ...restored.followUp]);
 		} catch (error) {
 			console.warn('Invio comando abort:', error);
+		} finally {
+			// Dopo l'abort, non prima: un subagente annullato a turno vivo
+			// consegna il suo esito al principale e lo fa ripartire.
+			await this.cancelRunningSubagents(knownSubagents);
 		}
+	}
+
+	/**
+	 * L'abort di omp ferma solo il turno principale: i subagenti continuano a
+	 * scrivere, e `isSettled` torna vero lo stesso (VSUB-024). L'elenco lo da'
+	 * omp, che conosce anche quelli mai visti da questa finestra; quello locale
+	 * serve solo se la lettura fallisce.
+	 */
+	private async cancelRunningSubagents(known: string[]): Promise<void> {
+		if (this.exited || !this.client.isOpen) return;
+		const ids = await this.runningSubagentIds().catch(() => known);
+		await Promise.all(ids.map(async (subagentId) => {
+			try {
+				await this.client.send<CancelSubagentResult>({ type: 'cancel_subagent', subagentId });
+			} catch (error) {
+				this.pushNotice('error', messages.subagent_notice_cancel_failed({ id: subagentId, error: this.reason(error) }), 'subagent');
+			}
+		}));
+	}
+
+	/** Subagenti ancora al lavoro secondo omp, non secondo lo stato di questa finestra. */
+	async runningSubagentIds(): Promise<string[]> {
+		const data = await this.client.send<{ subagents?: unknown[] }>({ type: 'get_subagents' });
+		return (data?.subagents ?? []).flatMap((raw) => {
+			const sub = normalizeSubagentSnapshot(raw);
+			return sub?.id && (sub.status === 'running' || sub.status === 'pending') ? [sub.id] : [];
+		});
 	}
 
 	/**

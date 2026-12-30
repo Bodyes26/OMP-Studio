@@ -9,8 +9,9 @@
  * - chat ferma: si sposta come in R-MI-14, ma prima Studio allinea da solo i
  *   commit delle due copie (fast-forward e, se divergono senza conflitto,
  *   l'unione di R-MI-61) e si ferma soltanto davanti a un conflitto vero;
- * - agente al lavoro o domanda in attesa: lo spostamento si prenota sotto il
- *   composer e parte da se' a turno finito, con «Annulla».
+ * - agente (o subagenti) al lavoro o domanda in attesa: la scheda propone
+ *   subito di interrompere, spostare e riprendere di la' (R-MI-101); se non si
+ *   sceglie, lo spostamento parte da se' a lavoro finito, con «Annulla».
  *
  * Le modifiche non committate seguono il cambio senza chiedere (R-MI-63): un
  * avviso con «Annulla» le riporta indietro con lo stesso procedimento.
@@ -70,6 +71,8 @@ export interface SessionMoveResume {
 	sessionId: string;
 	lane: LaneId;
 	model: string | null;
+	/** Il lavoro e' stato interrotto per spostarlo: all'arrivo riparte (R-MI-101). */
+	continueWork: boolean;
 }
 
 /**
@@ -236,7 +239,8 @@ export type MoveBlock =
 	| { reason: 'conflict'; machine: string; files: string[]; projectId: ProjectId }
 	| { reason: 'align'; machine: string; detail: string }
 	| { reason: 'offline'; machine: string }
-	| { reason: 'model'; machine: string; model: string };
+	| { reason: 'model'; machine: string; model: string }
+	| { reason: 'stop'; machine: string };
 
 export interface MoveDecisionRequest {
 	id: number;
@@ -254,6 +258,10 @@ export interface MoveDecisionRequest {
 	block: MoveBlock | null;
 	/** Da quando si aspetta un blocco che si libera da solo (ms epoch). */
 	waitingSince: number | null;
+	/** «Interrompi e continua»: solo se a lavorare e' questa chat, non un'altra. */
+	interrupt: 'available' | 'stopping' | null;
+	/** Perche' l'interruzione chiesta non e' andata avanti. */
+	interruptBlock: MoveBlock | null;
 	/** Passi gia' avviati: vuoto finche' si decide. */
 	steps: MoveDecisionStep[];
 	/** `ask` = si decide o si aspetta; `running` = i passi girano. */
@@ -267,6 +275,11 @@ interface MoveDecisionEntry {
 	request: MoveDecisionRequest;
 	/** Sessione che ha chiesto lo spostamento: se la corsia ne riprende un'altra la scheda sparisce. */
 	sessionId: string;
+	from: Project;
+	to: Project;
+	session: AgentSession;
+	/** Il lavoro e' stato interrotto per spostarlo: all'arrivo riparte. */
+	continueWork: boolean;
 	/** Risposta attesa dal flusso. */
 	answer: ((answer: MoveAnswer) => void) | null;
 	/** «Annulla» arrivato mentre il flusso aspetta un blocco che si libera. */
@@ -299,8 +312,12 @@ export function moveDecisionFor(sessionKey: string): MoveDecisionRequest | null 
 	return entry.request;
 }
 
-function openDecision(request: MoveDecisionRequest, sessionId: string): MoveDecisionEntry {
-	const entry: MoveDecisionEntry = { request, sessionId, answer: null, cancelled: false };
+function openDecision(
+	request: MoveDecisionRequest, from: Project, to: Project, session: AgentSession, continueWork = false
+): MoveDecisionEntry {
+	const entry: MoveDecisionEntry = {
+		request, sessionId: session.sessionId ?? '', from, to, session, continueWork, answer: null, cancelled: false
+	};
 	decisions.set(request.sessionKey, entry);
 	decisionById.set(request.id, entry);
 	for (const listener of decisionListeners) listener();
@@ -380,6 +397,37 @@ export function cancelMoveDecision(id: number): void {
 	entry.cancelled = true;
 	answerMoveDecision(id, { kind: 'cancel' });
 	cancelMachineSwitch(key);
+}
+
+/**
+ * «Interrompi e continua» (R-MI-101): ferma agente e subagenti di questa chat;
+ * l'attesa gia' in corso vede la chat ferma e fa partire lo spostamento. La
+ * destinazione si controlla prima: fermare il lavoro per una macchina spenta
+ * lo lascerebbe fermo e basta.
+ */
+export async function interruptAndMove(id: number): Promise<void> {
+	const entry = decisionById.get(id);
+	if (!entry || entry.request.interrupt !== 'available') return;
+	const { from, to, session } = entry;
+	updateDecision(entry, { interrupt: 'stopping', interruptBlock: null });
+	let failure: MoveBlock | null;
+	try {
+		failure = (await readMovePlan(from, to, session)).block;
+		if (entry.cancelled) return;
+		// Se nel frattempo ha finito da solo non c'e' nulla da riprendere.
+		if (!failure && (chatWorking(session) || session.pendingUi)) {
+			entry.continueWork = true;
+			studioLog.info('session', `spostamento verso ${entry.request.toMachine}: lavoro interrotto su richiesta`);
+			await session.abort();
+			if ((await session.runningSubagentIds()).length > 0) {
+				failure = { reason: 'stop', machine: entry.request.fromMachine };
+			}
+		}
+	} catch (error) {
+		studioLog.warn('session', `interruzione per lo spostamento non riuscita: ${String(error)}`);
+		failure = { reason: 'stop', machine: entry.request.fromMachine };
+	}
+	updateDecision(entry, { interrupt: failure ? 'available' : null, interruptBlock: failure });
 }
 
 /**
@@ -469,6 +517,10 @@ export function noteMoveOutcome(sessionKey: string, outcome: MoveOutcomeInput): 
 	const existing = list.find((row) => row.key === outcome.key);
 	const row: MoveOutcome = { id: existing?.id ?? ++outcomeSeq, actions: [], ...outcome };
 	moveOutcomes.set(sessionKey, existing ? list.map((item) => (item.key === outcome.key ? row : item)) : [...list, row]);
+	// La riga vive in memoria: dopo un riavvio il motivo resta solo qui.
+	studioLog[outcome.tone === 'info' ? 'info' : 'warn'](
+		'session', `spostamento ${outcome.key} (${sessionKey}): ${outcome.title}${outcome.body ? ` — ${outcome.body}` : ''}`
+	);
 	for (const listener of outcomeListeners) listener();
 }
 
@@ -549,12 +601,19 @@ function isLaneMove(from: Project): boolean {
 	return from.lane.laneId !== MAIN_LANE_ID && Boolean(from.lane.branch);
 }
 
+/**
+ * Questa chat lavora ancora. `backgroundPending` copre i subagenti rimasti
+ * attivi dopo che il principale ha ceduto il turno: scrivono nella cartella,
+ * e a meta' lavoro non si sposta nulla.
+ */
+function chatWorking(session: AgentSession): boolean {
+	return session.isStreaming || session.agentState === 'working' || session.settle.running || session.backgroundPending;
+}
+
 function decision(from: Project, to: Project, session: AgentSession) {
 	return decideSwitch({
 		empty: false,
-		// `settle.running`: il turno e' finito ma un job in background lavora
-		// ancora, e a meta' lavoro non si sposta nulla.
-		working: session.isStreaming || session.agentState === 'working' || session.settle.running,
+		working: chatWorking(session),
 		question: Boolean(session.pendingUi),
 		from: folderState(from, session.cwd),
 		// Una corsia arriva come branch nuova: la' non c'e' lavoro da rispettare.
@@ -754,9 +813,12 @@ const IDLE_POLL_MS = 800;
  * sessione gia' offre) e poi l'eventuale domanda rimasta aperta, che non ha
  * un turno da attendere e va ricontrollata a intervalli.
  */
-async function waitForTurnEnd(session: AgentSession, cancelled: () => boolean): Promise<boolean> {
+async function waitForTurnEnd(session: AgentSession, entry: MoveDecisionEntry, cancelled: () => boolean): Promise<boolean> {
 	while (!cancelled()) {
-		if (!session.isStreaming && !session.pendingUi && !session.isCompacting && !session.settle.running) return true;
+		// Durante un'interruzione il principale risulta fermo prima dei suoi
+		// subagenti: si aspetta che siano fermi tutti.
+		if (entry.request.interrupt !== 'stopping' && !session.isStreaming && !session.pendingUi && !session.isCompacting
+			&& !session.settle.running && !session.backgroundPending) return true;
 		if (session.isStreaming) {
 			await session.waitForIdle(60_000);
 			continue;
@@ -1019,20 +1081,29 @@ async function waitUnblocked(run: MoveRun): Promise<SwitchResult | null> {
 	for (;;) {
 		if (entry.cancelled) return 'cancelled';
 		const state = decision(from, to, session);
-		if (!isBlocked(state)) {
-			updateDecision(entry, { block: null, waitingSince: null });
+		if (state === 'move') {
+			updateDecision(entry, { block: null, waitingSince: null, interrupt: null });
 			return null;
 		}
-		const block = blockedCard(state, from, to, session);
-		updateDecision(entry, { block, waitingSince: state.blocked === 'agent' || state.blocked === 'question' ? Date.now() : null });
-		if (block.reason === 'agent' || block.reason === 'question') {
-			if (!await waitUntilFree(entry, () => !isBlocked(decision(from, to, session)))) return 'cancelled';
+		// `defer`: e' ripartita proprio questa chat, per esempio per il
+		// risultato di un subagente arrivato dopo la decisione.
+		const own = !isBlocked(state);
+		const block = own ? ownBlock(from, session) : blockedCard(state, from, to, session);
+		const waits = block.reason === 'agent' || block.reason === 'question';
+		updateDecision(entry, { block, waitingSince: waits ? Date.now() : null, interrupt: own ? 'available' : null });
+		if (waits) {
+			if (!await waitUntilFree(entry, () => entry.request.interrupt !== 'stopping' && decision(from, to, session) === 'move')) return 'cancelled';
 			continue;
 		}
 		const answer = await waitForMoveAnswer(entry);
 		if (answer.kind === 'cancel') return 'cancelled';
 		run.model = answer.model ?? run.model;
 	}
+}
+
+/** Il blocco di una chat che lavora o aspetta una risposta lei stessa. */
+function ownBlock(from: Project, session: AgentSession): MoveBlock {
+	return { reason: session.pendingUi ? 'question' : 'agent', machine: machineName(from.machineId), detail: session.cwd };
 }
 
 /**
@@ -1144,7 +1215,7 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 					tone: 'error',
 					title: m.move_outcome_failed_title(),
 					body: m.copies_move_failed({ from: machineName(source), error: String(error) }),
-					actions: [retryMoveAction(from, to, session, resume)]
+					actions: [retryMoveAction(from, to, session, resume, entry.continueWork)]
 				});
 				return 'blocked';
 			}
@@ -1184,7 +1255,7 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 					tone: 'error',
 					title: m.move_outcome_failed_title(),
 					body: moveErrorText(error),
-					actions: [retryMoveAction(from, to, session, resume)]
+					actions: [retryMoveAction(from, to, session, resume, entry.continueWork)]
 				});
 				return;
 			}
@@ -1205,7 +1276,7 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 					tone: 'info',
 					title: m.move_outcome_rolled_title(),
 					body: m.copies_move_rolled_back({ machine: machineName(source), error: moveErrorText(error) }),
-					actions: [retryMoveAction(from, to, session, resume)]
+					actions: [retryMoveAction(from, to, session, resume, entry.continueWork)]
 				}
 				: {
 					key: 'move-stranded',
@@ -1218,7 +1289,7 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 							run: () => openGitOn(to.id),
 							primary: true
 						},
-						retryMoveAction(from, to, session, resume)
+						retryMoveAction(from, to, session, resume, entry.continueWork)
 					]
 				});
 		};
@@ -1266,7 +1337,7 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 		}
 		setMoveStep(entry, 'resume', 'active');
 		try {
-			await resume({ sessionId, lane: targetLane, model });
+			await resume({ sessionId, lane: targetLane, model, continueWork: entry.continueWork });
 		} catch {
 			// La chat è arrivata e non si riapre qui: resta lì e si riprova
 			// senza un secondo export (S11-S2). La riga vive nella chat di
@@ -1303,7 +1374,7 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 			tone: 'error',
 			title: m.move_outcome_failed_title(),
 			body: moveErrorText(error),
-			actions: [retryMoveAction(from, to, session, resume)]
+			actions: [retryMoveAction(from, to, session, resume, entry.continueWork)]
 		});
 		return 'blocked';
 	} finally {
@@ -1318,9 +1389,10 @@ function retryMoveAction(
 	from: Project,
 	to: Project,
 	session: AgentSession,
-	resume: (result: SessionMoveResume) => Promise<void>
+	resume: (result: SessionMoveResume) => Promise<void>,
+	continueWork: boolean
 ): MoveOutcomeAction {
-	return { label: m.move_outcome_retry(), run: () => continueSessionOn(from, to, session, resume) };
+	return { label: m.move_outcome_retry(), run: () => continueSessionOn(from, to, session, resume, continueWork) };
 }
 
 /** Lo spostamento si prenota e parte da solo a turno finito (R-MI-62). */
@@ -1329,7 +1401,8 @@ function deferSwitch(
 	to: Project,
 	session: AgentSession,
 	sessionKey: string,
-	resume: (result: SessionMoveResume) => Promise<void>
+	resume: (result: SessionMoveResume) => Promise<void>,
+	continueWork: boolean
 ): void {
 	// La scheda prende il posto del composer con l'attesa gia' in corso: il
 	// timer si vede e «Annulla attesa» ferma la prenotazione (COM-007).
@@ -1342,11 +1415,13 @@ function deferSwitch(
 		toProjectId: to.id,
 		files: 0,
 		model: null,
-		block: { reason: session.pendingUi ? 'question' : 'agent', machine: machineName(from.machineId), detail: session.cwd },
+		block: ownBlock(from, session),
 		waitingSince: Date.now(),
+		interrupt: 'available',
+		interruptBlock: null,
 		steps: [],
 		phase: 'ask'
-	}, session.sessionId ?? '');
+	}, from, to, session, continueWork);
 	const deferred: DeferredSwitch = { cancelled: false, sessionId: session.sessionId ?? '' };
 	const noticeId = ++noticeSeq;
 	pendingSwitches.set(sessionKey, deferred);
@@ -1355,7 +1430,7 @@ function deferSwitch(
 	// intanto mostra gia' che l'attesa e' in corso.
 	void filesInFlight(from, session).then((files) => updateDecision(entry, { files }));
 	void (async () => {
-		if (!await waitForTurnEnd(session, () => deferred.cancelled || entry.cancelled)) {
+		if (!await waitForTurnEnd(session, entry, () => deferred.cancelled || entry.cancelled)) {
 			closeDecision(entry);
 			return;
 		}
@@ -1369,8 +1444,8 @@ function deferSwitch(
 			closeDecision(entry);
 			return;
 		}
-		updateDecision(entry, { block: null, waitingSince: null });
-		await planAndRun(from, to, session, sessionKey, resume, entry, true);
+		updateDecision(entry, { block: null, waitingSince: null, interrupt: null });
+		await planAndRun(from, to, session, sessionKey, resume, continueWork, entry, true);
 	})();
 }
 
@@ -1399,6 +1474,7 @@ async function planAndRun(
 	session: AgentSession,
 	sessionKey: string,
 	resume: (result: SessionMoveResume) => Promise<void>,
+	continueWork: boolean,
 	existing?: MoveDecisionEntry,
 	autoStart = false
 ): Promise<SwitchResult> {
@@ -1418,9 +1494,11 @@ async function planAndRun(
 		model: plan.model,
 		block: initialBlock,
 		waitingSince: null,
+		interrupt: null,
+		interruptBlock: null,
 		steps: [],
 		phase: 'ask'
-	}, session.sessionId ?? '');
+	}, from, to, session, continueWork);
 	if (existing) {
 		updateDecision(entry, { files: plan.files, model: plan.model, block: initialBlock, waitingSince: null });
 		if (entry.cancelled) return cancelledMove(entry);
@@ -1539,7 +1617,9 @@ export async function continueSessionOn(
 	from: Project,
 	to: Project,
 	session: AgentSession | undefined,
-	resume: (result: SessionMoveResume) => Promise<void>
+	resume: (result: SessionMoveResume) => Promise<void>,
+	/** Un tentativo precedente ha gia' interrotto il lavoro: all'arrivo riparte. */
+	continueWork = false
 ): Promise<SwitchResult> {
 	if (!from.canonicalProjectPath || !to.canonicalProjectPath || from.lane.kind === 'lab') return 'blocked';
 	const sessionKey = session?.sessionKey ?? laneSessionKey(from.id, from.lane.laneId);
@@ -1556,9 +1636,9 @@ export async function continueSessionOn(
 	const active = session!;
 	const result = decision(from, to, active);
 	if (result === 'defer') {
-		deferSwitch(from, to, active, sessionKey, resume);
+		deferSwitch(from, to, active, sessionKey, resume, continueWork);
 		return 'deferred';
 	}
 	// Blocchi e rifiuti non aprono finestre: sono stati della scheda (COM-007).
-	return planAndRun(from, to, active, sessionKey, resume);
+	return planAndRun(from, to, active, sessionKey, resume, continueWork);
 }

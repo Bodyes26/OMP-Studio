@@ -77,6 +77,8 @@ Citazioni dell'utente dalla discussione del 2026-11-12:
 
 - **F41 — Toast dei commit solo nel progetto (2026-12-30):** «toast del commit da macbook air mi è arrivato mentre ero su un progetto solo sul windows […] deve vedersi solo se sono nel progetto studio non fuori».
 
+- **F42 — Interrompere per trasferire (2026-12-30):** «se voglio trasferire una chat se l'agente (o subagenti) sono a lavoro dovrebbe propormi subito di interrompere, fare il passaggio e far ripartire se no sono bloccato»; dal task salvato lo stesso giorno: «di solito se chiedo il trasferimento c'è un motivo tipo che devo staccare questo pc e voglio che il lavoro continui dall'altra». Nasce da tre trasferimenti Windows → Mac falliti alle 16:57–17:00 con due subagenti ancora attivi dopo lo Stop.
+
 Le sei strade valutate sono illustrate in `proto/multi-istanza-strade.html` (locale, fuori da git): è materiale di discussione, non un'anteprima di interfaccia approvata. F16 autorizza l'implementazione diretta dell'interfaccia secondo le convenzioni di Studio, senza un'ulteriore approvazione su anteprima.
 
 ## Stato dei requisiti
@@ -183,6 +185,7 @@ Le sei strade valutate sono illustrate in `proto/multi-istanza-strade.html` (loc
 | R-MI-98 | 2 | Attivo, 2026-12-21 (S72) | Vassoio temporaneo tra macchine | Da verificare |
 | R-MI-99 | 2 | Attivo, 2026-12-21 (S74) | Compatibilità e diagnosi locale | Da verificare |
 | R-MI-100 | 2 | Attivo, 2026-12-21 (S75) | Ricollegamento reversibile | Da verificare |
+| R-MI-101 | 3 | Attivo, chiesto il 2026-12-30 (F42); precisa R-MI-62 | 2026-12-30: `interruptAndMove` in `sessionMove.ts`, scelta in `MoveDecisionCard.svelte`, ripresa in `resumeTransferredChat` | 2026-12-30: `test/session-move-safety.test.ts`; scenario reale a due macchine da provare |
 
 Nei testi che seguono **W** è la macchina da cui si guarda (nello scenario il PC Windows) e **M** quella che possiede il progetto (il Mac).
 
@@ -831,6 +834,17 @@ Dall'indicatore sotto il composer o con `Ctrl+Alt+↑/↓`: una chat vuota passa
 
 **Accettazione:** chat vuota su Windows, clic su Mac nell'indicatore: la chat successiva parte sul Mac senza dialoghi; chat ferma con la copia di partenza indietro di un commit: lo spostamento riesce; durante un turno il cambio si prenota e avviene a turno finito; «Annulla» lo toglie.
 **Errore da evitare:** «aspetta la fine del turno» con nessun agente al lavoro; spostamento a metà turno.
+
+**Precisazione del 2026-12-30 (F42):** l'attesa a fine turno resta, ma non è più l'unica strada: vedi R-MI-101. «Al lavoro» comprende i subagenti rimasti attivi dopo la fine del turno principale.
+
+## R-MI-101 — Interrompere, spostare e far ripartire
+
+**Fonti:** F42. Precisa R-MI-62 e COM-007.
+
+Se l'agente di questa chat o i suoi subagenti lavorano, o c'è una sua domanda in attesa, la scheda dello spostamento propone subito «Interrompi e continua su M»: controlla che M risponda, ferma agente e subagenti, sposta chat e modifiche e su M manda da sola la richiesta di riprendere. Chi non sceglie aspetta come in R-MI-62. Il motivo di uno spostamento fallito si scrive anche in `studio.log`.
+
+**Accettazione:** due subagenti al lavoro su Windows, «Interrompi e continua su Mac»: nessuno dei due continua su Windows, le modifiche arrivano sul Mac e l'agente riparte lì senza altri clic.
+**Errore da evitare:** agente fermato per una macchina spenta; modifiche portate via mentre un subagente scrive; ripartenza quando il lavoro era già finito.
 
 ## R-MI-63 — Le modifiche non committate seguono il cambio di macchina
 

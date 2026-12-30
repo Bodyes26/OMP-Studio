@@ -799,6 +799,33 @@ describe('Stop esplicito (S4-08, D2)', () => {
 		assert.equal(turnEnds, 0, 'un turno fermato dall’utente non deve chiudersi come normale');
 	});
 
+	it('lo Stop ferma anche i subagenti, compresi quelli mai visti dalla finestra (VSUB-024)', async () => {
+		const { session, client } = openSession('/tmp/stop-subagenti');
+		client.isOpen = true;
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached, 'la sessione deve insediarsi');
+		client.subagentsResponder = async () => ({
+			subagents: [
+				{ id: 'Alfa', status: 'running' },
+				{ id: 'Beta', status: 'completed' },
+				{ id: 'Gamma', status: 'pending' }
+			]
+		});
+		const order: string[] = [];
+		client.abortAndRestoreQueue = async () => {
+			order.push('abort');
+			return null;
+		};
+		const answer = client.send.bind(client);
+		client.send = async <T,>(command: { type: string; subagentId?: string }) => {
+			if (command.type === 'cancel_subagent') order.push(command.subagentId ?? '');
+			return answer<T>(command);
+		};
+		await session.abort();
+		assert.deepEqual(order, ['abort', 'Alfa', 'Gamma']);
+		await session.close();
+	});
+
 	it('lo Stop scarta il prompt in attesa dell’insediamento senza rimetterlo in coda', async () => {
 		const { session } = openSession('/tmp/stop-startup');
 		let requeued = 0;

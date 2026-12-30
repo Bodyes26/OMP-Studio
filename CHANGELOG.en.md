@@ -18,10 +18,12 @@ released: items are closed into a version via `npm run release -- <version>`.
 ### Changed
 
 - **Composer: Images work the same everywhere** — Companion, tasks and Remote handle images like the chat: a badge in the text, no thumbnails above. With several attachments you get the collection (CMP-091).
+- **Machines: Move a chat even while the agent works** — Choose "Stop and continue": agent and subagents stop, the chat and its changes move to the other machine and the work resumes there by itself. Or wait for it to finish, as before (R-MI-101).
 
 ### Fixed
 
 - **Git: Delete a branch whose folder is gone** — The branch is deleted even if its folder was already removed by hand. If Git refuses, you see why and the branch doesn't show up among closed ones (RAM-043).
+- **Agents: Stop also stops subagents** — They used to look stopped but kept working and changing files (VSUB-024).
 
 
 ## [2.0.2] - 2026-12-30

@@ -79,6 +79,7 @@ const {
 	cancelMoveDecision,
 	continueSessionOn,
 	dismissMoveOutcome,
+	interruptAndMove,
 	machineSwitchNotice,
 	moveDecisionFor,
 	moveOutcomesFor,
@@ -88,6 +89,7 @@ const {
 const { modelSettingsStore } = await import('../src/lib/stores/modelSettings.svelte.ts');
 const { registerEditorDirty, registerEditorSaveAll } = await import('../src/lib/editor/editorActivity.svelte.ts');
 const { BackendRouteError, updateLinkedMachines } = await import('../src/lib/backend/ipc.ts');
+const { linkStore } = await import('../src/lib/backend/link.svelte.ts');
 const { snapshotChanges } = await import('../src/lib/stores/copyMove.ts');
 const { createMainLane, canonicalProjectPath, projectId } = await import('../src/lib/types/lanes.ts');
 
@@ -1229,5 +1231,99 @@ describe('Giro delle copie occupato (F11-S5)', () => {
 		if (blocked?.block) cancelMoveDecision(blocked.id);
 
 		assert.equal(await running, 'moved', 'il giro occupato non ferma lo spostamento');
+	});
+});
+
+describe('Interrompi, sposta e riprendi (R-MI-101)', () => {
+	/** Una chat al lavoro: lo Stop la ferma, i subagenti restano finche' `left` non si svuota. */
+	function workingChat(over: Record<string, unknown> = {}) {
+		const chat = {
+			...(session() as Record<string, unknown>),
+			settle: { running: true, settled: false },
+			backgroundPending: false,
+			aborts: 0,
+			left: [] as string[],
+			async abort() {
+				chat.aborts++;
+				chat.settle = { running: false, settled: true };
+				chat.backgroundPending = false;
+				chat.pendingUi = null;
+			},
+			async runningSubagentIds() {
+				return chat.left;
+			},
+			...over
+		};
+		return chat;
+	}
+	async function pump(t: { mock: { timers: { tick(ms: number): void } } }, done: () => boolean) {
+		for (let step = 0; step < 60 && !done(); step++) {
+			await flush();
+			t.mock.timers.tick(1_000);
+		}
+		await flush();
+	}
+	async function begin(chat: unknown, resumed: { continueWork: boolean }[]) {
+		backend = standardBackend({ session_move_export: () => exported() });
+		const [source, dest] = projectStore.projects;
+		const result = await continueSessionOn(source, dest, chat as never, async (arrival) => void resumed.push(arrival));
+		assert.equal(result, 'deferred');
+		const card = moveDecisionFor('lane:source:main')!;
+		assert.equal(card.interrupt, 'available', 'la scelta si vede subito');
+		return card.id;
+	}
+
+	it('ferma il lavoro, sposta la chat e la fa ripartire', async (t) => {
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		const chat = workingChat();
+		const resumed: { continueWork: boolean }[] = [];
+		void interruptAndMove(await begin(chat, resumed));
+		await pump(t, () => resumed.length > 0);
+		assert.equal(chat.aborts, 1);
+		assert.equal(resumed[0]?.continueWork, true);
+	});
+
+	it('senza interrompere aspetta anche i subagenti, e poi non rilancia nulla', async (t) => {
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		const chat = workingChat({ settle: { running: false, settled: false }, backgroundPending: true });
+		const resumed: { continueWork: boolean }[] = [];
+		await begin(chat, resumed);
+		await pump(t, () => false);
+		assert.ok(!commands().includes('session_move_export'), 'con i subagenti attivi non parte');
+		chat.backgroundPending = false;
+		await pump(t, () => resumed.length > 0);
+		assert.equal(resumed[0]?.continueWork, false);
+		assert.equal(chat.aborts, 0);
+	});
+
+	it('un subagente che non si ferma blocca lo spostamento e lo dice', async (t) => {
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		const chat = workingChat({ left: ['Alfa'] });
+		// omp si dichiara fermo, ma la cartella e' ancora in uso.
+		const abort = chat.abort;
+		chat.abort = async () => { await abort(); chat.backgroundPending = true; };
+		const id = await begin(chat, []);
+		void interruptAndMove(id);
+		await pump(t, () => moveDecisionFor('lane:source:main')?.interruptBlock != null);
+		assert.equal(moveDecisionFor('lane:source:main')?.interruptBlock?.reason, 'stop');
+		assert.equal(moveDecisionFor('lane:source:main')?.interrupt, 'available', 'si puo riprovare');
+		assert.ok(!commands().includes('copy_wip_snapshot'));
+		cancelMoveDecision(id);
+	});
+
+	it('con la destinazione non raggiungibile non ferma l agente', async (t) => {
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		const chat = workingChat();
+		const id = await begin(chat, []);
+		// La configurazione letta prima e' ancora in cache: conta lo stato del collegamento.
+		projectStore.projects[1].machineId = 'pc-1';
+		const machineFor = linkStore.machineFor;
+		linkStore.machineFor = (() => ({ online: false })) as never;
+		t.after(() => { linkStore.machineFor = machineFor; });
+		void interruptAndMove(id);
+		await pump(t, () => moveDecisionFor('lane:source:main')?.interruptBlock != null);
+		assert.equal(moveDecisionFor('lane:source:main')?.interruptBlock?.reason, 'offline');
+		assert.equal(chat.aborts, 0);
+		cancelMoveDecision(id);
 	});
 });

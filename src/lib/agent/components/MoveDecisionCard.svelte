@@ -11,8 +11,10 @@
 	import {
 		answerMoveDecision,
 		cancelMoveDecision,
+		interruptAndMove,
 		openMoveBlockGit,
 		saveFilesAndContinue,
+		type MoveBlock,
 		type MoveDecisionRequest,
 		type MoveDecisionStepKey
 	} from '../sessionMove.ts';
@@ -85,19 +87,27 @@
 
 	// Libretto dei testi del blocco: la scheda compone la frase, il flusso
 	// pubblica solo il motivo e i dati che le servono.
-	function blockTexts() {
-		const block = decision.block;
+	function blockTexts(block: MoveBlock | null) {
 		if (!block) return null;
 		switch (block.reason) {
 			case 'agent':
-				return {
-					title: m.move_card_block_agent_title({ machine: block.machine }),
-					body: m.move_card_block_agent_body()
-				};
+				return decision.interrupt
+					? { title: m.move_card_own_work_title(), body: m.move_card_own_work_body({ machine: decision.toMachine }) }
+					: {
+						title: m.move_card_block_agent_title({ machine: block.machine }),
+						body: m.move_card_block_agent_body()
+					};
 			case 'question':
 				return {
 					title: m.move_card_block_question_title({ machine: block.machine }),
-					body: m.move_card_block_question_body()
+					body: decision.interrupt
+						? m.move_card_own_question_body({ machine: decision.toMachine })
+						: m.move_card_block_question_body()
+				};
+			case 'stop':
+				return {
+					title: m.move_card_stop_failed_title({ machine: block.machine }),
+					body: m.move_card_stop_failed_body()
 				};
 			case 'unsaved':
 				return {
@@ -123,7 +133,9 @@
 				return { title: m.move_card_block_align_title(), body: block.detail };
 		}
 	}
-	const texts = $derived(blockTexts());
+	const texts = $derived(blockTexts(decision.block));
+	const interruptTexts = $derived(blockTexts(decision.interruptBlock));
+	const stopping = $derived(decision.interrupt === 'stopping');
 	const unsaved = $derived(decision.block?.reason === 'unsaved' ? decision.block : null);
 	const files = $derived(unsaved?.files ?? []);
 	const saveError = $derived(unsaved?.error);
@@ -177,7 +189,8 @@
 		}
 		if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
 			event.preventDefault();
-			continueNow();
+			if (decision.interrupt) void interruptAndMove(decision.id);
+			else continueNow();
 		}
 	}
 </script>
@@ -237,10 +250,13 @@
 			{#if saveError}
 				<p class="mv-error font-mono">{m.move_card_save_error({ error: saveError })}</p>
 			{/if}
+			{#if interruptTexts}
+				<p class="mv-error">{interruptTexts.title}. {interruptTexts.body}</p>
+			{/if}
 			{#if waiting}
 				<div class="mv-wait">
 					<span class="mv-spin"></span>
-					<span>{m.move_card_waiting({ time: elapsedText })}</span>
+					<span>{stopping ? m.move_card_stopping() : m.move_card_waiting({ time: elapsedText })}</span>
 				</div>
 			{/if}
 		</div>
@@ -249,6 +265,11 @@
 				<button type="button" class="ui-button ui-button-ghost" onclick={cancelNow}>
 					{m.move_card_cancel_wait()}
 				</button>
+				{#if decision.interrupt}
+					<button type="button" class="ui-button ui-button-primary" disabled={stopping} onclick={() => void interruptAndMove(decision.id)}>
+						{m.move_card_interrupt({ machine: decision.toMachine })} <kbd class="ui-kbd">{IS_MAC ? '⌘+↵' : 'Ctrl+↵'}</kbd>
+					</button>
+				{/if}
 			{:else}
 				<button type="button" class="ui-button ui-button-ghost" onclick={cancelNow}>
 					{m.common_cancel()}

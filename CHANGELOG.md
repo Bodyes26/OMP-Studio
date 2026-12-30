@@ -18,10 +18,12 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ### Changed
 
 - **Composer: Immagini uguali ovunque** — Companion, task e Remote trattano le immagini come la chat: il badge nel testo, senza miniature sopra. Con più allegati si apre la raccolta (CMP-091).
+- **Macchine: Sposta una chat anche se l'agente lavora** — Scegli «Interrompi e continua»: agente e subagenti si fermano, chat e modifiche passano sull'altra macchina e il lavoro riprende lì da solo. Oppure aspetti che finisca, come prima (R-MI-101).
 
 ### Fixed
 
 - **Git: Elimina ramo con cartella sparita** — Il ramo si elimina anche se la sua cartella è già stata cancellata a mano. Se Git rifiuta, leggi il motivo e il ramo non compare tra quelli chiusi (RAM-043).
+- **Agenti: Lo Stop ferma anche i subagenti** — Prima sembravano fermi ma continuavano a lavorare e a modificare i file (VSUB-024).
 
 
 ## [2.0.2] - 2026-12-30

@@ -2237,7 +2237,7 @@
 	 * Attivare la copia di arrivo tocca a `continueSessionOn`: se lo spostamento
 	 * è prenotato o già in corso, qui non si anticipa nulla.
 	 */
-	async function resumeTransferredChat(fromId: string, project: Project, laneId: LaneRecord['laneId'], sessionId: string, model: string | null) {
+	async function resumeTransferredChat(fromId: string, project: Project, laneId: LaneRecord['laneId'], sessionId: string, model: string | null, continueWork: boolean) {
 		await laneOrchestrator.switchLane(project.id as ProjectId, laneId);
 		let target = projectStore.projects.find((copy) => copy.id === project.id);
 		if (target?.lane.surface === 'terminal') {
@@ -2252,6 +2252,9 @@
 		if (!await session.waitUntilReady(15_000) || session.sessionId !== sessionId) throw new Error(m.session_move_resume_failed());
 		// Il trasferimento termina anche in background, senza rubare il progetto scelto nel frattempo.
 		if (projectStore.activeId === fromId) projectStore.setActive(target.id);
+		// Lavoro interrotto per spostarlo (R-MI-101): riparte da solo. Un invio
+		// fallito lo dice la chat, che e' comunque arrivata.
+		if (continueWork) await session.prompt(m.session_move_continue_prompt(), [], 'steer', { skipEditorContext: true });
 	}
 
 	/**
@@ -2505,8 +2508,8 @@
 				return null;
 			}
 		}
-		const result = await continueSessionOn(from, to, registeredSessionFor(from), async ({ sessionId, lane, model }) => {
-			await resumeTransferredChat(from.id, to, lane, sessionId, model);
+		const result = await continueSessionOn(from, to, registeredSessionFor(from), async ({ sessionId, lane, model, continueWork }) => {
+			await resumeTransferredChat(from.id, to, lane, sessionId, model, continueWork);
 			window.dispatchEvent(new CustomEvent('studio-sessions-refresh', { detail: { projectPath: to.canonicalProjectPath, sessionId } }));
 		});
 		// Bloccato o annullato: la corsia resta dove l'utente la stava guardando.
