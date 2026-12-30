@@ -16997,6 +16997,86 @@ function withoutParts(html) {
   return out + html.slice(done);
 }
 
+// src/lib/design/navigation.ts
+var NAV_MESSAGE = "studio-design-nav";
+var SPACE_OWNERS = `${KEY_OWNERS}, a[href], audio, video`;
+var BOARD_SPACE_OWNERS = `${SPACE_OWNERS}, button, summary, [role="button"], [role="switch"], [role="checkbox"]`;
+function wheelFactor(deltaY, ctrlKey) {
+  const size = Math.abs(deltaY);
+  const step = ctrlKey ? Math.min(size * 0.01, 0.12) : 0.12 * (1 - Math.exp(-size / 40));
+  return Math.exp(-Math.sign(deltaY) * step);
+}
+function zoomKey(event) {
+  if (event.altKey || !(event.ctrlKey || event.metaKey)) return null;
+  if (event.key === "+" || event.key === "=" && !event.shiftKey) return "in";
+  if (event.key === "-") return "out";
+  return event.key === "0" ? "toggle" : null;
+}
+function navigationRuntime(factor2, command, owners, type) {
+  const send = (message) => window.parent.postMessage({ type, ...message }, "*");
+  window.addEventListener("wheel", (event) => {
+    if (event.defaultPrevented || !(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    send({ zoom: factor2(event.deltaY, event.ctrlKey), x: event.clientX, y: event.clientY });
+  }, { passive: false });
+  let pinch = 1;
+  window.addEventListener("gesturestart", (event) => {
+    pinch = 1;
+    event.preventDefault();
+  });
+  window.addEventListener("gesturechange", (raw) => {
+    const event = raw;
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    send({ zoom: event.scale / pinch, x: event.clientX, y: event.clientY });
+    pinch = event.scale;
+  });
+  window.addEventListener("keydown", (event) => {
+    const found = command(event);
+    if (!found) return;
+    event.preventDefault();
+    send({ command: found });
+  }, true);
+  let held = false;
+  const release = () => {
+    if (held) send({ grab: false });
+    held = false;
+  };
+  window.addEventListener("keydown", (event) => {
+    if (event.key !== " " || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    if (event.target instanceof Element && event.target.closest(owners)) return;
+    event.preventDefault();
+    if (!held) send({ grab: true });
+    held = true;
+  });
+  window.addEventListener("keyup", (event) => {
+    if (event.key === " ") release();
+  });
+  window.addEventListener("blur", release);
+  let last2 = null;
+  const middle = (event) => event.button === 1 && !event.defaultPrevented && !(event.target instanceof Element && event.target.closest("a[href]"));
+  window.addEventListener("mousedown", (event) => {
+    if (middle(event)) event.preventDefault();
+  });
+  window.addEventListener("pointerdown", (event) => {
+    if (!middle(event)) return;
+    last2 = { x: event.screenX, y: event.screenY };
+    document.documentElement.setPointerCapture(event.pointerId);
+  });
+  window.addEventListener("pointermove", (event) => {
+    if (!last2) return;
+    send({ panX: event.screenX - last2.x, panY: event.screenY - last2.y });
+    last2 = { x: event.screenX, y: event.screenY };
+  });
+  const stop = () => last2 = null;
+  window.addEventListener("pointerup", stop);
+  window.addEventListener("pointercancel", stop);
+}
+function navigationScript() {
+  const owners = JSON.stringify(BOARD_SPACE_OWNERS).replace(/</g, "\\u003c");
+  return `<script>(${inline(navigationRuntime)})(${inline(wheelFactor)},${inline(zoomKey)},${owners},${JSON.stringify(NAV_MESSAGE)});</script>`;
+}
+
 // src/lib/design/tokens.ts
 var STYLE_ELEMENT = /(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi;
 var ROOT_BLOCK = /(^|[};])((?:\s|\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/)*)(:root|html)(\s*)\{([^{}]*)\}/g;
@@ -17259,12 +17339,12 @@ function frameDocumentHtml(doc, nodeId) {
   const page = inlineNestedEmbeds(rendered, doc);
   return page.replace('<meta charset="utf-8">', `<meta charset="utf-8"><meta name="studio-design-frame" content="${width} ${height}">`);
 }
-function frameSource(doc, frameId, meta, values) {
+function frameSource(doc, frameId, meta, values, navigation = false) {
   const node = doc.nodes[frameId];
   if (node?.component !== "Embed") return frameDocumentHtml(doc, frameId);
   const size = `<meta name="studio-design-frame" content="${pxValue(node.styles.width) ?? FALLBACK.width} ${pxValue(node.styles.height) ?? FALLBACK.height}">`;
   const html = node.html ?? "";
-  const head = size + keysScript() + (meta?.options?.length ? optionsScript(meta.options, values) : "") + (hasPartMarkers(html) ? partsScript() : "");
+  const head = size + keysScript() + (navigation ? navigationScript() : "") + (meta?.options?.length ? optionsScript(meta.options, values) : "") + (hasPartMarkers(html) ? partsScript() : "");
   const cut = headStart(html);
   return html.slice(0, cut) + head + html.slice(cut);
 }
