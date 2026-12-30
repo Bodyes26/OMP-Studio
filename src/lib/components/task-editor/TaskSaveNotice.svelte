@@ -34,7 +34,8 @@
 			text: notice.absorbed
 				? m.home_merged_notice({ count: notice.absorbed.tasks.length })
 				: m.task_editor_undo_notice({ title: notice.saved.title || notice.saved.prompt.trim().split('\n', 1)[0].slice(0, 64) || m.task_editor_images_aria() }),
-			duration: NOTICE_MS.read,
+			// L'unione toglie task dalla coda: lascia piu' tempo per annullare.
+			duration: notice.absorbed ? NOTICE_MS.read : NOTICE_MS.brief,
 			actions: [{ label: m.home_row_undo(), run: undo, primary: true }],
 			onClose: () => (notice = null)
 		}];
