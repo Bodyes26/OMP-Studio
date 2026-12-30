@@ -17,6 +17,7 @@ export function buildRemoteSessionSnapshot(session: AgentSession): RemoteSession
 	const updatedAt = Math.max(session.activityLine?.at ?? 0, completion?.at ?? 0, firstUser?.messageTs ?? 0);
 	return {
 		id: session.sessionId,
+		turnStartedAt: session.turnStartedAt,
 		title: session.sessionName || (firstUser ? stripEditorContext(firstUser.content).trim().slice(0, 160) : null) || null,
 		updatedAt: updatedAt || null,
 		completion,

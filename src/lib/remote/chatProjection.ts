@@ -23,6 +23,8 @@ import { categorizeTool } from '#lib/agent/tools/categories.ts';
 import { artifactForToolEntry } from './artifacts';
 import { asRecord, resultText, str, recordList } from '#lib/agent/tools/types.ts';
 import { extractPhasesFromCall } from '#lib/agent/todoTrace.ts';
+import { buildAskHistory } from '#lib/agent/askHistory.ts';
+import { clampSentence, headsUpTextOf } from '#lib/agent/turnHeadsUp.ts';
 import { stripEditorContext } from '#lib/editor/editorContextParsing.ts';
 import { m } from '#lib/paraglide/messages.js';
 
@@ -125,6 +127,34 @@ function extractRemoteTodos(entry: ToolEntry): RemoteTodoItem[] | null {
 }
 
 /**
+ * Storico della domanda `ask` da mostrare in chat. Le immagini allegate non
+ * viaggiano nel messaggio: il riepilogo basta e il budget delle pagine resta
+ * leggero anche con risposte che portano molte immagini.
+ */
+function buildRemoteAsk(entry: ToolEntry): NonNullable<RemoteToolCall['ask']> {
+	const history = buildAskHistory(entry.args ?? {}, entry.result, entry.running);
+	return {
+		state: history.state,
+		answers: history.answers.map((answer) => ({
+			id: answer.id,
+			question: answer.question,
+			...(answer.header ? { header: answer.header } : {}),
+			kind: answer.kind,
+			choices: answer.choices,
+			...(answer.note ? { note: answer.note } : {}),
+			...(answer.clarification ? { clarification: answer.clarification } : {}),
+			images: []
+		})),
+		headline: history.headline,
+		extra: history.extra,
+		hasAnswer: history.hasAnswer,
+		clarificationOnly: history.clarificationOnly,
+		answerAvailable: history.answerAvailable,
+		expandable: history.expandable
+	};
+}
+
+/**
  * Costruisce l'oggetto `RemoteToolCall` per un'entry di tipo tool.
  */
 function buildRemoteToolCall(entry: ToolEntry): RemoteToolCall {
@@ -152,6 +182,8 @@ function buildRemoteToolCall(entry: ToolEntry): RemoteToolCall {
 
 	const todos = entry.toolName === 'todo' ? extractRemoteTodos(entry) : null;
 	const artifact = artifactForToolEntry(entry);
+	const ask = entry.toolName === 'ask' ? buildRemoteAsk(entry) : null;
+	const rawHeadsUp = headsUpTextOf(entry);
 
 	const now = Date.now();
 	const startedAt = typeof entry.startedAt === 'number' ? entry.startedAt : now;
@@ -171,7 +203,10 @@ function buildRemoteToolCall(entry: ToolEntry): RemoteToolCall {
 		diff,
 		output,
 		todos,
-		// Solo quando c'e': i tool senza anteprima non pagano un campo in piu' per messaggio.
+		// Solo quando ci sono: i tool senza anteprima non pagano campi in piu' per messaggio.
+		...(entry.toolCallId ? { toolCallId: entry.toolCallId } : {}),
+		...(ask ? { ask } : {}),
+		...(rawHeadsUp ? { headsup: clampSentence(rawHeadsUp) } : {}),
 		...(artifact ? { artifact } : {})
 	};
 }
@@ -273,6 +308,53 @@ export function entryToRemoteMessage(
 			id: durableId,
 			role: 'system',
 			text: (entry.message ?? '').slice(0, MAX_META_TEXT_CHARS),
+			toolName: null,
+			timestamp: null
+		};
+	}
+
+	if (entry.kind === 'retry') {
+		return {
+			id: durableId,
+			role: 'system',
+			text: (entry.message ?? '').slice(0, MAX_META_TEXT_CHARS),
+			toolName: null,
+			timestamp: null
+		};
+	}
+
+	if (entry.kind === 'irc') {
+		const text = `${entry.direction === 'out' ? '→ ' : ''}${entry.peer}: ${entry.body}`;
+		return {
+			id: durableId,
+			role: 'system',
+			text: text.slice(0, MAX_META_TEXT_CHARS),
+			toolName: null,
+			timestamp: null
+		};
+	}
+
+	if (entry.kind === 'subagent-result') {
+		const lines = entry.jobs
+			.map((job) => [job.label ?? job.agentId ?? job.jobId, job.statusKind].filter(Boolean).join(' · '))
+			.filter(Boolean);
+		if (lines.length === 0) return null;
+		return {
+			id: durableId,
+			role: 'system',
+			text: lines.join('\n').slice(0, MAX_META_TEXT_CHARS),
+			toolName: null,
+			timestamp: entry.at ?? null
+		};
+	}
+
+	if (entry.kind === 'ttsr') {
+		const text = entry.rules.join(' · ').trim();
+		if (!text) return null;
+		return {
+			id: durableId,
+			role: 'system',
+			text: text.slice(0, MAX_META_TEXT_CHARS),
 			toolName: null,
 			timestamp: null
 		};

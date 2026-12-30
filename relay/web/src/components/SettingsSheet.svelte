@@ -5,7 +5,20 @@
 -->
 <script lang="ts">
 	import type { DeviceListItem, HostSummary, CreateCodeResponse } from '../../../src/protocol.ts';
-	import { t } from '../i18n.ts';
+	import { getLanguage, setLanguage, t, type Language } from '../i18n.ts';
+	import { i18n as studioI18n } from '#lib/i18n/i18n.svelte.ts';
+	import CaptureSetting from './CaptureSetting.svelte';
+
+	function chooseLanguage(lang: Language) {
+		setLanguage(lang);
+		studioI18n.setPreference(lang);
+		try { localStorage.setItem('omp-remote-language', lang); } catch { /* Solo per la sessione. */ }
+		const url = new URL(location.href);
+		if (url.searchParams.has('lang')) {
+			url.searchParams.set('lang', lang);
+			history.replaceState(history.state, '', url);
+		}
+	}
 	import { formatHHMM } from '../schedule.ts';
 	import { connection } from '../connection.svelte.ts';
 	import { IconClose, IconPlus, IconLogout, IconTrash, IconLaptop, IconMachine, IconPhone, IconRefresh } from '../icons.ts';
@@ -155,19 +168,38 @@
 			</section>
 
 			<section class="settings-section">
-				<label class="appearance">
-					{t('appearance')}
-					<select class="ui-button ui-button-secondary" bind:value={appearance.mode}>
-						<option value="studio">Studio</option>
-						<option value="light">{t('appearanceLight')}</option>
-						<option value="dark">{t('appearanceDark')}</option>
-					</select>
-				</label>
+				{#each ['appearance', 'language'] as group}
+					{@const theme = group === 'appearance'}
+					{@const label = theme ? t('appearance') : t('language')}
+					<h3 class="section-title">{label}</h3>
+					<div class="appearance" role="group" aria-label={label}>
+						{#if theme}
+							{#each ['studio', 'dark', 'light'] as mode}
+								<button type="button" aria-pressed={appearance.mode === mode}
+									onclick={() => appearance.mode = mode as typeof appearance.mode}>
+									{mode === 'studio' ? 'Studio' : mode === 'dark' ? t('appearanceDark') : t('appearanceLight')}
+								</button>
+							{/each}
+						{:else}
+							<button type="button" aria-pressed={getLanguage() === 'it'} onclick={() => chooseLanguage('it')}>Italiano</button>
+							<button type="button" aria-pressed={getLanguage() === 'en'} onclick={() => chooseLanguage('en')}>English</button>
+						{/if}
+					</div>
+				{/each}
 			</section>
 
 			<section class="settings-section">
 				<PushNotificationToggle />
 			</section>
+
+			{#if connection.hosts.some(host => host.features.includes('phone_capture'))}
+				<section class="settings-section">
+					<h3 class="section-title">{t('chatMenuCapture')}</h3>
+					{#each connection.hosts.filter(host => host.features.includes('phone_capture')) as host (host.id)}
+						<CaptureSetting {host} />
+					{/each}
+				</section>
+			{/if}
 
 			<section class="settings-section">
 				<button
@@ -425,13 +457,23 @@
 
 	.appearance {
 		display: flex;
-		align-items: center;
-		justify-content: space-between;
+		background: var(--bg-sunken);
+		padding: 3px;
+		border-radius: 12px;
 	}
 
-	.appearance select {
+	.appearance button {
+		flex: 1;
 		min-height: 44px;
-		font-size: 16px;
+		color: var(--ink-muted);
+		background: transparent;
+		border: none;
+		border-radius: 9px;
+	}
+
+	.appearance button[aria-pressed='true'] {
+		background: var(--bg-overlay);
+		color: var(--ink);
 	}
 
 	.settings-section {

@@ -13,6 +13,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Added
 
+- **Remote: Design and history** — On your phone you can try boards, comment on a specific point, approve a version and resume a chat from history (R-REM-45, R-REM-47).
+
 - **Git: A new branch is an empty chat** — The + opens the normal chat right away: write and go. Branch and folder are created with your first message and Studio picks the name. From “Starts from main” you can change the base, open an existing branch or make it a prototype (RAM-029, RAM-030).
 - **Git: Merge into main in one click** — When the work is done the chat asks whether to merge. If main is working or waiting for your answer, Studio merges as soon as it can, before the next queued task and even with the window hidden (RAM-033, RAM-034).
 - **Git: Undo and restore branches** — “Undo” brings main, branch and folder back as they were. “All branches” keeps the recently closed ones for 30 days, merged or deleted, with their local files (RAM-036, RAM-037, RAM-038).
@@ -46,11 +48,13 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Chat: Warnings only when needed** — The warning at the end of a reply appears for a failed check left unresolved, a question that timed out, or something the agent flags. A check merely mentioned in a script or a search no longer triggers it (Gate R40).
 - **Notifications: New toasts** — Toasts and notices above the composer share one style and stack up: you see the latest, the others peek out behind it, and pointing at them opens them all. The dotted background shrinks with the time left, from 3 to 5 seconds. They also show above open windows (GRA-025).
 - **Remote: Only open branches** — On your phone, a project lists only the branches open in Studio, no longer the archived or closed ones (R-REM-40).
+- **Remote: Projects and new chat** — See active branches and questions at a glance, answer one question at a time above the composer and manage the project queue on its own screen (R-REM-41, R-REM-42, R-REM-43, R-REM-46).
 - **Machines: Fewer connection notices** — When your other computer drops or comes back while you aren't working on it, nothing appears. If it drops during work, only its chat says so after 30 seconds, and the notice goes away when it returns (R-MI-51, IMP-008).
 - **Companion: The outcome in one line** — Next to projects to read you see the beginning of the agent's reply instead of the end-of-turn warning. The summary on your phone does the same (CPN-008).
 
 ### Fixed
 
+- **Remote: Live steps** — While the agent works, you see the last five steps as in Studio, without the last line of the reply appearing twice (R-REM-44).
 - **Design: New version after an answer** — When you answer the agent’s question, even after reopening Studio, the first change to the boards creates a new version instead of updating the previous one (SD-017).
 - **Agents: Plan and /loop after /reload** — With omp 19.8.15 and later, `/reload` no longer takes away the agent's tool for submitting the plan, and a `/loop` run stays paused without sending another round (OMP-03).
 - **Models: Images in custom models** — Models you add to a provider and free models found by Studio are no longer marked “text only”: omp decides, or you choose next to each model. Switch the ones you had added by hand to “Images: auto”.

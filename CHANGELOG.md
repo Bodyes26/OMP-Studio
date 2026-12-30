@@ -13,6 +13,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Added
 
+- **Remote: Design e storico** — Dal telefono puoi provare le tavole, commentare un punto, approvare una versione e riprendere una chat dallo storico (R-REM-45, R-REM-47).
+
 - **Git: Un ramo nuovo è una chat vuota** — Il + apre subito la chat normale: scrivi e parti. Ramo e cartella nascono col primo messaggio e il nome lo sceglie Studio. Da «Parte da main» cambi base, apri un ramo esistente o ne fai un prototipo (RAM-029, RAM-030).
 - **Git: Unisci in main con un clic** — A lavoro finito la chat ti chiede se unire. Se main sta lavorando o aspetta una tua risposta, Studio unisce appena può, prima del prossimo task in coda e anche con la finestra nascosta (RAM-033, RAM-034).
 - **Git: Annulla e ripristina i rami** — «Annulla» riporta main, ramo e cartella com'erano. In «Tutti i rami» trovi per 30 giorni quelli chiusi di recente, uniti o eliminati, con i loro file locali (RAM-036, RAM-037, RAM-038).
@@ -46,11 +48,13 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Chat: Avvisi solo quando serve** — L'avviso a fine risposta compare per una verifica fallita e non risolta, una domanda scaduta o qualcosa che l'agente ti segnala. Una verifica solo citata in uno script o in una ricerca non lo fa più comparire (Gate R40).
 - **Notifiche: Nuovi toast** — Toast e avvisi sopra il composer hanno un solo stile e si impilano: vedi il più recente, gli altri spuntano dietro e col puntatore si apre tutto. Lo sfondo a puntini si ritira con il tempo che resta, da 3 a 5 secondi. Si vedono anche sopra le finestre aperte (GRA-025).
 - **Remote: Solo i rami aperti** — Sul telefono l'elenco di un progetto mostra solo i rami aperti in Studio, non più quelli archiviati o chiusi (R-REM-40).
+- **Remote: Progetti e nuova chat** — Vedi subito i rami attivi e le domande, rispondi un passo alla volta sopra il campo di scrittura e gestisci la coda del progetto in una schermata dedicata (R-REM-41, R-REM-42, R-REM-43, R-REM-46).
 - **Macchine: Meno avvisi di connessione** — Se l'altro computer cade o torna in linea mentre non ci lavori, non compare più nulla. Se cade durante un lavoro, lo dice solo la sua chat dopo 30 secondi, e l'avviso sparisce quando torna (R-MI-51, IMP-008).
 - **Companion: L'esito in una riga** — Accanto ai progetti da leggere vedi l'inizio della risposta dell'agente, non più l'avviso di fine turno. Vale anche per il riepilogo sul telefono (CPN-008).
 
 ### Fixed
 
+- **Remote: Passaggi in diretta** — Mentre l’agente lavora, vedi gli ultimi cinque passaggi come in Studio, senza la ripetizione dell’ultima riga della risposta (R-REM-44).
 - **Design: Nuova versione dopo una risposta** — Quando rispondi a una domanda dell’agente, anche dopo aver riaperto Studio, la prima modifica alle tavole crea una nuova versione invece di aggiornare la precedente (SD-017).
 - **Agenti: Piano e /loop dopo /reload** — Con omp 19.8.15 e successivi `/reload` non toglie più all'agente lo strumento per inviare il piano, e un ciclo `/loop` resta in pausa senza inviare un altro giro (OMP-03).
 - **Modelli: Immagini nei modelli personalizzati** — I modelli che aggiungi a un provider e quelli gratuiti trovati da Studio non sono più segnati «solo testo»: decide omp, oppure scegli tu accanto a ogni modello. Quelli che avevi aggiunto a mano vanno portati su «Immagini: auto».

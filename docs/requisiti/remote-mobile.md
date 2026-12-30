@@ -480,6 +480,14 @@ Modulo della stessa sessione, proposte preselezionate tutte confermate. Prossimo
 | 11, 12, 19 | Spostati nella Coda del progetto | R-REM-46: riordino per trascinamento, annullo una cancellazione, programmo e avvio. |
 | 15, 21 | Mantenuti nello Storico | R-REM-47: la lettura non cambia sessione; la ripresa esplicita usa la Principale libera o un nuovo worktree. |
 
+**Verifica del 2026-12-29.** PWA di produzione in Chrome, relay locale con macchina simulata, non un collegamento a Studio desktop. Prove visive locali in `ricerca/remote-qa/v3-*.png`; esiti per singola voce nella specifica Remote V3.
+
+- R-REM-41/42: a 320 e 390 px ho aperto due progetti insieme, espanso i rami fermi, recuperato due bozze diverse e inviato solo dopo il secondo tocco, dopo la scelta del progetto. Restano da verificare insieme più macchine con una spenta e le bozze fra rami.
+- R-REM-43/44: tre risposte scritte hanno prodotto una sola risposta alla domanda, sia con `ask` sia con un modulo Studio. Con otto attività ho visto una sola frase, le ultime cinque attività e le tre precedenti espandibili. Dopo il caricamento delle miniature la distanza dal fondo era zero (`v3-final.png`). Stop ha lasciato il posto a Invia alla digitazione. Non provate le miniature nelle opzioni della domanda.
+- R-REM-45: dalla chat ho aperto la seconda tavola, provato il pulsante interattivo, lo zoom e Adatta. Il simulatore ha ricevuto scelta con nota, commento sul punto (179, 209) e approvazione V2; V1 era segnalata come superata. `test/remote-design.test.ts` copre la destinazione. Restano da provare opzioni interattive e archivio misto sul dispositivo reale.
+- R-REM-46/47: trascinamento, annullamento della cancellazione, aggiunta, avvio e ripresa esplicita dallo storico verificati dai comandi ricevuti. `test/remote-resume.test.ts` copre Principale libera e occupata. Nessun avvio di un worktree reale.
+- Nessun overflow del documento a 320, 375 e 390 px nelle viste provate; verificati entrambi i temi e i bersagli principali, non tutti i controlli secondari.
+
 ---
 
 Gli ID restano stabili. Una sostituzione conserva qui il requisito precedente, il successore e la data della conferma; una rimozione conserva motivazione e conferma dedicata dell'utente. Il piano operativo e le note di rilascio che toccano questi comportamenti devono indicare gli ID interessati. Le regole comuni sono in [AGENTS.md](../../AGENTS.md), sezione «Requisiti delle funzioni e tracciabilità».

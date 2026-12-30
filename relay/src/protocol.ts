@@ -83,6 +83,7 @@ export const FEATURES = [
 	'quota_refresh',
 	'task_delivery',
 	'phone_capture',
+	'capture_permission',
 	'design',
 	'resume_session'
 ] as const;
@@ -218,6 +219,7 @@ export interface RemoteLane {
 }
 
 export interface RemoteSessionSnapshot {
+	turnStartedAt?: number | null;
 	id: string | null;
 	title: string | null;
 	updatedAt: number | null;
@@ -724,6 +726,7 @@ export type RemoteCommand =
 	 * (R-REM-39). Il permesso è abilitato sul desktop per singolo dispositivo;
 	 * l'immagine torna solo nel risultato e il relay non la conserva.
 	 */
+	| { kind: 'capture_permission' }
 	| { kind: 'capture_studio_window' };
 
 /** Funzione che una macchina deve dichiarare perche' il comando le arrivi. */
@@ -766,6 +769,7 @@ export const COMMAND_FEATURE: Record<RemoteCommand['kind'], Feature> = {
 	session_history: 'fleet',
 	mark_session_seen: 'fleet',
 	get_artifact: 'artifacts',
+	capture_permission: 'capture_permission',
 	capture_studio_window: 'phone_capture'
 };
 
@@ -866,6 +870,8 @@ export interface RemoteToolCall {
 	todos: RemoteTodoItem[] | null;
 	/** Anteprima prodotta dal tool (diagramma, SVG, prototipo): vedi `RemoteArtifact`. */
 	artifact?: RemoteArtifact | null;
+	/** Frase di `studio_headsup` (Gate R40), gia' ridotta a una riga. */
+	headsup?: string | null;
 }
 
 /** Tipi di anteprima che la PWA sa aprire nella superficie dedicata. */
@@ -1023,6 +1029,7 @@ export interface RemoteCommandData {
 	session_history: RemoteChatPage;
 	mark_session_seen: { success: true };
 	get_artifact: { artifact: RemoteArtifact };
+	capture_permission: { allowed: boolean };
 	capture_studio_window: RemoteCaptureResult;
 	/** `lane` è il record della corsia come lo salva l'host; `archive` ne restituisce l'esito. */
 	lane_action: { lane?: Record<string, unknown>; outcome?: Record<string, unknown> };

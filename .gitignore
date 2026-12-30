@@ -12,6 +12,7 @@ vite.config.ts.timestamp-*
 # output generato da Paraglide durante dev/build
 /src/lib/paraglide
 /src-tauri/target
+/src-tauri/target-wt*/
 
 # note di release temporanee generate da `npm run release -- --notes`
 .release-notes.md

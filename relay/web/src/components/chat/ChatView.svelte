@@ -14,6 +14,8 @@
 	import { navigation, type LiveChatRoute } from '../../navigation.svelte.ts';
 	import { connection } from '../../connection.svelte.ts';
 	import { workSheet } from '../../work.svelte.ts';
+	import { queue } from '../../queue.svelte.ts';
+	import { designs } from '../../designs.svelte.ts';
 	import type {
 		Feature,
 		RemoteAttention,
@@ -31,15 +33,29 @@
 	import Transcript from './Transcript.svelte';
 	import Composer from './Composer.svelte';
 	import AttentionCard from '../AttentionCard.svelte';
-	import ContextControl from './ContextControl.svelte';
 	import QuotaSheet from '../QuotaSheet.svelte';
 	import ProjectHistorySheet from '../ProjectHistorySheet.svelte';
 	import MachineGlyph from '#lib/ui/MachineGlyph.svelte';
 	import QuotaStrip from '../QuotaStrip.svelte';
-	import { groupForProject, quotaSections as quotaSectionsOf, type ProjectCopy, type ProjectGroup } from '../../multiMachine.ts';
-	import { IconClose, IconMore, IconChevronDown, IconArrowUp, IconArrowDown } from '../../icons.ts';
+	import { groupForProject, mergedTasks, quotaSections as quotaSectionsOf, type ProjectCopy, type ProjectGroup } from '../../multiMachine.ts';
+	import {
+		IconClose,
+		IconMore,
+		IconChevronDown,
+		IconChevronUp,
+		IconGitBranch,
+		IconPlus,
+		IconDesign,
+		IconQueue,
+		IconSchedule,
+		IconTablet,
+		IconImage,
+		IconRefresh
+	} from '../../icons.ts';
+	import { categoryTokenSum, resolveContextWindow } from '#lib/agent/contextReport.ts';
+	import { formatTokens } from '#lib/utils/format.ts';
 	import type { RemoteComposerAttachment } from '../../chat/remoteAttachments.svelte.ts';
-	import { scrim, bottomSheet, dropNotice, popFloat } from '../../motion.ts';
+	import { scrim, bottomSheet, dropNotice } from '../../motion.ts';
 	import { setAgentUiHooks } from '#lib/agent/ui-context.ts';
 	import { PreviewStore, setPreviewContext } from '../../preview.svelte.ts';
 	import PreviewSurface from './PreviewSurface.svelte';
@@ -65,6 +81,7 @@
 	let pendingReplaceEvents: RemoteChatEvent[] | null = null;
 	let errorMessage = $state<string | null>(null);
 	let transcriptRef = $state<ReturnType<typeof Transcript> | null>(null);
+	let attentionRef = $state<ReturnType<typeof AttentionCard> | null>(null);
 	let activeImageModal = $state<{ url: string; mimeType?: string } | null>(null);
 	let imageDialogEl = $state<HTMLDialogElement | null>(null);
 	let pageVisible = $state(false);
@@ -72,6 +89,8 @@
 
 	// Fogli aperti dal menu ⋯ e dall'intestazione: uno alla volta.
 	let sheet = $state<'menu' | 'branches' | 'quota' | 'history' | null>(null);
+	// «Altre azioni» del menu della chat: le voci secondarie restano chiuse finche' non servono.
+	let menuMore = $state(false);
 
 	const preview = new PreviewStore();
 	setPreviewContext(preview);
@@ -382,38 +401,9 @@
 		}
 		return true;
 	});
-
-	// --- Richiamo «Domanda in attesa» (R-REM-05) ---------------------------------
-	let attentionEl = $state<HTMLDivElement | null>(null);
-	let attentionPosition = $state<'visible' | 'above' | 'below'>('visible');
-
-	$effect(() => {
-		const el = attentionEl;
-		if (!el) {
-			attentionPosition = 'visible';
-			return;
-		}
-		const observer = new IntersectionObserver(
-			([entry]) => {
-				if (entry.isIntersecting) {
-					attentionPosition = 'visible';
-					return;
-				}
-				const rootTop = entry.rootBounds?.top ?? 0;
-				attentionPosition = entry.boundingClientRect.top < rootTop ? 'above' : 'below';
-			},
-			{ threshold: 0.2 }
-		);
-		observer.observe(el);
-		return () => observer.disconnect();
-	});
-
-	function scrollToAttention(): void {
-		// Scorre solo la conversazione (R-REM-27): `scrollIntoView` muoverebbe
-		// anche i contenitori a overflow nascosto e la colonna resterebbe
-		// spostata. Con il movimento ridotto la vista salta sulla scheda.
-		if (attentionEl) transcriptRef?.reveal(attentionEl, 'center');
-	}
+	// Il pannello della domanda sopra il composer esiste solo con un progetto e
+	// un ramo vivi: la chat chiusa resta in sola lettura.
+	const questionOpen = $derived(Boolean(pendingAttention && project && !projectClosed && !laneClosed));
 
 	// --- Richieste in altri progetti (R-REM-05) -----------------------------------
 	interface ElsewhereNotice {
@@ -597,6 +587,23 @@
 		attachments?: RemoteComposerAttachment[]
 	): Promise<void> {
 		errorMessage = null;
+		// Con una domanda aperta il testo del campo e' la risposta (S16): non
+		// deve partire un prompt che cancelli la richiesta in silenzio.
+		if (questionOpen && pendingAttention) {
+			if (!text.trim() || (attachments && attachments.length > 0)) {
+				const message = t('askAnswerInPanel');
+				errorMessage = message;
+				throw new Error(message);
+			}
+			const handled = (await attentionRef?.submitWordAnswer(text)) ?? false;
+			if (!handled) {
+				const message = t('askAnswerInPanel');
+				errorMessage = message;
+				throw new Error(message);
+			}
+			queueMicrotask(() => transcriptRef?.scrollToBottom(true));
+			return;
+		}
 		try {
 			const effectiveAttachments = attachments ? [...attachments] : [];
 			if (effectiveAttachments.some((a) => a.status === 'staging')) throw new Error(t('chatAttachStaging'));
@@ -772,21 +779,18 @@
 	});
 	const branchLabel = $derived(viewLane ? (viewLane.kind === 'main' ? t('laneMain') : viewLane.title) : route.laneId);
 	const hasOtherLanes = $derived((project?.lanes.length ?? 0) > 1);
-
-	const menuItems = $derived.by(() => {
-		const items: Array<{ id: 'new' | 'branches' | 'history' | 'quota' | 'capture'; label: string }> = [];
-		if (project && hostFeatures.includes('task_edit')) items.push({ id: 'new', label: t('projectActionNewWork') });
-		if (hasOtherLanes) items.push({ id: 'branches', label: t('chatMenuBranches') });
-		const canHistory = (chatGroup?.copies ?? []).some((copy: ProjectCopy) =>
+	const laneCount = $derived(
+		chatGroup
+			? chatGroup.copies.reduce((sum, copy) => sum + copy.project.lanes.length, 0)
+			: (project?.lanes.length ?? 0)
+	);
+	const queuedCount = $derived(chatGroup ? mergedTasks(chatGroup).length : 0);
+	const designCount = $derived(designs.count(route.hostId, route.projectId));
+	const canHistory = $derived(
+		(chatGroup?.copies ?? []).some((copy: ProjectCopy) =>
 			(connection.hosts.find((candidate) => candidate.id === copy.hostId)?.features ?? []).includes('fleet')
-		);
-		if (viewProject && canHistory) items.push({ id: 'history', label: t('chatMenuHistory') });
-		if (hostState?.quota) items.push({ id: 'quota', label: t('quotaSheetTitle') });
-		if (hostFeatures.includes('phone_capture') && hostOnline) {
-			items.push({ id: 'capture', label: t('chatMenuCapture') });
-		}
-		return items;
-	});
+		)
+	);
 
 	function handleGlobalKeydown(event: KeyboardEvent): void {
 		// Solo i fogli aperti da questa vista: quota e storico hanno i propri
@@ -795,12 +799,35 @@
 		if (sheet !== 'menu' && sheet !== 'branches') return;
 		event.preventDefault();
 		sheet = null;
+		menuMore = false;
 	}
 
-	function pickMenu(id: 'new' | 'branches' | 'history' | 'quota' | 'capture'): void {
-		if (id === 'new') {
+	function openMenu(): void {
+		menuMore = false;
+		sheet = 'menu';
+		if (route.hostId && route.projectId) void designs.load(route.hostId, route.projectId);
+	}
+
+	function closeSheet(): void {
+		sheet = null;
+		menuMore = false;
+	}
+
+	function pickMenu(id: 'new' | 'branches' | 'designs' | 'queue' | 'history' | 'quota' | 'capture' | 'newWork'): void {
+		menuMore = false;
+		if (id === 'new' || id === 'newWork') {
 			sheet = null;
 			workSheet.openNew({ hostId: route.hostId, projectId: route.projectId });
+			return;
+		}
+		if (id === 'designs') {
+			sheet = null;
+			designs.open(route.hostId, route.projectId);
+			return;
+		}
+		if (id === 'queue') {
+			sheet = null;
+			queue.open(route.hostId, route.projectId);
 			return;
 		}
 		if (id === 'capture') {
@@ -810,7 +837,17 @@
 		sheet = id;
 	}
 
-	const showContextRow = $derived(Boolean(lane?.agent.context) && canSessionControl);
+	const contextInfo = $derived.by(() => {
+		const context = lane?.agent.context;
+		if (!context) return null;
+		const max = resolveContextWindow(context.contextUsage ?? context.currentContextReport, context.model?.contextWindow);
+		const used =
+			context.contextUsage?.tokens ??
+			(context.currentContextReport ? categoryTokenSum(context.currentContextReport) : 0);
+		const pct = max > 0 ? Math.min(1, used / max) : 0;
+		return { used, max, pct };
+	});
+	const showContextRow = $derived(Boolean(contextInfo) && canSessionControl);
 	// Subagenti al lavoro per il richiamo del composer (R-REM-33, CMP-071).
 	const runningSubagents = $derived(
 		(sessionSnapshot?.subagents ?? []).filter((s) => s.status === 'running' || s.status === 'working').length
@@ -836,9 +873,9 @@
 		<button
 			type="button"
 			class="bar-title ui-press"
-			disabled={!hasOtherLanes}
+			disabled={!viewProject}
 			onclick={() => (sheet = 'branches')}
-			aria-label={hasOtherLanes ? t('chatChangeBranch') : undefined}
+			aria-label={viewProject ? t('chatChangeBranch') : undefined}
 			data-testid="branch-switch"
 		>
 			<span class="bar-project">{viewProject?.name ?? ''}</span>
@@ -864,7 +901,7 @@
 		<button
 			type="button"
 			class="icon-btn ui-press"
-			onclick={() => (sheet = 'menu')}
+			onclick={openMenu}
 			aria-label={t('chatMenu')}
 			title={t('chatMenu')}
 			aria-haspopup="dialog"
@@ -893,8 +930,6 @@
 					hasOlder={Boolean(beforeCursor)}
 					onLoadOlder={loadOlderMessages}
 					{isWorking}
-					agentActivityText={lane?.agent.activity?.text}
-					agentActivityStartedAt={lane?.agent.activity?.at}
 					onOpenImage={openImageModal}
 					subagents={sessionSnapshot?.subagents ?? []}
 					jobs={sessionSnapshot?.jobs ?? []}
@@ -903,32 +938,9 @@
 					projectId={route.projectId}
 					laneId={wireLaneId}
 					isHistory={false}
-				>
-					{#if pendingAttention && project}
-						<div class="attention-inline" bind:this={attentionEl} data-testid="attention">
-							<AttentionCard
-								hostId={route.hostId}
-								{hostName}
-								{hostFeatures}
-								projectId={route.projectId}
-								attention={pendingAttention}
-								supportsImages={laneSupportsImages}
-							/>
-						</div>
-					{/if}
-				</Transcript>
-
-				{#if pendingAttention && attentionPosition !== 'visible'}
-					<button type="button" class="ask-pill ui-press" onclick={scrollToAttention} data-testid="ask-pill" transition:popFloat>
-						<span class="ask-ping" aria-hidden="true"></span>
-						<span>{t('chatAskPending')}</span>
-						{#if attentionPosition === 'above'}
-							<IconArrowUp />
-						{:else}
-							<IconArrowDown />
-						{/if}
-					</button>
-				{/if}
+					sessionId={sessionSnapshot?.id ?? null}
+					hasPendingQuestion={Boolean(pendingAttention)}
+				/>
 
 				{#if notice}
 					<div class="notice" transition:dropNotice role="status">
@@ -976,6 +988,19 @@
 								/>
 							</div>
 						{/if}
+						{#if questionOpen && pendingAttention}
+							<AttentionCard
+								bind:this={attentionRef}
+								hostId={route.hostId}
+								{hostName}
+								{hostFeatures}
+								projectId={route.projectId}
+								attention={pendingAttention}
+								supportsImages={laneSupportsImages}
+								online={hostOnline}
+								sessionId={sessionSnapshot?.id ?? null}
+							/>
+						{/if}
 						<Composer
 							isWorking={isWorking}
 							disabled={Boolean(disabledReason)}
@@ -998,9 +1023,10 @@
 							projectId={route.projectId}
 							laneId={wireLaneId}
 							{connection}
-							statusText={lane?.agent.activity?.text ?? null}
+							statusText={lane?.agent.activity?.kind === 'intent' ? lane.agent.activity.text : null}
 							subagentCount={runningSubagents}
 							canSaveTask={hostFeatures.includes('task_edit')}
+							attentionOpen={questionOpen}
 							onOpenSteps={() => transcriptRef?.openLatestSteps()}
 							onNotice={(_variant, msg) => {
 								errorMessage = msg;
@@ -1019,7 +1045,7 @@
 	</div>
 
 	{#if sheet === 'menu' || sheet === 'branches'}
-		<div class="remote-backdrop backdrop" transition:scrim role="presentation" onclick={(e) => { if (e.target === e.currentTarget) sheet = null; }}>
+		<div class="remote-backdrop backdrop" transition:scrim role="presentation" onclick={(e) => { if (e.target === e.currentTarget) closeSheet(); }}>
 			<div
 				class="remote-sheet sheet"
 				transition:bottomSheet
@@ -1031,23 +1057,144 @@
 				{#if sheet === 'menu'}
 					<div class="sheet-head">
 						<h2 class="remote-sheet-title">{viewProject?.name ?? ''}</h2>
-						<span class="remote-sheet-sub">{branchLabel}</span>
+						<span class="remote-sheet-sub">
+							{branchLabel}{chatGroup?.isShared && hostName ? ` · ${hostName}` : ''}
+						</span>
 					</div>
-					<div class="menu-list">
-						{#each menuItems as item (item.id)}
-							<button type="button" class="menu-item ui-press" onclick={() => pickMenu(item.id)} data-testid={`menu-${item.id}`}>
-								{item.label}
+					<div class="menu-list menu-v3">
+						{#if viewProject}
+							<button type="button" class="menu-row ui-press" onclick={() => pickMenu('branches')} data-testid="menu-branches">
+								<IconGitBranch />
+								<span class="row-c">
+									<strong>{t('chatMenuBranches')}</strong>
+									<small>
+										{laneCount === 1
+											? t('chatMenuBranchesSubOne')
+											: t('chatMenuBranchesSub', { count: laneCount })}
+									</small>
+								</span>
 							</button>
-						{/each}
-						{#if showContextRow && lane?.agent.context}
-							<div class="menu-item context-row">
-								<span>{t('chatMenuContext')}</span>
-								<ContextControl
-									context={lane.agent.context}
-									disabled={isWorking}
-									onRefresh={handleRefreshContext}
-									onCompact={handleCompactContext}
-								/>
+						{/if}
+						<button
+							type="button"
+							class="menu-row ui-press"
+							onclick={() => pickMenu('new')}
+							data-testid="menu-new"
+						>
+							<IconPlus />
+							<span class="row-c">
+								<strong>{t('chatMenuNew')}</strong>
+								{#if hostName}<small>{t('chatMenuOnMachine', { machine: hostName })}</small>{/if}
+							</span>
+						</button>
+						{#if viewProject}
+							<button type="button" class="menu-row ui-press" onclick={() => pickMenu('designs')} data-testid="menu-designs">
+								<IconDesign />
+								<span class="row-c">
+									<strong>{t('chatMenuDesigns')}</strong>
+									<small>
+										{designCount === 0
+											? t('chatMenuDesignsNone')
+											: designCount === 1
+												? t('chatMenuDesignsCountOne')
+												: t('chatMenuDesignsCount', { count: designCount })}
+									</small>
+								</span>
+							</button>
+							<button type="button" class="menu-row ui-press" onclick={() => pickMenu('queue')} data-testid="menu-queue">
+								<IconQueue />
+								<span class="row-c">
+									<strong>{t('chatMenuQueue')}</strong>
+									<small>
+										{queuedCount === 0
+											? t('chatMenuQueueEmpty')
+											: queuedCount === 1
+												? t('chatMenuQueueCountOne')
+												: t('chatMenuQueueCount', { count: queuedCount })}
+									</small>
+								</span>
+							</button>
+						{/if}
+						{#if showContextRow && contextInfo}
+							<div class="menu-ctx">
+								<div class="menu-ctx-head">
+									<strong>{t('chatMenuContextTitle')}</strong>
+									<button
+										type="button"
+										class="icon-btn menu-ctx-icon"
+										aria-label={t('quotaRefresh')}
+										title={t('quotaRefresh')}
+										disabled={isWorking || Boolean(disabledReason)}
+										onclick={() => void handleRefreshContext()}
+									>
+										<IconRefresh />
+									</button>
+									<button
+										type="button"
+										class="menu-compact ui-press"
+										disabled={isWorking || Boolean(disabledReason) || !contextInfo.used}
+										onclick={() => void handleCompactContext()}
+									>
+										{t('chatMenuCompact')}
+									</button>
+								</div>
+								<span class="ctx-meter" class:x={contextInfo.pct > 0.85} class:w={contextInfo.pct > 0.6}>
+									<i style="width: {Math.round(contextInfo.pct * 100)}%"></i>
+								</span>
+								<small class="menu-ctx-usage num">
+									{formatTokens(contextInfo.used)} / {formatTokens(contextInfo.max)} token · {Math.round(
+										contextInfo.pct * 100
+									)}%
+								</small>
+							</div>
+						{/if}
+						<button
+							type="button"
+							class="menu-row menu-more ui-press"
+							aria-expanded={menuMore}
+							onclick={() => (menuMore = !menuMore)}
+							data-testid="menu-more"
+						>
+							{#if menuMore}<IconChevronUp />{:else}<IconChevronDown />{/if}
+							<span class="row-c">
+								<strong>{menuMore ? t('chatMenuLess') : t('chatMenuMore')}</strong>
+							</span>
+						</button>
+						{#if menuMore}
+							<div class="menu-rest">
+								{#if viewProject && hostFeatures.includes('task_edit')}
+									<button type="button" class="menu-row ui-press" onclick={() => pickMenu('newWork')} data-testid="menu-newWork">
+										<IconPlus />
+										<span class="row-c"><strong>{t('chatMenuNewWork')}</strong></span>
+									</button>
+								{/if}
+								{#if viewProject && canHistory}
+									<button type="button" class="menu-row ui-press" onclick={() => pickMenu('history')} data-testid="menu-history">
+										<IconSchedule />
+										<span class="row-c"><strong>{t('projectActionHistory')}</strong></span>
+									</button>
+								{/if}
+								{#if hostState?.quota}
+									<button type="button" class="menu-row ui-press" onclick={() => pickMenu('quota')} data-testid="menu-quota">
+										<IconTablet />
+										<span class="row-c">
+											<strong>{t('chatMenuQuota')}</strong>
+											{#if hostName}<small>{hostName}</small>{/if}
+										</span>
+									</button>
+								{/if}
+								{#if hostFeatures.includes('phone_capture') && hostOnline}
+									<button
+										type="button"
+										class="menu-row ui-press"
+										disabled={capturing}
+										onclick={() => pickMenu('capture')}
+										data-testid="menu-capture"
+									>
+										<IconImage />
+										<span class="row-c"><strong>{t('chatMenuCapture')}</strong></span>
+									</button>
+								{/if}
 							</div>
 						{/if}
 					</div>
@@ -1168,8 +1315,8 @@
 	.icon-btn:focus-visible,
 	.bar-title:focus-visible,
 	.menu-item:focus-visible,
+	.menu-row:focus-visible,
 	.endbar-btn:focus-visible,
-	.ask-pill:focus-visible,
 	.notice-open:focus-visible {
 		box-shadow: var(--focus-wash);
 	}
@@ -1342,72 +1489,6 @@
 		min-height: 0;
 		min-width: 0;
 		overflow: clip;
-	}
-
-	.attention-inline {
-		margin: 12px 0 4px;
-		scroll-margin: 16px;
-	}
-
-	/* Richiamo della domanda: la riga d'attenzione del vassoio di Studio (fondo
-	   ambra al 15%, punto con ping) come pillola galleggiante «in fondo». */
-	.ask-pill {
-		position: absolute;
-		left: 50%;
-		bottom: 12px;
-		transform: translateX(-50%);
-		display: inline-flex;
-		align-items: center;
-		gap: 8px;
-		min-height: 44px;
-		max-width: calc(100% - 24px);
-		padding: 0 14px 0 16px;
-		border: 1px solid color-mix(in oklab, var(--warn) 32%, var(--line));
-		border-radius: var(--radius-full);
-		background: color-mix(in oklch, var(--warn) 15%, var(--bg-overlay));
-		color: var(--ink);
-		font: inherit;
-		font-size: var(--text-label);
-		font-weight: 560;
-		white-space: nowrap;
-		box-shadow: var(--shadow-overlay);
-		cursor: pointer;
-		z-index: 5;
-		--icon-size: 15px;
-		transition: background-color var(--dur-fast) var(--ease-out);
-	}
-
-	.ask-pill:hover {
-		background: color-mix(in oklch, var(--warn) 22%, var(--bg-overlay));
-	}
-
-	.ask-ping {
-		position: relative;
-		width: 8px;
-		height: 8px;
-		flex-shrink: 0;
-		border-radius: var(--radius-full);
-		background: var(--warn-glyph, var(--warn));
-	}
-
-	.ask-ping::after {
-		content: '';
-		position: absolute;
-		inset: 0;
-		border-radius: inherit;
-		background: inherit;
-		animation: ask-ping 1.8s var(--ease-out) infinite;
-	}
-
-	@keyframes ask-ping {
-		from {
-			opacity: 0.55;
-			transform: scale(1);
-		}
-		to {
-			opacity: 0;
-			transform: scale(2.6);
-		}
 	}
 
 	.notice {
@@ -1591,8 +1672,7 @@
 	   globale del foglio non copre i fogli che vorrebbero muoversi comunque. */
 	@media (prefers-reduced-motion: reduce) {
 		.chat-view,
-		.menu-list,
-		.ask-ping::after {
+		.menu-list {
 			animation: none;
 		}
 	}
@@ -1622,9 +1702,177 @@
 		background: var(--bg-active);
 	}
 
-	.context-row {
-		justify-content: space-between;
+	/* Menu V3: righe con icona, titolo e sottotitolo; le azioni secondarie
+	   stanno sotto «Altre azioni» (S20). */
+	.menu-v3 {
+		max-height: min(72dvh, 520px);
+		overscroll-behavior: contain;
+	}
+
+	.menu-row {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		width: 100%;
+		min-height: 52px;
+		padding: 8px 10px;
+		border: none;
+		border-radius: var(--radius-md);
+		background: transparent;
+		color: var(--ink);
+		font: inherit;
+		font-size: var(--text-chat);
+		text-align: left;
+		cursor: pointer;
+		transition: background-color var(--dur-fast) var(--ease-out);
+	}
+
+	.menu-row:hover {
+		background: var(--bg-hover);
+	}
+
+	.menu-row:active {
+		background: var(--bg-active);
+	}
+
+	.menu-row:disabled {
+		opacity: 0.42;
 		cursor: default;
+	}
+
+	.menu-row > :global(svg) {
+		flex: none;
+		color: var(--ink-muted);
+		--icon-size: 20px;
+	}
+
+	.menu-row .row-c {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+
+	.menu-row .row-c strong {
+		font-size: 15px;
+		font-weight: 600;
+		line-height: 1.35;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.menu-row .row-c small {
+		font-size: 13px;
+		color: var(--ink-muted);
+		line-height: 1.35;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.menu-row.menu-more {
+		border-top: 1px solid var(--line);
+		border-radius: 0 0 var(--radius-md) var(--radius-md);
+		margin-top: 2px;
+		color: var(--ink-muted);
+	}
+
+	.menu-row.menu-more .row-c strong {
+		font-weight: 500;
+	}
+
+	.menu-rest {
+		display: flex;
+		flex-direction: column;
+		gap: 1px;
+		padding-top: 4px;
+		border-top: 1px solid var(--line);
+		animation: menu-list-in var(--dur-menu) var(--ease-out) backwards;
+	}
+
+	.menu-ctx {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 10px 12px;
+		border-top: 1px solid var(--line);
+		border-bottom: 1px solid var(--line);
+		min-width: 0;
+	}
+
+	.menu-ctx-head {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+	}
+
+	.menu-ctx-head strong {
+		flex: 1;
+		min-width: 0;
+		font-size: 15px;
+		font-weight: 600;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.menu-ctx-icon {
+		width: 44px;
+		height: 44px;
+		margin: -10px 0;
+	}
+
+	.menu-compact {
+		flex: none;
+		min-height: 44px;
+		padding: 0 14px;
+		border: 1px solid var(--line-strong);
+		border-radius: var(--radius-md);
+		background: transparent;
+		color: var(--ink);
+		font: inherit;
+		font-size: 14px;
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.menu-compact:disabled,
+	.menu-ctx-icon:disabled {
+		opacity: 0.42;
+		cursor: default;
+	}
+
+	.ctx-meter {
+		display: block;
+		height: 4px;
+		border-radius: 2px;
+		background: var(--line-strong);
+		overflow: hidden;
+	}
+
+	.ctx-meter i {
+		display: block;
+		height: 100%;
+		background: var(--brand-ink);
+	}
+
+	.ctx-meter.w i {
+		background: var(--warn);
+	}
+
+	.ctx-meter.x i {
+		background: var(--danger);
+	}
+
+	.menu-ctx-usage {
+		font-size: 12.5px;
+		color: var(--ink-muted);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 
 	.branch-item.current {

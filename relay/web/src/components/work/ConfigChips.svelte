@@ -327,7 +327,7 @@
 	.cfg-pill {
 		display: flex;
 		width: 100%;
-		min-height: 40px;
+		min-height: 44px;
 		border: 1px solid var(--line);
 		border-radius: 20px;
 		overflow: hidden;
@@ -346,6 +346,7 @@
 	.pill-half.m-half {
 		flex: 1 1 auto;
 		min-width: 0;
+		overflow: hidden;
 		border-left: 1px solid var(--line);
 	}
 
@@ -358,7 +359,7 @@
 	.pill-half :global(.menu-button.cfg-pill-btn) {
 		width: 100%;
 		height: 100%;
-		min-height: 40px;
+		min-height: 44px;
 		border: none;
 		border-radius: 0;
 		background: transparent;
@@ -373,6 +374,16 @@
 
 	.pill-half.m-half :global(.menu-button.cfg-pill-btn) {
 		justify-content: center;
+	}
+
+	.pill-half.m-half .model-name-label {
+		flex: 1;
+		min-width: 0;
+		max-width: none;
+		text-align: left;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.role-dot {

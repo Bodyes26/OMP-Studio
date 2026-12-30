@@ -384,11 +384,13 @@ const ACTION_LABEL_KEYS: Record<RemoteCommand['kind'], () => string> = {
 	session_history: () => m.l10n_lab_remote_action_session_history(),
 	mark_session_seen: () => m.l10n_lab_remote_action_mark_session_seen(),
 	get_artifact: () => m.l10n_lab_remote_action_get_artifact(),
+	capture_permission: () => m.phone_capture_title(),
 	capture_studio_window: () => m.l10n_lab_remote_action_capture_studio_window()
 };
 
 /** Le letture non lasciano traccia: avvisano solo le azioni che cambiano qualcosa. */
 const SILENT_KINDS: Partial<Record<RemoteCommand['kind'], true>> = {
+	capture_permission: true,
 	list_designs: true,
 	design_boards: true,
 	design_html: true,
@@ -514,6 +516,7 @@ async function stillAllowed(ctx: CommandContext, event: RemoteCommandEvent): Pro
 
 /** Letture e trasporto: la PWA e le istanze collegate li mandano da sole (USO-002). */
 const PASSIVE_COMMANDS: Partial<Record<RemoteCommand['kind'], true>> = {
+	capture_permission: true,
 	list_designs: true,
 	design_boards: true,
 	design_html: true,
@@ -673,6 +676,16 @@ export async function handleRemoteCommand(
 			case 'refresh_quota': {
 				await ctx.executor.refreshQuota();
 				await ctx.reportResult(commandId, true);
+				return;
+			}
+			case 'capture_permission': {
+				if (ctx.channel === 'desktop') throw new RemoteCommandFailure('unsupported', m.l10n_lab_remote_capture_unavailable());
+				await stillAllowed(ctx, event);
+				const phones = await remoteBridge.listPhones();
+				await stillAllowed(ctx, event);
+				await ctx.reportResult(commandId, true, undefined, {
+					allowed: phones.some(phone => phone.id === device.id && phone.captureAllowed)
+				});
 				return;
 			}
 			case 'capture_studio_window': {

@@ -62,6 +62,10 @@ export { default as IconTablet } from '@lucide/svelte/icons/tablet';
 export { default as IconViewCode } from '@lucide/svelte/icons/code';
 export { default as IconViewPreview } from '@lucide/svelte/icons/eye';
 export { default as IconWorkflow } from '@lucide/svelte/icons/workflow';
+export { default as IconDesign } from '@lucide/svelte/icons/panels-top-left';
+export { default as IconSliders } from '@lucide/svelte/icons/sliders-horizontal';
+export { default as IconMaximize } from '@lucide/svelte/icons/maximize';
+export { default as IconMessageSquare } from '@lucide/svelte/icons/message-square';
 
 // Loghi provider di inferenza
 export { default as ProviderLogo } from '#lib/components/models/ProviderLogo.svelte';

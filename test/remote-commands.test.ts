@@ -77,6 +77,33 @@ describe('remote command handling', () => {
 		return { ctx, results, notifications };
 	}
 
+	it('R-REM-39: la lettura del permesso non rivela i telefoni altrui né produce una cattura', async t => {
+		t.mock.method(remoteBridge, 'listPhones', async () => [
+			{ id: 'other', captureAllowed: true },
+			{ id: dummyDevice.id, captureAllowed: false }
+		]);
+		const { ctx, results } = createContext();
+		await handleRemoteCommand({ commandId: 'perm', device: dummyDevice, command: { kind: 'capture_permission' } }, ctx);
+		assert.deepEqual(results[0].data, { allowed: false });
+	});
+
+	it('R-REM-45: una revoca durante la lettura non consegna al telefono il documento della tavola', async () => {
+		let alive = true;
+		const { ctx, results } = createContext({
+			commandAlive: async () => alive,
+			executor: { design: async path => {
+				assert.equal(path, '/dev/p1');
+				alive = false;
+				return { html: '<div>Privato</div>', next: null };
+			} }
+		});
+		await handleRemoteCommand({ commandId: 'design', device: dummyDevice, command: {
+			kind: 'design_html', projectId: 'p1', designId: 'chat', rev: 'r', boardId: 'b', offset: 0
+		} }, ctx);
+		assert.equal(results[0].error?.code, 'disabled');
+		assert.equal(results[0].data, undefined);
+	});
+
 	it('R-REM-39: invia la finestra soltanto al telefono autorizzato e ricontrolla la revoca dopo lo scatto', async () => {
 		const image = { mimeType: 'image/jpeg' as const, data: '/9j/test', capturedAt: 123 };
 		let alive = true;

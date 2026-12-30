@@ -28,7 +28,8 @@ import { connection } from './connection.svelte.ts';
 import { navigation } from './navigation.svelte.ts';
 import { formatCommandError } from './errors.ts';
 import { calculateScheduleEpoch, defaultScheduleTime, formatHHMM } from './schedule.ts';
-import { findRole, splitSelector } from './work.ts';
+import { findRole, isMainBusy, splitSelector } from './work.ts';
+import { queue } from './queue.svelte.ts';
 import { stageFileToHost } from './chat/remoteAttachments.svelte.ts';
 import { isImageFile, prepareImage } from '#lib/agent/images.ts';
 import { base64ToBlob } from '#lib/agent/chatDrop.ts';
@@ -118,6 +119,28 @@ interface Baseline {
 	machineId: string | null;
 }
 
+/** Bozza di una nuova chat, legata al progetto da cui e' nata (S-13). */
+interface WorkDraft {
+	prompt: string;
+	role: string | null;
+	modelSelector: string | null;
+	thinking: string | null;
+	directiveIds: string[];
+	newWorktree: boolean;
+	machineId: string | null;
+	when: WhenChoice;
+	atTime: string;
+	newImages: WorkImage[];
+}
+
+/** Stato da ripristinare dopo «Annulla» di un accodamento o avvio. */
+interface NewChatSnapshot extends WorkDraft {
+	hostId: string;
+	projectId: string;
+	askProject: boolean;
+	draftKey: string;
+}
+
 /** L'istantanea porta solo l'inizio del testo: oltre, senza `get_task`, non si puo' salvarlo. */
 const PROMPT_PREVIEW_LIMIT = 4000;
 /** Tetto della singola immagine dopo la compressione, come nel composer della chat. */
@@ -149,6 +172,8 @@ class WorkSheetStore {
 	newWorktree = $state(false);
 	/** Macchina scelta per il lavoro (R-REM-20): id del collegamento o hostId per gli host vecchi. */
 	machineId = $state<string | null>(null);
+	/** Nuova chat nata senza progetto: il chip del progetto resta visibile (S-03, S-12). */
+	askProject = $state(false);
 
 	existingImages = $state<RemoteTaskImage[]>([]);
 	keptImages = $state<number[]>([]);
@@ -180,6 +205,8 @@ class WorkSheetStore {
 
 	private toastTimer: ReturnType<typeof setTimeout> | undefined;
 	private baseline: Baseline | null = null;
+	private draftKey = '';
+	private drafts = new Map<string, WorkDraft>();
 	// Ogni apertura invalida le risposte ancora in viaggio di quella precedente.
 	private openSeq = 0;
 	private confirmationSeen = false;
@@ -194,6 +221,16 @@ class WorkSheetStore {
 
 	get hostName(): string {
 		return connection.hosts.find((host) => host.id === this.hostId)?.name ?? '';
+	}
+
+	/** Nuova chat a schermo intero, distinta da «Lavoro in coda» e dal salvataggio rapido. */
+	get isNewChat(): boolean {
+		return this.isOpen && this.mode === 'new' && !this.quick;
+	}
+
+	/** Principale occupata: la destinazione proposta diventa un nuovo worktree (S-12). */
+	get mainBusy(): boolean {
+		return isMainBusy(this.project?.lanes ?? []);
 	}
 
 	/** Macchina che il foglio mostra: quella scelta, altrimenti quella della copia. */
@@ -339,20 +376,152 @@ class WorkSheetStore {
 
 	/**
 	 * Il progetto non si sceglie mai in automatico (R-REM-35): parte gia' scelto
-	 * solo quando il pannello si apre da un progetto (riga, chat). Da «+ Nuovo»
-	 * resta da scegliere, e «Metti in coda» lo chiede prima di salvare.
+	 * solo quando la chat si apre da un progetto (riga, chat). Da «Nuova chat»
+	 * resta da scegliere e il tocco sul progetto la lascia vuota (S-03).
 	 */
 	openNew({ hostId, projectId, prompt }: { hostId: string; projectId?: string; prompt?: string }): void {
+		if (this.isOpen && this.mode === 'new' && !this.quick) this.saveDraft();
 		this.reset();
 		this.mode = 'new';
 		const copy = projectId ? this.projectCopy(projectId, hostId) : undefined;
 		this.hostId = copy?.hostId ?? hostId;
 		this.projectId = copy?.project.id ?? '';
-		this.prompt = prompt ?? '';
+		this.askProject = !this.projectId;
+		this.draftKey = this.draftKeyFor();
+		const saved = this.drafts.get(this.draftKey);
+		if (saved) this.loadDraft(saved);
+		if (prompt !== undefined) this.prompt = prompt;
 		this.isOpen = true;
-		// La macchina proposta e' l'ultima usata (R-REM-20): su un progetto
-		// presente su una macchina sola non c'e' nulla da scegliere.
-		if (this.projectId) this.selectProjectMachine();
+		// La macchina proposta e' l'ultima usata (R-REM-20), salvo quella
+		// della bozza ritrovata: su un progetto su una macchina sola non c'e'
+		// nulla da scegliere.
+		if (this.projectId) this.selectProjectMachine(saved?.machineId);
+	}
+
+	/** Chiave della bozza: il progetto logico di partenza, o «new:» senza progetto. */
+	private draftKeyFor(): string {
+		if (!this.projectId) return 'new:';
+		const group = this.group;
+		return group ? `new:${group.key}` : `new:${this.hostId}:${this.projectId}`;
+	}
+
+	private loadDraft(draft: WorkDraft): void {
+		this.prompt = draft.prompt;
+		this.role = draft.role;
+		this.modelSelector = draft.modelSelector;
+		this.thinking = draft.thinking;
+		this.directiveIds = [...draft.directiveIds];
+		this.newWorktree = draft.newWorktree;
+		this.machineId = draft.machineId;
+		this.when = draft.when;
+		this.atTime = draft.atTime;
+		this.newImages = draft.newImages.map((image) => ({ ...image }));
+	}
+
+	/** Conserva la bozza della nuova chat per il progetto di partenza (S-13). */
+	saveDraft(): void {
+		if (!this.isOpen || this.mode !== 'new' || this.quick || !this.draftKey) return;
+		const draft: WorkDraft = {
+			prompt: this.prompt,
+			role: this.role,
+			modelSelector: this.modelSelector,
+			thinking: this.thinking,
+			directiveIds: [...this.directiveIds],
+			newWorktree: this.newWorktree,
+			machineId: this.machineId,
+			when: this.when,
+			atTime: this.atTime,
+			// Le immagini ancora in caricamento non sopravvivono alla chiusura.
+			newImages: this.newImages.filter((image) => image.status === 'ready')
+		};
+		const hasContent =
+			draft.prompt.trim().length > 0 ||
+			draft.newImages.length > 0 ||
+			draft.role !== null ||
+			draft.modelSelector !== null ||
+			draft.thinking !== null ||
+			draft.directiveIds.length > 0 ||
+			draft.newWorktree ||
+			draft.when !== 'manual';
+		if (hasContent) this.drafts.set(this.draftKey, draft);
+		else this.drafts.delete(this.draftKey);
+	}
+
+	private clearSavedDraft(): void {
+		if (this.draftKey) this.drafts.delete(this.draftKey);
+	}
+
+	private newChatSnapshot(): NewChatSnapshot {
+		return {
+			hostId: this.hostId,
+			projectId: this.projectId,
+			askProject: this.askProject,
+			draftKey: this.draftKey,
+			prompt: this.prompt,
+			role: this.role,
+			modelSelector: this.modelSelector,
+			thinking: this.thinking,
+			directiveIds: [...this.directiveIds],
+			newWorktree: this.newWorktree,
+			machineId: this.machineId,
+			when: this.when,
+			atTime: this.atTime,
+			newImages: [...this.newImages]
+		};
+	}
+
+	/** «Annulla» dopo un accodamento: riapre la bozza con testo e scelte (R-REM-35). */
+	private restoreNewChat(snapshot: NewChatSnapshot): void {
+		this.reset();
+		this.mode = 'new';
+		this.hostId = snapshot.hostId;
+		this.projectId = snapshot.projectId;
+		this.askProject = snapshot.askProject;
+		this.draftKey = snapshot.draftKey;
+		this.loadDraft(snapshot);
+		this.drafts.set(snapshot.draftKey, {
+			prompt: snapshot.prompt,
+			role: snapshot.role,
+			modelSelector: snapshot.modelSelector,
+			thinking: snapshot.thinking,
+			directiveIds: [...snapshot.directiveIds],
+			newWorktree: snapshot.newWorktree,
+			machineId: snapshot.machineId,
+			when: snapshot.when,
+			atTime: snapshot.atTime,
+			newImages: [...snapshot.newImages]
+		});
+		this.isOpen = true;
+		if (this.projectId) {
+			if (snapshot.machineId && this.machines.some((machine) => machine.id === snapshot.machineId)) {
+				this.applyMachine(snapshot.machineId);
+			} else {
+				this.machineId = null;
+			}
+			void this.loadCatalog();
+		}
+	}
+
+	/** Tocco sul chip del progetto: si sceglie, ma la chat non parte da sola (S-03). */
+	browseProjects(): void {
+		if (this.busy) return;
+		this.pendingQueue = false;
+		this.view = 'project';
+	}
+
+	/** Invio della nuova chat: senza progetto chiede prima dove (S-03), poi avvia. */
+	submitNew(): void {
+		if (this.mode !== 'new' || this.quick || this.busy || this.loading) return;
+		if (!this.prompt.trim()) return;
+		if (!this.projectId) {
+			this.browseProjects();
+			return;
+		}
+		if (this.canStart) {
+			void this.start();
+			return;
+		}
+		if (this.canQueue) void this.queueOrPickProject();
 	}
 
 	/** La copia che corrisponde a un id progetto, preferendo quella della macchina indicata. */
@@ -369,6 +538,7 @@ class WorkSheetStore {
 
 	/** «Salva come lavoro» dalla chat: si apre sull'elenco dei progetti (R-REM-36). */
 	openQuickSave(request: QuickSaveRequest): void {
+		if (this.isOpen && this.mode === 'new' && !this.quick) this.saveDraft();
 		this.reset();
 		this.mode = 'new';
 		this.hostId = request.hostId;
@@ -447,6 +617,7 @@ class WorkSheetStore {
 	}
 
 	async openTask({ hostId, projectId, taskId }: { hostId: string; projectId: string; taskId: string }): Promise<void> {
+		if (this.isOpen && this.mode === 'new' && !this.quick) this.saveDraft();
 		this.reset();
 		this.mode = 'edit';
 		this.hostId = hostId;
@@ -489,6 +660,7 @@ class WorkSheetStore {
 	}
 
 	close(): void {
+		if (this.isOpen && this.mode === 'new' && !this.quick) this.saveDraft();
 		this.isOpen = false;
 		this.view = 'main';
 		this.confirmationId = null;
@@ -526,6 +698,8 @@ class WorkSheetStore {
 		this.directiveIds = [];
 		this.newWorktree = false;
 		this.machineId = null;
+		this.askProject = false;
+		this.draftKey = '';
 		this.existingImages = [];
 		this.keptImages = [];
 		this.newImages = [];
@@ -576,10 +750,14 @@ class WorkSheetStore {
 		}
 	}
 
-	private selectProjectMachine(): void {
+	private selectProjectMachine(preferredMachineId?: string | null): void {
 		this.machineId = null;
 		const group = this.group;
-		const proposed = group && this.canChooseMachine ? proposedMachine(group) : null;
+		const options = group ? machineOptions(group) : [];
+		const preferred = preferredMachineId
+			? options.find((machine) => machine.id === preferredMachineId) ?? null
+			: null;
+		const proposed = preferred ?? (group && this.canChooseMachine ? proposedMachine(group) : null);
 		const previousHost = this.hostId;
 		if (proposed) this.applyMachine(proposed.id);
 		// Se cambia host, applyMachine ha gia' richiesto il catalogo della nuova copia.
@@ -883,6 +1061,7 @@ class WorkSheetStore {
 	 */
 	async queue(waitingFor?: string): Promise<void> {
 		if (this.busy || !this.validate()) return;
+		const snapshot = this.newChatSnapshot();
 		this.busy = true;
 		try {
 			const target = this.createTarget();
@@ -912,37 +1091,12 @@ class WorkSheetStore {
 			// (R-REM-35, R-REM-36).
 			const taskId = !queued ? result?.taskId : undefined;
 			const deferredCommandId = queued ? result?.commandId ?? commandId : undefined;
-			const reopen = {
-				hostId: this.hostId,
-				projectId: target.project.id,
-				prompt: this.prompt
-			};
-			const draft = {
-				role: this.role,
-				modelSelector: this.modelSelector,
-				thinking: this.thinking,
-				directiveIds: [...this.directiveIds],
-				newImages: [...this.newImages],
-				when: this.when,
-				atTime: this.atTime,
-				newWorktree: this.newWorktree,
-				machineId: this.machineId
-			};
 			const restore = () => {
 				if (quick) {
 					quick.onUndone?.();
 					return;
 				}
-				this.openNew(reopen);
-				this.role = draft.role;
-				this.modelSelector = draft.modelSelector;
-				this.thinking = draft.thinking;
-				this.directiveIds = draft.directiveIds;
-				this.newImages = draft.newImages;
-				this.when = draft.when;
-				this.atTime = draft.atTime;
-				this.newWorktree = draft.newWorktree;
-				this.machineId = draft.machineId;
+				this.restoreNewChat(snapshot);
 			};
 			this.showToast(
 				queued || waitingFor
@@ -961,6 +1115,7 @@ class WorkSheetStore {
 						: undefined
 			);
 			this.close();
+			this.clearSavedDraft();
 		} catch (err) {
 			this.error = errorText(err);
 			// Dal salvataggio rapido si resta sull'elenco: il testo non e' mai visibile altrove.
@@ -1026,6 +1181,11 @@ class WorkSheetStore {
 	 * salva prima di partire.
 	 */
 	async start(): Promise<void> {
+		// Senza progetto l'avvio chiede prima dove, e la chat resta vuota (S-03).
+		if (this.mode === 'new' && !this.projectId) {
+			this.browseProjects();
+			return;
+		}
 		if (this.busy || !this.validate()) return;
 		const destination = this.newWorktree ? 'new_lane' : 'auto';
 		this.busy = true;
@@ -1078,6 +1238,7 @@ class WorkSheetStore {
 					this.hostId = target.hostId;
 					this.projectId = target.project.id;
 					this.mode = 'edit';
+					this.clearSavedDraft();
 					this.captureBaseline();
 					const outcome = (await connection.sendCommand(target.hostId, {
 						kind: 'run_task',
@@ -1219,10 +1380,15 @@ class WorkSheetStore {
 			// Macchina senza esito strutturato: il lavoro e' partito dove ha deciso Studio.
 			this.showToast(t('workStartedToast'));
 			this.close();
+			this.clearSavedDraft();
+			queue.close();
 			return;
 		}
 		if (outcome.status === 'started') {
 			this.close();
+			this.clearSavedDraft();
+			// La coda può stare sotto alla nuova chat: a chat aperta va chiusa.
+			queue.close();
 			navigation.openChat({ hostId: target.hostId, projectId: target.project.id, laneId: outcome.laneId });
 			return;
 		}
@@ -1253,6 +1419,7 @@ class WorkSheetStore {
 		}
 		if (this.confirmationSeen) {
 			this.close();
+			this.clearSavedDraft();
 			this.showToast(t('workConfirmationResolvedDesktop'));
 		}
 	}
@@ -1282,6 +1449,7 @@ class WorkSheetStore {
 			if (answer.action === 'cancel') {
 				// Nessun worktree: il lavoro resta in coda, dove Studio l'ha salvato.
 				this.close();
+				this.clearSavedDraft();
 				this.showToast(t('workLeftInQueue'));
 				return;
 			}

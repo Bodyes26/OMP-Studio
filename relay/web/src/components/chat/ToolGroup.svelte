@@ -1,14 +1,21 @@
 <!--
-  ToolGroup.svelte — Gruppo compatto di chiamate a strumenti operativi.
-  Testata riassuntiva espandibile con conteggi di categoria, bilancio diff e durata.
-  Fedele a src/lib/agent/tools/ToolGroup.svelte di Studio.
+  ToolGroup.svelte — Gruppo compatto di chiamate a strumenti e ragionamento.
+  Parita' con Studio: dal vivo aperto con le ultime cinque attivita', precedenti
+  raccolte in una riga, batch paralleli, intento/errore/durata; chiuso lo storico
+  e le righe aggiunte/tolte compaiono solo aprendolo.
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { t, getLanguage } from '../../i18n.ts';
-	import { formatDurationSecs } from '../../chat/merge.ts';
+	import {
+		batchToolRows,
+		buildToolGroupRows,
+		formatDurationSecs,
+		sliceLiveWindow,
+		LIVE_WINDOW_SIZE
+	} from '../../chat/merge.ts';
 	import type { RemoteChatMessage, RemoteToolCategory, Feature } from '../../../../src/protocol.ts';
-	import type { ToolGroupSummary } from '../../chat/types.ts';
+	import type { ToolGroupRow, ToolGroupSummary } from '../../chat/types.ts';
 	import ArtifactCard from './ArtifactCard.svelte';
 	import CategoryIcon from './CategoryIcon.svelte';
 	import Diff from '#lib/agent/tools/parts/Diff.svelte';
@@ -17,6 +24,7 @@
 	import StatusMark from '../StatusMark.svelte';
 	import { IconCheck, IconClose, IconChevronRight, IconWorkflow, IconImage, IconViewPreview } from '../../icons.ts';
 	import { accordionFold } from '../../motion.ts';
+
 	let {
 		messages = [],
 		summary,
@@ -28,7 +36,8 @@
 		laneId = null,
 		isHistory = false,
 		latest = false,
-		openSignal = 0
+		openSignal = 0,
+		liveTurn = false
 	}: {
 		messages: RemoteChatMessage[];
 		summary: ToolGroupSummary;
@@ -36,6 +45,8 @@
 		latest?: boolean;
 		/** Ogni nuovo valore positivo apre l'elenco (richiamo «N subagenti ›»). */
 		openSignal?: number;
+		/** Turno ancora in corso: gruppo dal vivo aperto e finestrato. */
+		liveTurn?: boolean;
 		subagents?: Array<{ id: string; name: string; task: string | null; status: string }>;
 		jobs?: Array<{ id: string; label: string; status: string }>;
 		hostFeatures?: Feature[];
@@ -45,33 +56,73 @@
 		isHistory?: boolean;
 	} = $props();
 
-	let isFullListOpen = $state(false);
-	let expandedRows = $state<Record<string, boolean>>({});
-
 	const CATEGORY_ORDER: RemoteToolCategory[] = [
 		'read',
 		'search',
+		'web',
 		'run',
 		'edit',
-		'web',
 		'think',
 		'wait',
+		'other',
 		'task',
 		'todo',
-		'ask',
-		'other'
+		'ask'
 	];
 
-	function toggleFullList(): void {
-		isFullListOpen = !isFullListOpen;
-	}
+	const rows = $derived(buildToolGroupRows(messages));
+	const toolRows = $derived(rows.filter((row) => row.kind === 'tool'));
+	const isLive = $derived(liveTurn || summary.hasRunning);
+
+	// Storico chiuso, dal vivo aperto: la scelta manuale dell'utente vince sempre.
+	let manualExpanded = $state<boolean | null>(null);
+	let showAllLive = $state(false);
+	const bodyOpen = $derived(manualExpanded ?? isLive);
+	const windowed = $derived(
+		isLive && !showAllLive ? sliceLiveWindow(rows) : { visible: rows, hidden: [], hiddenCount: 0 }
+	);
+	const visibleBatches = $derived(batchToolRows(windowed.visible));
+	const hiddenCategories = $derived.by(() => {
+		const seen = new Set<RemoteToolCategory>();
+		for (const row of windowed.hidden) {
+			seen.add(row.category);
+			if (seen.size === 2) break;
+		}
+		return [...seen];
+	});
 
 	// Un impulso, non uno stato: un gruppo nato dopo il tocco resta chiuso.
 	let seenSignal = untrack(() => openSignal);
 	$effect(() => {
-		if (openSignal > seenSignal) isFullListOpen = true;
+		if (openSignal > seenSignal) manualExpanded = true;
 		seenSignal = openSignal;
 	});
+
+	let now = $state(Date.now());
+	$effect(() => {
+		if (!isLive) return;
+		now = Date.now();
+		const timer = setInterval(() => {
+			now = Date.now();
+		}, 1000);
+		return () => clearInterval(timer);
+	});
+
+	function toggleOpen(): void {
+		manualExpanded = !bodyOpen;
+	}
+
+	function expandPrevious(): void {
+		showAllLive = true;
+		manualExpanded = true;
+	}
+
+	function collapseToRecent(): void {
+		showAllLive = false;
+		manualExpanded = null;
+	}
+
+	let expandedRows = $state<Record<string, boolean>>({});
 
 	function toggleRow(id: string): void {
 		expandedRows = {
@@ -87,10 +138,13 @@
 		jobs ? jobs.filter((j) => j.status === 'running').length : 0
 	);
 	const stepsCountText = $derived.by(() => {
+		const count = summary.totalCalls;
 		let text =
-			summary.totalCalls === 1
-				? t('stepsSingular', { count: 1 })
-				: t('stepsPlural', { count: summary.totalCalls });
+			!isLive && count === 0
+				? t('thinkingAlone')
+				: count === 1
+					? t('stepsSingular', { count: 1 })
+					: t('stepsPlural', { count });
 		if (runningSubagents > 0) {
 			text += ` · ${runningSubagents === 1 ? t('subagentsWorkingSingular', { count: 1 }) : t('subagentsWorkingPlural', { count: runningSubagents })}`;
 		}
@@ -100,28 +154,53 @@
 		return text;
 	});
 
-	const durationLabel = $derived.by(() => {
-		return formatDurationSecs(summary.durationMs, getLanguage());
+	const durationMs = $derived.by(() => {
+		const starts = toolRows
+			.map((row) => row.startedAt)
+			.filter((value): value is number => typeof value === 'number' && value > 0);
+		if (starts.length === 0) return 0;
+		const start = Math.min(...starts);
+		if (isLive) return Math.max(0, now - start);
+		const ends = toolRows
+			.map((row) => row.endedAt)
+			.filter((value): value is number => typeof value === 'number' && value > 0);
+		const end = ends.length > 0 ? Math.max(...ends) : start;
+		return Math.max(0, end - start);
 	});
+	const durationLabel = $derived(formatDurationSecs(durationMs, getLanguage()));
 
 	const supportsArtifacts = $derived(hostFeatures.includes('artifacts'));
 	const artifactMessages = $derived.by(() => {
 		if (!supportsArtifacts) return [];
 		return messages.filter((m) => m.tool?.artifact != null);
 	});
+
+	function thinkingOf(message: RemoteChatMessage): string {
+		return (message.blocks ?? [])
+			.filter((block) => block.type === 'thinking')
+			.map((block) => block.text)
+			.join('\n\n');
+	}
+
+	function waitElapsed(row: ToolGroupRow): number {
+		if (row.startedAt == null) return 0;
+		const end = row.status === 'running' ? now : row.endedAt ?? row.startedAt;
+		return Math.max(0, end - row.startedAt);
+	}
 </script>
 
-<div class="tool-group" class:live={summary.hasRunning} data-latest-steps={latest ? '' : undefined}>
+<div class="tool-group" class:live={isLive} data-latest-steps={latest ? '' : undefined}>
 	<button
 		type="button"
 		class="summary-btn"
-		class:live={summary.hasRunning}
-		aria-expanded={isFullListOpen}
-		onclick={toggleFullList}
-		title={isFullListOpen ? t('toolCollapse') : t('toolExpand')}
+		class:live={isLive}
+		aria-expanded={bodyOpen}
+		onclick={toggleOpen}
+		title={bodyOpen ? t('toolCollapse') : t('toolExpand')}
 	>
-		{#if summary.hasRunning}
+		{#if isLive}
 			<span class="summary-lead">
+				<span class="spinner" aria-hidden="true"></span>
 				<span class="live-status text-shimmer">{t('chatToolsWorking')}</span>
 				<span class="summary-text tabular-nums">{stepsCountText} · {durationLabel}</span>
 			</span>
@@ -144,7 +223,7 @@
 			</span>
 
 			<span class="summary-tail">
-				{#if summary.totalAdd > 0 || summary.totalDel > 0}
+				{#if bodyOpen && (summary.totalAdd > 0 || summary.totalDel > 0)}
 					<span class="summary-diff font-mono">
 						{#if summary.totalAdd > 0}<span class="diff-add">+{summary.totalAdd}</span>{/if}
 						{#if summary.totalDel > 0}<span class="diff-del">−{summary.totalDel}</span>{/if}
@@ -152,21 +231,21 @@
 				{/if}
 
 				{#if summary.failedCount > 0}
-					<span class="summary-failed">
+					<span class="summary-failed" title={summary.failedReasons.join('\n')}>
 						{summary.failedCount === 1
 							? t('toolErrorsOne', { count: 1 })
 							: t('toolErrorsMany', { count: summary.failedCount })}
 					</span>
 				{/if}
 
-				<span class="summary-chevron" class:expanded={isFullListOpen}>
+				<span class="summary-chevron" class:expanded={bodyOpen}>
 					<IconChevronRight />
 				</span>
 			</span>
 		{/if}
 
-		{#if summary.hasRunning}
-			<span class="summary-chevron" class:expanded={isFullListOpen}>
+		{#if isLive}
+			<span class="summary-chevron" class:expanded={bodyOpen}>
 				<IconChevronRight />
 			</span>
 		{/if}
@@ -190,9 +269,9 @@
 		</div>
 	{/if}
 
-	{#if isFullListOpen}
+	{#if bodyOpen}
 		<div class="full-list-container" transition:accordionFold>
-			{#if (subagents && subagents.length > 0) || (jobs && jobs.length > 0)}
+			{#if isLive && (subagents.length > 0 || jobs.length > 0)}
 				<div class="active-ops-banner">
 					{#each subagents as sa (sa.id)}
 						<div class="op-row">
@@ -201,130 +280,175 @@
 							{#if sa.task}
 								<span class="op-task">: {sa.task}</span>
 							{/if}
-							<span class="op-status-badge">{sa.status}</span>
+							<span class="op-status-badge">{sa.status === 'running' || sa.status === 'working' ? t('chatToolsWorking') : sa.status}</span>
 						</div>
 					{/each}
 					{#each jobs as j (j.id)}
 						<div class="op-row">
 							<span class="op-dot" class:running={j.status === 'running'}></span>
 							<span class="op-label">{j.label}</span>
-							<span class="op-status-badge">{j.status}</span>
+							<span class="op-status-badge">{j.status === 'running' ? t('chatToolsWorking') : j.status}</span>
 						</div>
 					{/each}
 				</div>
 			{/if}
-			{#each messages as msg (msg.id)}
-				{#if msg.role === 'assistant'}
-					<ThinkingBlock text={(msg.blocks ?? []).filter((block) => block.type === 'thinking').map((block) => block.text).join('\n\n')} />
-				{:else}
-				{@const tool = msg.tool}
-				{@const isRowOpen = Boolean(expandedRows[msg.id])}
-				<div class="row-container">
-					<button
-						type="button"
-						class="tool-row"
-						aria-expanded={isRowOpen}
-						onclick={() => toggleRow(msg.id)}
+
+			{#if isLive && !showAllLive && windowed.hiddenCount > 0}
+				<button
+					type="button"
+					class="previous-row"
+					onclick={expandPrevious}
+					title={windowed.hiddenCount === 1
+						? t('toolPreviousOne', { count: 1 })
+						: t('toolPreviousMany', { count: windowed.hiddenCount })}
+					aria-label={windowed.hiddenCount === 1
+						? t('toolPreviousOne', { count: 1 })
+						: t('toolPreviousMany', { count: windowed.hiddenCount })}
+				>
+					{#each hiddenCategories as category (category)}
+						<CategoryIcon {category} />
+					{/each}
+					<span class="tabular-nums">+{windowed.hiddenCount}</span>
+				</button>
+			{:else if isLive && showAllLive && rows.length > LIVE_WINDOW_SIZE}
+				<button type="button" class="previous-row" onclick={collapseToRecent}>
+					<span>{t('toolShowRecent')}</span>
+				</button>
+			{/if}
+
+			{#if rows.length === 0}
+				<div class="empty-steps">{t('toolEmptySteps')}</div>
+			{:else}
+				{#each visibleBatches as batch (batch[0].id)}
+					<div
+						class="batch"
+						class:parallel-batch={batch.length > 1}
+						title={batch.length > 1 ? t('toolParallel') : undefined}
 					>
-						<span class="row-icon-slot">
-							{#if tool?.status === 'running'}
-								<span class="spinner" aria-label={t('toolRunningAria')}></span>
-							{:else if tool?.status === 'error'}
-								<span class="fail-icon"><IconClose /></span>
-							{:else if tool?.artifact && supportsArtifacts}
-								{#if tool.artifact.kind === 'mermaid'}
-									<IconWorkflow class="cat-icon" />
-								{:else if tool.artifact.kind === 'svg'}
-									<IconImage class="cat-icon" />
-								{:else}
-									<IconViewPreview class="cat-icon" />
-								{/if}
-							{:else}
-								<CategoryIcon category={tool?.category ?? 'other'} class="cat-icon" />
-							{/if}
-						</span>
-
-						<span class="row-label" class:text-shimmer={tool?.status === 'running'}>
-							{tool?.artifact?.title || tool?.label || msg.toolName || t('toolFallback')}
-						</span>
-
-						{#if tool?.detail}
-							<span class="row-detail" title={tool.detail}>{tool.detail}</span>
-						{/if}
-
-						{#if tool?.status !== 'running' && (tool?.meta || tool?.diffStats)}
-							<span class="row-tail">
-								{#if tool?.meta}
-									<span class="row-meta" class:meta-fail={tool.status === 'error'}>{tool.meta}</span>
-								{/if}
-								{#if tool?.diffStats}
-									<span class="row-diff">
-										<span class="diff-add">+{tool.diffStats[0]}</span>
-										<span class="diff-del">−{tool.diffStats[1]}</span>
+						{#each batch as row (row.id)}
+							{@const tool = row.kind === 'tool' ? row.message.tool : null}
+							{@const isWait = row.category === 'wait'}
+							{@const isRowOpen = Boolean(expandedRows[row.id])}
+							{@const label = row.kind === 'think'
+								? t('thinkingLabel')
+								: !isWait && row.intent
+									? row.intent
+									: row.label}
+							<div class="row-container">
+								<button
+									type="button"
+									class="tool-row"
+									class:running={row.status === 'running'}
+									aria-expanded={isRowOpen}
+									onclick={() => toggleRow(row.id)}
+									title={label}
+								>
+									<span class="row-icon-slot">
+										{#if row.status === 'running' && !isWait}
+											<span class="spinner" aria-label={t('toolRunningAria')}></span>
+										{:else if row.status === 'error'}
+											<span class="fail-icon"><IconClose /></span>
+										{:else if tool?.artifact && supportsArtifacts}
+											{#if tool.artifact.kind === 'mermaid'}
+												<IconWorkflow class="cat-icon" />
+											{:else if tool.artifact.kind === 'svg'}
+												<IconImage class="cat-icon" />
+											{:else}
+												<IconViewPreview class="cat-icon" />
+											{/if}
+										{:else}
+											<CategoryIcon category={row.category} class="cat-icon" />
+										{/if}
 									</span>
+
+									<span class="row-label" class:text-shimmer={row.status === 'running'}>{label}</span>
+
+									{#if row.detail}
+										<span class="row-detail">{row.detail}</span>
+									{/if}
+
+									{#if row.status === 'error' && row.errorReason}
+										<span class="row-error">{row.errorReason}</span>
+									{/if}
+
+									{#if isWait || (row.status !== 'running' && (row.meta || row.diffStats))}
+										<span class="row-tail">
+											{#if isWait && row.startedAt != null}
+												<span class="row-meta tabular-nums">{formatDurationSecs(waitElapsed(row), getLanguage())}</span>
+											{/if}
+											{#if row.status !== 'running' && row.meta}
+												<span class="row-meta" class:meta-fail={row.status === 'error'}>{row.meta}</span>
+											{/if}
+											{#if row.status !== 'running' && row.diffStats}
+												<span class="row-diff">
+													<span class="diff-add">+{row.diffStats[0]}</span>
+													<span class="diff-del">−{row.diffStats[1]}</span>
+												</span>
+											{/if}
+										</span>
+									{/if}
+								</button>
+
+								{#if isRowOpen}
+									<div class="inline-body">
+										{#if row.kind === 'think'}
+											<ThinkingBlock text={thinkingOf(row.message)} />
+										{:else if tool}
+											{#if tool.artifact && supportsArtifacts}
+												<div class="inline-artifact-slot">
+													<ArtifactCard
+														artifact={tool.artifact}
+														messageId={row.message.id}
+														toolName={row.message.toolName}
+														{hostId}
+														{projectId}
+														{laneId}
+														{isHistory}
+													/>
+												</div>
+											{/if}
+											{#if tool.errorReason}
+												<div class="error-reason-box">
+													{tool.errorReason}
+												</div>
+											{/if}
+											{#if tool.diff}
+												<Diff diff={tool.diff} />
+											{/if}
+											{#if tool.output}
+												<OutputBlock text={tool.output} />
+											{/if}
+											{#if tool.todos && tool.todos.length > 0}
+												<div class="todos-list">
+													{#each tool.todos as item}
+														<div class="todo-item-row">
+															<StatusMark
+																status={item.status === 'completed'
+																	? 'completed'
+																	: item.status === 'in_progress'
+																		? 'running'
+																		: item.status === 'abandoned'
+																			? 'failed'
+																			: 'pending'}
+															/>
+															<span class="todo-item-text">{item.text}</span>
+														</div>
+													{/each}
+												</div>
+											{/if}
+											{#if !tool.errorReason && !tool.diff && !tool.output && (!tool.todos || tool.todos.length === 0)}
+												<div class="fallback-detail font-mono">
+													{tool.detail ?? row.message.text ?? ''}
+												</div>
+											{/if}
+										{/if}
+									</div>
 								{/if}
-							</span>
-						{/if}
-					</button>
-
-					{#if isRowOpen}
-						<div class="inline-body">
-							{#if tool?.artifact && supportsArtifacts}
-								<div class="inline-artifact-slot">
-									<ArtifactCard
-										artifact={tool.artifact}
-										messageId={msg.id}
-										toolName={msg.toolName}
-										{hostId}
-										{projectId}
-										{laneId}
-										{isHistory}
-									/>
-								</div>
-							{/if}
-							{#if tool?.errorReason}
-								<div class="error-reason-box">
-									{tool.errorReason}
-								</div>
-							{/if}
-
-							{#if tool?.diff}
-								<Diff diff={tool.diff} />
-							{/if}
-
-							{#if tool?.output}
-								<OutputBlock text={tool.output} />
-							{/if}
-
-							{#if tool?.todos && tool.todos.length > 0}
-								<div class="todos-list">
-									{#each tool.todos as item}
-										<div class="todo-item-row">
-											<StatusMark
-												status={item.status === 'completed'
-													? 'completed'
-													: item.status === 'in_progress'
-														? 'running'
-														: item.status === 'abandoned'
-															? 'failed'
-															: 'pending'}
-											/>
-											<span class="todo-item-text">{item.text}</span>
-										</div>
-									{/each}
-								</div>
-							{/if}
-
-							{#if !tool?.errorReason && !tool?.diff && !tool?.output && (!tool?.todos || tool.todos.length === 0)}
-								<div class="fallback-detail font-mono">
-									{tool?.detail ?? msg.text ?? ''}
-								</div>
-							{/if}
-						</div>
-					{/if}
-				</div>
-				{/if}
-			{/each}
+							</div>
+						{/each}
+					</div>
+				{/each}
+			{/if}
 		</div>
 	{/if}
 </div>
@@ -403,6 +527,16 @@
 		color: var(--ink-muted);
 	}
 
+	.spinner {
+		width: 12px;
+		height: 12px;
+		flex: none;
+		border-radius: 9999px;
+		border: 1.5px solid var(--line-strong);
+		border-top-color: var(--ink);
+		animation: spin 0.8s linear infinite;
+	}
+
 	.check-icon {
 		display: inline-flex;
 		align-items: center;
@@ -473,6 +607,51 @@
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
+		min-width: 0;
+	}
+
+	.batch {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		min-width: 0;
+	}
+
+	.parallel-batch {
+		border-left: 2px solid var(--line-strong);
+		margin-left: -10px;
+		padding-left: 8px;
+	}
+
+	.empty-steps {
+		padding: 6px 0;
+		color: var(--ink-faint);
+		font-size: var(--text-trace);
+		font-style: italic;
+	}
+
+	.previous-row {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		min-height: 44px;
+		max-width: 100%;
+		padding: 0 4px;
+		margin-left: -4px;
+		border: none;
+		border-radius: var(--radius-sm);
+		background: transparent;
+		color: var(--ink-faint);
+		font-size: var(--text-sm);
+		text-align: left;
+		cursor: pointer;
+	}
+	.previous-row:hover {
+		background: var(--bg-hover);
+		color: var(--ink);
+	}
+	.previous-row:focus-visible {
+		box-shadow: var(--focus-wash);
 	}
 
 	.row-container {
@@ -484,7 +663,7 @@
 	.tool-row {
 		display: flex;
 		width: 100%;
-		min-height: 28px;
+		min-height: 44px;
 		min-width: 0;
 		align-items: center;
 		gap: 10px;
@@ -517,15 +696,6 @@
 		color: var(--ink-faint);
 	}
 
-	.spinner {
-		width: 12px;
-		height: 12px;
-		border-radius: 9999px;
-		border: 1.5px solid var(--line-strong);
-		border-top-color: var(--ink);
-		animation: spin 0.8s linear infinite;
-	}
-
 	.fail-icon {
 		display: inline-flex;
 		align-items: center;
@@ -534,9 +704,16 @@
 	}
 
 	.row-label {
-		flex-shrink: 0;
+		flex-shrink: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		color: var(--ink-muted);
 		font-weight: 500;
+	}
+	.tool-row.running .row-label {
+		color: var(--ink);
 	}
 
 	.row-detail {
@@ -548,6 +725,17 @@
 		font-family: var(--font-mono);
 		font-size: 12px;
 		color: var(--ink-faint);
+	}
+
+	.row-error {
+		min-width: 0;
+		flex-shrink: 1;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-family: var(--font-mono);
+		font-size: 12px;
+		color: var(--danger);
 	}
 
 	.row-tail {
@@ -597,6 +785,7 @@
 		font-size: var(--text-xs);
 		font-weight: 500;
 		padding: 2px 0;
+		overflow-wrap: anywhere;
 	}
 
 	.todos-list {
@@ -617,7 +806,7 @@
 		font-size: var(--text-mono);
 		color: var(--ink-muted);
 		white-space: pre-wrap;
-		word-break: break-all;
+		word-break: break-word;
 	}
 	.active-ops-banner {
 		display: flex;

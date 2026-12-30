@@ -29,6 +29,7 @@ pub const FEATURES: &[&str] = &[
     "quota_refresh",
     "task_delivery",
     "phone_capture",
+    "capture_permission",
     "design",
     "resume_session",
 ];
