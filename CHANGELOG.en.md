@@ -56,6 +56,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- **Queue: Starting tasks shared between computers** — Starting, editing, moving or deleting a task that exists on several computers from another computer or your phone always acts on the right copy. It could previously fail with “does not belong to project” (R-REM-19).
 - **Queue: Tasks always belong to the project** — A task saved by the agent while working on a branch goes to the project queue. Before, it stayed in the branch folder and could no longer be found (RAM-040).
 - **Git: Deleting a branch with local files** — After a merge, if the branch folder contains ignored files, the question lists them and lets you confirm. Before, every attempt failed with an error (RAM-015).
 - **Git: End-of-turn commit with ignored files** — A folder that Git starts ignoring during the work no longer blocks or slows down the automatic commit (R-MI-73).

@@ -291,7 +291,8 @@ export interface CommandTaskInfo {
 export interface CommandContext {
 	isEnabled: () => boolean;
 	findProject: (id: string) => CommandProjectInfo | undefined;
-	findTask: (id: string) => CommandTaskInfo | undefined;
+	/** Il task nella coda di `project`: lo stesso id vive anche negli specchi delle altre macchine. */
+	findTask: (id: string, project: CommandProjectInfo) => CommandTaskInfo | undefined;
 	/** Nome leggibile di una macchina collegata, per i messaggi d'errore. */
 	machineName?: (machineId: string) => string | undefined;
 	/** Id di questa macchina nel collegamento fra computer (per i suoi lavori). */
@@ -342,6 +343,19 @@ export function taskBelongsToProject(
 		return true;
 	}
 	return false;
+}
+
+/**
+ * Task di un comando nella coda del progetto indicato. Una coda condivisa fra
+ * computer tiene lo stesso id anche nello specchio dell'altra macchina: cercare
+ * solo per id poteva trovare quello e rifiutare l'avvio. Il ripiego serve al
+ * messaggio d'errore («non e' di questo progetto» invece di «non trovato»).
+ */
+export function findCommandTask(id: string, project: CommandProjectInfo): CommandTaskInfo | undefined {
+	const scoped = project.canonicalProjectPath
+		? taskStore.taskInProject(project.canonicalProjectPath, id)
+		: undefined;
+	return scoped ?? taskStore.taskById(id);
 }
 
 // Etichette risolte a ogni uso: la lingua cambia a runtime senza ricaricare la WebView.
@@ -716,7 +730,7 @@ export async function handleRemoteCommand(
 
 		// Un task arriva da un dispositivo: deve essere di questo progetto e ancora in coda.
 		const queuedTask = (taskId: string): CommandTaskInfo => {
-			const task = ctx.findTask(taskId);
+			const task = ctx.findTask(taskId, project);
 			if (!task) {
 				throw new RemoteCommandFailure('not_found', m.l10n_lab_remote_task_not_found({ task: taskId }));
 			}
@@ -1077,7 +1091,7 @@ export async function setupRemoteCommands(
 	const prodContext: CommandContext = {
 		isEnabled: () => remoteStore.status.enabled,
 		findProject: (id) => projectStore.projects.find((p) => p.id === id && (!p.machineId || p.machineId === 'local')),
-		findTask: (id) => taskStore.taskById(id),
+		findTask: findCommandTask,
 		// Nome leggibile di una macchina collegata, per i messaggi d'errore.
 		machineName: (id) => linkStore.status.peers.find((peer) => peer.id === id)?.name,
 		selfMachineId: () => linkStore.status.machineId || null,

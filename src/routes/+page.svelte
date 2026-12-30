@@ -4288,8 +4288,10 @@
 		taskId: string,
 		options: { follow?: boolean }
 	): Promise<AgentLaneDispatchOutcome> {
-		const task = taskStore.taskById(taskId);
-		if (!project.canonicalProjectPath || !task) {
+		const task = project.canonicalProjectPath
+			? taskStore.taskInProject(project.canonicalProjectPath, taskId)
+			: undefined;
+		if (!task) {
 			return { kind: 'failed', message: m.lane_dispatch_agent_failed() };
 		}
 		return dispatchInNewLane(project, task, { follow: options.follow === true });

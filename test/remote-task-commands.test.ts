@@ -5,9 +5,9 @@ import {
 	createTaskCommands,
 	type TaskCommandDeps
 } from '../src/lib/remote/taskCommands.ts';
-import { handleRemoteCommand, type CommandContext, type RemoteCommandExecutor } from '../src/lib/remote/commands.ts';
+import { findCommandTask, handleRemoteCommand, type CommandContext, type RemoteCommandExecutor } from '../src/lib/remote/commands.ts';
 import type { RemoteCommandEvent } from '../src/lib/remote/bridge.ts';
-import type { StudioTask, TaskSchedule } from '../src/lib/stores/tasks.svelte.ts';
+import { taskStore, type StudioTask, type TaskSchedule } from '../src/lib/stores/tasks.svelte.ts';
 
 
 describe('remote task commands (R5)', () => {
@@ -125,6 +125,78 @@ describe('remote task commands (R5)', () => {
 			fixedNow
 		};
 	}
+
+	describe('stesso id nella coda locale e nello specchio di un altro computer', () => {
+		const local = '/users/me/app';
+		const mirror = 'c:/users/me/app';
+		const project = { id: 'p1', canonicalProjectPath: '/Users/me/App' };
+
+		/** Lo specchio viene prima: la ricerca per solo id trova quello. */
+		async function withCopies(run: () => Promise<void>) {
+			const saved = taskStore.tasks;
+			taskStore.tasks = [mirror, local].flatMap((projectPath) => [
+				createMockTask({ id: 'shared', projectPath, position: 0 }),
+				createMockTask({ id: 'other', projectPath, position: 1 })
+			]);
+			try {
+				await run();
+			} finally {
+				taskStore.tasks = saved;
+			}
+		}
+		const copy = (path: string, id = 'shared') => taskStore.taskInProject(path, id);
+
+		async function runTask(taskId: string, target: { id: string; canonicalProjectPath: string }) {
+			const started: string[] = [];
+			const results: Array<{ ok: boolean; error?: string }> = [];
+			await handleRemoteCommand(
+				{ commandId: 'c1', device: dummyDevice, command: { kind: 'run_task', projectId: target.id, taskId } } as RemoteCommandEvent,
+				{
+					isEnabled: () => true,
+					findProject: () => target,
+					findTask: findCommandTask,
+					executor: {
+						runTask: async (_projectId: string, id: string) => {
+							started.push(id);
+							return { kind: 'started' };
+						}
+					} as unknown as RemoteCommandExecutor,
+					reportResult: async (_id, ok, error) => {
+						results.push({ ok, error });
+					}
+				} as CommandContext
+			);
+			return { started, results };
+		}
+
+		it('run_task avvia la copia del progetto indicato', () => withCopies(async () => {
+			const { started, results } = await runTask('shared', project);
+			assert.deepEqual(started, ['shared']);
+			assert.equal(results[0]?.ok, true);
+		}));
+
+		it('run_task rifiuta ancora un task di un altro progetto', () => withCopies(async () => {
+			const { started, results } = await runTask('shared', { id: 'p2', canonicalProjectPath: '/users/me/altro' });
+			assert.deepEqual(started, []);
+			assert.equal(results[0]?.ok, false);
+		}));
+
+		it('modifica, sposta ed elimina senza toccare lo specchio', () => withCopies(async () => {
+			const commands = createTaskCommands({ findProject: () => project, requestTaskTitle: () => undefined });
+			await commands.updateRemoteTask('p1', 'shared', { prompt: 'nuovo testo' });
+			assert.equal(copy(local)?.prompt, 'nuovo testo');
+			assert.equal(copy(mirror)?.prompt, 'Initial prompt');
+			assert.equal((await commands.getRemoteTask('p1', 'shared')).prompt, 'nuovo testo');
+
+			await commands.moveRemoteTask('p1', 'shared', 1);
+			assert.equal(copy(local)?.position, 1);
+			assert.equal(copy(mirror)?.position, 0);
+
+			await commands.deleteRemoteTask('p1', 'shared');
+			assert.equal(copy(local), undefined);
+			assert.ok(copy(mirror));
+		}));
+	});
 
 	describe('createRemoteTask', () => {
 		it('rejects empty or whitespace-only prompt', async () => {

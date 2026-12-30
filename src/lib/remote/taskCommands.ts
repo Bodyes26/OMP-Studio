@@ -38,20 +38,24 @@ export interface TaskCommandDeps {
 	findProject: (projectId: string) => { id: string; canonicalProjectPath?: string | null; taskDefaults?: { role?: string } | null } | undefined;
 	loadProject: (projectPath: string) => Promise<boolean>;
 	createTask: (projectPath: string) => StudioTask;
-	taskById: (taskId: string) => StudioTask | undefined;
+	/**
+	 * Con `projectPath` cerca e modifica solo la copia di quel progetto: lo
+	 * stesso id vive anche negli specchi delle code delle altre macchine.
+	 */
+	taskById: (taskId: string, projectPath?: string) => StudioTask | undefined;
 	tasksFor: (projectPath: string) => StudioTask[];
-	updateTask: (taskId: string, prompt: string, images?: ImageContent[], options?: StudioTaskOptions) => void;
-	updatePrompt: (taskId: string, prompt: string) => void;
-	deleteTask: (taskId: string) => void;
+	updateTask: (taskId: string, prompt: string, images?: ImageContent[], options?: StudioTaskOptions, projectPath?: string) => void;
+	updatePrompt: (taskId: string, prompt: string, projectPath?: string) => void;
+	deleteTask: (taskId: string, projectPath?: string) => void;
 	/**
 	 * Macchina del lavoro (`StudioTask.machineId`), fuori da `options` perche'
 	 * nel task sta alla radice: `null` toglie la scelta.
 	 */
-	setTaskMachine?: (taskId: string, machineId: string | null) => void;
-	setSchedule: (taskId: string, schedule: TaskSchedule | undefined) => void;
-	moveTaskToIndex: (taskId: string, toIndex: number) => void;
+	setTaskMachine?: (taskId: string, machineId: string | null, projectPath?: string) => void;
+	setSchedule: (taskId: string, schedule: TaskSchedule | undefined, projectPath?: string) => void;
+	moveTaskToIndex: (taskId: string, toIndex: number, projectPath?: string) => void;
 	buildResetSchedule: (task: Pick<StudioTask, 'options'>) => TaskSchedule | null;
-	requestTaskTitle?: (taskId: string) => void;
+	requestTaskTitle?: (taskId: string, projectPath?: string) => void;
 	/**
 	 * Ruoli configurati (`ruolo -> provider/id[:thinking]`) e selettori noti. Li
 	 * passa chi crea i comandi: lo store dei modelli trascina il terminale, che
@@ -91,19 +95,22 @@ const defaultDeps: TaskCommandDeps = {
 	findProject: (projectId: string) => projectStore.projects.find((p) => p.id === projectId),
 	loadProject: (projectPath: string) => taskStore.loadProject(projectPath),
 	createTask: (projectPath: string) => taskStore.createTask(projectPath),
-	taskById: (taskId: string) => taskStore.taskById(taskId),
+	taskById: (taskId: string, projectPath?: string) =>
+		projectPath ? taskStore.taskInProject(projectPath, taskId) : taskStore.taskById(taskId),
 	tasksFor: (projectPath: string) => taskStore.tasksFor(projectPath),
-	updateTask: (taskId: string, prompt: string, images?: ImageContent[], options?: StudioTaskOptions) =>
-		taskStore.updateTask(taskId, prompt, images, options),
-	updatePrompt: (taskId: string, prompt: string) => taskStore.updatePrompt(taskId, prompt),
-	deleteTask: (taskId: string) => taskStore.deleteTask(taskId),
-	setTaskMachine: (taskId: string, machineId: string | null) =>
-		taskStore.setTaskMachine(taskId, machineId),
-	setSchedule: (taskId: string, schedule: TaskSchedule | undefined) =>
-		taskStore.setSchedule(taskId, schedule),
-	moveTaskToIndex: (taskId: string, toIndex: number) => taskStore.moveTaskToIndex(taskId, toIndex),
+	updateTask: (taskId: string, prompt: string, images?: ImageContent[], options?: StudioTaskOptions, projectPath?: string) =>
+		taskStore.updateTask(taskId, prompt, images, options, projectPath),
+	updatePrompt: (taskId: string, prompt: string, projectPath?: string) =>
+		taskStore.updatePrompt(taskId, prompt, projectPath),
+	deleteTask: (taskId: string, projectPath?: string) => taskStore.deleteTask(taskId, projectPath),
+	setTaskMachine: (taskId: string, machineId: string | null, projectPath?: string) =>
+		taskStore.setTaskMachine(taskId, machineId, projectPath),
+	setSchedule: (taskId: string, schedule: TaskSchedule | undefined, projectPath?: string) =>
+		taskStore.setSchedule(taskId, schedule, projectPath),
+	moveTaskToIndex: (taskId: string, toIndex: number, projectPath?: string) =>
+		taskStore.moveTaskToIndex(taskId, toIndex, projectPath),
 	buildResetSchedule: () => null,
-	requestTaskTitle: (taskId: string) => requestTaskTitle(taskId),
+	requestTaskTitle: (taskId: string, projectPath?: string) => requestTaskTitle(taskId, projectPath),
 	deliverQueuedTask: (input) => taskStore.deliverQueuedTask(input),
 	now: () => Date.now()
 };
@@ -346,10 +353,12 @@ function validateAndNormalizeOptions(
 }
 export function createTaskCommands(customDeps?: Partial<TaskCommandDeps>) {
 	const deps: TaskCommandDeps = { ...defaultDeps, ...customDeps };
+	const pathOf = (projectId: string): string | undefined =>
+		deps.findProject(projectId)?.canonicalProjectPath ?? undefined;
 
 	return {
 		getRemoteTask: async (projectId: string, taskId: string): Promise<RemoteTaskDetail> => {
-			const task = deps.taskById(taskId);
+			const task = deps.taskById(taskId, pathOf(projectId));
 			if (!task) {
 				throw new RemoteCommandFailure('not_found', m.l10n_lab_remote_task_not_found({ task: taskId }));
 			}
@@ -488,7 +497,8 @@ export function createTaskCommands(customDeps?: Partial<TaskCommandDeps>) {
 			taskId: string,
 			patch: RemoteTaskPatch
 		): Promise<void> => {
-			const task = deps.taskById(taskId);
+			const projectPath = pathOf(_projectId);
+			const task = deps.taskById(taskId, projectPath);
 			if (!task) {
 				throw new RemoteCommandFailure('not_found', m.l10n_lab_remote_task_not_found({ task: taskId }));
 			}
@@ -535,38 +545,39 @@ export function createTaskCommands(customDeps?: Partial<TaskCommandDeps>) {
 			// Prima di scrivere: lo store aggiorna il task sul posto.
 			const promptChanged = newPrompt !== task.prompt;
 			if (patch.images !== undefined || patch.options !== undefined) {
-				deps.updateTask(task.id, newPrompt, newImages, newOptions);
+				deps.updateTask(task.id, newPrompt, newImages, newOptions, projectPath);
 			} else if (promptChanged) {
 				// Solo il testo: il resto del task resta quello scritto da Studio.
-				deps.updatePrompt(task.id, newPrompt);
+				deps.updatePrompt(task.id, newPrompt, projectPath);
 			}
 			if (promptChanged) {
-				deps.requestTaskTitle?.(task.id);
+				deps.requestTaskTitle?.(task.id, projectPath);
 			}
 			// La macchina si scrive dopo le opzioni: `updateTask` riscrive il
 			// task in un colpo e non conosce il campo, che vive alla radice.
-			if (newMachineId !== undefined) deps.setTaskMachine?.(task.id, newMachineId);
+			if (newMachineId !== undefined) deps.setTaskMachine?.(task.id, newMachineId, projectPath);
 
 			if (patch.schedule !== undefined) {
 				if (patch.schedule === null) {
-					deps.setSchedule(task.id, undefined);
+					deps.setSchedule(task.id, undefined, projectPath);
 				} else {
 					const resolvedSchedule = resolveSchedule(patch.schedule, task, deps);
-					deps.setSchedule(task.id, resolvedSchedule);
+					deps.setSchedule(task.id, resolvedSchedule, projectPath);
 				}
 			}
 		},
 
-		deleteRemoteTask: async (_projectId: string, taskId: string): Promise<void> => {
-			const task = deps.taskById(taskId);
+		deleteRemoteTask: async (projectId: string, taskId: string): Promise<void> => {
+			const projectPath = pathOf(projectId);
+			const task = deps.taskById(taskId, projectPath);
 			if (!task) {
 				throw new RemoteCommandFailure('not_found', m.l10n_lab_remote_task_not_found({ task: taskId }));
 			}
-			deps.deleteTask(taskId);
+			deps.deleteTask(taskId, projectPath);
 		},
 
 		moveRemoteTask: async (
-			_projectId: string,
+			projectId: string,
 			taskId: string,
 			toIndex: number
 		): Promise<void> => {
@@ -576,11 +587,12 @@ export function createTaskCommands(customDeps?: Partial<TaskCommandDeps>) {
 					m.l10n_lab_remote_move_index_invalid()
 				);
 			}
-			const task = deps.taskById(taskId);
+			const projectPath = pathOf(projectId);
+			const task = deps.taskById(taskId, projectPath);
 			if (!task) {
 				throw new RemoteCommandFailure('not_found', m.l10n_lab_remote_task_not_found({ task: taskId }));
 			}
-			deps.moveTaskToIndex(taskId, toIndex);
+			deps.moveTaskToIndex(taskId, toIndex, projectPath);
 		}
 	};
 }

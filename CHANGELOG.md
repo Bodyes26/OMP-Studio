@@ -56,6 +56,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- **Coda: Avvio dei task condivisi fra computer** — Avviare, modificare, spostare o eliminare da un altro computer o dal telefono un task presente su più computer agisce sempre sulla copia giusta. Prima poteva fallire con «does not belong to project» (R-REM-19).
 - **Coda: Task sempre del progetto** — Un task salvato dall'agente mentre lavora su un ramo finisce nella coda del progetto. Prima restava nella cartella del ramo e non si trovava più (RAM-040).
 - **Git: Eliminare un ramo con file locali** — Dopo un'unione, se la cartella del ramo contiene file ignorati, la domanda li elenca e puoi confermare. Prima dava errore a ogni tentativo (RAM-015).
 - **Git: Commit di fine turno con file ignorati** — Una cartella che Git comincia a ignorare durante il lavoro non blocca più il commit automatico e non lo rallenta (R-MI-73).
