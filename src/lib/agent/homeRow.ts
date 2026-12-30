@@ -8,13 +8,12 @@
  * - non cancella/ripristina nulla se qualcun altro ha cambiato lo schedule.
  */
 
-import { clipLine, compactText } from '../utils/format.ts';
+import { compactText } from '../utils/format.ts';
 import type { ImageContent } from './wire.ts';
 import type { StudioTask, TaskSchedule } from '../stores/taskSerialization.ts';
 import { sameFieldValue } from '../stores/taskSerialization.ts';
 import { splitTaskText } from '../stores/taskTitle.ts';
 
-export const HOME_ROW_PREVIEW_MAX_CHARS = 160;
 export const HOME_ROW_THUMBNAIL_LIMIT = 2;
 export const HOME_ROW_DIRECTIVE_LIMIT = 2;
 
@@ -50,35 +49,29 @@ export interface HomeRowText {
 	title: string;
 	/** Estratto breve, gia' compattato: vuoto se non resta testo sotto il titolo. */
 	preview: string;
+	/** Solo per estratti abbreviati. Mantiene Markdown e a capo, senza contesto editor. */
+	fullText?: string;
 }
 
-function makeText(title: string, preview: string): HomeRowText {
-	const cleanTitle = compactText(title);
-	const cleanPreview = clipLine(preview, HOME_ROW_PREVIEW_MAX_CHARS, true);
-	return {
-		title: cleanTitle,
-		preview: cleanPreview === cleanTitle ? '' : cleanPreview
-	};
-}
+export function homeRowText(
+	task: Pick<StudioTask, 'prompt' | 'title' | 'titleHash' | 'mergedFrom'>,
+	board: boolean
+): HomeRowText {
+	const { headline, body } = splitTaskText(task);
+	const limit = board ? 82 : 68;
+	const title = compactText(headline ?? '');
+	const text = compactText(body);
+	if (text === title) return { title, preview: '' };
+	if (text.length <= limit) {
+		return title ? { title, preview: text } : { title: text, preview: '' };
+	}
 
-/**
- * Titolo e breve testo per la riga. Il titolo generato valido vince; una prima
- * riga markdown breve fa da titolo al resto; altrimenti la prima riga del
- * prompt e' il titolo e le righe successive sono l'estratto. Non duplica il
- * titolo nel testo sotto.
- */
-export function homeRowText(task: Pick<StudioTask, 'prompt' | 'title' | 'titleHash' | 'mergedFrom'>): HomeRowText {
-	const split = splitTaskText(task);
-	if (split.headline) return makeText(split.headline, split.body);
-
-	const prompt = split.body.trim();
-	if (!prompt) return { title: '', preview: '' };
-	const lines = prompt.split(/\r?\n/);
-	const firstIndex = lines.findIndex((line) => line.trim());
-	if (firstIndex < 0) return { title: '', preview: '' };
-	const title = lines[firstIndex];
-	const rest = lines.slice(firstIndex + 1).join('\n');
-	return makeText(title, rest);
+	// Senza titolo distinto anche un prompt di una sola riga deve poter
+	// espandersi. Non ripeterlo sopra il Markdown e non spezzare un surrogate.
+	const cut = text.lastIndexOf(' ', limit - 1);
+	const end = cut >= limit / 2 ? cut : limit - 1;
+	const prefix = text.slice(0, end).replace(/[\uD800-\uDBFF]$/, '');
+	return { title, preview: `${prefix}…`, fullText: body };
 }
 
 export interface HomeRowThumbnails {

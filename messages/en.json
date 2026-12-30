@@ -1,6 +1,8 @@
 {
   "$schema": "https://inlang.com/schema/inlang-message-format",
   "home_row_untitled": "Task with no text",
+  "home_row_read": "Read",
+  "home_row_session": "Session",
   "home_row_image_only": "Task with {count} images",
   "home_row_edit_aria": "Edit task “{title}”",
   "queue_row_preparing": "Preparing",

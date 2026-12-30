@@ -612,6 +612,7 @@
 
 	.home-actions-count {
 		margin-right: auto;
+		white-space: nowrap;
 		font-size: var(--text-caption);
 		color: var(--ink-muted);
 		font-variant-numeric: tabular-nums;

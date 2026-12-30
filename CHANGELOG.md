@@ -13,6 +13,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Added
 
+- **Coda: Leggi i task senza aprire l’editor** — Nell’elenco sotto il composer e in bacheca, «Leggi» espande il testo completo. Puoi copiarlo, confrontare più task aperti e modificarli dalla matita. In bacheca modello e direttive vanno a capo senza tagli (CMP-093).
 - **Agenti: Logo del provider** — Accanto al modello di ogni subagente c'è il logo del provider, come nel selettore dei modelli (VSUB-023).
 
 ### Changed

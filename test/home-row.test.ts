@@ -2,7 +2,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-	HOME_ROW_PREVIEW_MAX_CHARS,
 	cloneSchedule,
 	createScheduleUndoRecord,
 	homeRowDirectives,
@@ -68,7 +67,8 @@ const resetFuture: TaskSchedule = {
 describe('homeRowText — titolo e testo breve', () => {
 	it('usa il titolo generato valido e lascia il prompt come estratto', () => {
 		const text = homeRowText(
-			task({ prompt: 'Sistema il login\ncon due fattori', title: 'Accesso a due fattori', titleHash: promptHash('Sistema il login\ncon due fattori') })
+			task({ prompt: 'Sistema il login\ncon due fattori', title: 'Accesso a due fattori', titleHash: promptHash('Sistema il login\ncon due fattori') }),
+			false
 		);
 		assert.deepEqual(text, {
 			title: 'Accesso a due fattori',
@@ -78,46 +78,65 @@ describe('homeRowText — titolo e testo breve', () => {
 
 	it('ignora un titolo generato scaduto', () => {
 		const text = homeRowText(
-			task({ prompt: 'Prima riga\nSeconda riga', title: 'Vecchio titolo', titleHash: promptHash('altro') })
+			task({ prompt: 'Prima riga\nSeconda riga', title: 'Vecchio titolo', titleHash: promptHash('altro') }),
+			false
 		);
 		assert.deepEqual(text, { title: 'Prima riga', preview: 'Seconda riga' });
 	});
 
 	it('riconosce una prima riga markdown breve e separa il resto', () => {
-		const text = homeRowText(task({ prompt: '## Controlli\nVerifica il flusso e i test' }));
+		const text = homeRowText(task({ prompt: '## Controlli\nVerifica il flusso e i test' }), true);
 		assert.deepEqual(text, { title: 'Controlli', preview: 'Verifica il flusso e i test' });
 	});
 
 	it('senza titolo usa la prima riga e non ripete il titolo sotto', () => {
-		assert.deepEqual(homeRowText(task({ prompt: 'Correggi il login' })), {
+		assert.deepEqual(homeRowText(task({ prompt: 'Correggi il login' }), false), {
 			title: 'Correggi il login',
 			preview: ''
 		});
-		assert.deepEqual(homeRowText(task({ prompt: '\n\nCorreggi il login\n\ncon calma\n' })), {
+		assert.deepEqual(homeRowText(task({ prompt: '\n\nCorreggi il login\n\ncon calma\n' }), true), {
 			title: 'Correggi il login',
 			preview: 'con calma'
 		});
 	});
 
 	it('compatta gli spazi e taglia l’estratto lungo', () => {
-		const long = 'parola '.repeat(80);
-		const text = homeRowText(task({ prompt: `# Titolo\n${long}` }));
-		assert.equal(text.title, 'Titolo');
-		assert.ok(text.preview.length <= HOME_ROW_PREVIEW_MAX_CHARS);
-		assert.ok(text.preview.endsWith('…'));
-		assert.ok(!text.preview.includes('\n'));
+		const long = `**Controlli**\n\n- ${'parola '.repeat(80)}\n- Fine`;
+		for (const board of [false, true]) {
+			const text = homeRowText(task({ prompt: `# Titolo\n${long}` }), board);
+			assert.equal(text.title, 'Titolo');
+			assert.ok(text.preview.length <= (board ? 82 : 68));
+			assert.ok(text.preview.endsWith('…'));
+			assert.ok(!text.preview.includes('\n'));
+			assert.equal(text.fullText, long);
+		}
+	});
+
+	it('offre Leggi solo quando la vista abbrevia il testo', () => {
+		const body = 'a'.repeat(75);
+		const entry = task({ prompt: `## Verifica\n${body}` });
+		assert.equal(homeRowText(entry, false).fullText, body);
+		assert.deepEqual(homeRowText(entry, true), { title: 'Verifica', preview: body });
+	});
+
+	it('espande anche un prompt lungo senza titolo e non spezza coppie surrogate', () => {
+		const prompt = 'x'.repeat(66) + '\u{1D400}' + 'y'.repeat(45);
+		assert.deepEqual(homeRowText(task({ prompt }), false), {
+			title: '', preview: 'x'.repeat(66) + '…', fullText: prompt
+		});
 	});
 
 	it('non duplica il titolo quando il testo generato coincide con il prompt', () => {
 		const prompt = 'Rivedi il ramo';
 		const text = homeRowText(
-			task({ prompt, title: 'Rivedi il ramo', titleHash: promptHash(prompt) })
+			task({ prompt, title: 'Rivedi il ramo', titleHash: promptHash(prompt) }),
+			true
 		);
 		assert.deepEqual(text, { title: 'Rivedi il ramo', preview: '' });
 	});
 
 	it('restituisce titolo e estratto vuoti per prompt assenti', () => {
-		assert.deepEqual(homeRowText(task({ prompt: '   \n  ' })), { title: '', preview: '' });
+		assert.deepEqual(homeRowText(task({ prompt: '   \n  ' }), false), { title: '', preview: '' });
 	});
 });
 

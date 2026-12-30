@@ -32,7 +32,10 @@
 	import AnchoredConfirm from '#lib/ui/AnchoredConfirm.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
-	import { IconPlay } from '#lib/icons.ts';
+	import { IconChevronDown, IconPencil, IconPlay } from '#lib/icons.ts';
+	import Markdown from './Markdown.svelte';
+	import { lexMarkdownWithMentions } from '../markdown.ts';
+	import { rowFold } from '../motion.ts';
 	import {
 		homeRowDirectives,
 		homeRowText,
@@ -68,10 +71,12 @@
 
 	const FEEDBACK_DURATION_MS = 8000;
 
-	const rawText = $derived(homeRowText(task));
+	const rawText = $derived(homeRowText(task, board));
+	let reading = $state(false);
+	const expanded = $derived(reading && !!rawText.fullText);
 	const imageCount = $derived(task.images?.length ?? 0);
 	const title = $derived(
-		rawText.title ||
+		rawText.title || rawText.preview ||
 			(imageCount > 0 ? m.home_row_image_only({ count: imageCount }) : m.home_row_untitled())
 	);
 	const preview = $derived(rawText.preview);
@@ -137,6 +142,9 @@
 	}
 
 	function handleRowClick(event: MouseEvent) {
+		// Il Markdown aperto e' un documento: anche un clic senza selezione
+		// deve lasciare la lettura al suo posto, senza aprire l'editor.
+		if (event.target instanceof Element && event.target.closest('.reading')) return;
 		const action = taskRowClick(event, selecting);
 		if (action === 'select') onToggle();
 		else if (action === 'edit') onEdit();
@@ -228,32 +236,48 @@
 	<!-- Il pulsante del titolo offre la stessa azione da tastiera. -->
 	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 	<div class="row-line" onclick={handleRowClick}>
-		<div class="row-head">
-			<!-- Lo slot del checkbox resta sempre largo uguale: entrare in selezione non sposta il titolo. -->
-			<span class="row-check-slot" aria-hidden={!selecting}>
-				{#if selecting}
-					<input
-						class="ui-checkbox"
-						type="checkbox"
-						checked={selected}
-						onchange={onToggle}
-						aria-label={m.home_row_select_aria({ title })}
-					/>
-				{/if}
-			</span>
+		{#if selecting}
+			<input
+				class="ui-checkbox"
+				type="checkbox"
+				checked={selected}
+				onchange={onToggle}
+				aria-label={m.home_row_select_aria({ title })}
+			/>
+		{/if}
+		{#if rawText.title || !preview}
 			<button
 				bind:this={titleButton}
 				type="button"
 				class="text"
 				onclick={handleTitleClick}
 				aria-label={titleAria}
-			>
-				<span class="title" title={title}>{title}</span>
-				{#if preview}
-					<span class="preview" title={preview}>{preview}</span>
+			>{title}</button>
+		{/if}
+		{#if preview}
+			<div class="excerpt" class:headline={!rawText.title} class:expanded>
+				{#if expanded && rawText.fullText}
+					<div class="reading" role="document" transition:rowFold>
+						<Markdown tokens={lexMarkdownWithMentions(rawText.fullText)} />
+					</div>
+				{:else if !rawText.title}
+					<button type="button" class="inline-title" bind:this={titleButton} aria-label={titleAria} onclick={handleTitleClick}>{preview}</button>
+				{:else}
+					<span>{preview}</span>
 				{/if}
-			</button>
-		</div>
+				{#if rawText.fullText}
+					<button
+						type="button"
+						class="read-more ui-press"
+						aria-expanded={expanded}
+						onclick={() => (reading = !reading)}
+					>
+						{expanded ? m.queue_task_read_less() : m.home_row_read()}
+						<IconChevronDown />
+					</button>
+				{/if}
+			</div>
+		{/if}
 
 		<div class="row-meta">
 			{#if thumbnails.visible.length > 0}
@@ -303,7 +327,7 @@
 					{#if modelBadge.provider}
 						<ProviderLogo provider={modelBadge.provider} size={11} />
 					{/if}
-					<span class="chip-text">{modelBadge.uncataloguedSelector ?? modelBadge.label}</span>
+					<span class="chip-text">{modelBadge.isSession ? m.home_row_session() : modelBadge.uncataloguedSelector ?? modelBadge.label}</span>
 				</button>
 			</Tooltip>
 
@@ -328,12 +352,13 @@
 			{/if}
 		</div>
 
-		<!-- Le azioni restano nel flusso anche in selezione: si spengono per
-		     opacita' invece di sparire, cosi' la riga non cambia misura. -->
-		{#if isQueued}
-			<div class="row-actions" class:is-hidden={selecting} aria-hidden={selecting} inert={selecting}>
+		{#if isQueued && !selecting}
+			<div class="row-actions">
+				<button type="button" class="pencil ui-press" aria-label={titleAria} title={m.queue_drawer_edit_btn_title()} onclick={handleTitleClick}>
+					<IconPencil />
+				</button>
 				<span class="schedule-slot" class:scheduled-slot={scheduled}>
-					<ScheduleMenu {task} align="right" onChanged={scheduleChanged} />
+					<ScheduleMenu {task} size="toolbar" align="right" onChanged={scheduleChanged} />
 				</span>
 				<Tooltip text={runTip} placement="top" offset={4}>
 					<button
@@ -397,7 +422,9 @@
 	}
 
 	.home-row.board {
-		contain-intrinsic-size: auto 64px;
+		contain-intrinsic-size: auto 110px;
+		border-top: 1px solid var(--line);
+		border-radius: 0;
 	}
 
 	.home-row:hover,
@@ -409,132 +436,158 @@
 		background: color-mix(in oklch, var(--brand) 10%, transparent);
 	}
 
-	.home-row.board {
-		border-top: 1px solid var(--line);
-		border-radius: 0;
-	}
-
+	/* La bacheca e l'elenco stretto hanno la stessa colonna di lettura.
+	   Solo l'elenco largo mette i metadati accanto al testo. */
 	.row-line {
-		display: flex;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		grid-template-areas: 'title actions' 'body body' 'meta meta';
+		align-items: center;
+		column-gap: 6px;
+		padding: 8px 4px 10px 8px;
 		cursor: pointer;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 4px 5px;
+	}
+
+	.selecting .row-line {
+		grid-template-columns: 16px minmax(0, 1fr);
+		grid-template-areas: 'check title' '. body' '. meta';
+	}
+
+	.row-line > input {
+		grid-area: check;
+		align-self: start;
+		margin: 6px 0 0;
+	}
+
+	.text,
+	.inline-title,
+	.read-more {
 		min-width: 0;
-		min-height: 40px;
-		padding: 4px 5px;
-	}
-
-	.home-row.board .row-line {
-		gap: 2px 5px;
-		padding: 6px 2px;
-	}
-
-	.row-head {
-		display: flex;
-		flex: 1 1 150px;
-		align-items: center;
-		gap: var(--space-1);
-		min-width: 0;
-	}
-
-	.home-row.board .row-head {
-		flex-basis: 100%;
-	}
-
-	/* Lo spazio del checkbox resta prenotato anche fuori dalla selezione:
-	   il titolo non si sposta quando si entra in modalita' multipla. */
-	.row-check-slot {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		flex: none;
-		width: 16px;
-		margin-right: var(--space-1);
-	}
-
-	.text {
-		display: flex;
-		flex: 1;
-		flex-direction: column;
-		align-items: flex-start;
-		gap: 2px;
-		min-width: 0;
-		padding: 4px 2px;
+		padding: 0;
 		border: 0;
 		border-radius: var(--radius-sm);
 		background: transparent;
-		color: inherit;
+		color: var(--ink);
 		font: inherit;
 		text-align: left;
 		cursor: pointer;
 	}
 
-	.text:focus-visible,
-	.thumb:focus-visible,
+	.text,
+	.inline-title {
+		font-size: var(--text-body);
+		font-weight: 550;
+		line-height: 18px;
+		overflow-wrap: anywhere;
+	}
+
+	.text,
+	.excerpt.headline {
+		grid-area: title;
+		min-height: 28px;
+	}
+
+	.excerpt {
+		grid-area: body;
+		min-width: 0;
+		color: var(--ink-muted);
+		font-size: var(--text-label);
+		line-height: 17px;
+		overflow-wrap: anywhere;
+	}
+
+	.read-more {
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		font-size: var(--text-caption);
+		color: var(--brand-ink);
+		--icon-size: 12px;
+		white-space: nowrap;
+		vertical-align: middle;
+	}
+
+	.excerpt:not(.expanded) .read-more { margin-inline-start: var(--space-1); }
+	.inline-title { display: inline; }
+	.read-more:hover { text-decoration: underline; }
+	.read-more :global(svg) { transition: transform var(--dur-base) var(--ease-out); }
+	.expanded .read-more :global(svg) { transform: rotate(180deg); }
+
+	.reading {
+		overflow: hidden;
+		color: var(--ink);
+		font-size: var(--text-body);
+		line-height: 20px;
+		cursor: text;
+	}
+
+	.reading,
+	.reading :global(*) {
+		user-select: text;
+		-webkit-user-select: text;
+	}
+
+	.reading :global(.heading) { font-size: inherit; }
+	.reading :global(.paragraph) { margin: 0 0 6px; }
+
+	.row-line button:focus-visible,
 	.feedback-undo:focus-visible,
-	.play:focus-visible,
 	.schedule-slot :global(.schedule-trigger:focus-visible) {
 		box-shadow: var(--focus-wash);
 	}
 
-	.title {
-		max-width: 100%;
-		overflow: hidden;
-		color: var(--ink);
-		font-size: var(--text-base);
-		font-weight: 500;
-		line-height: 1.35;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	.home-row.board .title {
-		display: -webkit-box;
-		-webkit-box-orient: vertical;
-		-webkit-line-clamp: 2;
-		line-clamp: 2;
-		white-space: normal;
-		overflow-wrap: anywhere;
-	}
-
-	.preview {
-		max-width: 100%;
-		overflow: hidden;
-		color: var(--ink-faint);
-		font-size: var(--text-caption);
-		line-height: 1.4;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	.home-row.board .preview {
-		display: -webkit-box;
-		-webkit-box-orient: vertical;
-		-webkit-line-clamp: 2;
-		line-clamp: 2;
-		white-space: normal;
-		overflow-wrap: anywhere;
-	}
-
 	.row-meta {
+		grid-area: meta;
 		display: flex;
-		flex: 0 1 auto;
 		flex-wrap: wrap;
 		align-items: center;
-		gap: 3px;
+		gap: 4px 7px;
+		margin-top: 6px;
 		min-width: 0;
 	}
 
-	.home-row.board .row-meta {
-		flex: 1 1 auto;
+	.row-meta > :global(.tooltip-wrapper) {
+		min-width: 0;
+		max-width: 100%;
+	}
+
+	.row-meta :global(.schedule-chip) {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr);
+		white-space: normal;
+		overflow-wrap: anywhere;
+		row-gap: 0;
+	}
+
+	.row-meta :global(.schedule-chip .countdown) { grid-column: 2; }
+
+	@container (min-width: 560px) {
+		.home-row:not(.board) .row-line {
+			grid-template-columns: minmax(0, 1fr) min(32%, 202px) auto;
+			grid-template-areas: 'title meta actions' 'body meta actions' 'detail detail detail';
+			padding: 6px 5px 8px 26px;
+		}
+
+		.home-row.selecting:not(.board) .row-line {
+			grid-template-columns: 16px minmax(0, 1fr) min(32%, 202px);
+			grid-template-areas: 'check title meta' '. body meta' '. detail detail';
+			padding-left: 4px;
+		}
+
+		/* Una programmazione su piu' righe non deve separare titolo ed estratto. */
+		.home-row:not(.board) .text:has(+ .excerpt:not(.expanded)) { align-self: end; }
+		.home-row:not(.board) .excerpt:not(.headline) { align-self: start; }
+		.home-row:not(.board) .excerpt.expanded { grid-area: detail; }
+		.home-row:not(.board) .row-meta { margin-top: 0; }
+		.home-row:not(.board) .row-actions { align-self: center; }
 	}
 
 	.mini {
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
-		flex: none;
+		flex-wrap: wrap;
+		flex-basis: 100%;
 		transition: opacity var(--dur-fast) var(--ease-out);
 	}
 
@@ -582,16 +635,17 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 3px;
-		max-width: 120px;
+		max-width: 100%;
 		min-width: 0;
-		overflow: hidden;
-		padding: 1px 4px;
+		padding: 0;
 		border-radius: var(--radius-sm);
-		background: var(--bg-sunken);
+		background: transparent;
 		color: var(--ink-muted);
 		font-size: var(--text-caption);
-		line-height: 1.25;
-		white-space: nowrap;
+		line-height: 17px;
+		white-space: normal;
+		overflow-wrap: anywhere;
+		text-align: left;
 	}
 
 	/* I chip che aprono un Tooltip sono veri bottoni (fuoco da tastiera senza
@@ -603,24 +657,12 @@
 		cursor: pointer;
 	}
 
-	.chip.model {
-		background: var(--bg-hover);
-		font-weight: 500;
-	}
-
-	.chip.model.session {
-		background: var(--bg-sunken);
+	.chip.model { font-weight: 500; }
+	.chip.model.session { font-weight: 400; }
+	.chip-text { min-width: 0; }
+	.chip.mode::before {
+		content: '·';
 		color: var(--ink-faint);
-		font-weight: 400;
-	}
-
-	.chip-text {
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-
-	.chip.mode {
-		border: 1px solid var(--line);
 	}
 
 	.chip.status {
@@ -632,17 +674,11 @@
 	.chip.status.ready { color: var(--brand-ink); }
 
 	.row-actions {
+		grid-area: actions;
 		display: inline-flex;
-		flex: none;
 		align-items: center;
-		gap: 2px;
-		margin-left: auto;
-		transition: opacity var(--dur-fast) var(--ease-out);
-	}
-
-	.row-actions.is-hidden {
-		opacity: 0;
-		pointer-events: none;
+		align-self: start;
+		gap: 3px;
 	}
 
 	.schedule-slot {
@@ -650,6 +686,11 @@
 		align-items: center;
 	}
 
+	.schedule-slot :global(.menu-button.schedule-trigger.toolbar) {
+		height: 28px;
+	}
+
+	.pencil,
 	.play {
 		display: inline-flex;
 		flex: none;
@@ -671,6 +712,11 @@
 		color: var(--ink);
 	}
 
+	.pencil:hover {
+		background: var(--bg-hover);
+		color: var(--ink);
+	}
+
 	.play:hover:not(:disabled) {
 		background: var(--ink);
 		color: var(--bg-base);
@@ -684,10 +730,12 @@
 	/* Su puntatore preciso l'orologio non programmato si rivela con hover o
 	   fuoco; su touch resta sempre presente, cosi' come quando e' programmato. */
 	@media (hover: hover) and (pointer: fine) {
+		.pencil,
 		.schedule-slot {
 			transition: opacity var(--dur-fast) var(--ease-out);
 		}
 
+		.home-row:not(:hover):not(:focus-within) .pencil,
 		.home-row:not(:hover):not(:focus-within) .schedule-slot:not(.scheduled-slot) {
 			opacity: 0;
 		}
@@ -711,6 +759,8 @@
 	}
 
 	@media (pointer: coarse) {
+		.schedule-slot :global(.menu-button.schedule-trigger.toolbar),
+		.pencil,
 		.play {
 			width: 44px;
 			height: 44px;
@@ -728,6 +778,8 @@
 
 	@media (prefers-reduced-motion: reduce) {
 		.home-row,
+		.pencil,
+		.read-more :global(svg),
 		.schedule-slot,
 		.play {
 			transition: none;
@@ -735,6 +787,8 @@
 	}
 
 	:global(:root[data-animations='false']) .home-row,
+	:global(:root[data-animations='false']) .pencil,
+	:global(:root[data-animations='false']) .read-more :global(svg),
 	:global(:root[data-animations='false']) .schedule-slot,
 	:global(:root[data-animations='false']) .play {
 		transition: none;

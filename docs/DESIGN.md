@@ -670,13 +670,22 @@ operare usa l'officina (13 px e meno). Una superficie che contiene un prompt da
 scrivere o rileggere parla con la voce anche fuori dalla chat. Tre eccezioni:
 il riquadro dei subagenti (`SubagentPanel`) è un ispettore e mostra
 richieste e risposte a 13,5/21 con markdown; il riquadro di contesto sopra una
-domanda nel Companion resta in traccia (12,5/1.5); i task in coda restano densi, 11 px in
+domanda nel Companion resta in traccia (12,5/1.5); i task nella coda laterale e nel cassetto restano densi, 11 px in
 vista compatta e 12 px in vista card, **anche nel dettaglio espanso** («Leggi tutto»
 allunga il blocco, non ingrandisce il testo); i titoli di sessione troncati a una
 riga nelle liste dello storico sono
 etichette di navigazione e restano nel corpo dell'officina (13/450 `--ink`, tempo in
 meta tabulare). Il prompt di un task in coda si legge in Markdown denso: titoli alla
 stessa misura del corpo con peso 600, codice a 0,92 em, menzioni `@file` a 0,84 em.
+
+**Task sotto il composer (CMP-093, V4 A).** Elenco e bacheca usano titolo 13 px,
+estratto 12/17, metadati e «Leggi» 11 px. «Leggi» segue solo un estratto abbreviato:
+apre il Markdown selezionabile a 13/20; «Mostra meno» richiude. Transizione di 210 ms,
+immediata a movimento ridotto. Titolo, estratto e matita aprono la modifica; in
+selezione la riga seleziona e «Leggi» resta indipendente. Comandi a destra da 28 px
+con 3 px di intervallo; matita e orologio al passaggio o fuoco, orologio sempre
+visibile se programmato. In bacheca e nelle colonne strette, metadati sotto il testo,
+a capo senza tagli. In elenco largo stanno fra testo e comandi.
 
 **The Heading-Above-Body Rule.** Dentro la prosa un titolo è sempre almeno grande
 quanto il corpo e più pesante; la gerarchia sale, non scende.
@@ -1371,7 +1380,7 @@ e consolidate nel codice di produzione al 2026-10-01:
 | Nessun verde, nessun rosso nel guscio | Colore semantico solo per gli esiti (`GitStatusMark`, badge), sempre con testo o icona. |
 | Schede orizzontali con maiuscolo spaziato | `ColumnTabs`: indicatore singolo 2 px `--brand`, etichetta 12 px normale senza maiuscolo, attivazione manuale. |
 | Finestre modali con overlay manuale | `Dialog`: elemento nativo `<dialog>.showModal()` con trap focus APG e isolamento top-layer. |
-| Testo dei prompt a 13 px nella cornice | Voce chat 15/24 per scrittura e lettura completa; task in coda densi a 11/12 px anche espansi, in Markdown denso. |
+| Testo dei prompt a 13 px nella cornice | Voce chat 15/24; coda laterale e cassetto a 11/12 px anche espansi. Sotto il composer: estratto 12/17 e lettura 13/20 (CMP-093). |
 
 Restano validi senza modifiche, finché non vengono rivisti nei task successivi: identità di
 progetto e tessere (v1 §2.7, §7.1), riga delle corsie (§7.13) e splitter (§7.6). Le

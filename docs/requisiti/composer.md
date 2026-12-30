@@ -298,6 +298,14 @@ Fonte: sessione 01a2b8a1, Studio Design `task-dall-idea-all-avvio` V2, S-01…06
 - CMP-087: WebKit con Vite, `ComposerEditor` reale a 600 px, tre righe con un badge nella seconda, per ogni tipo di badge in linea: altezza uguale al solo testo (72 px, scarto sotto 0,1 px). Prima della compensazione allegati e citazioni aggiungevano 1 px. Da rivedere nella finestra desktop.
 - CMP-090: `test/command-suggestions.test.ts` (`/pu`, senza usi, nome intero, alias, conteggio immediato); Remote in `relay/web/test/suggest.test.ts` e `test/usage.test.ts`. Con due computer e nella finestra desktop da provare.
 
+## Lettura dei task nella chat vuota — 2026-12-30
+
+**CMP-093 · attivo**, precisa CMP-063, CMP-064 e CMP-081. Studio Design «Task in bacheca» V4, variante A, S-01…14. Utente: «preferisco il "Leggi", sia in elenco che in bacheca. procedi pure con questa implementazione». «Leggi» dopo l'estratto apre il Markdown selezionabile, «Mostra meno» lo richiude. Titolo, anteprima e matita modificano; solo Avvia esegue. In bacheca i metadati si allineano al testo e vanno a capo. La coda laterale non cambia.
+
+Scenario: con una bozza nel composer leggere più task, copiare il testo senza aprire l'editor, richiudere da tastiera, modificare dalla matita, selezionare un gruppo e poi una parte, cambiare vista e citare i task. Verificare anche allegati, direttive lunghe e un orario programmato.
+
+Verifica CMP-093, 2026-12-30: Studio Design «Task in bacheca» V4, `check_spec` S-01…14. WebKit con `Chat`, composer e task reali, sei richieste di esempio, IPC isolato e callback di avvio/modifica tracciate. Elenco e bacheca, colonne da 260 e 342 px senza sbordi, tastiera, Markdown selezionabile, due letture aperte, 210 ms o nessuna animazione con preferenza disattivata. Verificati anche passaggio di vista con bozza e selezione parziale, citazione, Discuti, Confronta, richiesta di unione, miniature e programmazione visibile. Superati i 48 test `home-row`, `task-home` e `task-home-request`. Nessun avvio reale di agenti.
+
 ## Messaggi in attesa — 2026-12-30
 
 **CMP-092 · attivo**, precisa CMP-060, CMP-064 e CMP-070. Studio Design «Messaggi in attesa» V4, C2, S-01…04: «i comandi dentro la bubble […] a destra», «ok meglio, implementa pure». In chat, sopra il composer, una bolla a destra per messaggio, con momento di invio esterno e azioni interne quadrate da 26 px. Scenario: accodare uno steer e due follow-up, richiudere e riaprire, anticipare un follow-up, modificarne uno e ritirare l'ultimo. Con domanda aperta resta il conteggio compatto; a coda vuota non resta nulla.
