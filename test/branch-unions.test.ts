@@ -9,7 +9,7 @@ import { branchNameFromPrompt, branchNameFromTitle, uniqueBranchName } from '../
 import { branchSign, type BranchSignInput } from '../src/lib/lanes/branchSigns.ts';
 import { readDecision, readTestReport, waitFor } from '../src/lib/lanes/unionRules.ts';
 import { branchDrafts } from '../src/lib/lanes/branchDrafts.svelte.ts';
-import { discardBranchDraft, openBranchDraft } from '../src/lib/lanes/branchDraftLaunch.ts';
+import { discardBranchDraft, openBranchDraft, startBranchDraft } from '../src/lib/lanes/branchDraftLaunch.ts';
 import { laneLanding } from '../src/lib/lanes/laneLanding.svelte.ts';
 import { laneOrchestrator } from '../src/lib/lanes/laneOrchestrator.svelte.ts';
 import { decideAutoDispatch } from '../src/lib/lanes/queueDispatch.ts';
@@ -367,6 +367,19 @@ describe('RAM-033…038: il giro completo', () => {
 			assert.equal(session.reopened, 1);
 			assert.equal(branchDrafts.gateFor(PROJECT, 'wt-1'), null);
 			assert.equal(laneStore.lanesFor(PROJECT).find((lane) => lane.laneId === 'wt-1')?.branch, 'login-ad');
+		});
+
+		it('un task fa nascere il ramo della scheda e riceve la sua corsia (RAM-040)', async () => {
+			fakeSession('wt-1', '/repos/app');
+			replies.worktree_create = { workspacePath: '/repos/.omp-wt-app-wt-1', branch: 'omp/lane-wt-1', baseCommit: TIP, targetBranch: 'main' };
+			await openBranchDraft(project);
+			const lane = await startBranchDraft(PROJECT, laneId('wt-1'), 'Correggi il login');
+			await settle();
+			assert.equal(lane?.laneId, 'wt-1');
+			assert.equal(lane?.workspacePath, '/repos/.omp-wt-app-wt-1');
+			assert.equal(project.lane.laneId, 'wt-1');
+			assert.equal(branchDrafts.forProject(PROJECT), null);
+			assert.equal(commands('worktree_create').length, 1);
 		});
 
 		it('se la cartella non nasce la scheda resta con il motivo', async () => {

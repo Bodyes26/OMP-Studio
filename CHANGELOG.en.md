@@ -31,6 +31,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 ### Changed
 
 - **Composer: More precise context** — The context panel separates messages, replies, thinking and tools, and the sum matches the total. It also shows when the chat compacts by itself and the active model preset. Requires omp 19.9 (OMP-08, OMP-09).
+- **Queue: Run in the open branch** — When you press “Run” in a new or idle branch, the task starts there, even if it was saved for main. If that branch is working, Studio creates a new one. With two computers, update both (RAM-040).
 - **Git: Cleaner branch bar** — Each branch shows its name and at most one sign: working, waiting, needs you, ready. Hover it to read the status and find the buttons (RAM-031).
 - **Git: Branches close on their own after merging** — Studio removes folder and branch without asking anything else, also on the other computer and on GitHub if there is no extra work there. If the computer is off, it happens when it is back online (RAM-036, RAM-039).
 - **Chat: Images in the sentence** — After you send a message, the thumbnail stays next to its name as in the composer, without changing line spacing. Open it with a click or the keyboard. Unreferenced photos stay inside the bubble (CMP-089).

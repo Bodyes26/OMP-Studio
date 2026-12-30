@@ -151,7 +151,7 @@ export interface RemoteCommandExecutor {
 	runTask: (
 		projectId: string,
 		taskId: string,
-		options?: { follow?: boolean; destination?: RemoteDispatchDestination }
+		options?: { follow?: boolean; destination?: RemoteDispatchDestination; viewLaneId?: string }
 	) => Promise<RunTaskOutcome | void> | RunTaskOutcome | void;
 	waitQuotaReset: (projectId: string, laneId?: string) => Promise<void> | void;
 	dismissQuotaBlocked: (projectId: string, laneId?: string) => Promise<void> | void;
@@ -782,7 +782,8 @@ export async function handleRemoteCommand(
 				await stillAllowed(ctx, event);
 				const outcome = await ctx.executor.runTask(command.projectId, command.taskId, {
 					follow: false,
-					destination: command.destination ?? 'auto'
+					destination: command.destination ?? 'auto',
+					...(command.viewLaneId ? { viewLaneId: command.viewLaneId } : {})
 				});
 				data = toDispatchOutcome(outcome);
 				break;

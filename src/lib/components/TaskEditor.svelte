@@ -19,6 +19,7 @@
 	 *   preme il pin in SelectionTag) e resta nel prompt del task; il dispatch
 	 *   non legge piu' la selezione viva.
 	 */
+	import { MAIN_LANE_ID } from '#lib/types/lanes.ts';
 	import { m } from '#lib/paraglide/messages.js';
 	import { i18n } from '#lib/i18n/i18n.svelte.ts';
 	import { onDestroy, onMount, tick, untrack, type Snippet } from 'svelte';
@@ -502,7 +503,8 @@
 		for (const remote of branchOverview?.remoteBranches ?? []) push(remote.ref);
 		return names.slice(0, 60);
 	});
-	const defaultBranch = $derived(
+	// Da un ramo aperto «Avvia» parte li' (RAM-040), dalla coda no: nessun nome.
+	const defaultBranch = $derived(project && project.lane.laneId !== MAIN_LANE_ID ? '' :
 		branchOverview?.primaryBranch?.trim() || project?.lane.branch?.trim() || ''
 	);
 

@@ -1,7 +1,7 @@
 /**
  * Dalla scheda «nuovo ramo» al ramo vero (RAM-029, RAM-030).
  *
- * Il primo messaggio passa da `launch`: nasce la cartella, la chat della bozza
+ * Il primo messaggio passa da `startBranchDraft`: nasce la cartella, la chat della bozza
  * si sposta li' e solo allora il messaggio parte. Se qualcosa non riesce la
  * bozza resta com'era e il testo torna nel composer. Il nome arriva dopo,
  * senza far aspettare l'agente.
@@ -12,6 +12,7 @@ import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { m } from '#lib/paraglide/messages.js';
 import { branchStore } from '#lib/stores/branches.svelte.ts';
 import { gitDiffStore } from '#lib/stores/gitDiff.svelte.ts';
+import type { LaneRecord } from '#lib/stores/lanePersistence.ts';
 import { laneStore } from '#lib/stores/lanes.svelte.ts';
 import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
 import { laneId, MAIN_LANE_ID, type LaneId, type ProjectId } from '#lib/types/lanes.ts';
@@ -79,13 +80,16 @@ async function askForLocalFiles(project: Project, draft: BranchDraft): Promise<v
 		console.warn('Consenso sui file locali non registrato:', error));
 }
 
-/** `true` = la cartella c'e' e il messaggio puo' partire. */
-async function launch(projectId: string, targetLaneId: LaneId, message: string): Promise<boolean> {
+/**
+ * Fa nascere ramo e cartella della bozza. La corsia restituita puo' ricevere il
+ * messaggio o il task (RAM-040); `null` = non e' nata, il motivo e' nella bozza.
+ */
+export async function startBranchDraft(projectId: string, targetLaneId: LaneId, message: string): Promise<LaneRecord | null> {
 	const project = projectStore.projects.find((candidate) => candidate.id === projectId);
 	const draft = branchDrafts.get(projectId, targetLaneId);
 	const session = sessionRegistry.getLaneSession(projectId, targetLaneId) as AgentSession | undefined;
 	// Un secondo invio mentre la cartella nasce non crea un altro ramo.
-	if (!project || !draft || !session || draft.creating) return false;
+	if (!project || !draft || !session || draft.creating) return null;
 	draft.creating = true;
 	draft.error = null;
 	try {
@@ -115,14 +119,14 @@ async function launch(projectId: string, targetLaneId: LaneId, message: string):
 			console.warn('File locali non copiati nel ramo nuovo:', error));
 		await session.reopen(null, { restart: true, fresh: true, modelOverride });
 		void branchStore.refresh(project, true);
-		return true;
+		return lane;
 	} catch (error) {
 		const reason = worktreeErrorMessage(error, String(error));
 		const open = branchDrafts.get(projectId, targetLaneId);
 		if (open) open.error = reason;
 		// La cartella c'e' ma la chat non riparte: il ramo resta e il testo torna.
 		else session.pushNotice('error', reason, 'studio');
-		return false;
+		return null;
 	} finally {
 		const open = branchDrafts.get(projectId, targetLaneId);
 		if (open) open.creating = false;
@@ -165,4 +169,5 @@ async function nameBranch(
 	}
 }
 
-branchDrafts.launcher = launch;
+branchDrafts.launcher = async (projectId, targetLaneId, message) =>
+	(await startBranchDraft(projectId, targetLaneId, message)) !== null;

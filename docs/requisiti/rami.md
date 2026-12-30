@@ -87,6 +87,14 @@ Fonte: sessione 01a2c319, Studio Design «Rami in parallelo», V3 approvata («a
 | RAM-039 | attivo, implementato; prova reale da fare; precisa RAM-017 | Un ramo unito ed eliminato su un computer si elimina sull'altro solo se lì non c'è lavoro in più; se è spento, quando torna in linea. La copia su GitHub si elimina solo se identica a quella unita. | PC spento durante l'unione sul Mac: alla riaccensione il ramo si chiude; con 2 commit in più resta. |
 | RAM-040 | attivo, implementato il 2026-12-30; prova reale da fare | I task sono del progetto, mai di un ramo: «non voglio che i task siano divisi per ramo, li voglio sempre globali del progetto». Vale anche per i task salvati dall'agente (`project_tasks`) e per `/tasks`. | Da una chat su un ramo chiedere «salva un task»: compare subito nella coda del progetto e resta dopo la chiusura del ramo. |
 
+### Avvio di un task dal ramo aperto — 2026-12-30
+
+Utente: «se apro un nuovo ramo vuoto o faccio una nuova chat su un ramo […] se premo "avvia" su un task mi aspetto che parta su questo ramo, non che visto che è salvato come avvio su main mi parte su main o su un terzo ramo […] se sono su un ramo che sta già lavorando e faccio partire un task mi aspetto sempre che ne crei uno nuovo».
+
+| ID | Stato | Requisito | Scenario |
+|---|---|---|---|
+| RAM-040 | attivo, implementato; prova reale da fare; precisa CMP-020/022 | «Avvia» in un ramo aperto parte in quel ramo, anche se il task ne ha salvato un altro. Se il ramo sta lavorando ne nasce uno nuovo. Il ramo salvato vale dalla copia principale, nell'editor del task e per gli avvii automatici, programmati o dal telefono. | Task salvato su main: dal + e da un ramo fermo parte lì; da un ramo al lavoro, o da main al lavoro, parte in un ramo nuovo. |
+
 | Oggi | Esito | Destinazione |
 |---|---|---|
 | Finestra «Nuovo ramo» con casella worktree | rimossa, confermata il 2026-12-29 con domanda dedicata | RAM-029 |

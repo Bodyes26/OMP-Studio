@@ -93,3 +93,40 @@ export function planTaskBranchStart(input: TaskBranchStartInput): TaskBranchStar
 	}
 	return { kind: 'open', branch: plan.branch, branchKind: plan.branchKind };
 }
+
+export interface ViewStartInput {
+	/** La corsia aperta e' la copia principale. */
+	main: boolean;
+	/** Il suo agente sta lavorando. */
+	busy: boolean;
+	/** Corsia nuova chiesta esplicitamente (Shift+click, «Avvia in nuova corsia»). */
+	newLane: boolean;
+	savedBranch?: string | null;
+	branches: readonly BranchEntry[];
+	primaryBranch: string;
+}
+
+/**
+ * - `saved`: vale il ramo salvato nel task;
+ * - `queue`: regole della coda (copia principale se libera, altrimenti corsia
+ *   nuova), senza guardare il ramo salvato;
+ * - `here`: la corsia aperta;
+ * - `busy`: la corsia aperta lavora, serve un ramo nuovo.
+ */
+export type ViewStartPlan = 'saved' | 'queue' | 'here' | 'busy';
+
+/**
+ * «Avvia» premuto guardando un ramo (RAM-040): il task parte li'. Il ramo
+ * salvato vale dalla copia principale, dove si sta per abitudine, e quando
+ * serve comunque un ramo nuovo e quel nome non esiste ancora.
+ */
+export function planViewStart(input: ViewStartInput): ViewStartPlan {
+	const saved = input.savedBranch?.trim() ?? '';
+	const elsewhere = saved !== '' && saved !== input.primaryBranch.trim();
+	if (input.newLane || (input.busy && !input.main)) {
+		if (elsewhere && input.branches.length > 0 && resolveBranchRef(input.branches, saved).kind === 'missing') return 'saved';
+		return input.newLane ? 'queue' : 'busy';
+	}
+	if (!input.main) return 'here';
+	return elsewhere ? 'saved' : 'queue';
+}

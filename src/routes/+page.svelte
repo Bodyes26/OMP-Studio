@@ -275,6 +275,10 @@
 	import { liveBuilds } from '#lib/design/liveBuild.svelte.ts';
 	import { designSlug } from '#lib/design/names.ts';
 	import { resolveTaskBranchLane, deleteCreatedTaskBranch } from '#lib/lanes/taskBranchLaunch.ts';
+	import { planViewStart, type ViewStartPlan } from '#lib/lanes/taskBranchPlan.ts';
+	import { branchDrafts } from '#lib/lanes/branchDrafts.svelte.ts';
+	import { startBranchDraft } from '#lib/lanes/branchDraftLaunch.ts';
+	import { branchStore } from '#lib/stores/branches.svelte.ts';
 	import { registerSnapshotProvider, studioLog } from '#lib/diagnostics/studioLog.ts';
 	import { pendingRestore, recoverPendingRestore } from '#lib/stores/pendingRestore.svelte.ts';
 	import { markSwitch } from '#lib/switchDissolve.ts';
@@ -2996,6 +3000,7 @@
 				return toDispatchOutcome(
 					await handleRunTask(projectId, found.prompt.taskId, {
 						newLane: true,
+						ignoreSavedBranch: true,
 						follow: false,
 						skipOriginCheck: true,
 						anchorHere: found.prompt.anchorHere === true,
@@ -3472,6 +3477,25 @@
 		});
 	}
 
+	/**
+	 * Cancello di «Avvia» per chi guarda il progetto: conta il ramo aperto, dove
+	 * il task partira' (RAM-040), non la copia principale.
+	 */
+	function viewGateFor(projectId: string): AutomationGate {
+		const queue = queueGateFor(projectId);
+		const project = projectStore.projects.find((candidate) => candidate.id === projectId);
+		const { viewLaneId } = viewedLane(projectId);
+		if (!project || !viewLaneId || viewLaneId === MAIN_LANE_ID || projectStore.isRemote(project)) return queue;
+		return { ...automationGate(projectId, viewLaneId), note: queue.note };
+	}
+
+	/** Il ramo che l'utente ha davanti, da passare a `handleRunTask` al momento del clic. */
+	function viewedLane(projectId: string): Pick<RunTaskOptions, 'viewLaneId'> {
+		const project = projectStore.activeProject;
+		if (!project || project.id !== projectId || project.lane.kind === 'lab') return {};
+		return { viewLaneId: project.lane.laneId };
+	}
+
 	/** Perche' la coda aspetta con l'auto-avvio acceso, anche se qui la chat risulta libera. */
 	function autoDispatchWait(project: Project, gate: AutomationGate): string | null {
 		const path = project.canonicalProjectPath;
@@ -3681,7 +3705,8 @@
 		const path = project.canonicalProjectPath;
 		const session = registeredSessionFor(project);
 		if (!path || !session || activeTaskEditor || projectStore.activeId !== project.id) return;
-		const gate = queueGateFor(project.id);
+		const gate = viewGateFor(project.id);
+		const view = viewedLane(project.id);
 		if (!shiftKey && !isLaneRoutable(gate)) {
 			session.flashNotice('warning', gate.label);
 			return;
@@ -3701,7 +3726,7 @@
 		if (request !== taskRequest || projectStore.activeId !== project.id || project.canonicalProjectPath !== path ||
 			registeredSessionFor(project) !== session || current?.status !== 'queued' || current.schedule !== schedule ||
 			current.updatedAt !== revision || activeTaskEditor) return;
-		await handleRunTask(project.id, id, { shiftKey });
+		await handleRunTask(project.id, id, { shiftKey, ...view });
 	}
 
 	$effect(() => {
@@ -3795,6 +3820,10 @@
 		shiftKey?: boolean;
 		/** Corsia gia' decisa: conferma del dialog, auto-dispatch o ripresa. */
 		laneId?: string;
+		/** Ramo aperto davanti a chi ha premuto «Avvia» (RAM-040): il task parte li'. */
+		viewLaneId?: string;
+		/** Destinazione gia' decisa dall'utente: il ramo salvato nel task non conta. */
+		ignoreSavedBranch?: boolean;
 		/** Creazione corsia gia' autorizzata: salta prompt e soft-cap. */
 		newLane?: boolean;
 		/** La spedizione nasce dall'auto-dispatch: la corsia occupa lo slot unico. */
@@ -4004,7 +4033,8 @@
 									reason: m.l10n_lab_remote_task_other_machine({ machine: m.machine_indicator_this_device() })
 								};
 							}
-							return startTaskFlow(localCopy.id, taskId, options);
+							// Il ramo aperto e' quello dell'altra macchina: qui non vale.
+							return startTaskFlow(localCopy.id, taskId, { ...options, viewLaneId: undefined });
 						}
 					} else if (options.auto) {
 						// L'auto-avvio non parte su un'altra macchina: e' il criterio
@@ -4039,9 +4069,33 @@
 			};
 		}
 
+		let viewPlan: ViewStartPlan = 'saved';
+		if (options.viewLaneId) {
+			const draft = branchDrafts.get(project.id, options.viewLaneId);
+			if (draft?.creating) return { kind: 'blocked', reason: m.branch_draft_creating() };
+			const lane = draft?.lane ?? laneOrchestrator.laneRecord(project, options.viewLaneId);
+			if (!lane || lane.status === 'archived' || lane.status === 'closed') {
+				return { kind: 'failed', message: m.lane_error_not_found() };
+			}
+			const overview = branchStore.overviewFor(project);
+			viewPlan = planViewStart({
+				main: lane.laneId === MAIN_LANE_ID,
+				busy: lane.status === 'integrating' || laneOrchestrator.laneDispatchSnapshots(project, 'manual')
+					.some((snapshot) => snapshot.laneId === lane.laneId && snapshot.busy),
+				newLane: options.newLane === true || options.shiftKey === true || options.destination === 'new_lane',
+				savedBranch: task.branch,
+				branches: [
+					...(overview?.branches ?? []).map(({ name }) => ({ name, kind: 'local' as const })),
+					...(overview?.remoteBranches ?? []).map(({ ref }) => ({ name: ref, kind: 'remote' as const }))
+				],
+				primaryBranch: overview?.primaryBranch ?? laneOrchestrator.mainLaneRecord(project).branch ?? 'main'
+			});
+			if (viewPlan === 'here') return startTaskHere(project, task, lane, options);
+		}
+
 		// Il ramo appartiene al task, non all'editor: si crea soltanto qui,
 		// dopo i controlli di origine e prima di scegliere una corsia generica.
-		if (task.branch) {
+		if (task.branch && viewPlan === 'saved' && !options.ignoreSavedBranch) {
 			const branchLane = await resolveTaskBranchLane(project, task.branch, {
 				follow: options.follow === true, origin: options.auto ? 'auto' : 'manual'
 			});
@@ -4128,7 +4182,7 @@
 
 		const lanes = laneOrchestrator.laneDispatchSnapshots(project, 'manual');
 		const newLaneRequested = options.shiftKey === true || options.destination === 'new_lane';
-		const queueRoute = decideQueueRoute({
+		const queueRoute: QueueRoute = viewPlan === 'busy' ? { kind: 'prompt' } : decideQueueRoute({
 			// Da remoto «Nuovo worktree» vale come Shift + click: worktree nuovo senza dialogo.
 			shiftKey: newLaneRequested,
 			// Telefono e accesso agenti: nessuno a cui chiedere davanti alla finestra.
@@ -4215,6 +4269,46 @@
 			kind: 'needs_confirmation',
 			confirmationId,
 			message: m.l10n_state_run_task_confirm_new_lane()
+		};
+	}
+
+	/**
+	 * Il task parte nel ramo aperto (RAM-040). Una scheda «nuovo ramo» fa nascere
+	 * prima ramo e cartella, come col primo messaggio; se poi la consegna fallisce
+	 * il ramo resta, perche' lo ha aperto l'utente, e il task torna in coda.
+	 */
+	async function startTaskHere(
+		project: Project,
+		task: StudioTask,
+		lane: AgentLane | LaneRecord,
+		options: RunTaskOptions
+	): Promise<RunTaskOutcome> {
+		let target = lane;
+		const draft = branchDrafts.get(project.id, lane.laneId);
+		if (draft) {
+			const created = await startBranchDraft(project.id, lane.laneId, task.prompt.trim() || taskTitleOf(task));
+			if (!created) {
+				const message = draft.error ?? m.l10n_state_run_task_lane_create_failed();
+				// Lo dice gia' l'esito dell'avvio: «Riprova» nella chat rimanderebbe
+				// il testo del composer, non il task.
+				draft.error = null;
+				return { kind: 'failed', message };
+			}
+			target = created;
+		} else {
+			const gate = automationGate(project.id, lane.laneId);
+			if (!canOpenForTask(gate, {
+				created: false,
+				opening: sessionRegistry.getLaneSession(project.id, lane.laneId)?.isOpening === true
+			})) return { kind: 'blocked', reason: gate.label || m.l10n_state_automation_blocked() };
+		}
+		if (!await dispatchTaskInLane(project, target, task, { ...options, skipGate: true })) {
+			return { kind: 'failed', message: agentErrors[runtimeKey(project, target.laneId)] || m.l10n_state_run_task_lane_failed() };
+		}
+		return {
+			kind: 'started',
+			laneId: target.laneId,
+			choice: { laneId: target.laneId, destination: 'worktree', reason: 'lane_requested' }
 		};
 	}
 
@@ -4509,6 +4603,7 @@
 		dispatchConfirmationsStore.clearConcurrency();
 		void handleRunTask(request.projectId, request.taskId, {
 			newLane: true,
+			ignoreSavedBranch: true,
 			follow: request.follow,
 			skipOriginCheck: true,
 			// R-MI-75: la conferma nata da un avvio del collegamento resta qui.
@@ -4523,6 +4618,7 @@
 		dispatchConfirmationsStore.clearConcurrency();
 		void handleRunTask(request.projectId, request.taskId, {
 			laneId: request.forceLane.laneId,
+			ignoreSavedBranch: true,
 			force: true,
 			follow: request.follow,
 			skipOriginCheck: true,
@@ -4550,6 +4646,7 @@
 		}
 		await handleRunTask(request.projectId, request.taskId, {
 			newLane: true,
+			ignoreSavedBranch: true,
 			follow: request.follow,
 			skipOriginCheck: true,
 			anchorHere: request.anchorHere === true
@@ -4736,7 +4833,9 @@
 				kind: 'run_task',
 				projectId: target.projectId,
 				taskId: task.id,
-				destination
+				destination,
+				// Solo se il ramo aperto vive proprio sulla macchina che esegue.
+				...(options.viewLaneId && target.machineId === project.machineId ? { viewLaneId: options.viewLaneId } : {})
 			});
 			if (data?.status === 'started') {
 				// `follow`: il fuoco va alla copia che ora esegue il lavoro.
@@ -7219,15 +7318,15 @@
 		onRunTask={async (projectId, taskId, follow, newWorktree) => {
 			// `quiet`: la coda del popover mostra l'esito nella sua riga di
 			// stato, un avviso in piu' sarebbe lo stesso fatto detto due volte.
-			const outcome = await handleRunTask(projectId, taskId, { follow, newLane: newWorktree, quiet: true });
+			const outcome = await handleRunTask(projectId, taskId, { follow, newLane: newWorktree, quiet: true, ...viewedLane(projectId) });
 			if (outcome.kind === 'failed') throw new Error(outcome.message);
 			if (outcome.kind === 'blocked') throw new Error(outcome.reason);
 			return outcome.kind === 'started';
 		}}
 		onEditTask={openTaskOfProject}
 		onNewTask={openNewTaskOfProject}
-		canRunTask={(projectId) => queueGateFor(projectId).ready}
-		runReason={(projectId) => queueGateFor(projectId).label}
+		canRunTask={(projectId) => viewGateFor(projectId).ready}
+		runReason={(projectId) => viewGateFor(projectId).label}
 		waitReason={queueWaitReason}
 		onRequestCloseProject={handleRequestCloseProject}
 		onReviewLane={(projectId, lane) => {
@@ -7348,10 +7447,10 @@
 			open={queueOpen}
 			anchor={queueAnchor}
 			onClose={() => queueOpen = false}
-			onRunTask={(projectId, taskId, options) => handleRunTask(projectId, taskId, options)}
+			onRunTask={(projectId, taskId, options) => handleRunTask(projectId, taskId, { ...options, ...viewedLane(projectId) })}
 			onEditTask={openTaskOfProject}
 			onOpenProject={openProjectFromQueue}
-			gateFor={queueGateFor}
+			gateFor={viewGateFor}
 			onOpenFile={openMentionedFile}
 		/>
 	{/if}
@@ -7544,10 +7643,10 @@
 							view={leftSection}
 							projectId={proj.id}
 							projectPath={proj.canonicalProjectPath}
-							gate={queueGateFor(proj.id)}
+							gate={viewGateFor(proj.id)}
 							actionError={agentErrors[runtimeKey(proj)] ?? null}
 							onCreateTask={() => openNewTask(proj.canonicalProjectPath!)}
-							onRunTask={(taskId, shiftKey) => handleRunTask(proj.id, taskId, { shiftKey })}
+							onRunTask={(taskId, shiftKey) => handleRunTask(proj.id, taskId, { shiftKey, ...viewedLane(proj.id) })}
 							onEditTask={(taskId) => openTask(taskId, proj.canonicalProjectPath!)}
 							onOpenFile={(relPath) => {
 								void handleTerminalOpenFile(proj.id, relPath, null, 'panel');
@@ -7992,7 +8091,10 @@
 									onPrepare={(task) => prepareSavedTask(active, task, true)}
 									onRunTask={(taskId: string, { newLane }) => {
 										closeTask(true);
-										void handleRunTask(active.id, taskId, { shiftKey:newLane });
+										// Nell'editor il ramo e' scritto nella frase: se e' un altro, vale quello.
+										const saved = taskStore.taskInProject(active.canonicalProjectPath ?? '', taskId)?.branch;
+										const elsewhere = saved && active.lane.laneId !== MAIN_LANE_ID && saved !== active.lane.branch;
+										void handleRunTask(active.id, taskId, { shiftKey:newLane, ...(elsewhere ? {} : viewedLane(active.id)) });
 									}}
 									onOpenImage={(data: string, mimeType: string) => (viewingImage = { data, mimeType })}
 									machines={machineChoicesFor(active)}

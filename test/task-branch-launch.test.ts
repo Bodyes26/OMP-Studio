@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
 	newBranchBase,
 	planTaskBranchStart,
+	planViewStart,
 	type TaskBranchStartInput
 } from '../src/lib/lanes/taskBranchPlan.ts';
 import {
@@ -133,6 +134,37 @@ describe('CMP-020/022: piano del ramo richiesto da un task', () => {
 			code: 'invalid',
 			branch: 'feature/..x'
 		});
+	});
+});
+
+describe('RAM-040: «Avvia» parte nel ramo aperto', () => {
+	const view = (over: Partial<Parameters<typeof planViewStart>[0]> = {}) =>
+		planViewStart({ main: false, busy: false, newLane: false, branches: BRANCHES, primaryBranch: 'main', ...over });
+
+	it('in un ramo libero vince il ramo aperto, qualunque sia quello salvato', () => {
+		for (const savedBranch of [undefined, 'main', 'feature/esistente', 'feature/nuovo']) {
+			assert.equal(view({ savedBranch }), 'here');
+		}
+	});
+
+	it('in un ramo al lavoro ne serve uno nuovo, mai main o un altro ramo esistente', () => {
+		for (const savedBranch of [undefined, 'main', 'feature/esistente', 'feature/remoto']) {
+			assert.equal(view({ busy: true, savedBranch }), 'busy');
+		}
+		assert.equal(view({ busy: true, savedBranch: 'feature/nuovo' }), 'saved');
+	});
+
+	it('da main vale il ramo salvato; «main» salvato segue la coda anche se main lavora', () => {
+		assert.equal(view({ main: true, savedBranch: 'feature/nuovo' }), 'saved');
+		assert.equal(view({ main: true, savedBranch: 'feature/esistente' }), 'saved');
+		assert.equal(view({ main: true, savedBranch: 'main' }), 'queue');
+		assert.equal(view({ main: true, busy: true, savedBranch: 'main' }), 'queue');
+	});
+
+	it('la corsia nuova chiesta a mano non finisce in un ramo esistente', () => {
+		assert.equal(view({ newLane: true, savedBranch: 'main' }), 'queue');
+		assert.equal(view({ newLane: true, savedBranch: 'feature/esistente' }), 'queue');
+		assert.equal(view({ newLane: true, savedBranch: 'feature/nuovo' }), 'saved');
 	});
 });
 

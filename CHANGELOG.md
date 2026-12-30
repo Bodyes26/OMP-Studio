@@ -31,6 +31,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ### Changed
 
 - **Composer: Contesto più preciso** — Il pannello del contesto separa messaggi, risposte, ragionamento e strumenti, e la somma coincide col totale. Mostra anche a che punto la chat si compatta da sola e il preset dei modelli attivo. Serve omp 19.9 (OMP-08, OMP-09).
+- **Coda: Avvia nel ramo aperto** — Se premi «Avvia» in un ramo nuovo o fermo, il task parte lì, anche se era salvato per main. Se quel ramo sta lavorando, Studio ne crea uno nuovo. Fra due computer, aggiornali entrambi (RAM-040).
 - **Git: Barra dei rami più pulita** — Ogni ramo mostra il nome e al massimo un segno: al lavoro, in attesa, aspetta te, pronto. Passaci sopra per leggere lo stato e trovare i pulsanti (RAM-031).
 - **Git: Rami chiusi da soli dopo l'unione** — Studio toglie cartella e ramo senza chiederti altro, anche sull'altro computer e su GitHub se lì non c'è lavoro in più. Se il computer è spento lo fa quando torna in linea (RAM-036, RAM-039).
 - **Chat: Immagini nella frase** — Dopo l’invio, la miniatura resta accanto al nome come nel composer, senza allargare le righe. Puoi aprirla con un clic o da tastiera. Le foto senza richiamo restano dentro la bolla (CMP-089).

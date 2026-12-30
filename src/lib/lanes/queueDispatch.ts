@@ -136,9 +136,8 @@ export function resolveQueueRoot(
 /**
  * Click (o `Shift` + click) su un task in coda.
  *
- * Il bersaglio non dipende mai dalla corsia visibile: o `Principale`, o una
- * corsia nuova. Una corsia secondaria gia' aperta non riceve un task che
- * l'utente non le ha assegnato esplicitamente.
+ * Qui il bersaglio e' `Principale` o una corsia nuova. «Avvia» premuto
+ * guardando un altro ramo si decide prima, in `planViewStart` (RAM-040).
  */
 export function decideQueueRoute(input: QueueRouteInput): QueueRoute {
 	const active = activeLanes(input.lanes);

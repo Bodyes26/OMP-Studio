@@ -618,8 +618,12 @@ export type RemoteCommand =
 	| { kind: 'design_html'; projectId: string; designId: string; rev: string; boardId: string; offset: number }
 	| { kind: 'design_feedback'; projectId: string; designId: string; rev: string; boardId: string; action: 'approve' | 'choose' | 'comment'; note: string; point?: { x: number; y: number }; values?: Record<string, boolean | string> }
 	| { kind: 'respond_ui'; projectId: string; laneId: string | null; requestId: string; answer: RemoteAnswer }
-	/** `destination` (`task_options`) assente = `auto`. Risultato: `RemoteDispatchOutcome`. */
-	| { kind: 'run_task'; projectId: string; taskId: string; destination?: RemoteDispatchDestination }
+	/**
+	 * `destination` (`task_options`) assente = `auto`. `viewLaneId`: ramo che
+	 * l'altro computer sta guardando, dove il task deve partire (RAM-040).
+	 * Risultato: `RemoteDispatchOutcome`.
+	 */
+	| { kind: 'run_task'; projectId: string; taskId: string; destination?: RemoteDispatchDestination; viewLaneId?: string }
 	| { kind: 'wait_quota_reset'; projectId: string; laneId: string | null }
 	| { kind: 'dismiss_quota_blocked'; projectId: string; laneId: string | null }
 	/**
