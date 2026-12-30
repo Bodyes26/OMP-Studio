@@ -9,8 +9,8 @@
 //    con navigazione a frecce, toggle rapido dello stato, aggiunta ed
 //    esecuzione immediata nella sessione corrente.
 
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 
 /**
@@ -409,6 +409,49 @@ export function parseScheduleAt(value: string, now = Date.now()): number | null 
 	}
 	const parsed = Date.parse(trimmed);
 	return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * Cartella che possiede la coda. I task sono del progetto, mai di un ramo: da
+ * una corsia (worktree) si legge e si scrive nella copia principale, la sola
+ * coda che Studio mostra. Un progetto aperto direttamente su un worktree e' la
+ * propria corsia `main` e tiene la sua.
+ *
+ * Si legge `.git` dal disco come in `studio-docs.ts`: su Windows un git
+ * sincrono dentro omp puo' bloccare il processo per secondi.
+ */
+export function resolveTaskRoot(cwd: string, laneId = process.env.OMP_LANE_ID, launchDir = process.cwd()): string {
+	const start = resolve(cwd);
+	if (laneId === "main" && start === resolve(launchDir)) return cwd;
+	let dir = start;
+	for (;;) {
+		const dotGit = join(dir, ".git");
+		let isDir: boolean | null = null;
+		try {
+			isDir = statSync(dotGit).isDirectory();
+		} catch {
+			// niente `.git` qui: si sale di una cartella
+		}
+		if (isDir === true) return cwd;
+		if (isDir === false) {
+			try {
+				const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, "utf8"));
+				if (!pointer) return cwd;
+				const gitDir = resolve(dir, pointer[1]);
+				// Un sottomodulo non ha `commondir`: resta la cartella corrente.
+				const commonDir = resolve(gitDir, readFileSync(join(gitDir, "commondir"), "utf8").trim());
+				if (!commonDir.replace(/\\/g, "/").endsWith("/.git")) return cwd;
+				// Il progetto puo' essere una sottocartella del repository.
+				const root = join(dirname(commonDir), relative(dir, start));
+				return existsSync(root) ? root : cwd;
+			} catch {
+				return cwd;
+			}
+		}
+		const parent = dirname(dir);
+		if (parent === dir) return cwd;
+		dir = parent;
+	}
 }
 
 /**
@@ -1076,7 +1119,7 @@ export default function studioTasksExtension(pi: StudioTasksApi): void {
 		}),
 		approval: "read",
 		async execute(_toolCallId, params: TaskToolParams, _signal, _onUpdate, ctx) {
-			const cwd = ctx?.sessionManager?.getCwd?.() ?? process.cwd();
+			const cwd = resolveTaskRoot(ctx?.sessionManager?.getCwd?.() ?? process.cwd());
 			const tasks = loadProjectTasks(cwd);
 			const action = String(params.action || "list");
 
@@ -1268,7 +1311,7 @@ export default function studioTasksExtension(pi: StudioTasksApi): void {
 			"Open the interactive project task manager (.omp/tasks.json)"
 		),
 		handler: async (_args: string, ctx: TasksCommandContext) => {
-			const cwd = ctx?.sessionManager?.getCwd?.() ?? process.cwd();
+			const cwd = resolveTaskRoot(ctx?.sessionManager?.getCwd?.() ?? process.cwd());
 
 			if (!ctx.hasUI) {
 				const tasks = loadProjectTasks(cwd);

@@ -37,6 +37,7 @@
 	"path_trash": ["routed", "files"],
 	"file_read": ["routed", "read"],
 	"file_read_bytes": ["routed", "read"],
+	"media_read_bytes": ["routed", "read"],
 	"file_write": ["routed", "files"],
 	"preview_file": ["routed", "read"],
 	"resolve_project_file": ["routed", "read"],

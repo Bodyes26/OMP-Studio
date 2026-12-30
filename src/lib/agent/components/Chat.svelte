@@ -21,7 +21,7 @@
 	import { projectSettle } from '#lib/stores/projectSettle.svelte.ts';
 	import { currentTransit, subscribeTransit } from '#lib/agent/machineTransit.ts';
 	import { machineName } from '#lib/stores/projectMachines.svelte.ts';
-	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
+	import { invoke, LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
 	import { scheduleStore } from '#lib/stores/schedule.svelte.ts';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
@@ -229,6 +229,11 @@
 		openFile: (path, line, mentionedBy) => onOpenFile?.(path, line, mentionedBy),
 		openDiff: (path) => (onOpenDiff ? onOpenDiff(path) : onOpenFile?.(path, null)),
 		openImage: (data, mimeType) => onOpenImage?.(data, mimeType),
+		readMedia: (file) => invoke<ArrayBuffer>(
+			'media_read_bytes',
+			{ projectPath: session.cwd, file },
+			{ machine: session.machineId }
+		),
 		openBrowserPath: (request) => {
 			browserPathRequest = request;
 		},

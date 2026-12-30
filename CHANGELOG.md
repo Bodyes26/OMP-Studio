@@ -13,6 +13,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Added
 
+- **Chat: Audio, video e 3D generati** — Quello che l'agente genera si ascolta, si guarda o si ruota direttamente in chat, sotto il suo lavoro. Serve omp 19.9 (OMP-10).
 - **Remote: Design e storico** — Dal telefono puoi provare le tavole, commentare un punto, approvare una versione e riprendere una chat dallo storico (R-REM-45, R-REM-47).
 
 - **Git: Un ramo nuovo è una chat vuota** — Il + apre subito la chat normale: scrivi e parti. Ramo e cartella nascono col primo messaggio e il nome lo sceglie Studio. Da «Parte da main» cambi base, apri un ramo esistente o ne fai un prototipo (RAM-029, RAM-030).
@@ -29,6 +30,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Changed
 
+- **Composer: Contesto più preciso** — Il pannello del contesto separa messaggi, risposte, ragionamento e strumenti, e la somma coincide col totale. Mostra anche a che punto la chat si compatta da sola e il preset dei modelli attivo. Serve omp 19.9 (OMP-08, OMP-09).
 - **Git: Barra dei rami più pulita** — Ogni ramo mostra il nome e al massimo un segno: al lavoro, in attesa, aspetta te, pronto. Passaci sopra per leggere lo stato e trovare i pulsanti (RAM-031).
 - **Git: Rami chiusi da soli dopo l'unione** — Studio toglie cartella e ramo senza chiederti altro, anche sull'altro computer e su GitHub se lì non c'è lavoro in più. Se il computer è spento lo fa quando torna in linea (RAM-036, RAM-039).
 - **Chat: Immagini nella frase** — Dopo l’invio, la miniatura resta accanto al nome come nel composer, senza allargare le righe. Puoi aprirla con un clic o da tastiera. Le foto senza richiamo restano dentro la bolla (CMP-089).
@@ -54,6 +56,9 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- **Coda: Task sempre del progetto** — Un task salvato dall'agente mentre lavora su un ramo finisce nella coda del progetto. Prima restava nella cartella del ramo e non si trovava più (RAM-040).
+- **Git: Eliminare un ramo con file locali** — Dopo un'unione, se la cartella del ramo contiene file ignorati, la domanda li elenca e puoi confermare. Prima dava errore a ogni tentativo (RAM-015).
+- **Git: Commit di fine turno con file ignorati** — Una cartella che Git comincia a ignorare durante il lavoro non blocca più il commit automatico e non lo rallenta (R-MI-73).
 - **Remote: Passaggi in diretta** — Mentre l’agente lavora, vedi gli ultimi cinque passaggi come in Studio, senza la ripetizione dell’ultima riga della risposta (R-REM-44).
 - **Design: Nuova versione dopo una risposta** — Quando rispondi a una domanda dell’agente, anche dopo aver riaperto Studio, la prima modifica alle tavole crea una nuova versione invece di aggiornare la precedente (SD-017).
 - **Agenti: Piano e /loop dopo /reload** — Con omp 19.8.15 e successivi `/reload` non toglie più all'agente lo strumento per inviare il piano, e un ciclo `/loop` resta in pausa senza inviare un altro giro (OMP-03).

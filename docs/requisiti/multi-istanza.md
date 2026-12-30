@@ -927,6 +927,8 @@ Nei progetti presenti su più macchine collegate, a fine turno dell'agente Studi
 **Accettazione:** su Windows un agente modifica `src/a.ts` e crea `src/b.ts`; a fine turno c'è un commit con quei due file e il messaggio fisso, e il Mac avanza da solo entro un giro. Un file già modificato a mano prima del turno e non toccato dall'agente resta fuori dal commit.
 **Errore da evitare:** commit di file non toccati dall'agente; commit a metà turno; commit nei progetti presenti su una sola macchina.
 
+**Precisazione del 2026-12-30:** un file che durante il turno diventa ignorato da Git resta fuori dal commit senza fermarlo. Caso reale: `src-tauri/target-wt18` faceva fallire l'intero commit, dopo un controllo git per ogni file. Prova: test Rust `i_file_diventati_ignorati_non_fermano_il_commit`.
+
 ## R-MI-74 — «Allinea tutto» con un agente
 
 **Fonti:** F34 (nota del 2026-11-28).

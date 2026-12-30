@@ -4,7 +4,8 @@ import {
 	applyDraftToContextReserve,
 	categoryTokenSum,
 	isContextReportText,
-	parseContextReport
+	parseContextReport,
+	reportFromBreakdown
 } from '../src/lib/agent/contextReport.ts';
 
 /** Stessa riga di `buildContextReportText`: etichetta a 16 colonne, barra, token. */
@@ -67,6 +68,29 @@ describe('rapporto /context', () => {
 		assert.equal(parseContextReport('niente'), null);
 	});
 
+
+	it('usa le categorie strutturate di omp 19.9 senza passare dal testo', () => {
+		const report = reportFromBreakdown({
+			contextWindow: 200_000,
+			usedTokens: 50_000,
+			autoCompactBufferTokens: 40_000,
+			freeTokens: 110_000,
+			categories: [
+				{ id: 'built-in-tools', label: 'Built-in tools', tokens: 20_000 },
+				{ id: 'skills', label: 'Skills', tokens: 0 },
+				{ id: 'tool-output', label: 'Tool output', tokens: 30_000 }
+			]
+		});
+		assert.ok(report);
+		assert.deepEqual(report.categories.map((row) => [row.id, row.tokens]), [
+			['builtInTools', 20_000],
+			['skills', 0],
+			['toolOutput', 30_000]
+		]);
+		assert.equal(report.usedPercent, 25);
+		assert.equal(categoryTokenSum(report), 50_000);
+		assert.equal(reportFromBreakdown(undefined), null);
+	});
 
 	it('scala la bozza prima dal libero e poi dalla riserva', () => {
 		assert.deepEqual(applyDraftToContextReserve(40, 80, 10), { free: 30, buffer: 80 });

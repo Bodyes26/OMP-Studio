@@ -13,6 +13,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Added
 
+- **Chat: Generated audio, video and 3D** — Listen to, watch or rotate what the agent generates right in the chat, below its work. Requires omp 19.9 (OMP-10).
 - **Remote: Design and history** — On your phone you can try boards, comment on a specific point, approve a version and resume a chat from history (R-REM-45, R-REM-47).
 
 - **Git: A new branch is an empty chat** — The + opens the normal chat right away: write and go. Branch and folder are created with your first message and Studio picks the name. From “Starts from main” you can change the base, open an existing branch or make it a prototype (RAM-029, RAM-030).
@@ -29,6 +30,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Changed
 
+- **Composer: More precise context** — The context panel separates messages, replies, thinking and tools, and the sum matches the total. It also shows when the chat compacts by itself and the active model preset. Requires omp 19.9 (OMP-08, OMP-09).
 - **Git: Cleaner branch bar** — Each branch shows its name and at most one sign: working, waiting, needs you, ready. Hover it to read the status and find the buttons (RAM-031).
 - **Git: Branches close on their own after merging** — Studio removes folder and branch without asking anything else, also on the other computer and on GitHub if there is no extra work there. If the computer is off, it happens when it is back online (RAM-036, RAM-039).
 - **Chat: Images in the sentence** — After you send a message, the thumbnail stays next to its name as in the composer, without changing line spacing. Open it with a click or the keyboard. Unreferenced photos stay inside the bubble (CMP-089).
@@ -54,6 +56,9 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- **Queue: Tasks always belong to the project** — A task saved by the agent while working on a branch goes to the project queue. Before, it stayed in the branch folder and could no longer be found (RAM-040).
+- **Git: Deleting a branch with local files** — After a merge, if the branch folder contains ignored files, the question lists them and lets you confirm. Before, every attempt failed with an error (RAM-015).
+- **Git: End-of-turn commit with ignored files** — A folder that Git starts ignoring during the work no longer blocks or slows down the automatic commit (R-MI-73).
 - **Remote: Live steps** — While the agent works, you see the last five steps as in Studio, without the last line of the reply appearing twice (R-REM-44).
 - **Design: New version after an answer** — When you answer the agent’s question, even after reopening Studio, the first change to the boards creates a new version instead of updating the previous one (SD-017).
 - **Agents: Plan and /loop after /reload** — With omp 19.8.15 and later, `/reload` no longer takes away the agent's tool for submitting the plan, and a `/loop` run stays paused without sending another round (OMP-03).

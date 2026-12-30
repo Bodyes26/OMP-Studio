@@ -36,6 +36,8 @@ export interface AgentUiHooks {
 	openSettings?(section?: string): void;
 	/** Apre un'immagine base64 nel visualizzatore esistente. */
 	openImage(data: string, mimeType: string): void;
+	/** Byte di un file audio, video o 3D generato da omp; assente dove non si legge il disco. */
+	readMedia?(path: string): Promise<ArrayBuffer>;
 	/** Apre la vista grande del percorso nel browser (BRW-008). */
 	openBrowserPath?(request: BrowserPathRequest): void;
 	/** Apre il cassetto del transcript di un subagent. */

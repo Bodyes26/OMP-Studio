@@ -26,6 +26,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## three.js
+
+3D previews use three.js (https://threejs.org), Copyright © 2010-2026 three.js authors, under the MIT License.
+
 ## Trademarks
 All brand icons, trademarks, and registered trademarks belong to their respective owners:
 - Anthropic and Claude are trademarks of Anthropic, PBC.

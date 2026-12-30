@@ -1,7 +1,7 @@
 import type { ContextReport } from './contextReport';
 import type { PromptCacheObservation } from './promptCache';
 import type { CacheWarmingInFlight, CacheWarmingLast } from './sessionModes';
-import type { CacheWarmingMode } from './wire';
+import type { CacheWarmingMode, CompactionBoundaries } from './wire';
 
 /** Contratto serializzabile del pannello: indipendente da sessioni, DOM e Tauri. */
 export interface ContextPanelState {
@@ -13,6 +13,10 @@ export interface ContextPanelState {
 		promptCache?: { short?: number; long?: number };
 	} | null;
 	contextUsage: { tokens?: number; contextWindow?: number; percent?: number } | null;
+	/** Assente sui motori che non la comunicano; `null` se non scatterebbe. */
+	compactionBoundaries?: CompactionBoundaries | null;
+	/** Preset dei modelli attivo in questa chat. */
+	activePreset?: string | null;
 	currentContextReport: ContextReport | null;
 	contextReportStatus: 'idle' | 'loading' | 'ready' | 'unavailable' | 'error';
 	isReady: boolean;

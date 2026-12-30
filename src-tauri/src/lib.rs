@@ -61,6 +61,7 @@ mod task_context;
 mod test_fs;
 use projects::{
     file_git_head, file_git_rev, file_read, file_read_bytes, file_write, git_current_branch,
+    media_read_bytes,
     git_diff_stats,
     git_last_commit, git_recent_commits, git_working_numstat, path_create_directory,
     path_create_file, path_rename, path_trash, preview_file, project_content_search,
@@ -435,6 +436,7 @@ pub fn run() {
             path_trash,
             file_read,
             file_read_bytes,
+            media_read_bytes,
             file_write,
             file_git_head,
             project_git_status,

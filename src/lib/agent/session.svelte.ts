@@ -224,6 +224,9 @@ import {
 	type AskDialogAnswer,
 	type AskDialogQuestion,
 	type CancelSubagentResult,
+	type CompactionBoundaries,
+	type ContextBreakdown,
+	type ModelPresetsState,
 	modelSupportsImages,
 	StreamBatcher
 } from './wire';
@@ -269,6 +272,7 @@ import {
 import {
 	isContextReportText,
 	parseContextReport,
+	reportFromBreakdown,
 	type ContextReport
 } from './contextReport';
 import {
@@ -1145,6 +1149,10 @@ export class AgentSession {
 	 */
 	lastPickedRole = $state<string | null>(null);
 	contextUsage = $state<ContextUsage | null>(null);
+	/** `undefined`: il motore non la comunica (prima di omp 19.9). */
+	compactionBoundaries = $state<CompactionBoundaries | null | undefined>(undefined);
+	/** `null`: motore precedente alla 19.9, che non ha nemmeno `get_context_breakdown`. */
+	modelPresets = $state<ModelPresetsState | null>(null);
 	/** Ripartizione locale di omp, associata allo snapshot per cui e' stata richiesta. */
 	contextReport = $state<ContextReport | null>(null);
 	contextReportStatus = $state<'idle' | 'loading' | 'ready' | 'unavailable' | 'error'>('idle');
@@ -2249,6 +2257,9 @@ export class AgentSession {
 		if (!this.isReady || !this.isAttached || this.isStreaming || this.isCompacting) return null;
 		return this.contextReportStamp === this.contextStamp() ? this.contextReport : null;
 	}
+	get activePreset(): string | null {
+		return this.modelPresets?.active ?? null;
+	}
 	get contextReportVersion(): number {
 		return this.contextReportRevision;
 	}
@@ -2279,10 +2290,10 @@ export class AgentSession {
 	}
 
 	private canProbeContext(): boolean {
-		if (this.contextProbeInvokesAgent) return false;
 		if (!this.isReady || !this.isAttached || this.exited) return false;
 		if (this.isStreaming || this.isCompacting || this.isAborting || this.pendingUi) return false;
-		return this.availableCommands.some(
+		if (this.modelPresets) return true;
+		return !this.contextProbeInvokesAgent && this.availableCommands.some(
 			(command) => command.name === 'context' || command.aliases?.includes('context')
 		);
 	}
@@ -2324,20 +2335,28 @@ export class AgentSession {
 		this.contextProbedStamp = stamp;
 		this.contextReportStatus = 'loading';
 		this.contextReportCapture = null;
-		this.capturingContextReport = true;
+		const structured = this.modelPresets !== null;
+		this.capturingContextReport = !structured;
 		try {
-			const data = await this.client.send<{ agentInvoked?: boolean }>({
-				type: 'prompt',
-				message: '/context'
-			});
-			if (this.sessionId !== sessionId || this.contextStamp() !== stamp) return;
-			if (data?.agentInvoked === true) {
-				this.contextProbeInvokesAgent = true;
-				this.contextReportStatus = 'unavailable';
-				this.flashNotice('warning', messages.chat_v2_composer_context_probe_sent());
-				return;
+			let parsed: ContextReport | null;
+			if (structured) {
+				const data = await this.client.send<ContextBreakdown>({ type: 'get_context_breakdown' });
+				if (this.sessionId !== sessionId || this.contextStamp() !== stamp) return;
+				parsed = reportFromBreakdown(data);
+			} else {
+				const data = await this.client.send<{ agentInvoked?: boolean }>({
+					type: 'prompt',
+					message: '/context'
+				});
+				if (this.sessionId !== sessionId || this.contextStamp() !== stamp) return;
+				if (data?.agentInvoked === true) {
+					this.contextProbeInvokesAgent = true;
+					this.contextReportStatus = 'unavailable';
+					this.flashNotice('warning', messages.chat_v2_composer_context_probe_sent());
+					return;
+				}
+				parsed = this.contextReportCapture ? parseContextReport(this.contextReportCapture) : null;
 			}
-			const parsed = this.contextReportCapture ? parseContextReport(this.contextReportCapture) : null;
 			if (!parsed) {
 				this.contextReportStatus = 'unavailable';
 				return;
@@ -2765,6 +2784,8 @@ export class AgentSession {
 		if (state.model) this.model = state.model;
 		if (state.thinkingLevel) this.thinkingLevel = state.thinkingLevel;
 		if (state.contextUsage) this.contextUsage = state.contextUsage;
+		this.compactionBoundaries = state.compactionBoundaries;
+		this.modelPresets = state.modelPresets ?? null;
 		const isInitialSession = this.sessionId === null;
 		const sessionIdChanged = typeof state.sessionId === 'string' && state.sessionId !== this.sessionId;
 		const sessionFileChanged =
@@ -6987,8 +7008,12 @@ export class AgentSession {
 					studioLog.warn('receipts', `bozza ${deliveryId} confermata ma non cancellata: ${this.reason(deleteError)}`);
 				}
 			}
-			// Comando locale (slash builtin, estensione): nessun run partira'.
-			if (ack?.agentInvoked === false) this.applyRunActivity(runActivityOnPromptDropped(this.runActivity));
+			// Comando locale (slash builtin, estensione): nessun run partira', ma
+			// puo' aver cambiato lo stato (`/modelpreset switch`).
+			if (ack?.agentInvoked === false) {
+				this.applyRunActivity(runActivityOnPromptDropped(this.runActivity));
+				void this.reconcile();
+			}
 			if (feedback !== null) {
 				machineFeedback.confirm(feedback);
 				// La presa in carico e' vera ma provvisoria: si ritira appena la

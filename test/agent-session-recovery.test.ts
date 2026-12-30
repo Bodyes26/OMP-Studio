@@ -108,6 +108,54 @@ function openSession(cwd: string): { session: Session; client: FakeClient } {
 	return { session, client };
 }
 
+describe('OMP-08: ripartizione del contesto', () => {
+	async function probe(state: Record<string, unknown>) {
+		const { session, client } = openSession('/work/contesto');
+		const sent: string[] = [];
+		client.send = async (command: { type: string }) => {
+			sent.push(command.type);
+			if (command.type === 'get_state') return { sessionId: 'S', isStreaming: false, ...state } as never;
+			if (command.type === 'get_context_breakdown') {
+				return {
+					contextWindow: 1000, usedTokens: 100, autoCompactBufferTokens: 200, freeTokens: 700,
+					categories: [{ id: 'user-messages', label: 'User messages', tokens: 100 }]
+				} as never;
+			}
+			if (command.type === 'prompt') {
+				client.emit({ type: 'command_output', text: 'Context window: 1000 tokens (10% used)\n  Messages         [█] 10%  100 tokens' });
+				return { agentInvoked: false } as never;
+			}
+			return {} as never;
+		};
+		await session.refreshState();
+		session.isReady = true;
+		session.isAttached = true;
+		session.availableCommands = [{ name: 'context' }] as never;
+		sent.length = 0;
+		await session.refreshContextReport();
+		return { session, sent };
+	}
+
+	it('con omp 19.9 legge i dati strutturati, la soglia e il preset', async () => {
+		const { session, sent } = await probe({
+			modelPresets: { names: ['review'], active: 'review' },
+			compactionBoundaries: { thresholdPercent: 80, speculationPercent: null }
+		});
+		assert.deepEqual(sent, ['get_context_breakdown']);
+		assert.equal(session.currentContextReport?.categories[0].id, 'userMessages');
+		assert.equal(session.activePreset, 'review');
+		assert.equal(session.compactionBoundaries?.thresholdPercent, 80);
+	});
+
+	it('con un motore precedente resta /context e la soglia non si inventa', async () => {
+		const { session, sent } = await probe({});
+		assert.deepEqual(sent, ['prompt']);
+		assert.equal(session.currentContextReport?.categories[0].id, 'messages');
+		assert.equal(session.activePreset, null);
+		assert.equal(session.compactionBoundaries, undefined);
+	});
+});
+
 describe('OMP-01: attività della sessione', () => {
 	const phases = [{ name: 'Test', tasks: [{ content: 'Smoke', status: 'pending' as const }] }];
 

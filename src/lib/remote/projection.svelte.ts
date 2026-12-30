@@ -203,6 +203,8 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 									promptCache: s.model.promptCache
 								} : null,
 								contextUsage: s.contextUsage,
+								compactionBoundaries: s.compactionBoundaries,
+								activePreset: s.activePreset,
 								currentContextReport: s.currentContextReport,
 								contextReportStatus: s.contextReportStatus,
 								isReady: s.isReady,

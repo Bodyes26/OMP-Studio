@@ -85,6 +85,7 @@ Fonte: sessione 01a2c319, Studio Design «Rami in parallelo», V3 approvata («a
 | RAM-037 | attivo, implementato; prova reale da fare; sostituisce il blocco di RAM-016 nelle chiusure dopo l'unione | I file locali rimasti nella cartella si conservano 30 giorni, recuperabili, e non bloccano la chiusura. | `.env` modificato nel ramo: il ramo si chiude e il file si ritrova. |
 | RAM-038 | attivo, implementato; prova reale da fare | «Chiusi di recente» in Tutti i rami, con «Ripristina» per 30 giorni. | Ramo eliminato ieri senza unirlo: Ripristina lo riporta. |
 | RAM-039 | attivo, implementato; prova reale da fare; precisa RAM-017 | Un ramo unito ed eliminato su un computer si elimina sull'altro solo se lì non c'è lavoro in più; se è spento, quando torna in linea. La copia su GitHub si elimina solo se identica a quella unita. | PC spento durante l'unione sul Mac: alla riaccensione il ramo si chiude; con 2 commit in più resta. |
+| RAM-040 | attivo, implementato il 2026-12-30; prova reale da fare | I task sono del progetto, mai di un ramo: «non voglio che i task siano divisi per ramo, li voglio sempre globali del progetto». Vale anche per i task salvati dall'agente (`project_tasks`) e per `/tasks`. | Da una chat su un ramo chiedere «salva un task»: compare subito nella coda del progetto e resta dopo la chiusura del ramo. |
 
 | Oggi | Esito | Destinazione |
 |---|---|---|
@@ -109,7 +110,7 @@ Fonte: sessione 01a2c319, Studio Design «Rami in parallelo», V3 approvata («a
 | RAM-039 | Copia remota eliminata solo se identica e ripubblicata | superato su un remoto Git locale | test Rust `copia_remota_*` |
 | RAM-039 | Due computer veri, uno spento durante l'unione; GitHub vero | **non eseguito** | serve la stessa Nightly su Mac e PC |
 
-Limiti noti: il + su un progetto che vive sull'altro computer crea subito ramo e cartella là, senza la scheda vuota. La domanda «Eliminare il ramo?» resta per le unioni fatte dalla colonna Git e per le PR.
+Limiti noti: il + su un progetto che vive sull'altro computer crea subito ramo e cartella là, senza la scheda vuota. La domanda «Eliminare il ramo?» resta per le unioni fatte dalla colonna Git e per le PR. Dal 2026-12-30, se una cartella creata fuori da Studio contiene file ignorati, la domanda li elenca e chiede conferma: prima falliva a ogni tentativo (prova: `test/branch-unions.test.ts`; dialogo non provato nell'app).
 
 ## Rimozioni confermate
 

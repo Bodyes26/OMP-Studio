@@ -61,6 +61,7 @@ commands.allow = [
     "path_trash",
     "file_read",
     "file_read_bytes",
+    "media_read_bytes",
     "file_stat_many",
     "file_write",
     "preview_file",

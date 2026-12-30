@@ -1018,7 +1018,9 @@ $effect(() => {
 		session.model?.name || session.model?.id || m.chat_v2_composer_model_label()
 	);
 	const roleTooltip = $derived(m.composer_role_active({ role: activeRole }));
-	const modelTooltip = $derived(m.composer_model_active({ model: activeModelName }));
+	const modelTooltip = $derived(session.activePreset
+		? m.composer_model_active_preset({ model: activeModelName, preset: session.activePreset })
+		: m.composer_model_active({ model: activeModelName }));
 	const activeThinking = $derived(session.thinkingLevel || 'off');
 	const thinkingTooltip = $derived(m.composer_thinking_active({ level: activeThinking }));
 	const contextWindowMax = $derived(

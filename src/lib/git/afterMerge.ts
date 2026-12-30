@@ -11,6 +11,7 @@ import { gitApiFor, isGitOpError, type BranchDeleteResult } from '#lib/git/api.t
 import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 import { m } from '#lib/paraglide/messages.js';
 import { deleteBranchFlow } from '#lib/git/branchDelete.ts';
+import { ignoredFilesFromError } from '#lib/lanes/laneCleanup.ts';
 import { branchStore } from '#lib/stores/branches.svelte.ts';
 import { laneStore } from '#lib/stores/lanes.svelte.ts';
 import { normalizeProjectPath, projectStore, type Project } from '#lib/stores/projects.svelte.ts';
@@ -30,6 +31,11 @@ export interface AfterMergeOutcome {
 	/** Locale cancellato: con `error` valorizzato e' fallita solo la parte remota. */
 	result: BranchDeleteResult | null;
 	error: string | null;
+	/**
+	 * File che andrebbero persi con una cartella creata fuori da Studio, che
+	 * l'archivio dei rami chiusi non copre: serve una conferma con l'elenco.
+	 */
+	ignoredFiles?: string[];
 }
 
 type Listener = (request: AfterMergeDeleteRequest | null) => void;
@@ -123,7 +129,9 @@ export async function confirmDeleteBranchAfterMerge(
  */
 export async function answerAfterMergeDialog(
 	id: string,
-	alsoRemote: boolean
+	alsoRemote: boolean,
+	/** L'utente ha visto l'elenco dei file ignorati e conferma di perderli. */
+	discardIgnored = false
 ): Promise<AfterMergeOutcome> {
 	const entry = queue[0];
 	if (!entry || entry.request.id !== id || entry.busy) return { result: null, error: null };
@@ -142,7 +150,8 @@ export async function answerAfterMergeDialog(
 		// backend non riconosce sempre squash/rebase dalla sola ancestry.
 		const result = await deleteBranchFlow(entry.project, entry.request.branch, {
 			force: true,
-			remote: alsoRemote ? entry.request.remote : null
+			remote: alsoRemote ? entry.request.remote : null,
+			discardIgnored
 		});
 		queue.shift();
 		entry.resolve(result);
@@ -150,6 +159,10 @@ export async function answerAfterMergeDialog(
 		notify();
 		return { result, error: result.remoteError };
 	} catch (error) {
+		if (isGitOpError(error) && error.code === 'ignored_files') {
+			const ignoredFiles = ignoredFilesFromError(error);
+			if (ignoredFiles.length > 0) return { result: null, error: null, ignoredFiles };
+		}
 		const message = isGitOpError(error) ? error.message : String(error);
 		return { result: null, error: message };
 	} finally {

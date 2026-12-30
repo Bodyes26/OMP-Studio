@@ -127,6 +127,7 @@
 	let afterMergeAlsoRemote = $state(false);
 	let afterMergeBusy = $state(false);
 	let afterMergeError = $state<string | null>(null);
+	let afterMergeIgnored = $state<string[]>([]);
 
 	/** Corsia la cui eliminazione e' bloccata da processi vivi. */
 	let processBlock = $state<{
@@ -292,6 +293,7 @@
 				afterMergeRequest = request;
 				afterMergeAlsoRemote = false;
 				afterMergeError = null;
+				afterMergeIgnored = [];
 			} else if (!afterMergeBusy) {
 				afterMergeRequest = null;
 			}
@@ -1315,11 +1317,13 @@
 		if (!request) return;
 		afterMergeBusy = true;
 		afterMergeError = null;
-		const outcome = await answerAfterMergeDialog(request.id, afterMergeAlsoRemote);
+		const outcome = await answerAfterMergeDialog(request.id, afterMergeAlsoRemote, afterMergeIgnored.length > 0);
 		afterMergeBusy = false;
 		// Nel frattempo puo' essere arrivata un'altra domanda: quella nuova
 		// non va chiusa con l'esito della precedente.
 		if (afterMergeRequest?.id !== request.id) return;
+		afterMergeIgnored = outcome.ignoredFiles ?? [];
+		if (afterMergeIgnored.length > 0) return;
 		if (outcome.error && !outcome.result) {
 			// Locale non riuscito: la domanda resta aperta e si puo' riprovare.
 			afterMergeError = outcome.error;
@@ -1699,6 +1703,9 @@
 						<span>{m.branch_after_merge_remote({ remote: afterMergeRequest.remote })}</span>
 					</label>
 				{/if}
+				{#if afterMergeIgnored.length > 0}
+					<IgnoredFilesWarning compact files={afterMergeIgnored} />
+				{/if}
 				{#if afterMergeError}
 					<p class="branch-form-error" role="alert">
 						{m.branch_after_merge_error({ error: afterMergeError })}
@@ -1722,7 +1729,7 @@
 			disabled={afterMergeBusy}
 			onclick={() => void confirmAfterMerge()}
 		>
-			{m.branch_after_merge_confirm()}
+			{afterMergeIgnored.length > 0 ? m.lanestrip_delete_ignored_confirm() : m.branch_after_merge_confirm()}
 		</button>
 	{/snippet}
 </Dialog>

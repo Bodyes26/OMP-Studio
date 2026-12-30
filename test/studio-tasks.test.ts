@@ -1,6 +1,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -9,6 +10,7 @@ import {
 	saveProjectTasks,
 	composeTaskPrompt,
 	normalizeTaskOptions,
+	resolveTaskRoot,
 	type ProjectTask,
 	type TaskDirectiveSnapshot
 } from '../extensions/studio-tasks.ts';
@@ -25,6 +27,34 @@ describe('Estensione studio-tasks: I/O atomico e gestione task', () => {
 			rmSync(tempProjectDir, { recursive: true, force: true });
 		} catch {
 			// ignore cleanup error
+		}
+	});
+
+	it('da un ramo in una cartella separata la coda resta quella del progetto', () => {
+		const base = realpathSync(mkdtempSync(join(tmpdir(), 'omp-studio-tasks-root-')));
+		try {
+			const main = join(base, 'progetto');
+			const lane = join(base, '.omp-wt-progetto-wt-1');
+			mkdirSync(join(main, 'app'), { recursive: true });
+			writeFileSync(join(main, 'app', 'a.txt'), 'a');
+			const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: main, stdio: 'ignore' });
+			git('init', '-q', '-b', 'main');
+			git('add', '-A');
+			git('commit', '-q', '-m', 'base');
+			git('worktree', 'add', '-q', lane, '-b', 'ramo');
+
+			assert.equal(resolveTaskRoot(lane, 'wt-1', lane), main);
+			assert.equal(resolveTaskRoot(join(lane, 'app'), 'wt-1', join(lane, 'app')), join(main, 'app'));
+			assert.equal(resolveTaskRoot(main, 'main', main), main);
+			assert.equal(resolveTaskRoot(join(main, 'app'), undefined, main), join(main, 'app'));
+			// Subagente isolato in un worktree, partito dalla chat principale.
+			assert.equal(resolveTaskRoot(lane, 'main', main), main);
+			// Worktree aperto in Studio come progetto a se'.
+			assert.equal(resolveTaskRoot(lane, 'main', lane), lane);
+			// Fuori da git.
+			assert.equal(resolveTaskRoot(base, undefined, base), base);
+		} finally {
+			rmSync(base, { recursive: true, force: true });
 		}
 	});
 

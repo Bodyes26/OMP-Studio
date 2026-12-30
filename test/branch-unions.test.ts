@@ -14,6 +14,7 @@ import { laneLanding } from '../src/lib/lanes/laneLanding.svelte.ts';
 import { laneOrchestrator } from '../src/lib/lanes/laneOrchestrator.svelte.ts';
 import { decideAutoDispatch } from '../src/lib/lanes/queueDispatch.ts';
 import { laneStore } from '../src/lib/stores/lanes.svelte.ts';
+import { answerAfterMergeDialog, confirmDeleteBranchAfterMerge, subscribeAfterMergeDialog } from '../src/lib/git/afterMerge.ts';
 import { projectStore, type Project } from '../src/lib/stores/projects.svelte.ts';
 import { sessionRegistry } from '../src/lib/agent/sessionRegistry.ts';
 import { laneRecordFromAgentLane } from '../src/lib/stores/lanePersistence.ts';
@@ -204,6 +205,31 @@ describe('RAM-033…038: il giro completo', () => {
 		assert.equal(main.landings.length, 1);
 		assert.match(main.notes.join('\n'), /login\.ts/);
 		assert.equal(decideAutoDispatch({ lanes: laneOrchestrator.laneDispatchSnapshots(project), worktreeCapable: true }).kind, 'main');
+	});
+
+	it('«Eliminare il ramo?» elenca i file ignorati e li elimina solo dopo la conferma (RAM-015)', async () => {
+		addBranch('wt-1', 'login-ad');
+		laneStore.lanes[laneStore.lanes.length - 1].adopted = true;
+		replies.worktree_close_branch = () => { throw { code: 'unmanaged_worktree', message: 'Cartella non di Studio' }; };
+		replies.worktree_remove = (args) => {
+			if (args.discardIgnored !== true) throw { code: 'ignored_files', message: 'File ignorati', detail: 'gen/schemas/\n.env' };
+			return null;
+		};
+		replies.git_branch_delete = { deletedLocal: true, deletedRemote: false, remoteError: null };
+		let id = '';
+		const stop = subscribeAfterMergeDialog((request) => { if (request) id = request.id; });
+		const asked = confirmDeleteBranchAfterMerge('/repos/app', 'login-ad');
+		await settle();
+
+		const first = await answerAfterMergeDialog(id, false);
+		assert.deepEqual(first, { result: null, error: null, ignoredFiles: ['gen/schemas/', '.env'] });
+		assert.equal(commands('git_branch_delete').length, 0);
+
+		const second = await answerAfterMergeDialog(id, false, true);
+		stop();
+		assert.equal(second.error, null);
+		assert.equal((await asked)?.deletedLocal, true);
+		assert.equal(commands('git_branch_delete').length, 1);
 	});
 
 	it('main ha una domanda a fine turno: si unisce solo con «Unisci adesso»', async () => {
