@@ -433,7 +433,7 @@ Fonte: `docs/requisiti/grafica-2.md`. Pochi riquadri, linee e caratteri al posto
 
 ### Grammatica del movimento
 
-**Una firma nei passaggi, non sul lavoro.** Il π di pietra del sito lega installazione, primo avvio e cambio macchina. Il fondo resta fermo a riposo. Nel cambio macchina il fronte ocra segue le fasi, non una percentuale stimata; origine e destinazione restano leggibili anche senza animazione. Nelle superfici operative l'identità passa per ritmo, tipografia e stati distinguibili: testo principale in inchiostro, dati tecnici in mono, selezione distinta dal passaggio del puntatore e dal focus. Niente grana sopra chat o codice.
+**Una firma nei passaggi, non sul lavoro.** Il π di pietra del sito lega installazione, primo avvio e cambio macchina. Il fondo resta fermo a riposo. Nel cambio macchina il fronte ocra segue le fasi, non una percentuale stimata; origine e destinazione restano leggibili anche senza animazione. Il velo del passaggio vive dentro il corpo della colonna GUI, non sopra l'intera finestra. Nelle superfici operative l'identità passa per ritmo, tipografia e stati distinguibili: testo principale in inchiostro, dati tecnici in mono, selezione distinta dal passaggio del puntatore e dal focus. Niente grana sopra chat o codice.
 
 | Token | Valore | Uso |
 |---|---|---|
@@ -728,10 +728,11 @@ sono quasi invisibili per costruzione: contano davvero nei temi chiari.
 
 ### Sfocatura
 
-La sfocatura ha due usi soli:
+La sfocatura ha tre usi:
 
 - **Movimento:** ingressi `rv-blur` e `rv-lift`, ghost line.
 - **Vetro funzionale:** solo dove il contenuto scorre davvero sotto la superficie. Il vassoio usa `--bg-raised` all'85% con `backdrop-filter: blur(8px)`; la dissolvenza del piede usa 2 px.
+- **Velo del passaggio fra macchine:** il velo vive nel corpo della colonna destra, sotto le schede `Terminale · GUI`, e sfoca il contenuto della GUI sotto con `filter: blur(6px) saturate(1.05)` (180 ms) per la sola durata del passaggio, così la conversazione resta visibile sotto il vetro. Unica intensità nell'app; tema scuro e chiaro dai token.
 
 **The Luminance-First Rule.** Se una gerarchia si legge solo grazie a un'ombra, la
 superficie sbaglia gradino di luminanza.
@@ -1214,6 +1215,13 @@ I testi dicono cosa cambia per l'utente: niente «worktree», numero di commit o
 - **Popover** (`BranchPopover`): dopo 260 ms di sosta o col fuoco da tastiera; passando a un ramo vicino cambia subito. Nome, stato in una frase, azioni a tutta larghezza, una per riga, alte almeno 32 px; quella consigliata è piena. Freccia giù entra nelle azioni, Esc torna al ramo.
 - **La barra non si sposta sotto il puntatore:** aprire un ramo con la sua cartella non ne cambia il posto.
 - **Scheda nuovo ramo:** è la chat vuota normale, con in più «Parte da main» nella barra del composer. La × la chiude senza lasciare niente.
+
+### Passaggio fra macchine (MachineTransitVeil)
+
+- **Dentro la GUI, non a tutto schermo:** il velo vive nel corpo della colonna destra, sotto le schede `Terminale · GUI` e sopra la superficie attiva; con la GUI attiva copre conversazione, composer e indicatore macchina fino al bordo inferiore. Barra progetti, corsie, colonna File, colonna Editor, testata delle schede e barra di stato restano scoperte.
+- **Vetro leggero:** fondo `color-mix(in oklab, var(--bg-base) 32%, transparent)`, alone ocra `--transit-glow` all'8% in ellisse 52%×46% al 50% 43%, luce interna in alto di 1 px al 10%; niente card, bordo, ombra, grana o dither. La GUI sotto si sfoca con `filter: blur(6px) saturate(1.05)` (180 ms) e torna nitida a fine passaggio.
+- **Scena:** π di pietra in caratteri (`GLYPH_RAMP`), rotta origine → destinazione con freccia ocra, fase in mono 12 px `--ink-muted` e secondi tabulari `--ink-faint` dopo 3 s. Colonna centrata larga al massimo 460 px, canvas 560/232 al 100%, padding 20/16 px, gap 8 px. Rotta e fase restano leggibili anche senza animazione.
+- **Tempi e stati:** ingresso 180 ms; visibile almeno 900 ms; scheda in attesa a opacità 0 e `pointer-events: none`; uscita con scioglimento a celle e opacità 460 ms con ritardo 300 ms; con movimento ridotto scena ferma e uscita 160 ms. Fasi e testi restano quelli di `machineTransit.ts` (`R-MI-81`).
 
 ### Riga di esito persistente (OutcomeRow)
 

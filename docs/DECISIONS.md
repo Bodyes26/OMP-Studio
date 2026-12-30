@@ -2483,3 +2483,12 @@ S39 — Protezione adattiva di tutte le quote misurabili, correggibile nelle imp
 ## Toast e avvisi in un mazzo solo
 
 2026-12-29 — Tutti i toast passano da `noticeDeck.show()` o `useNotices()` (src/lib/ui/notices.svelte.ts) e li disegna un solo `NoticeDeck`. Niente toast locali nei componenti. Gli avvisi sono dati e non snippet, perché devono animare l uscita dopo che chi li ha aperti è sparito. I dialoghi con `showModal()` vanno registrati con `hostNoticesIn`: il resto della pagina è inerte e il toast non si potrebbe leggere né chiudere. Massimo 5 secondi, 3 se altri aspettano (scelta dell utente). Requisiti: GRA-025, R-MI-51, IMP-008. [sessione 01a2c142]
+
+## Velo del passaggio fra macchine dentro la GUI (R-MI-81)
+
+**Data:** 2026-12-30
+**Esito:** richiesta dell'utente («spostiamo la grafica del passaggio di macchina per i progetti multiistanza da essere sopra l'intera finestra ad essere dentro la gui»; «intera gui ma con ... glass qualcosa per vedere il sotto») e tavola «Passaggio di macchina» **V4** approvata in Studio Design. Aggiorna R-MI-81 e sostituisce «velo a tutto schermo sopra le colonne (direzione A)» del 2026-12-03.
+
+Il velo del cambio macchina vive nel corpo della colonna destra, sotto le schede Terminale · GUI, sopra conversazione, composer e indicatore macchina; barra progetti, corsie, colonne File ed Editor, testata delle schede e barra di stato restano scoperte. È un vetro leggero: fondo `--bg-base` al 32%, alone ocra all'8%, luce interna di 1 px in alto, sfocatura 6 px del contenuto sotto con transizione 180 ms. Scartati dither, grana e bordi ASCII: provati nell'anteprima e giudicati illeggibili dall'utente. Scena ASCII del π, rotta, fasi, tempi, stato in attesa, movimento ridotto e accessibilità restano quelli approvati il 2026-12-03; intensità unica Leggero, senza nuova impostazione. Specifica in Studio Design `passaggio-di-macchina@V4`, 23 righe (`S-01…S-23`); implementazione nel componente e verifica nell'app da fare.
+
+**Documenti:** `docs/DESIGN.md` («Passaggio fra macchine», regola Sfocatura); `docs/requisiti/multi-istanza.md` R-MI-81; `docs/PRODUCT.md` invariato. [sessione 01a2c6f0]
