@@ -57,7 +57,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Remote: Progetti e nuova chat** — Vedi subito i rami attivi e le domande, rispondi un passo alla volta sopra il campo di scrittura e gestisci la coda del progetto in una schermata dedicata (R-REM-41, R-REM-42, R-REM-43, R-REM-46).
 - **Macchine: Meno avvisi di connessione** — Se l'altro computer cade o torna in linea mentre non ci lavori, non compare più nulla. Se cade durante un lavoro, lo dice solo la sua chat dopo 30 secondi, e l'avviso sparisce quando torna (R-MI-51, IMP-008).
 - **Macchine: Commit in arrivo solo nel loro progetto** — L'avviso dei commit arrivati dall'altro computer compare solo se stai guardando quel progetto. Lo stesso vale per copie unite e aggiornamenti bloccati (R-MI-51).
-- **Composer: Comandi in ordine d'uso** — Scrivendo `/` trovi prima i comandi e le skill che usi di più, contando anche gli altri computer collegati. A parità viene prima chi comincia con le lettere scritte. Vale in chat, nei task e nel Companion (CMP-090).
+- **Composer: Comandi in ordine d'uso** — Scrivendo `/` trovi prima i comandi e le skill che usi di più, contando anche gli altri computer collegati. A parità viene prima chi comincia con le lettere scritte. Vale in chat, nei task, nel Companion e su Remote (CMP-090).
 - **Remote: Tema del sistema** — Sul telefono l'aspetto segue chiaro e scuro del sistema e cambia da solo. In Impostazioni › Aspetto puoi fissarlo chiaro o scuro, oppure seguire il tema di Studio (R-REM-48).
 - **Companion: L'esito in una riga** — Accanto ai progetti da leggere vedi l'inizio della risposta dell'agente, non più l'avviso di fine turno. Vale anche per il riepilogo sul telefono (CPN-008).
 

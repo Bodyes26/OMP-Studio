@@ -48,7 +48,7 @@ import { m } from '#lib/paraglide/messages.js';
 import { migrateTaskMachine } from '#lib/stores/autoDispatchGate.ts';
 import { isAskFormSubmission } from '#lib/agent/askForm.ts';
 import type { DispatchChoice } from '#lib/lanes/queueDispatch.ts';
-import { noteAnswerSource, trackMessage, trackUsage } from '#lib/usage/track.ts';
+import { noteAnswerSource, trackMessage, trackSlashes, trackUsage } from '#lib/usage/track.ts';
 /** Esito strutturato dell'avvio di un task condiviso tra GUI, Companion e Controllo Remoto. */
 export type RunTaskOutcome =
 	| {
@@ -560,6 +560,8 @@ function trackRemoteCommand(command: RemoteCommand, source: 'phone' | 'computer'
 			// La conta la sessione quando la risposta arriva davvero all'agente.
 			return;
 		case 'send_prompt':
+			// Da un altro computer li ha gia' contati il suo composer.
+			if (source === 'phone') trackSlashes(command.text, source);
 			trackMessage({ source, projectPath, attachments: Boolean(command.images?.length || command.attachments?.length) });
 			return;
 		case 'create_task':

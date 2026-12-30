@@ -3,6 +3,7 @@
  * Portata da Studio (src/lib/agent/suggestItems.ts), senza dipendenze dalla GUI.
  */
 
+import { rankCommands } from '../../../../src/lib/agent/suggestItems.ts';
 import type { RemoteSlashCommand } from '../../../src/protocol.ts';
 
 export interface CommandSuggestionItem {
@@ -30,7 +31,7 @@ function findHits(name: string, query: string): number[] {
 
 /**
  * Filtra e ordina i comandi e le skill che corrispondono alla query.
- * Prima i comandi regolari, poi le skill.
+ * L'ordine e' quello di Studio (CMP-090), con gli usi contati dal computer.
  */
 export function commandSuggestions(commands: RemoteSlashCommand[], rawQuery: string): CommandSuggestionItem[] {
 	let clean = rawQuery.trim();
@@ -55,23 +56,14 @@ export function commandSuggestions(commands: RemoteSlashCommand[], rawQuery: str
 		return nameLower.includes(lower);
 	});
 
-	const regularCmds = matches
-		.filter((c) => c.kind !== 'skill')
-		.map((command): CommandSuggestionItem => ({
-			kind: 'cmd',
-			command,
-			isSkill: false,
-			hits: findHits(command.name, search)
-		}));
-
-	const skillCmds = matches
-		.filter((c) => c.kind === 'skill')
-		.map((command): CommandSuggestionItem => ({
-			kind: 'cmd',
-			command,
-			isSkill: true,
-			hits: findHits(command.name, isSkillPrefix ? search : clean)
-		}));
-
-	return [...regularCmds, ...skillCmds];
+	return rankCommands(matches, clean, (c) => ({
+		names: c.kind === 'skill' ? [c.name, `skill:${c.name}`] : [c.name],
+		isSkill: c.kind === 'skill',
+		uses: c.uses ?? 0
+	})).map((command): CommandSuggestionItem => ({
+		kind: 'cmd',
+		command,
+		isSkill: command.kind === 'skill',
+		hits: findHits(command.name, search)
+	}));
 }

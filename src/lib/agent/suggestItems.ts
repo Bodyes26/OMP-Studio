@@ -13,34 +13,50 @@ import type { ReferenceKind } from './referenceSyntax.ts';
 export const SUGGEST_WIDTH = 440;
 
 /**
- * Comandi che corrispondono alla query (CMP-090). Il nome scritto per intero
- * viene prima, poi i piu' usati; a parita' chi comincia con la query, i comandi
- * prima delle skill e infine l'ordine del catalogo.
+ * Ordine della palette `/`, comune a Studio e Remote (CMP-090). Il nome scritto
+ * per intero viene prima, poi i piu' usati; a parita' chi comincia con la
+ * query, i comandi prima delle skill e infine l'ordine del catalogo.
  */
-export function commandSuggestions(
-	commands: AvailableCommand[],
+export function rankCommands<T>(
+	items: readonly T[],
 	query: string,
-	uses: (command: AvailableCommand) => number = () => 0
-): SuggestionItem[] {
+	read: (item: T) => { names: readonly string[]; isSkill: boolean; uses: number }
+): T[] {
 	const lower = query.toLowerCase();
-	return commands
-		.flatMap((command) => {
-			const names = [command.name, ...(command.aliases ?? [])].map((name) => name.toLowerCase());
-			if (!names.some((name) => name.includes(lower))) return [];
-			return [{
-				command,
-				isSkill: command.source === 'skill',
-				exact: names.includes(lower),
-				starts: names.some((name) => name.startsWith(lower)),
-				uses: uses(command)
-			}];
+	return items
+		.map((item) => {
+			const { names, isSkill, uses } = read(item);
+			const lowered = names.map((name) => name.toLowerCase());
+			return {
+				item,
+				isSkill,
+				uses,
+				exact: lowered.includes(lower),
+				starts: lowered.some((name) => name.startsWith(lower))
+			};
 		})
 		.sort((a, b) =>
 			Number(b.exact) - Number(a.exact) ||
 			b.uses - a.uses ||
 			Number(b.starts) - Number(a.starts) ||
 			Number(a.isSkill) - Number(b.isSkill))
-		.map(({ command, isSkill }): SuggestionItem => ({ kind: 'cmd', command, isSkill }));
+		.map(({ item }) => item);
+}
+
+/** Comandi che corrispondono alla query, nell'ordine di `rankCommands`. */
+export function commandSuggestions(
+	commands: AvailableCommand[],
+	query: string,
+	uses: (command: AvailableCommand) => number = () => 0
+): SuggestionItem[] {
+	const lower = query.toLowerCase();
+	const namesOf = (command: AvailableCommand) => [command.name, ...(command.aliases ?? [])];
+	const matches = commands.filter((command) => namesOf(command).some((name) => name.toLowerCase().includes(lower)));
+	return rankCommands(matches, query, (command) => ({
+		names: namesOf(command),
+		isSkill: command.source === 'skill',
+		uses: uses(command)
+	})).map((command): SuggestionItem => ({ kind: 'cmd', command, isSkill: command.source === 'skill' }));
 }
 
 export function fileSuggestions(ranked: RankedFileItem[]): SuggestionItem[] {

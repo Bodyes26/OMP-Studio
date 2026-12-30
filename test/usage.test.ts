@@ -24,7 +24,7 @@ Object.assign(globalThis, {
 
 // Dinamici: i moduli leggono `window` al caricamento, quindi dopo lo shim.
 const { invoke } = await import('../src/lib/backend/ipc.ts');
-const { flushUsage, noteAnswerSource, setUsageContext, trackAnswer, trackMessage, trackSlash, trackUsage } =
+const { flushUsage, noteAnswerSource, setUsageContext, trackAnswer, trackMessage, trackSlash, trackSlashes, trackUsage } =
 	await import('../src/lib/usage/track.ts');
 const { buildUsageReport, countOf, shiftDay } = await import('../src/lib/usage/report.ts');
 
@@ -57,6 +57,14 @@ describe('raccolta', () => {
 		trackSlash('/Users/maurizio/segreto.txt');
 		trackSlash('ciao /new');
 		assert.deepEqual(await recorded(), [['chat_slash', 'main', '/btw', '', 1]]);
+	});
+
+	it('di un messaggio dal telefono contano il comando in testa e le skill nella frase', async () => {
+		trackSlashes('/skill:audit poi /skill:polish su /Users/x/skill:no', 'phone');
+		assert.deepEqual(await recorded(), [
+			['chat_slash', 'phone', '/skill:audit', '', 1],
+			['chat_slash', 'phone', '/skill:polish', '', 1]
+		]);
 	});
 
 	it('del progetto resta il nome, uguale fra Mac e Windows', async () => {

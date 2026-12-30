@@ -22,6 +22,12 @@
 		onHover?: (index: number) => void;
 	} = $props();
 
+	const header = $derived(
+		items.every((item) => item.isSkill) ? t('suggestSkills')
+			: items.some((item) => item.isSkill) ? t('suggestCommandsAndSkills')
+				: t('suggestCommands')
+	);
+
 	let listEl = $state<HTMLDivElement | null>(null);
 
 	$effect(() => {
@@ -40,13 +46,11 @@
 		{:else}
 			{#each items as item, index (item.command.name + (item.isSkill ? ':skill' : ':cmd'))}
 				{@const active = index === selectedIndex}
-				{@const prev = items[index - 1]}
 				{@const cmd = item.command}
 
-				{#if !prev || prev.isSkill !== item.isSkill}
-					<div class="section-header">
-						{item.isSkill ? t('suggestSkills') : t('suggestCommands')}
-					</div>
+				<!-- In ordine d'uso comandi e skill si alternano: un titolo solo, li distingue l'icona. -->
+				{#if index === 0}
+					<div class="section-header">{header}</div>
 				{/if}
 
 				<button

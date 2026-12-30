@@ -18,6 +18,8 @@ import { directiveDisplayName, directiveDisplayDescription } from '#lib/stores/t
 import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { m } from '#lib/paraglide/messages.js';
+import { commandUses } from '#lib/usage/commandUses.ts';
+import { refreshCommandUses } from '#lib/usage/loadCommandUses.ts';
 import {
 	parseRoleSelector,
 	resolveCatalogModel,
@@ -110,6 +112,7 @@ export function createLaneConfigCommands(deps: LaneConfigDeps) {
 		// 1. Comandi e skill: solo quelli che routeComposerSubmit inoltra a omp
 		const merged = mergeCommands(STUDIO_SLASH_COMMANDS, session.availableCommands ?? []);
 		const commands: RemoteSlashCommand[] = [];
+		void refreshCommandUses();
 		for (const cmd of merged) {
 			const isSkill = cmd.source === 'skill' || cmd.name.startsWith('skill:') || isSkillName(merged, cmd.name);
 			const cleanName = cmd.name.replace(/^skill:/, '');
@@ -120,7 +123,8 @@ export function createLaneConfigCommands(deps: LaneConfigDeps) {
 					name: cleanName,
 					kind: isSkill ? 'skill' : 'command',
 					description: cmd.description ?? null,
-					hint: cmd.input?.hint ?? null
+					hint: cmd.input?.hint ?? null,
+					uses: commandUses(cmd)
 				});
 			}
 		}

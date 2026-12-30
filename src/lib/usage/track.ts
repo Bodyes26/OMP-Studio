@@ -69,6 +69,13 @@ export function trackSlash(raw: string, source?: UsageSource): void {
 	trackUsage('chat_slash', { detail: name.toLowerCase(), source });
 }
 
+/** Comando in testa al messaggio e skill citate nella frase, da un testo gia' composto. */
+export function trackSlashes(text: string, source?: UsageSource): void {
+	const raw = text.trim();
+	trackSlash(raw, source);
+	for (const [skill] of raw.matchAll(/(?<=\s)\/skill:[\w:-]+(?=\s|$)/gi)) trackSlash(skill, source);
+}
+
 /** Combinazione normalizzata, senza il carattere scritto nei campi di testo. */
 export function shortcutLabel(event: Pick<KeyboardEvent, 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'key'>): string {
 	return [

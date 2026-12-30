@@ -55,6 +55,17 @@ describe('commandSuggestions', () => {
 		expect(suggestions.every((s) => s.isSkill)).toBe(true);
 	});
 
+	it('puts the most used first, and the full name above usage', () => {
+		const list: RemoteSlashCommand[] = [
+			{ name: 'computer', kind: 'command', description: null, hint: null, uses: 0 },
+			{ name: 'pubblicazione-progetto', kind: 'skill', description: null, hint: null, uses: 30 },
+			{ name: 'pu', kind: 'command', description: null, hint: null }
+		];
+		const names = (query: string) => commandSuggestions(list, query).map((s) => s.command.name);
+		expect(names('/pu')).toEqual(['pu', 'pubblicazione-progetto', 'computer']);
+		expect(names('/')[0]).toBe('pubblicazione-progetto');
+	});
+
 	it('returns commands first when both command and skill match', () => {
 		const list: RemoteSlashCommand[] = [
 			{ name: 'test-skill', kind: 'skill', description: 'Skill test', hint: null },

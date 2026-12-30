@@ -958,6 +958,8 @@ export interface RemoteSlashCommand {
 	description: string | null;
 	/** Suggerimento per l'argomento, se il comando ne prende uno. */
 	hint: string | null;
+	/** Usi recenti, per l'ordine dei suggerimenti (CMP-090). Assente da uno Studio precedente. */
+	uses?: number;
 }
 
 export interface RemoteModelOption {

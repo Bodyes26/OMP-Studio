@@ -57,7 +57,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Remote: Projects and new chat** — See active branches and questions at a glance, answer one question at a time above the composer and manage the project queue on its own screen (R-REM-41, R-REM-42, R-REM-43, R-REM-46).
 - **Machines: Fewer connection notices** — When your other computer drops or comes back while you aren't working on it, nothing appears. If it drops during work, only its chat says so after 30 seconds, and the notice goes away when it returns (R-MI-51, IMP-008).
 - **Machines: Incoming commits only in their project** — The notice about commits arriving from the other computer appears only while you are looking at that project. The same goes for merged copies and blocked updates (R-MI-51).
-- **Composer: Commands sorted by use** — When you type `/`, the commands and skills you use most come first, counting your other connected computers too. On a tie, names starting with what you typed win. It works in chat, tasks and the Companion (CMP-090).
+- **Composer: Commands sorted by use** — When you type `/`, the commands and skills you use most come first, counting your other connected computers too. On a tie, names starting with what you typed win. It works in chat, tasks, the Companion and Remote (CMP-090).
 - **Remote: System theme** — On your phone the appearance follows the system's light and dark mode and switches by itself. In Settings › Appearance you can keep it light or dark, or follow Studio's theme (R-REM-48).
 - **Companion: The outcome in one line** — Next to projects to read you see the beginning of the agent's reply instead of the end-of-turn warning. The summary on your phone does the same (CPN-008).
 
