@@ -708,19 +708,6 @@
 		}
 	}
 
-	async function togglePin(pill: BranchPill) {
-		try {
-			await laneStore.setBranchPinned(
-				project.id as ProjectId,
-				pill.name,
-				!pill.isPinned,
-				pill.isPinned ? Number.MAX_SAFE_INTEGER : Date.now()
-			);
-		} catch (error) {
-			showError(error);
-		}
-	}
-
 	/**
 	 * Chiudere una pill non elimina nulla (RAM-020): la corsia va in `closed`
 	 * con il worktree intatto, il ramo senza corsia viene solo tolto dalla
@@ -928,10 +915,15 @@
 		closePopover();
 		renamingKey = pill.key;
 		renameDraft = pill.kind === 'lab' ? pill.title : pill.name;
-		setTimeout(() => {
+		// Finche' il dialogo termina la transizione la barra e' inerte.
+		const dialog = document.activeElement?.closest('dialog[open]');
+		function focusRename() {
+			if (renamingKey !== pill.key) return;
 			renameInputEl?.focus();
 			renameInputEl?.select();
-		}, 10);
+		}
+		if (dialog) dialog.addEventListener('close', focusRename, { once: true });
+		else requestAnimationFrame(focusRename);
 	}
 
 	function cancelRename() {
@@ -955,11 +947,25 @@
 		await laneOrchestrator.renameBranch(project, pill.name, next).catch(showError);
 	}
 
+	// Un ramo fuori barra ha bisogno del campo di rinomina solo durante la modifica.
+	const displayedPills = $derived.by(() => {
+		if (!renamingKey || pills.visible.some((pill) => pill.key === renamingKey)) return pills.visible;
+		const editing = pills.all.find((pill) => pill.key === renamingKey);
+		return editing ? [...pills.visible, editing] : pills.visible;
+	});
+
 	function handleContextMenu(event: MouseEvent, pill: BranchPill) {
+		event.stopPropagation();
+		contextMenu.open(event, {
+			label: labelFor(pill),
+			items: pillMenuItems(pill),
+			invoker: event.currentTarget as HTMLElement
+		});
+	}
+
+	function pillMenuItems(pill: BranchPill): ContextMenuEntry[] {
 		cancelOpen();
 		closePopover();
-		event.preventDefault();
-		event.stopPropagation();
 		const items: ContextMenuEntry[] = [];
 
 		items.push({
@@ -993,13 +999,11 @@
 					run: () => requestDeletePrototype(pill.laneId as LaneId, pill.title, prototypeId)
 				});
 			}
-			contextMenu.open(event, { label: labelFor(pill), items, invoker: event.currentTarget as HTMLElement });
-			return;
+			return items;
 		}
 
 		if (pill.detached) {
-			contextMenu.open(event, { label: labelFor(pill), items, invoker: event.currentTarget as HTMLElement });
-			return;
+			return items;
 		}
 
 		if (pill.peerOnly) {
@@ -1018,10 +1022,9 @@
 				kind: 'item',
 				label: pill.isPinned ? m.lanestrip_action_unpin() : m.lanestrip_action_pin(),
 				icon: IconPin,
-				run: () => void togglePin(pill)
+				run: () => void pinBranch(pill.name, !pill.isPinned)
 			});
-			contextMenu.open(event, { label: labelFor(pill), items, invoker: event.currentTarget as HTMLElement });
-			return;
+			return items;
 		}
 
 		if (!pill.isPrimary && (pill.placement !== 'worktree' || !pill.hasWorktree)) {
@@ -1072,9 +1075,16 @@
 			kind: 'item',
 			label: pill.isPinned ? m.lanestrip_action_unpin() : m.lanestrip_action_pin(),
 			icon: IconPin,
-			run: () => void togglePin(pill)
+			run: () => void pinBranch(pill.name, !pill.isPinned)
 		});
-		if (!pill.isPrimary && !pill.lane) {
+		if (pill.dismissed && !pill.isPrimary && !pill.lane && !pill.isPinned) {
+			items.push({
+				kind: 'item',
+				label: m.branches_show_in_bar(),
+				icon: IconGitBranch,
+				run: () => void showBranchInBar(pill.name)
+			});
+		} else if (!pill.isPrimary && !pill.lane) {
 			// Ramo senza corsia: chiudere significa togliere dalla barra, senza
 			// toccare Git e senza perdere il lavoro. Si riapre dall'elenco.
 			items.push({
@@ -1096,7 +1106,7 @@
 			run: () => requestDeleteBranch(pill)
 		});
 
-		contextMenu.open(event, { label: labelFor(pill), items, invoker: event.currentTarget as HTMLElement });
+		return items;
 	}
 
 	function requestDeletePrototype(laneIdValue: LaneId, title: string, prototypeId: string) {
@@ -1392,7 +1402,7 @@
 				</div>
 			{/if}
 
-			{#each pills.visible as pill, pillIndex (pill.key)}
+			{#each displayedPills as pill, pillIndex (pill.key)}
 				{@const sign = signOf(pill)}
 				{@const selected = pill.isActive}
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -1617,6 +1627,10 @@
 	error={branchEntry?.error ?? null}
 	onClose={() => (branchPanelOpen = false)}
 	onOpen={(branch) => void openPillByName(branch)}
+	menuItems={(branch) => {
+		const pill = pills.all.find((candidate) => candidate.branch === branch);
+		return pill ? pillMenuItems(pill) : [];
+	}}
 	onTrack={(ref) => void trackRemote(ref)}
 	onOpenPeer={(peer) => void openPeer(peer)}
 	onOpenHere={(branch) => void openPeerHere(branch)}

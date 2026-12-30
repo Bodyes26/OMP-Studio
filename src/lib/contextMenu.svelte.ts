@@ -56,7 +56,7 @@ export interface ContextMenuOptions {
 	invoker?: HTMLElement;
 }
 
-class ContextMenuState {
+export class ContextMenuState {
 	#isOpen = $state(false);
 	#label = $state('');
 	#items = $state<ContextMenuEntry[]>([]);

@@ -57,6 +57,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- **Git: Menu contestuale in Tutti i rami** — Con il clic destro puoi gestire un ramo come dal suo badge, anche se è nascosto dalla barra, senza prima aprirlo (RAM-029).
 - **Coda: Avvio dei task condivisi fra computer** — Avviare, modificare, spostare o eliminare da un altro computer o dal telefono un task presente su più computer agisce sempre sulla copia giusta. Prima poteva fallire con «does not belong to project» (R-REM-19).
 - **Coda: Task sempre del progetto** — Un task salvato dall'agente mentre lavora su un ramo finisce nella coda del progetto. Prima restava nella cartella del ramo e non si trovava più (RAM-040).
 - **Git: Eliminare un ramo con file locali** — Dopo un'unione, se la cartella del ramo contiene file ignorati, la domanda li elenca e puoi confermare. Prima dava errore a ogni tentativo (RAM-015).

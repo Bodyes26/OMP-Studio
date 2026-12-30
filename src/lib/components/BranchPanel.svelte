@@ -5,6 +5,8 @@
 	// cambiano il modello: aprono sempre con l'algoritmo del clic (RAM-004).
 	import { m } from '#lib/paraglide/messages.js';
 	import Dialog from '#lib/ui/Dialog.svelte';
+	import ContextMenu from './ContextMenu.svelte';
+	import { ContextMenuState, type ContextMenuEntry } from '#lib/contextMenu.svelte.ts';
 	import MachineGlyph from '#lib/ui/MachineGlyph.svelte';
 	import { IconCheck, IconEyeOff, IconGitBranch, IconPin, IconViewPreview } from '#lib/icons.ts';
 	import type { BranchOverview, BranchInfo, RemoteBranchInfo } from '#lib/git/api.ts';
@@ -26,6 +28,7 @@
 		error = null,
 		onClose,
 		onOpen,
+		menuItems,
 		onTrack,
 		onOpenPeer,
 		onOpenHere,
@@ -45,6 +48,7 @@
 		error?: string | null;
 		onClose: () => void;
 		onOpen: (branch: string) => void;
+		menuItems: (branch: string) => ContextMenuEntry[];
 		onTrack: (remoteRef: string) => void;
 		onOpenPeer: (peer: PeerBranchInput) => void;
 		onOpenHere: (branch: string) => void;
@@ -132,6 +136,27 @@
 		);
 	}
 
+	// Il menu globale fuori da showModal() sarebbe inerte. Il menu locale
+	// lascia aperta la ricerca fino alla scelta di un comando.
+	const rowMenu = new ContextMenuState();
+	$effect(() => {
+		if (!open) rowMenu.close();
+	});
+
+	function openMenu(event: MouseEvent, label: string, items: ContextMenuEntry[]) {
+		event.stopPropagation();
+		for (const item of items) {
+			if (item.kind !== 'item') continue;
+			const run = item.run;
+			item.run = () => {
+				onClose();
+				return run();
+			};
+		}
+		const row = event.currentTarget as HTMLElement;
+		rowMenu.open(event, { label, items, invoker: row.querySelector('button') ?? row });
+	}
+
 	const closedRows = $derived(closed.filter((entry) => matches(entry.branch, null) || matches(entry.title, null)));
 	let closedLimit = $state(8);
 	let restoring = $state<string | null>(null);
@@ -169,7 +194,8 @@
 {#snippet branchRow(branch: BranchInfo)}
 	{@const pinned = prefs[branch.name]?.pinned === true}
 	{@const isHidden = hiddenSet.has(branch.name)}
-	<div class="branch-row-wrap" class:current={branch.isPrimary}>
+	<div class="branch-row-wrap" class:current={branch.isPrimary}
+		oncontextmenu={(event) => openMenu(event, branch.name, menuItems(branch.name))}>
 		<button type="button" class="branch-row ui-press" onclick={() => rowClick(branch.name)}>
 			<span class="branch-name">
 				<IconGitBranch />
@@ -241,7 +267,10 @@
 
 {#snippet remoteRow(branch: RemoteBranchInfo)}
 	{@const local = branch.trackedBy}
-	<div class="branch-row-wrap">
+	<div class="branch-row-wrap"
+		oncontextmenu={(event) => openMenu(event, local ?? branch.ref, local ? menuItems(local) : [
+			{ kind: 'item', label: m.branches_track_local(), icon: IconGitBranch, run: () => onTrack(branch.ref) }
+		])}>
 		{#if local}
 			<button type="button" class="branch-row ui-press" onclick={() => rowClick(local)}>
 				<span class="branch-name">
@@ -285,6 +314,9 @@
 	size="wide"
 	class="branch-panel-dialog"
 >
+	{#snippet outside()}
+		<ContextMenu contextMenu={rowMenu} />
+	{/snippet}
 	{#snippet body()}
 		<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -310,7 +342,7 @@
 			{:else if !locals.length && !remoteGroups.length && !peerGroups.length && !closedRows.length}
 				<p class="branch-empty">{m.branches_empty()}</p>
 			{:else}
-				<div class="branch-groups">
+				<div class="branch-groups" oncontextmenu={(event) => event.preventDefault()}>
 					{#if hiddenRows.length > 0}
 						<section class="branch-group">
 							<h3>{m.branches_group_hidden()} · {hiddenRows.length}</h3>
@@ -384,7 +416,8 @@
 							<h3>{m.branches_group_other_machines()}</h3>
 							{#each peerGroups as [branch, entries] (branch)}
 								{@const hereRef = publishedRef(branch)}
-								<div class="branch-row-wrap-inner">
+								<div class="branch-row-wrap-inner"
+									oncontextmenu={(event) => openMenu(event, branch, menuItems(branch))}>
 									<button
 										type="button"
 										class="branch-row ui-press"

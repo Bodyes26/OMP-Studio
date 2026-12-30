@@ -1,10 +1,11 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
-	import { contextMenu, type ContextMenuItem } from '#lib/contextMenu.svelte.ts';
+	import { contextMenu as globalMenu, type ContextMenuItem, type ContextMenuState } from '#lib/contextMenu.svelte.ts';
 	import { anchoredPopover, type AnchoredOptions } from '#lib/anchoredPopover.ts';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 
+	let { contextMenu = globalMenu }: { contextMenu?: ContextMenuState } = $props();
 	let menuEl = $state<HTMLElement | null>(null);
 	/** Voce che mostra la sua domanda; un menu riaperto ha voci nuove, quindi riparte chiuso. */
 	let confirming = $state.raw<ContextMenuItem | null>(null);
@@ -200,7 +201,7 @@
 			class="context-menu"
 			use:anchoredPopover={popoverOptions}
 			use:contextMenuEvents
-			onkeydown={handleKeydown}
+			onkeydowncapture={handleKeydown}
 		>
 			{#each contextMenu.items as entry, i (i)}
 				{#if entry.kind === 'separator'}
