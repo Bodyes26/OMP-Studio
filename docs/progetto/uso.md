@@ -63,3 +63,5 @@ Postazioni e Remote (S69–S75, in Unreleased): Fissa conserva la vista locale, 
 In Impostazioni → Uso di Studio vedi quali funzioni usi e quali mai in 7, 30 o 90 giorni, da dove le usi e su quali progetti. «Copia riepilogo» prepara il testo da incollare in chat; l'interruttore ferma la raccolta. [richiesta di Maurizio 2026-12-25]
 
 Remote V3, R-REM-41…47: Nuova chat in fondo parte senza progetto, nel progetto usa quello. Dopo aver scelto il progetto premi di nuovo Invia. I rami fermi si espandono sul posto. Con una domanda aperta scrivi la risposta nel campo; Stop compare solo a campo vuoto. Da Coda, Design e Storico gestisci lavori, tavole e ripresa della sessione. Le funzioni nuove richiedono anche Studio aggiornato. [sessione 01a2c255]
+
+In «Tutti i rami» fai clic destro su una riga per gestire il ramo senza aprirlo. Per un remoto già seguito il menu riguarda il ramo locale associato; altrimenti puoi scegliere «Segui in locale» (RAM-029). [sessione 01a2c611]
