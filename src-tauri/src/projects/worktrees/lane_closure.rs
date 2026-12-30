@@ -415,7 +415,7 @@ pub(crate) fn closed_branches_sync(project_path: &str) -> Result<Vec<ClosedBranc
         }
         records.push(record);
     }
-    records.sort_by(|a, b| b.closed_at.cmp(&a.closed_at));
+    records.sort_by_key(|record| std::cmp::Reverse(record.closed_at));
     Ok(records)
 }
 
