@@ -68,6 +68,8 @@ Fonte: sessione 01a292af, «Sì, sono d'accordo con te su C» e «un prototipo i
 
 **Implementazione autorizzata, 2026-12-20 (RAM-023…027):** «Si procedi pure e usa subagenti per lo sviluppo». Per RAM-025, la scelta D registrata in `docs/progetto/decisioni.md` comprende avvisi facoltativi su Companion e Remote. La scelta C iniziale riguarda solo OMP Studio. Per RAM-023 l’agente riusa il titolo esplicito `[lavoro …]` nel diario per continuare un obiettivo incompiuto; assegna un titolo distinto alla correzione di un lavoro concluso. Le sole date non dimostrano un legame.
 
+**RAM-029 · attivo · 2026-12-30.** Utente: «voglio che click destro faccia come click destro sul badge del ramo aperto». In «Tutti i rami», clic destro su un ramo anche nascosto: compaiono le azioni del suo badge, senza checkout e senza menu del browser. Restano le protezioni della copia principale e del ramo predefinito.
+
 ## Rimozioni confermate
 
 Utente, 2026-12-13, domanda dedicata via `ask` (punto 8), tutte confermate:
@@ -84,6 +86,7 @@ Utente, 2026-12-13, domanda dedicata via `ask` (punto 8), tutte confermate:
 
 | Data | Requisiti | Scenario | Esito | Prova |
 |---|---|---|---|
+| 2026-12-30 | RAM-029 | Clic destro su main nella barra e nell’elenco, remoto seguito e non seguito, Esc e rinomina di un ramo nascosto | Menu equivalenti su main con eliminazione disabilitata; Esc lascia aperto l’elenco, la rinomina porta il focus sul nome corretto | WebKit su Vite, `LaneStrip` e `BranchPanel` con dati Git simulati; nessuna modifica su disco. |
 | 2026-12-29 | RAM-005, RAM-017 | Ramo che esiste solo sull'altro computer e lì non è aperto: presente nell'elenco completo, assente dalla barra. Scelta dell'utente del 2026-12-29: farli comparire | superata nella logica; non provata fra i due computer | `test/branch-pills.test.ts` |
 | 2026-12-29 | RAM-005, RAM-017 | Ramo chiuso o archiviato sul Mac: nella barra del PC resta solo il ramo ancora aperto | superata nella logica; non provata fra i due computer | `test/branch-pills.test.ts` |
 | 2026-12-29 | RAM-005 | Ramo eliminato sul Mac mentre cade il collegamento con il PC: alla riconnessione l'elenco sul PC non lo mostra più | superata con IPC simulato; non provata fra i due computer | `test/branch-link-recovery.test.ts` |
