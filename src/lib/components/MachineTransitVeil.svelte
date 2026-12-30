@@ -1,9 +1,10 @@
 <!--
   Velo del passaggio fra macchine (R-MI-81).
 
-  Copre le colonne dal clic sull'indicatore della macchina finché la copia di
-  arrivo non risponde: i secondi in rete (commit, modifiche, avvio di omp)
-  diventano un passaggio visibile invece di un clic che sembra perso. Al centro
+  Copre il corpo della colonna destra dal clic sull'indicatore della macchina
+  finché la copia di arrivo non risponde: i secondi in rete (commit, modifiche,
+  avvio di omp) diventano un passaggio visibile invece di un clic che sembra
+  perso. E' un vetro leggero: la GUI sotto resta visibile e sfocata. Al centro
   il pi del sito; sotto, la rotta e la fase in corso.
 
   Quando la scheda dello spostamento chiede una decisione o mostra un blocco il
@@ -22,11 +23,16 @@
 	const FLOW: Record<TransitPhase, number> = { check: 0.35, align: 0.55, carry: 1, open: 0.6, resume: 0.6 };
 
 	// Movimento ridotto del sistema o animazioni spente nelle Impostazioni di
-	// Studio (`data-animations` sulla radice): la scena resta ferma.
-	const reduced =
-		(typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) ||
-		document.documentElement.dataset.animations === 'false';
+	// Studio (`data-animations` sulla radice): la scena resta ferma. Si segue
+	// anche dopo il montaggio, perche' la radice riceve il dato piu' tardi.
+	function reducedMotion(): boolean {
+		return (
+			(typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) ||
+			document.documentElement.dataset.animations === 'false'
+		);
+	}
 
+	let reduced = $state(reducedMotion());
 	let live = $state<MachineTransit | null>(currentTransit());
 	let shown = $state<MachineTransit | null>(currentTransit());
 	let leaving = $state(false);
@@ -38,6 +44,21 @@
 		// Il passaggio puo' iniziare tra il montaggio e il primo effect.
 		live = currentTransit();
 		return subscribeTransit(() => (live = currentTransit()));
+	});
+
+	$effect(() => {
+		const media = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+		const sync = () => (reduced = reducedMotion());
+		media?.addEventListener('change', sync);
+		const watch =
+			typeof MutationObserver === 'function'
+				? new MutationObserver(sync)
+				: null;
+		watch?.observe(document.documentElement, { attributes: true, attributeFilter: ['data-animations'] });
+		return () => {
+			media?.removeEventListener('change', sync);
+			watch?.disconnect();
+		};
 	});
 
 	// Un passaggio vivo si mostra subito; finito, resta il minimo e poi la
@@ -138,20 +159,23 @@
 {/if}
 
 <style>
-	/* Occupa tutta la griglia delle colonne: sopra file, editor e chat, sotto
-	   la barra dei progetti, che resta visibile e dice dove si sta andando. */
+	/* Dentro il corpo della colonna destra, sotto le schede Terminale · GUI:
+	   barra progetti, corsie, file ed editor restano visibili. La sfocatura
+	   della GUI e' in +page.svelte, sul contenuto fratello del velo. */
 	.machine-transit {
-		grid-column: 1 / -1;
-		grid-row: 1 / -1;
+		position: absolute;
+		inset: 0;
 		z-index: 40;
 		display: grid;
 		place-items: center;
 		min-width: 0;
 		min-height: 0;
-		background: radial-gradient(ellipse 44% 50% at 50% 43%, color-mix(in oklab, var(--transit-glow) 6%, transparent), transparent),
-			color-mix(in oklab, var(--bg-base) 93%, transparent);
-		backdrop-filter: blur(10px) saturate(0.7);
-		-webkit-backdrop-filter: blur(10px) saturate(0.7);
+		border-radius: 0;
+		background-color: color-mix(in oklab, var(--bg-base) 32%, transparent);
+		background-image:
+			radial-gradient(ellipse 52% 46% at 50% 43%, color-mix(in oklab, var(--transit-glow) 8%, transparent), transparent 72%),
+			linear-gradient(to bottom, color-mix(in srgb, var(--ink) 6%, transparent), transparent 26%);
+		box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ink) 10%, transparent);
 		animation: veil-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 		transition: opacity 160ms ease;
 	}
@@ -172,11 +196,11 @@
 		display: flex;
 		flex-direction: column;
 		align-items: center;
-		gap: var(--space-2);
-		width: min(100%, 608px);
+		gap: 8px;
+		width: min(100%, 460px);
 		min-width: 0;
 		box-sizing: border-box;
-		padding: var(--space-5);
+		padding: 20px 16px;
 	}
 
 	canvas {
@@ -184,7 +208,7 @@
 		width: 100%;
 		height: auto;
 		aspect-ratio: 560 / 232;
-		margin-bottom: var(--space-3);
+		margin-bottom: 10px;
 		/* Colori per il canvas: li legge `machineTransitScene.ts` dal CSS
 		   calcolato, cosi' seguono il tema (ocra del sito sullo scuro). */
 		color: var(--ink);
@@ -261,12 +285,16 @@
 		}
 
 		.machine-transit.leaving {
-			transition: opacity 160ms ease;
+			transition: opacity 160ms ease !important;
 		}
 	}
 
 	:global(:root[data-animations='false']) .machine-transit,
 	:global(:root[data-animations='false']) .phase-text {
 		animation: none;
+	}
+
+	:global(:root[data-animations='false']) .machine-transit.leaving {
+		transition: opacity 160ms ease !important;
 	}
 </style>

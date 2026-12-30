@@ -3,7 +3,7 @@
  *
  * Dal clic sull'indicatore alla sessione pronta sull'altra copia passano
  * secondi di lavoro in rete (commit, modifiche, avvio di omp). Questo registro
- * dice al velo sopra le colonne che il passaggio c'e', a che fase e' e quando
+ * dice al velo nella colonna GUI che il passaggio c'e', a che fase e' e quando
  * la scheda dello spostamento aspetta l'utente: in quel caso il velo si toglie
  * e lascia la scheda cliccabile.
  *

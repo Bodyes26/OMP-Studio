@@ -11,6 +11,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-30
+
 ### Added
 
 - **Chat: Tabelle che si adattano al contenuto** — Leggi spiegazioni, esiti, quote e confronti anche in una chat stretta. Dal menu a tre punti puoi tornare alla griglia, cercare, copiare o scaricare. Nei casi dubbi Studio invia un estratto a `@smol`, salvo in modalità Solo locale (GRA-026, GRA-027).
@@ -63,7 +65,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Macchine: Commit in arrivo solo nel loro progetto** — L'avviso dei commit arrivati dall'altro computer compare solo se stai guardando quel progetto. Lo stesso vale per copie unite e aggiornamenti bloccati (R-MI-51).
 - **Composer: Comandi in ordine d'uso** — Scrivendo `/` trovi prima i comandi e le skill che usi di più, contando anche gli altri computer collegati. A parità viene prima chi comincia con le lettere scritte. Vale in chat, nei task, nel Companion e su Remote (CMP-090).
 - **Remote: Tema del sistema** — Sul telefono l'aspetto segue chiaro e scuro del sistema e cambia da solo. In Impostazioni › Aspetto puoi fissarlo chiaro o scuro, oppure seguire il tema di Studio (R-REM-48).
-- **Companion: L'esito in una riga** — Accanto ai progetti da leggere vedi l'inizio della risposta dell'agente, non più l'avviso di fine turno. Vale anche per il riepilogo sul telefono (CPN-008).
+ - **Companion: L'esito in una riga** — Accanto ai progetti da leggere vedi l'inizio della risposta dell'agente, non più l'avviso di fine turno. Vale anche per il riepilogo sul telefono (CPN-008).
+- **Macchine: Il passaggio fra computer resta dentro la GUI** — Quando passi a un altro computer, il π di pietra e la rotta compaiono solo nella colonna della chat, come un vetro leggero che lascia vedere la conversazione sfocata sotto. File ed editor restano visibili (R-MI-81).
 
 ### Fixed
 
@@ -119,7 +122,6 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 - **Git: Finestra «Nuovo ramo»** — Sostituita dalla chat vuota che apre il +. Tolti anche l'avviso sopra la barra dei rami e la domanda «Eliminare il ramo?» dopo un'unione dalla barra (RAM-029, RAM-032, RAM-036).
 - **Chat: Avvisi su push e file delicati** — Studio non segnala più `git push`, cancellazioni e modifiche a file come `package.json`, né aggiunge un avviso scritto dal modello smol. I suggerimenti di risposta restano (Gate R40).
-
 ## [2.0.1] - 2026-12-28
 
 ### Added

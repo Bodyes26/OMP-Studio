@@ -8133,9 +8133,9 @@
 				{#if comparison}
 					<TaskComparison task={comparison.task} proposal={comparison.proposal} launch={comparison.launch} onChoose={answerProposal} />
 				{/if}
+				<MachineTransitVeil />
 			</div>
 		</section>
-		<MachineTransitVeil />
 	</main>
 	{/if}
 
@@ -8474,8 +8474,15 @@
 		padding: var(--space-4);
 	}
 	.conversation-layer, .composer-tool, .task-overlay { position:absolute; inset:0; min-height:0; min-width:0 }
-	.conversation-layer { transition:filter var(--dur-slow) var(--ease-out),opacity var(--dur-base) var(--ease-out) }
+	.conversation-layer { transition:filter var(--dur-base) var(--ease-out),opacity var(--dur-base) var(--ease-out) }
 	.conversation-layer.suspended { filter:blur(4px); opacity:.38; pointer-events:none }
+	/* Velo del passaggio dentro la GUI: la superficie sotto resta visibile ma
+	   sfocata. La regola non tocca il velo stesso, che e' fratello. */
+	.col-content.fill:has(> :global(.machine-transit:not(.held))) > .conversation-layer,
+	.col-content.fill:has(> :global(.machine-transit:not(.held))) > .task-overlay {
+		filter: blur(6px) saturate(1.05);
+	}
+	.task-overlay { transition: filter var(--dur-base) var(--ease-out); }
 	.composer-tool, .task-overlay { z-index:var(--z-base); background:var(--bg-base) }
 	.task-overlay {display:flex;flex-direction:column;justify-content:flex-end;overflow:auto;background:color-mix(in oklab,var(--bg-base) 58%,transparent)}
 	.task-overlay.from-home {
@@ -8493,7 +8500,9 @@
 	@container (height < 570px) {
 		.task-overlay.from-home :global(.task-editor) { margin-top: var(--space-3); }
 	}
-	@media(prefers-reduced-motion:reduce){.conversation-layer{transition:none}}
+	@media(prefers-reduced-motion:reduce){.conversation-layer,.task-overlay{transition:none}}
+	:global(:root[data-animations='false']) .conversation-layer,
+	:global(:root[data-animations='false']) .task-overlay { transition:none; }
 
 	/* Barra da 32 px sul pozzo con una linea sotto, come le testate fuse
 	   delle viste (Editor, Anteprima, Whiteboard, Task). */

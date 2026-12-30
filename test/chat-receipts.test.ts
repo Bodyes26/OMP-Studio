@@ -31,6 +31,9 @@ if (typeof (globalThis as { window?: unknown }).window === 'undefined') {
 if (!('dispatchEvent' in globalThis)) {
 	Object.assign(globalThis, { dispatchEvent: () => true });
 }
+if (!('addEventListener' in globalThis)) {
+	Object.assign(globalThis, { addEventListener: () => {}, removeEventListener: () => {} });
+}
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 

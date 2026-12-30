@@ -11,6 +11,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-30
+
 ### Added
 
 - **Chat: Tables adapt to their content** — Read explanations, results, shares and comparisons even in a narrow chat. Use the three-dot menu to switch to the grid, search, copy or download. When unsure, Studio sends a sample to `@smol` unless Local only is selected (GRA-026, GRA-027).
@@ -63,7 +65,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Machines: Incoming commits only in their project** — The notice about commits arriving from the other computer appears only while you are looking at that project. The same goes for merged copies and blocked updates (R-MI-51).
 - **Composer: Commands sorted by use** — When you type `/`, the commands and skills you use most come first, counting your other connected computers too. On a tie, names starting with what you typed win. It works in chat, tasks, the Companion and Remote (CMP-090).
 - **Remote: System theme** — On your phone the appearance follows the system's light and dark mode and switches by itself. In Settings › Appearance you can keep it light or dark, or follow Studio's theme (R-REM-48).
-- **Companion: The outcome in one line** — Next to projects to read you see the beginning of the agent's reply instead of the end-of-turn warning. The summary on your phone does the same (CPN-008).
+ - **Companion: The outcome in one line** — Next to projects to read you see the beginning of the agent's reply instead of the end-of-turn warning. The summary on your phone does the same (CPN-008).
+- **Machines: Switching computers stays inside the GUI** — When you switch to another computer, the stone π and route appear only in the chat column, as a light glass that lets you glimpse the blurred conversation underneath. Files and editor stay visible (R-MI-81).
 
 ### Fixed
 
@@ -119,7 +122,6 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 - **Git: “New branch” window** — Replaced by the empty chat the + opens. The notice above the branch bar and the “Delete the branch?” question after a merge from the bar are gone too (RAM-029, RAM-032, RAM-036).
 - **Chat: Warnings about pushes and sensitive files** — Studio no longer flags `git push`, deletions or edits to files such as `package.json`, and no longer adds a warning written by the smol model. Reply suggestions stay (Gate R40).
-
 ## [2.0.1] - 2026-12-28
 
 ### Added
