@@ -15,6 +15,7 @@ import type {
 	RemoteChatPage,
 	RemoteCommand,
 	RemoteComposerCatalog,
+	RemoteImageRef,
 	RemotePromptImage,
 	RemoteFolderList,
 	RemoteScheduleChoice,
@@ -41,6 +42,7 @@ import type { AgentLane } from '#lib/types/lanes.ts';
 import { promptBus } from '#lib/agent/promptBus.ts';
 import { agentControl } from '#lib/agentAccess/control.svelte.ts';
 import type { PromptAnswer } from '#lib/agent/askAnswers.ts';
+import type { ImageRef } from '#lib/agent/userImages.ts';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { invoke, listen, type UnlistenFn } from '#lib/backend/ipc.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
@@ -84,6 +86,55 @@ export class RemoteCommandFailure extends Error {
 		this.name = 'RemoteCommandFailure';
 		this.code = code;
 	}
+}
+
+/**
+ * Valida i riferimenti posizionali delle immagini (CMP-089) arrivati da un
+ * dispositivo: indici entro le immagini presenti, offset crescenti e dentro il
+ * testo davvero inviato. Assente = nessun riferimento (host precedenti).
+ */
+export function validateImageRefs(
+	refs: unknown,
+	imageCount: number,
+	textLength: number
+): ImageRef[] {
+	if (refs === undefined) return [];
+	if (!Array.isArray(refs)) {
+		throw new RemoteCommandFailure('rejected', 'imageRefs non valido: atteso un array');
+	}
+	const result: ImageRef[] = [];
+	let previousEnd = 0;
+	for (const raw of refs) {
+		if (!raw || typeof raw !== 'object') {
+			throw new RemoteCommandFailure('rejected', 'imageRefs non valido: voce non valida');
+		}
+		const { image, start, end } = raw as { image?: unknown; start?: unknown; end?: unknown };
+		if (
+			typeof image !== 'number' ||
+			!Number.isInteger(image) ||
+			image < 0 ||
+			image >= imageCount
+		) {
+			throw new RemoteCommandFailure(
+				'rejected',
+				`Riferimento immagine "${String(image)}" fuori intervallo (immagini: ${imageCount})`
+			);
+		}
+		if (
+			typeof start !== 'number' ||
+			typeof end !== 'number' ||
+			!Number.isInteger(start) ||
+			!Number.isInteger(end) ||
+			start < previousEnd ||
+			end <= start ||
+			end > textLength
+		) {
+			throw new RemoteCommandFailure('rejected', 'Posizione del riferimento immagine non valida');
+		}
+		previousEnd = end;
+		result.push({ image, start, end });
+	}
+	return result;
 }
 
 export interface RemoteLaneTarget {
@@ -162,7 +213,8 @@ export interface RemoteCommandExecutor {
 		options?: RemoteTaskOptions,
 		images?: RemotePromptImage[],
 		/** Presente solo per un lavoro rinviato attestato dal relay (S11-Q1). */
-		delivery?: RemoteTaskDelivery
+		delivery?: RemoteTaskDelivery,
+		imageRefs?: RemoteImageRef[]
 	) => Promise<{ taskId: string; created?: boolean }>;
 	updateTask: (projectId: string, taskId: string, patch: RemoteTaskPatch) => Promise<void>;
 	deleteTask: (projectId: string, taskId: string) => Promise<void>;
@@ -181,7 +233,8 @@ export interface RemoteCommandExecutor {
 		text: string,
 		whileBusy: 'steer' | 'follow_up',
 		images?: RemotePromptImage[],
-		attachments?: Array<{ path: string; name: string }>
+		attachments?: Array<{ path: string; name: string }>,
+		imageRefs?: RemoteImageRef[]
 	) => Promise<void>;
 	stageAttachment: (
 		projectId: string,
@@ -818,7 +871,8 @@ export async function handleRemoteCommand(
 					command.schedule,
 					command.options,
 					command.images,
-					event.delivery
+					event.delivery,
+					command.imageRefs
 				);
 				// Il lavoro e' gia' salvato: se l'avvio viene rifiutato resta in coda.
 				if (command.start) {
@@ -900,7 +954,8 @@ export async function handleRemoteCommand(
 					command.text,
 					command.whileBusy,
 					command.images,
-					command.attachments
+					command.attachments,
+					command.imageRefs
 				);
 				break;
 

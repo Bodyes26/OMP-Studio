@@ -10,13 +10,14 @@ import type {
 	RemoteScheduleChoice,
 	RemoteTaskOptions,
 	RemotePromptImage,
+	RemoteImageRef,
 	RemoteTaskDetail,
 	RemoteTaskImage,
 	RemoteTaskSchedule,
 	RemoteTaskDelivery
 } from '$remote-protocol';
 import { TASK_DETAIL_MAX_BYTES } from '$remote-protocol';
-import { RemoteCommandFailure, type RemoteTaskPatch } from './commands';
+import { RemoteCommandFailure, validateImageRefs, type RemoteTaskPatch } from './commands';
 import { projectStore } from '#lib/stores/projects.svelte.ts';
 import { taskStore, type StudioTask, type TaskSchedule } from '#lib/stores/tasks.svelte.ts';
 import { buildAtSchedule } from '#lib/quota/scheduleTarget.ts';
@@ -44,7 +45,14 @@ export interface TaskCommandDeps {
 	 */
 	taskById: (taskId: string, projectPath?: string) => StudioTask | undefined;
 	tasksFor: (projectPath: string) => StudioTask[];
-	updateTask: (taskId: string, prompt: string, images?: ImageContent[], options?: StudioTaskOptions, projectPath?: string) => void;
+	updateTask: (
+		taskId: string,
+		prompt: string,
+		images?: ImageContent[],
+		options?: StudioTaskOptions,
+		projectPath?: string,
+		imageRefs?: StudioTask['imageRefs']
+	) => void;
 	updatePrompt: (taskId: string, prompt: string, projectPath?: string) => void;
 	deleteTask: (taskId: string, projectPath?: string) => void;
 	/**
@@ -98,8 +106,8 @@ const defaultDeps: TaskCommandDeps = {
 	taskById: (taskId: string, projectPath?: string) =>
 		projectPath ? taskStore.taskInProject(projectPath, taskId) : taskStore.taskById(taskId),
 	tasksFor: (projectPath: string) => taskStore.tasksFor(projectPath),
-	updateTask: (taskId: string, prompt: string, images?: ImageContent[], options?: StudioTaskOptions, projectPath?: string) =>
-		taskStore.updateTask(taskId, prompt, images, options, projectPath),
+	updateTask: (taskId: string, prompt: string, images?: ImageContent[], options?: StudioTaskOptions, projectPath?: string, imageRefs?: StudioTask['imageRefs']) =>
+		taskStore.updateTask(taskId, prompt, images, options, projectPath, imageRefs),
 	updatePrompt: (taskId: string, prompt: string, projectPath?: string) =>
 		taskStore.updatePrompt(taskId, prompt, projectPath),
 	deleteTask: (taskId: string, projectPath?: string) => taskStore.deleteTask(taskId, projectPath),
@@ -412,7 +420,8 @@ export function createTaskCommands(customDeps?: Partial<TaskCommandDeps>) {
 			schedule: RemoteScheduleChoice | null,
 			options?: RemoteTaskOptions,
 			images?: RemotePromptImage[],
-			delivery?: RemoteTaskDelivery
+			delivery?: RemoteTaskDelivery,
+			imageRefs?: RemoteImageRef[]
 		): Promise<{ taskId: string; created: boolean }> => {
 			const validPrompt = validatePrompt(prompt);
 			const currentNow = deps.now ? deps.now() : Date.now();
@@ -436,6 +445,7 @@ export function createTaskCommands(customDeps?: Partial<TaskCommandDeps>) {
 			await deps.loadProject(project.canonicalProjectPath);
 
 			const resolvedImages = images && images.length > 0 ? await resolvePromptImages(images) : undefined;
+			const refs = validateImageRefs(imageRefs, resolvedImages?.length ?? 0, validPrompt.length);
 
 			if (delivery) {
 				// S11-Q1: lavoro tornato dall'outbox. Va scritto una volta sola e
@@ -469,7 +479,14 @@ export function createTaskCommands(customDeps?: Partial<TaskCommandDeps>) {
 					const studioOptions = options
 						? validateAndNormalizeOptions(deps, options, resolveRoleDefault(project), task.options)
 						: task.options;
-					deps.updateTask(task.id, validPrompt, resolvedImages, studioOptions);
+					deps.updateTask(
+						task.id,
+						validPrompt,
+						resolvedImages,
+						studioOptions,
+						undefined,
+						refs.length ? refs : undefined
+					);
 				} else {
 					deps.updatePrompt(task.id, validPrompt);
 				}
