@@ -392,8 +392,8 @@ class LinkStore {
 	}
 
 	/**
-	 * Comando eseguito su un'altra macchina. Gli avvii mostrano l'attesa nel
-	 * riscontro delle macchine (R-MI-76): il backend li chiude entro un minuto
+	 * Comando eseguito su un'altra macchina. Gli avvii passano dal
+	 * riscontro delle macchine, che avvisa se ritardano o falliscono (R-MI-76): il backend li chiude entro un minuto
 	 * (`ACTION_TIMEOUT`), quindi non restano muti (MI-12).
 	 */
 	command<T>(machine: string, command: RemoteCommand): Promise<T> {

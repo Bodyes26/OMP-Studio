@@ -7,13 +7,11 @@
   risposta della macchina è arrivata. Un errore resta, con il motivo, finché non
   viene sostituito da un'altra operazione.
 
-  La coda dei task parla solo se fallisce o ritarda. Il ritardo si dice una
-  volta sola: poi restano il segno sul task e il pannello delle macchine.
+  Coda dei task e sessione parlano solo se falliscono o ritardano. Conferme e
+  ritardi si dicono una volta sola, anche cambiando ramo o scheda; un errore
+  chiuso con la X non torna. Poi restano
+  il segno sul task e il pannello delle macchine.
 -->
-<script lang="ts" module>
-	// Condiviso fra le chat: cambiare scheda non deve ripetere lo stesso ritardo.
-	const toldLate = new Set<number>();
-</script>
 <script lang="ts">
 	import { machineFeedback } from '#lib/stores/machineFeedback.svelte.ts';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
@@ -23,19 +21,27 @@
 
 	let { projectId, machineId, visible }: { projectId: string; machineId: string; visible: boolean } = $props();
 
+	// Non reattiva: serve solo a riconoscere l'avviso gia' aperto da questa chat.
+	let showing: string | null = null;
+
 	useNotices(() => {
+		const previous = showing;
+		showing = null;
 		if (!visible || machineId === LOCAL_MACHINE) return [];
 		const op = machineFeedback.latestForWork(projectId, machineId);
 		const feedback = feedbackText(op, linkStore.machineFor(machineId)?.name ?? machineId);
-		if (!op || !feedback || toldLate.has(op.id)) return [];
+		if (!op || !feedback) return [];
+		showing = machineFeedback.announce(op, previous);
+		if (showing === null) return [];
 		const late = op.phase === 'waiting' && op.late === true;
 		return [{
-			key: op.id,
+			// Dopo un ritardo gia' chiuso l'errore deve aprirsi come avviso nuovo.
+			key: op.late ? showing : op.id,
 			tone: feedback.failed ? 'error' : late ? 'warn' : 'info',
 			text: feedback.text,
 			duration: op.phase === 'confirmed' ? NOTICE_MS.brief : late ? NOTICE_MS.read : undefined,
 			closable: op.phase !== 'waiting' || late,
-			onClose: late ? () => toldLate.add(op.id) : undefined
+			onClose: () => machineFeedback.dismiss(op)
 		}];
 	});
 </script>

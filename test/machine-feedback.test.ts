@@ -9,7 +9,7 @@
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { MachineFeedbackStore, QUEUE_LATE_MS } from '../src/lib/stores/machineFeedback.svelte.ts';
+import { MachineFeedbackStore, LATE_MS } from '../src/lib/stores/machineFeedback.svelte.ts';
 
 /** Lo stato interno, quello che le viste leggono: `private` vale solo per i tipi. */
 function entriesOf(store: MachineFeedbackStore): unknown[] {
@@ -112,13 +112,13 @@ describe('Riscontro delle operazioni remote (IMP-006)', () => {
 		t.mock.timers.tick(1_000);
 		store.setQueuePending({}, { t1: Date.now() });
 		assert.equal(store.latestFor('mac')?.phase, 'confirmed');
-		t.mock.timers.tick(QUEUE_LATE_MS);
+		t.mock.timers.tick(LATE_MS);
 		assert.equal(store.latestForWork('p1', 'mac')?.id, git);
 	});
 
 	it('una coda in ritardo si annuncia e tace alla conferma', (t) => {
 		store.setQueuePending({ t1: { machineId: 'mac', projectId: 'p1' } });
-		t.mock.timers.tick(QUEUE_LATE_MS - 1);
+		t.mock.timers.tick(LATE_MS - 1);
 		assert.equal(store.latestForWork('p1', 'mac'), null);
 		t.mock.timers.tick(1);
 		assert.equal(store.latestForWork('p1', 'mac')?.late, true);
@@ -132,6 +132,49 @@ describe('Riscontro delle operazioni remote (IMP-006)', () => {
 		assert.equal(store.latestForWork('p1', 'mac'), null);
 		store.fail(id, 'macchina spenta');
 		assert.equal(store.latestForWork('p1', 'mac')?.phase, 'failed');
+	});
+
+	it('la sessione si annuncia solo se ritarda o fallisce', (t) => {
+		const ok = store.begin({ kind: 'session', machineId: 'mac', projectId: 'p1' });
+		assert.equal(store.latestForWork('p1', 'mac'), null);
+		store.confirm(ok);
+		assert.equal(store.latestForWork('p1', 'mac'), null);
+		assert.equal(store.latestFor('mac')?.phase, 'confirmed', 'il pannello delle macchine la vede');
+
+		const slow = store.begin({ kind: 'session', machineId: 'mac', projectId: 'p1' });
+		t.mock.timers.tick(LATE_MS);
+		const late = store.latestForWork('p1', 'mac');
+		assert.equal(late?.late, true);
+		assert.ok(late && store.announce(late, null));
+		store.fail(slow, 'macchina spenta');
+		const failed = store.latestForWork('p1', 'mac');
+		assert.ok(failed && store.announce(failed, null), 'il ritardo gia detto non nasconde l errore');
+	});
+
+	it('una conferma non si ripete cambiando ramo', () => {
+		const id = store.begin({ kind: 'files', machineId: 'mac', projectId: 'p1' });
+		store.confirm(id);
+		const op = store.latestForWork('p1', 'mac');
+		assert.ok(op);
+		const key = store.announce(op, null);
+		assert.ok(key);
+		assert.equal(store.announce(op, key), key, 'la chat che la mostra la tiene');
+		assert.equal(store.announce(op, null), null, 'un altra chat, o la stessa riaperta, tace');
+	});
+
+	it('un errore torna cambiando ramo finche non lo si chiude', () => {
+		const fail = () => {
+			store.fail(store.begin({ kind: 'files', machineId: 'mac', projectId: 'p1' }), 'macchina spenta');
+			const op = store.latestForWork('p1', 'mac');
+			assert.ok(op);
+			return op;
+		};
+		const first = fail();
+		assert.ok(store.announce(first, null));
+		assert.ok(store.announce(first, null), 'non ancora chiuso: si rivede');
+		store.dismiss(first);
+		assert.equal(store.announce(first, null), null, 'chiuso: non torna');
+		assert.ok(store.announce(fail(), null), 'un errore nuovo si vede');
 	});
 
 	it('un errore non scade come una conferma', (t) => {

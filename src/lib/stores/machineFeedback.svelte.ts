@@ -34,16 +34,20 @@ export interface MachineOp {
 	/** Testo della destinazione o dell'errore; `null` mentre si aspetta. */
 	detail: string | null;
 	at: number;
-	/** Coda ancora senza conferma dopo `QUEUE_LATE_MS`: solo allora si avvisa. */
+	/** Coda o sessione ancora senza conferma dopo `LATE_MS`: solo allora si avvisa. */
 	late?: boolean;
 }
 
 /**
- * Una consegna della coda che va bene dura poco e non si annuncia. Oltre
- * questo tempo e' in ritardo, anche quando l'invio fallisce: la coda riprova
- * da sola e non produce mai un errore definitivo.
+ * Una consegna della coda o un salvataggio della sessione che va bene dura
+ * poco e non si annuncia. Oltre questo tempo e' in ritardo, anche quando
+ * l'invio fallisce: la coda riprova da sola e non produce mai un errore
+ * definitivo.
  */
-export const QUEUE_LATE_MS = 10_000;
+export const LATE_MS = 10_000;
+
+/** Sincronizzazioni di cui interessa solo il ritardo o l'errore. */
+const QUIET_KINDS: ReadonlySet<MachineOpKind> = new Set(['queue', 'session']);
 
 /**
  * Quanto resta visibile una conferma prima di consumarsi, per tipo.
@@ -77,6 +81,8 @@ interface QueuePending {
 export class MachineFeedbackStore {
 	private entries = $state<MachineOp[]>([]);
 	private sequence = 0;
+	/** Conferme e ritardi gia' annunciati, errori gia' chiusi, da una chat qualsiasi. */
+	private announced = new Set<string>();
 	/** Id del task in coda → operazione aperta che aspetta la conferma dell'host. */
 	private queueOps = new Map<string, number>();
 	/**
@@ -103,16 +109,16 @@ export class MachineFeedbackStore {
 				at: Date.now()
 			}
 		];
-		if (input.kind === 'queue') this.watchQueue(id);
+		if (QUIET_KINDS.has(input.kind)) this.watchLate(id);
 		return id;
 	}
 
-	/** Segna in ritardo una consegna della coda rimasta senza risposta. */
-	private watchQueue(id: number): void {
+	/** Segna in ritardo un'operazione silenziosa rimasta senza risposta. */
+	private watchLate(id: number): void {
 		setTimeout(() => {
 			if (!this.entries.some((op) => op.id === id && op.phase === 'waiting')) return;
 			this.patch(id, (op) => ({ ...op, late: true }));
-		}, QUEUE_LATE_MS);
+		}, LATE_MS);
 	}
 
 	/** La destinazione ha risposto. `detail` è la sua conferma, non la nostra. */
@@ -188,7 +194,7 @@ export class MachineFeedbackStore {
 				}
 			];
 			next.set(taskId, id);
-			this.watchQueue(id);
+			this.watchLate(id);
 		}
 		const confirmedIds = new Set<number>();
 		const droppedIds = new Set<number>();
@@ -221,18 +227,38 @@ export class MachineFeedbackStore {
 	/**
 	 * Ultima operazione da annunciare nel lavoro aperto. Un'operazione di un
 	 * altro progetto della stessa macchina non compare qui (S3-link-front-14).
-	 * La coda conta solo se fallisce o ritarda: quando va bene si salta, senza
-	 * coprire l'operazione che la precede.
+	 * Coda e sessione contano solo se falliscono o ritardano: quando vanno bene
+	 * si saltano, senza coprire l'operazione che le precede.
 	 */
 	latestForWork(projectId: string, machineId: string): MachineOp | null {
 		const ops = this.live();
 		for (let index = ops.length - 1; index >= 0; index--) {
 			const op = ops[index];
 			if (op.machineId !== machineId || op.projectId !== projectId) continue;
-			if (op.kind === 'queue' && op.phase !== 'failed' && !(op.phase === 'waiting' && op.late)) continue;
+			if (QUIET_KINDS.has(op.kind) && op.phase !== 'failed' && !(op.phase === 'waiting' && op.late)) continue;
 			return op;
 		}
 		return null;
+	}
+
+	/**
+	 * Una conferma o un ritardo si dicono una volta sola: la conferma vive un
+	 * minuto e ogni cambio di ramo o di scheda la rimostrerebbe. Un errore invece
+	 * torna finche' non lo si chiude (`dismiss`). `showing` e' la
+	 * chiave che la vista sta gia' mostrando; `null` se non c'e' da annunciare.
+	 */
+	announce(op: MachineOp, showing: string | null): string | null {
+		const key = `${op.id}:${op.phase}`;
+		const once = op.phase === 'confirmed' || (op.phase === 'waiting' && op.late === true);
+		if (key === showing) return key;
+		if (this.announced.has(key)) return null;
+		if (once) this.announced.add(key);
+		return key;
+	}
+
+	/** L'utente ha chiuso l'avviso: non deve tornare in nessuna chat. */
+	dismiss(op: MachineOp): void {
+		this.announced.add(`${op.id}:${op.phase}`);
 	}
 
 	/**
