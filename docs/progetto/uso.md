@@ -67,3 +67,5 @@ Remote V3, R-REM-41…47: Nuova chat in fondo parte senza progetto, nel progetto
 In «Tutti i rami» fai clic destro su una riga per gestire il ramo senza aprirlo. Per un remoto già seguito il menu riguarda il ramo locale associato; altrimenti puoi scegliere «Segui in locale» (RAM-029). [sessione 01a2c611]
 
 CMP-089 — Le immagini inserite nel testo dal composer mantengono il badge anche salvando il messaggio come task e avviandolo dalla coda. Nei task precedenti senza posizione salvata le immagini restano sotto il testo. [sessione 01a2c6a6]
+
+RAM-042: dopo Unisci, leggi lo stato nella chat del ramo. Non serve premere di nuovo: Studio aspetta che main sia libera. Fuori dalla chat del ramo l’avviso di attesa usa la lingua del tuo Studio. [sessione 01a2c6c6]
