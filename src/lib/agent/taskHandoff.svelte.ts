@@ -2,10 +2,12 @@ import type { AgentSession } from './session.svelte.ts';
 import type { ComposerAttachment } from './components/AttachmentThumb.svelte';
 import type { ProjectDraft } from './projectDrafts.svelte.ts';
 import type { TaskMerge } from './taskHomeRequest.ts';
+import type { ImageRef } from './userImages.ts';
 
 export interface TaskSeed {
 	text: string;
 	attachments: ComposerAttachment[];
+	imageRefs?: ImageRef[];
 	model?: string;
 	thinking?: string;
 	research?: boolean;

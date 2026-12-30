@@ -65,6 +65,7 @@
 		computeCaretAnchorLeft
 	} from '#lib/agent/fileMention.ts';
 	import { createFileBadgeElement, createCommandBadgeElement, type ComposerTrigger } from '#lib/agent/composerDoc.ts';
+	import { taskImageRefs, taskSegments } from '#lib/agent/taskImages.ts';
 	import {
 		SUGGEST_WIDTH,
 		commandSuggestions,
@@ -701,7 +702,7 @@
 			baselinePrompt = prompt;
 			baselineImages = taskImagesFromAttachments(attachments);
 			baselineOptions = copyTaskOptions(options);
-			editor.setPlainText(prompt, isSkill);
+			editor.setSegments(taskSegments(prompt, attachments, seed.imageRefs, isSkill));
 			loadingDraft = false;
 			return;
 		}
@@ -721,7 +722,7 @@
 		baselinePrompt = task.prompt;
 		baselineImages = copyTaskImages(task.images);
 		baselineOptions = copyTaskOptions(options);
-		editor.setPlainText(prompt, isSkill);
+		editor.setSegments(taskSegments(prompt, attachments, task.imageRefs, isSkill));
 		loadingDraft = false;
 	}
 
@@ -849,20 +850,16 @@
 		if (result.contentAdopted) {
 			const split = splitMessageAndEditorContext(result.local.prompt);
 			const nextPrompt = split.userMessage;
-			const promptChanged = nextPrompt !== prompt;
 			editorContextRaw = split.rawContext ?? undefined;
-			if (promptChanged) {
-				prompt = nextPrompt;
-				const editor = editorRef;
-				if (editor) {
-					loadingDraft = true;
-					editor.setPlainText(nextPrompt, isSkill);
-					loadingDraft = false;
-				}
-			}
 			attachments = attachmentsFromImages(result.local.images, (index) =>
 				m.task_editor_image_name({ index: index + 1 })
 			);
+			prompt = nextPrompt;
+			if (editorRef) {
+				loadingDraft = true;
+				editorRef.setSegments(taskSegments(prompt, attachments, task.imageRefs, isSkill));
+				loadingDraft = false;
+			}
 		}
 		if (result.optionsAdopted) {
 			options = result.local.options;
@@ -879,6 +876,12 @@
 			return true;
 		}
 		return saveExistingTask();
+	}
+
+	function currentImageRefs() {
+		return attachedImages.length && editorRef
+			? taskImageRefs(editorRef.getSegments(), attachments, prompt, isSkill)
+			: undefined;
 	}
 
 	function commitExistingTask(target: StudioTask): boolean {
@@ -903,6 +906,7 @@
 			if (!('prompt' in previous)) {
 				previous.prompt = target.prompt;
 				previous.images = target.images;
+				previous.imageRefs = target.imageRefs;
 				previous.title = target.title;
 				previous.titleHash = target.titleHash;
 			}
@@ -913,7 +917,8 @@
 			storedPrompt,
 			changed.images ? copyTaskImages(attachedImages) : undefined,
 			changed.options ? copyTaskOptions(options) : undefined,
-			target.projectPath
+			target.projectPath,
+			changed.content ? currentImageRefs() : undefined
 		);
 		baselinePrompt = storedPrompt;
 		if (changed.images) baselineImages = copyTaskImages(attachedImages);
@@ -1320,6 +1325,7 @@
 		if (storedSplit.rawContext) editorContextRaw = storedSplit.rawContext;
 		task.prompt = storedPrompt;
 		task.images = images;
+		task.imageRefs = currentImageRefs();
 		task.options = finalOptions;
 		if (finalBranch) task.branch = finalBranch;
 		else delete task.branch;
@@ -1354,6 +1360,7 @@
 		const finalBranch = branch.trim();
 		task.prompt = storedPrompt;
 		task.images = images;
+		task.imageRefs = currentImageRefs();
 		task.options = finalOptions;
 		if (finalBranch) task.branch = finalBranch;
 		else delete task.branch;
@@ -1363,6 +1370,7 @@
 		else delete task.machineId;
 		if (seed) {
 			seed.text = prompt;
+			seed.imageRefs = task.imageRefs;
 			seed.attachments = copyAttachments(attachments);
 			if (options.modelSelector) seed.model = options.modelSelector;
 			else delete seed.model;

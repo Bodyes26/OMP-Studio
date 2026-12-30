@@ -63,6 +63,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- **Chat: Immagini nei task** — Quando avvii un task, le anteprime restano nel punto in cui hai inserito le immagini nel composer, senza ripetere il nome del file nel testo (CMP-089).
 - **Chat: Niente messaggi fra agenti** — I messaggi che i subagenti si scambiano, come «Irc Relay», non compaiono più nella chat: li leggi nel subagente (VSUB-014).
 - **Chat: Conteggio dei subagenti** — La riga dei subagenti usa il singolare quando è uno solo e non conta più quelli falliti o fermati fra i completati: li indica a parte (VSUB-020).
 - **Git: Menu contestuale in Tutti i rami** — Con il clic destro puoi gestire un ramo come dal suo badge, anche se è nascosto dalla barra, senza prima aprirlo (RAM-029).

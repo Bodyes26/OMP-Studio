@@ -5,6 +5,7 @@
  */
 
 import type { ImageContent } from '../agent/wire';
+import type { ImageRef } from '../agent/userImages.ts';
 import type { FieldMergeSpec } from './queueReplication.ts';
 import { parseMergedFrom, type MergedFrom } from './mergedTasks.ts';
 import { freshGeneratedTitle, isManualTitle } from './taskTitle.ts';
@@ -81,6 +82,8 @@ export interface TaskResume {
 }
 
 export interface StudioTask {
+	/** Posizioni nel testo visibile senza spazi esterni (CMP-089). */
+	imageRefs?: ImageRef[];
 	id: string;
 	projectPath: string;
 	prompt: string;
@@ -192,7 +195,7 @@ export interface TaskFieldVersions {
  * ripresa viaggiano insieme perché `/retry` nasce già programmato.
  */
 export const TASK_FIELD_KEYS: Readonly<Record<TaskFieldGroup, readonly string[]>> = {
-	content: ['prompt', 'images', 'title', 'titleHash', 'manualStartOnly'],
+	content: ['prompt', 'images', 'imageRefs', 'title', 'titleHash', 'manualStartOnly'],
 	options: ['options'],
 	schedule: ['schedule', 'resume'],
 	machine: ['machineId'],
@@ -771,6 +774,16 @@ export function sanitizeLoadedTasks(tasks: StudioTask[], defaultProjectPath?: st
 				projectPath: task.projectPath ?? defaultProjectPath ?? '',
 				status: task.status === 'dispatching' ? ('queued' as const) : task.status
 			};
+			if (task.imageRefs !== undefined) {
+				let end = 0;
+				if (!Array.isArray(task.imageRefs) || !task.imageRefs.every(ref => {
+					if (!ref || !Number.isInteger(ref.image) || ref.image < 0 || ref.image >= (task.images?.length ?? 0)
+						|| !Number.isInteger(ref.start) || !Number.isInteger(ref.end)
+						|| ref.start < end || ref.end <= ref.start || ref.end > task.prompt.length) return false;
+					end = ref.end;
+					return true;
+				})) delete sanitized.imageRefs;
+			}
 			// Programmazione e ripresa: si tengono solo se valide, e una chiave
 			// assente resta assente (niente `schedule: undefined` nel record).
 			const schedule = normalizeTaskSchedule(rawSchedule);

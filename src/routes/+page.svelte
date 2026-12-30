@@ -97,6 +97,7 @@
 	import { assistantSettings } from '#lib/stores/composerAssistant.svelte.ts';
 	import { preparationRevision, type PreparedChoice, type TaskProposal } from '#lib/agent/taskPreparation.ts';
 	import { composerFor, taskHandoff, type TaskSeed } from '#lib/agent/taskHandoff.svelte.ts';
+	import { rememberTaskImages } from '#lib/agent/taskImages.ts';
 	import type { ProjectDraft } from '#lib/agent/projectDrafts.svelte.ts';
 	import { inspection } from '#lib/agent/inspection.svelte.ts';
 	import PromptInspector from '#lib/agent/components/PromptInspector.svelte';
@@ -4508,6 +4509,7 @@
 					await session.abort();
 				}
 				const fullPrompt = formatTaskPrompt(task, queue.path);
+				rememberTaskImages(task, fullPrompt);
 				if (isVisibleLane) {
 					// Semina ottimistica: mostra immediatamente il prompt come primo messaggio
 					// nella chat con transizione fluida (chatReveal), nascondendo i tempi tecnici

@@ -69,7 +69,7 @@ export type {
 export { parsePersistedState, sanitizeLoadedTasks };
 
 export type TaskEditorUndo = Partial<Pick<StudioTask,
-	'prompt' | 'images' | 'title' | 'titleHash' | 'options' | 'schedule' | 'machineId' | 'branch'
+	'prompt' | 'images' | 'imageRefs' | 'title' | 'titleHash' | 'options' | 'schedule' | 'machineId' | 'branch'
 >>;
 
 /** Originali tolti dalla coda da un'unione, con l'ordine da ripristinare. */
@@ -1590,7 +1590,8 @@ class TaskStore {
 		return counts;
 	}
 
-	updateTask(id: string, prompt: string, images?: ImageContent[], options?: StudioTaskOptions, projectPath?: string) {
+	updateTask(id: string, prompt: string, images?: ImageContent[], options?: StudioTaskOptions, projectPath?: string,
+		imageRefs?: StudioTask['imageRefs']) {
 		const task = this.findTask(id, projectPath);
 		if (!task) return;
 		const promptChanged = task.prompt !== prompt;
@@ -1613,7 +1614,10 @@ class TaskStore {
 				task.titleHash = undefined;
 			}
 		}
-		if (promptChanged || imagesChanged) groups.push('content');
+		if (promptChanged || imagesChanged) {
+			groups.push('content');
+			task.imageRefs = imageRefs;
+		}
 		task.prompt = prompt;
 		if (images !== undefined) {
 			task.images = images;

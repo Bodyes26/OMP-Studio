@@ -29,6 +29,7 @@
 	} from '#lib/agent/composerDoc.ts';
 	import { prepareImage, isImageFile } from '#lib/agent/images.ts';
 	import { rememberImageRefs, type ImageRef } from '../userImages.ts';
+	import { taskImageRefs } from '../taskImages.ts';
 	import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
 	import { projectOrder } from '#lib/stores/projectOrder.svelte.ts';
 	import { settingsStore, type StreamingBehavior } from '#lib/stores/settings.svelte.ts';
@@ -352,7 +353,10 @@
 		activeMenu = null;
 		savedSelection = taskSelection();
 		taskSourceRevision = draftRevision;
-		taskHandoff.prepare?.(session, {...seed,attachments:$state.snapshot(attachments)});
+		taskHandoff.prepare?.(session, {
+			...seed, attachments: $state.snapshot(attachments),
+			imageRefs: taskImageRefs(currentSegments, attachments, seed.text, isSkillCommand)
+		});
 	}
 
 	$effect(() => registerComposer(session,{

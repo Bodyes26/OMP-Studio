@@ -11,7 +11,11 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { segmentsToWireText } from '../src/lib/agent/composerDoc.ts';
+import { rememberTaskImages, taskImageRefs, taskSegments } from '../src/lib/agent/taskImages.ts';
+import { imageRefs } from '../src/lib/agent/userImages.ts';
 import {
+	attachmentsFromImages,
 	copyTaskImages,
 	hasPersistableTaskContent,
 	promptWithAttachmentPaths,
@@ -54,6 +58,35 @@ const pdfAttachment: ComposerAttachment = {
 	mimeType: 'application/pdf',
 	tokens: 0
 };
+
+it('CMP-089: i badge del task restano in posizione dopo modifica, salvataggio e avvio con direttive', () => {
+	const photos = attachmentsFromImages(['aaa', 'bbb'].map(data => ({
+		type: 'image', data, mimeType: 'image/png'
+	})), () => 'image.png');
+	const attachments = [pdfAttachment, ...photos];
+	const prompt = '  image.png rivediamo questo alert, vedi image.png e image.png';
+	const refs = taskImageRefs([
+		{ t: 'text', s: '  ' },
+		{ t: 'attachment', id: photos[1].id, label: 'image.png' },
+		{ t: 'text', s: ' rivediamo questo alert, vedi image.png e ' },
+		{ t: 'attachment', id: photos[0].id, label: 'image.png' }
+	], attachments, prompt);
+	const segments = taskSegments(prompt, attachments, refs);
+	assert.equal(segmentsToWireText(segments), prompt);
+	segments.unshift({ t: 'text', s: 'Prima: ' });
+	const edited = segmentsToWireText(segments);
+	const task = preparedTask(`${edited}\n\n[Editor Context]\nfile`, taskImagesFromAttachments(attachments));
+	task.imageRefs = taskImageRefs(segments, attachments, edited);
+	const [loaded] = parseProjectTasksFile(serializeProjectTasksFile([task]));
+	const restored = attachmentsFromImages(loaded.images, i => `Foto ${i}`, i => i + 10);
+	const reopened = taskSegments(edited, restored, loaded.imageRefs);
+	assert.equal(segmentsToWireText(reopened), edited);
+	assert.deepEqual(reopened.flatMap(s => s.t === 'attachmentRef' ? [s.id] : []), [11, 10]);
+	const visible = `Direttiva\n\n${edited}`;
+	rememberTaskImages(loaded, `Direttiva\n\n${loaded.prompt}`);
+	assert.deepEqual(imageRefs(visible, loaded.images!).map(r => [r.image, r.start, visible.slice(r.start, r.end)]),
+		[[1, visible.indexOf('image.png'), 'image.png'], [0, visible.lastIndexOf('image.png'), 'image.png']]);
+});
 
 describe('TasksAutomations-01: allegati non immagine nel task preparato', () => {
 	it('un task preparato con soli documenti non viene salvato vuoto e perso al reload', () => {

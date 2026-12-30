@@ -287,6 +287,8 @@ Fonte: sessione 01a2b8a1, Studio Design `task-dall-idea-all-avvio` V2, S-01…06
 
 **Verifica parziale CMP-089, 2026-12-29.** Vite e Chrome, `UserMessage` reale con `openImage` intercettato: 94 px per tre righe con 0/1/2 foto anche dopo ricarica. Verificati nome lungo, foto senza testo, clic, Tab e Invio, hover, pressione, fuoco e movimento ridotto. Prova in Design V2 S-01…04 e `test/user-images.test.ts`. Non provato l’invio al modello nell’app desktop. La memoria dei riferimenti è locale agli ultimi 400 messaggi indicizzati; senza corrispondenza le foto sono in fondo alla bolla.
 
+**CMP-089, 2026-12-30.** Utente: «perché il messaggio fatto partire da task fa vedere l'immagine così separata col nome file nel testo invece del badge con anteprima come è normale nel composer?», «ok fixa». Anche avviando dalla coda, il badge resta nella frase. Verifica: `test/task-prepared-attachments.test.ts` superato con modifica, nomi uguali, rilettura e direttive. Vite/WebKit, `UserMessage` isolato dopo serializzazione e formattazione del task: una miniatura nel badge, nessuna immagine separata. Non verificato il lancio desktop. I vecchi task senza posizioni salvate conservano la presentazione precedente.
+
 ### Verifica parziale del 2026-12-28 — CMP-080…084
 
 - CMP-080…082: prova WebKit dei componenti con IPC isolato, chat vuota a 640 px, apertura dal pulsante e dalla riga, testo multilinea, `/plan` fuori dal testo, crescita a 538 px su 768, Esc prima sulla palette e poi sul task, Ctrl+Invio, X, ritorno, annullamento della modifica, chiusura a vuoto ed errore di scrittura. Il testo resta modificabile dopo l'errore. Prove automatiche in `home-row`, `task-editor-draft`, `task-editor-sync`, `task-prepared-attachments` e `tasks-store`.
