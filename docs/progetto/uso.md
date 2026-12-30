@@ -65,3 +65,5 @@ In Impostazioni → Uso di Studio vedi quali funzioni usi e quali mai in 7, 30 o
 Remote V3, R-REM-41…47: Nuova chat in fondo parte senza progetto, nel progetto usa quello. Dopo aver scelto il progetto premi di nuovo Invia. I rami fermi si espandono sul posto. Con una domanda aperta scrivi la risposta nel campo; Stop compare solo a campo vuoto. Da Coda, Design e Storico gestisci lavori, tavole e ripresa della sessione. Le funzioni nuove richiedono anche Studio aggiornato. [sessione 01a2c255]
 
 In «Tutti i rami» fai clic destro su una riga per gestire il ramo senza aprirlo. Per un remoto già seguito il menu riguarda il ramo locale associato; altrimenti puoi scegliere «Segui in locale» (RAM-029). [sessione 01a2c611]
+
+CMP-089 — Le immagini inserite nel testo dal composer mantengono il badge anche salvando il messaggio come task e avviandolo dalla coda. Nei task precedenti senza posizione salvata le immagini restano sotto il testo. [sessione 01a2c6a6]
