@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
-	// Riga TTSR (Turn-by-Turn System Prompt Rules / Regole di contesto).
+	// Riga TTSR (Time Traveling Stream Rules): regola di omp scattata su cio' che l'agente scrive.
 	// Linguaggio v2: traccia leggera (--text-trace, --ink-muted, icona 14px).
 	import type { TtsrEntry } from '../session.svelte';
 	import { IconRule } from '#lib/icons.ts';
@@ -17,16 +17,12 @@
 		<span class="row-icon agent-trace-icon" aria-hidden="true">
 			<IconRule />
 		</span>
-		<span class="label">{m.rules_context_rules_title()}:</span>
-		{#if entry.rules && entry.rules.length > 0}
-			<div class="rules-list">
-				{#each entry.rules as rule, i (i)}
-					<span class="rule-chip">{rule}</span>
-				{/each}
-			</div>
-		{:else}
-			<span class="empty">{m.ui_ttsrrow_nessuna_c7b1()}</span>
-		{/if}
+		<span class="label">{m.ui_ttsrrow_regola_applicata()}:</span>
+		<div class="rules-list">
+			{#each entry.rules as rule, i (i)}
+				<span class="rule-chip">{rule}</span>
+			{/each}
+		</div>
 	</div>
 </div>
 
@@ -56,10 +52,5 @@
 		border-radius: var(--radius-sm);
 		border: 1px solid var(--line);
 		user-select: text;
-	}
-
-	.empty {
-		color: var(--ink-faint);
-		font-style: italic;
 	}
 </style>

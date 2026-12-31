@@ -4512,10 +4512,11 @@ export class AgentSession {
 				return;
 
 			case 'ttsr_triggered': {
-				const rules = Array.isArray(event.rules)
-					? event.rules.filter((rule): rule is string => typeof rule === 'string')
-					: [];
-				this.push({ id: this.nextEntryId++, kind: 'ttsr', rules });
+				// omp manda le regole intere (`Rule[]`): alla riga serve solo il nome.
+				const rules = (Array.isArray(event.rules) ? event.rules : [])
+					.map((rule: { name?: unknown } | null) => rule?.name)
+					.filter((name): name is string => typeof name === 'string' && name !== '');
+				if (rules.length > 0) this.push({ id: this.nextEntryId++, kind: 'ttsr', rules });
 				return;
 			}
 

@@ -42,6 +42,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Machines: Reopening after a move** — Studio waits until the chat has really opened on the other computer, even a slow one, then resumes the work. If it doesn't open, “Reopen” tries again without moving it twice (R-MI-101).
 - **Machines: The window follows the running chat** — When another computer opens a chat on this one, a window sitting on an empty chat shows it by itself. If you were using another chat, a notice offers to open it (R-MI-103).
 - **Chat: Readable shortcuts** — The key shown inside coloured buttons is now legible.
+- **Chat: Name of the applied rule** — When an automatic rule sends the agent a reminder, the chat shows its name instead of “Context rules: none” (OMP-11).
 
 
 ## [2.0.2] - 2026-12-30

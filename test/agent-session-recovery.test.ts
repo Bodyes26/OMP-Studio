@@ -179,6 +179,19 @@ describe('OMP-01: attività della sessione', () => {
 		assert.deepEqual(session.todoPhases, []);
 	});
 
+	it('OMP-11: una regola scattata compare con il suo nome', () => {
+		const { session, client } = openSession('/work/rules');
+		client.emit({
+			type: 'ttsr_triggered',
+			rules: [
+				{ name: 'ts-no-any', path: 'builtin:ts-no-any', content: 'Never use any' },
+				{ name: 'ts-import-type', path: 'builtin:ts-import-type', content: 'Use import type' }
+			]
+		});
+		const rows = session.entries.filter((entry) => entry.kind === 'ttsr');
+		assert.deepEqual(rows.map((row) => row.rules), [['ts-no-any', 'ts-import-type']]);
+	});
+
 	it('non torna alla chat precedente se due letture si concludono in ordine inverso', async () => {
 		const { session, client } = openSession('/work/todos');
 		const stale = deferred<unknown>();

@@ -349,8 +349,7 @@ export function entryToRemoteMessage(
 	}
 
 	if (entry.kind === 'ttsr') {
-		const text = entry.rules.join(' · ').trim();
-		if (!text) return null;
+		const text = `${m.ui_ttsrrow_regola_applicata()}: ${entry.rules.join(' · ')}`;
 		return {
 			id: durableId,
 			role: 'system',

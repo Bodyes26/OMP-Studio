@@ -42,6 +42,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Macchine: Riapertura dopo lo spostamento** — Studio aspetta che la chat si apra davvero sull'altro computer, anche se è lento, e poi riprende il lavoro. Se non si apre, «Riapri» ci riprova senza spostarla di nuovo (R-MI-101).
 - **Macchine: La finestra segue la chat in corso** — Se un altro computer apre una chat su questo, una finestra ferma su una chat vuota la mostra da sola. Se stavi usando un'altra chat, un avviso ti propone di aprirla (R-MI-103).
 - **Chat: Scorciatoie leggibili** — Il tasto indicato dentro i pulsanti colorati ora si legge.
+- **Chat: Nome della regola applicata** — Quando una regola automatica richiama l'agente, la chat ne mostra il nome invece di «Regole di contesto: nessuna» (OMP-11).
 
 
 ## [2.0.2] - 2026-12-30

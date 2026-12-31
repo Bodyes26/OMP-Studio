@@ -21,7 +21,15 @@ Fonte OMP-08…10, 2026-12-30: «farei l'aggiornamento del pannello del contesto
 | OMP-09 | Ogni chat mostra la propria soglia di compattazione automatica, segnata sulla barra, e il preset attivo. Se omp non le comunica, Studio non le deduce. |
 | OMP-10 | Un file audio, video o 3D generato con `media.*` si ascolta, si guarda o si ruota sotto il lavoro dell'agente, senza aprire il gruppo. Si leggono solo file del progetto o della cartella temporanea di omp, fino a 60 MB. |
 
+Fonte OMP-11, 2026-12-31: «Ok, adesso mi è chiaro, allora si serve applicare questa correzione». Attivo.
+
+| ID | Scenario richiesto |
+|---|---|
+| OMP-11 | Quando scatta una regola automatica di omp (`ttsr_triggered`), la chat mostra «Regola applicata» con il nome di ogni regola, mai «nessuna». |
+
 ## Verifiche
+
+- 2026-12-31, OMP-11: sessione simulata con il formato `Rule[]` documentato da omp 19.9.1 (`test/agent-session-recovery.test.ts`). App desktop non provata.
 
 - 2026-12-30, OMP-08/09: omp 19.9.0 vero in `rpc-ui` isolato con modello finto. `get_context_breakdown` risponde, soglia 85% e preparazione 74%; dopo `/modelpreset switch review` lo stato riporta il preset. Sessione simulata: un motore senza i campi nuovi riceve ancora `/context` (`test/agent-session-recovery.test.ts`). Pannello visto in WebKit.
 - 2026-12-30, OMP-10: componenti reali in WebKit con la CSP dell'app: MP3, MP4, GLB con texture, STL, file rotto, mancante e USDZ. Confini di lettura provati in Rust. Non provati: generazione vera con un provider, FBX, app desktop, chat su un altro computer. Remote non mostra queste anteprime.
