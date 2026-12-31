@@ -34,6 +34,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- **Git: New branch while main is working** — The “New branch” tab opens even while the agent on main is working. Before, you were sent straight back to main (RAM-029).
 - **Git: Delete a branch whose folder is gone** — The branch is deleted even if its folder was already removed by hand. If Git refuses, you see why and the branch doesn't show up among closed ones (RAM-043).
 - **Agents: Stop also stops subagents** — They used to look stopped but kept working and changing files (VSUB-024).
 - **Updates: No computer goes back** — When you open updates, Studio first checks the computer you are using. Another computer on a newer version is no longer taken back to the old one (AGG-015).

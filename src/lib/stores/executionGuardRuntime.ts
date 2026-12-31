@@ -13,6 +13,7 @@ import { projectStore, type Project } from './projects.svelte.ts';
 import { copyKeyOf, projectLinks } from './projectLinks.svelte.ts';
 import { untrack } from 'svelte';
 import { laneStore } from './lanes.svelte.ts';
+import { branchDrafts } from '#lib/lanes/branchDrafts.svelte.ts';
 import { branchStore } from './branches.svelte.ts';
 import { gitStateStore } from './gitState.svelte.ts';
 import { logicalClock } from './logicalClock.ts';
@@ -131,7 +132,8 @@ function sessionClaim(
 	if (!project || project.external) return null;
 	const laneId = session.laneId ?? MAIN_LANE_ID;
 	const lane = laneFor(project, laneId);
-	if (lane?.kind === 'lab') return null;
+	// Una bozza non ha ancora un ramo: il suo reclamo occuperebbe quello di main.
+	if (lane?.kind === 'lab' || branchDrafts.get(project.id, laneId)) return null;
 	// Anche una sessione su una copia remota sta lavorando davvero: il
 	// reclamo e' della macchina di esecuzione, ma lo pubblica questa finestra
 	// perche' e' l'unica a conoscerne lo stato vivo.
@@ -404,6 +406,20 @@ export async function guardSessionStart(session: GuardSessionLike): Promise<Sess
 		decision,
 		notice: blockedMessage(decision, executionBranch(branch), (id, holder) => executionGuardStore.machineName(id, holder))
 	};
+}
+
+/**
+ * Lavoro gia' in corso sul ramo a schermo, ma in un'altra corsia o macchina:
+ * la vista va portata li'. La scheda «nuovo ramo» non ha ancora un ramo e qui
+ * varrebbe come main: con main al lavoro non si riusciva ad aprirla (RAM-029).
+ */
+export function executionElsewhere(project: Project): ExecutionClaim | null {
+	const { lane } = project;
+	if (project.external || lane.kind === 'lab' || branchDrafts.get(project.id, lane.laneId)) return null;
+	const key = executionKey(guardProjectKey(project), branchForLane(project, lane.laneId, lane));
+	const target = { machineId: executionMachineFor(project, selfMachineId()), laneId: lane.laneId };
+	const decision = executionGuardStore.decide(key, target, 'session');
+	return decision.kind === 'reuse' && !decision.sameTarget ? decision.execution : null;
 }
 
 export interface TaskGuardInput {

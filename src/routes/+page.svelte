@@ -233,11 +233,10 @@
 	import { chatReceiptStore } from '#lib/agent/chatReceipts.svelte.ts';
 	import { CHAT_RECEIPT_RETENTION_MS } from '#lib/agent/chatReceipts.ts';
 	import ExecutionGuardDialog from '#lib/components/ExecutionGuardDialog.svelte';
-	import { executionKey, type ExecutionClaim } from '#lib/stores/executionGuard.ts';
-	import { executionGuardStore } from '#lib/stores/executionGuardStore.svelte.ts';
+	import type { ExecutionClaim } from '#lib/stores/executionGuard.ts';
 	import {
 		acquireTaskExecution,
-		branchForLane,
+		executionElsewhere,
 		executionMachineFor,
 		guardProjectKey,
 		initExecutionGuard,
@@ -2484,13 +2483,11 @@
 	$effect(() => {
 		const project = projectStore.activeProject;
 		if (!projectStore.ready || !project || project.external || project.lane.kind === 'lab') return;
-		const laneId = project.lane.laneId;
-		const branch = project.lane.branch;
+		void project.lane.laneId;
+		void project.lane.branch;
 		untrack(() => {
-			const key = executionKey(guardProjectKey(project), branch || branchForLane(project, laneId));
-			const target = { machineId: executionMachineFor(project, linkStore.status.machineId || LOCAL_MACHINE), laneId };
-			const decision = executionGuardStore.decide(key, target, 'session');
-			if (decision.kind === 'reuse' && !decision.sameTarget) showExecution(decision.execution);
+			const execution = executionElsewhere(project);
+			if (execution) showExecution(execution);
 		});
 	});
 

@@ -139,6 +139,7 @@ Utente, 2026-12-13, domanda dedicata via `ask` (punto 8), tutte confermate:
 
 | Data | Requisiti | Scenario | Esito | Prova |
 |---|---|---|---|
+| 2026-12-31 | RAM-029, R-MI-94 | Utente: «premo sul più […] ma se lo clicco non succede niente». Con l'agente di main al lavoro la scheda «Nuovo ramo» valeva come main, e la protezione «una sola esecuzione per ramo» riportava subito su main | corretta e superata con Git e chat simulati; app installata da provare | `test/branch-unions.test.ts`, «con main al lavoro la scheda resta aperta»; log di Studio delle 17:05 |
 | 2026-12-30 | RAM-042 | Risposta in inglese con Studio in italiano; attesa di main, file, domanda, unione, chiusura | Pulsante bloccato dal clic, stato in italiano senza toast nella chat del ramo, toast italiano fuori dalla chat | WebKit su Vite, `BranchChatBlocks` con risposte e riepiloghi remoti simulati. Da provare fra due computer. |
 | 2026-12-30 | RAM-041 | Clic destro su main nella barra e nell’elenco, remoto seguito e non seguito, Esc e rinomina di un ramo nascosto | Menu equivalenti su main con eliminazione disabilitata; Esc lascia aperto l’elenco, la rinomina porta il focus sul nome corretto | WebKit su Vite, `LaneStrip` e `BranchPanel` con dati Git simulati; nessuna modifica su disco. |
 | 2026-12-29 | RAM-005, RAM-017 | Ramo che esiste solo sull'altro computer e lì non è aperto: presente nell'elenco completo, assente dalla barra. Scelta dell'utente del 2026-12-29: farli comparire | superata nella logica; non provata fra i due computer | `test/branch-pills.test.ts` |

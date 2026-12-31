@@ -18,6 +18,7 @@ import { answerAfterMergeDialog, confirmDeleteBranchAfterMerge, subscribeAfterMe
 import { projectStore, type Project } from '../src/lib/stores/projects.svelte.ts';
 import { sessionRegistry } from '../src/lib/agent/sessionRegistry.ts';
 import { laneRecordFromAgentLane } from '../src/lib/stores/lanePersistence.ts';
+import { executionClaimsForSnapshot, executionElsewhere } from '../src/lib/stores/executionGuardRuntime.ts';
 import { canonicalProjectPath, createMainLane, laneId, projectId, workspacePath } from '../src/lib/types/lanes.ts';
 
 describe('RAM-030: nome del ramo', () => {
@@ -351,6 +352,21 @@ describe('RAM-033…038: il giro completo', () => {
 			assert.equal(project.lane.laneId, 'main');
 			assert.equal(branchDrafts.forProject(PROJECT), null);
 			assert.equal(session.closed, true);
+		});
+
+		it('con main al lavoro la scheda resta aperta e non occupa il ramo di main', async () => {
+			main.isStreaming = true;
+			const session = fakeSession('wt-1', '/repos/app');
+			await openBranchDraft(project);
+			assert.deepEqual(executionClaimsForSnapshot().map((claim) => claim.laneId), ['main']);
+			assert.equal(executionElsewhere(project), null);
+			session.isStreaming = true;
+			assert.deepEqual(executionClaimsForSnapshot().map((claim) => claim.laneId), ['main']);
+			session.isStreaming = false;
+
+			// Una corsia vera sullo stesso ramo porta ancora dove si lavora (R-MI-94).
+			branchDrafts.remove(PROJECT);
+			assert.equal(executionElsewhere(project)?.laneId, 'main');
 		});
 
 		it('il primo messaggio crea un ramo solo, sposta la chat e gli da un nome', async () => {

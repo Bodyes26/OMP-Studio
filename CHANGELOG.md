@@ -34,6 +34,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- **Git: Nuovo ramo mentre main lavora** — La scheda «Nuovo ramo» si apre anche se l'agente di main sta lavorando. Prima tornavi subito su main (RAM-029).
 - **Git: Elimina ramo con cartella sparita** — Il ramo si elimina anche se la sua cartella è già stata cancellata a mano. Se Git rifiuta, leggi il motivo e il ramo non compare tra quelli chiusi (RAM-043).
 - **Agenti: Lo Stop ferma anche i subagenti** — Prima sembravano fermi ma continuavano a lavorare e a modificare i file (VSUB-024).
 - **Aggiornamenti: Nessun computer torna indietro** — Aprendo gli aggiornamenti Studio controlla prima il computer che stai usando. Un altro computer con una versione più recente non viene più riportato a quella vecchia (AGG-015).
