@@ -56,6 +56,6 @@ describe('Cosa e\' nuovo', () => {
 });
 
 it('le voci non rilasciate del repository hanno area e titolo nelle due lingue', () => {
-	const pending = (path: string) => /## \[Unreleased\]\n([\s\S]*?)(?=\n## \[)/.exec(readFileSync(path, 'utf8'))?.[1] ?? '';
+	const pending = (path: string) => /## \[Unreleased\]\r?\n([\s\S]*?)(?=\n## \[)/.exec(readFileSync(path, 'utf8'))?.[1] ?? '';
 	assert.deepEqual(changelogAreaErrors(pending('CHANGELOG.md'), pending('CHANGELOG.en.md')), []);
 });

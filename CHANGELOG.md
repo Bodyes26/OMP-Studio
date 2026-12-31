@@ -41,7 +41,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Macchine: La chat si sposta di nuovo** — Lo spostamento non si ferma più con «Invalid session transcript», nemmeno dopo aver cambiato titolo. Se una chat non si può spostare, Studio lo dice prima di fermare l'agente (R-MI-14, R-MI-101).
 - **Macchine: Riapertura dopo lo spostamento** — Studio aspetta che la chat si apra davvero sull'altro computer, anche se è lento, e poi riprende il lavoro. Se non si apre, «Riapri» ci riprova senza spostarla di nuovo (R-MI-101).
 - **Macchine: La finestra segue la chat in corso** — Se un altro computer apre una chat su questo, una finestra ferma su una chat vuota la mostra da sola. Se stavi usando un'altra chat, un avviso ti propone di aprirla (R-MI-103).
-- **Generale: Scorciatoie leggibili** — Il tasto indicato dentro i pulsanti colorati ora si legge.
+- **Chat: Scorciatoie leggibili** — Il tasto indicato dentro i pulsanti colorati ora si legge.
 
 
 ## [2.0.2] - 2026-12-30
