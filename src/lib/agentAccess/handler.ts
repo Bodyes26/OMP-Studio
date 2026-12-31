@@ -615,17 +615,22 @@ export function createAgentAccessHandler(ctx: AgentAccessContext) {
 	 * lavoro deve restare quando la Principale passa subito al task dopo.
 	 */
 	function observe(hostId: string): void {
+		const pending = ctx.deliveries(DELIVERY_ROOT).flatMap((delivery) => {
+			const record = ctx.records.get(delivery.taskId);
+			if (!record || (record.finishedAt !== null && !ctx.control.entry(record.sessionId)?.owner)) return [];
+			return [{ delivery, record }];
+		});
+		// Nella quiete (tutti i lavori conclusi) i progetti non vanno nemmeno letti.
+		if (pending.length === 0) return;
 		const byKey = new Map(
 			ctx
 				.projects()
 				.filter((project) => !project.remote && !project.external && project.canonicalProjectPath)
 				.map((project) => [ctx.projectKey(project.canonicalProjectPath!), project])
 		);
-		for (const delivery of ctx.deliveries(DELIVERY_ROOT)) {
+		for (const { delivery, record } of pending) {
 			const project = byKey.get(delivery.projectKey);
-			const record = ctx.records.get(delivery.taskId);
-			if (!project || !record) continue;
-			if (record.finishedAt !== null && !ctx.control.entry(record.sessionId)?.owner) continue;
+			if (!project) continue;
 			resolve({ id: record.clientId, name: record.clientName }, hostId, project, project.canonicalProjectPath!, delivery.taskId, delivery.at);
 		}
 	}

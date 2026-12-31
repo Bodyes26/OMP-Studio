@@ -18,3 +18,8 @@ export const QUOTA_IDLE_POLL_MS = 300_000;
  * lasciata aperta davanti non deve restare a 90 secondi per ore.
  */
 export const QUOTA_QUIET_AFTER_MS = 120_000;
+/**
+ * Entro questo tempo una lettura non forzata riusa quella appena arrivata:
+ * finestra delle quote, risveglio e accesso agenti la chiedono a raffica.
+ */
+export const QUOTA_REUSE_MS = 10_000;

@@ -11,8 +11,9 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{command, AppHandle, Manager};
 
 /// Quante sessioni tornano al massimo alla GUI.
@@ -366,9 +367,34 @@ fn coalesced(sessions_dir: &Path, project_path: &str, fresh: bool) -> bool {
 /// Versione dello schema registrata in `PRAGMA user_version` (RV11-11).
 const SCHEMA_VERSION: i64 = 1;
 
+/// Ogni quanto i titoli di `history.db` si riapplicano anche se i suoi file
+/// non risultano cambiati.
+const TITLE_RESYNC_INTERVAL: Duration = Duration::from_secs(600);
+
+/// Data e dimensione di `history.db` e del suo `-wal`: in modalita' WAL un
+/// titolo nuovo cambia solo il secondo.
+type HistoryStamp = [Option<(Option<SystemTime>, u64)>; 2];
+
+fn history_stamp(path: &Path) -> HistoryStamp {
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    [path, Path::new(&wal)].map(|p| fs::metadata(p).ok().map(|m| (m.modified().ok(), m.len())))
+}
+
+/// Cio' che il refresh ricorda dal giro precedente.
+#[derive(Default)]
+struct ScanState {
+    titles_at: Option<Instant>,
+    history: Option<HistoryStamp>,
+}
+
 /// Gestore dell'indice SQLite per le sessioni di Studio.
 pub struct SessionIndex {
     conn: Mutex<Connection>,
+    scan: Mutex<ScanState>,
+    /// Righe entrate fuori dal refresh: aspettano il titolo di `history.db`
+    /// anche se quel file non e' cambiato.
+    titles_stale: AtomicBool,
 }
 
 impl SessionIndex {
@@ -441,9 +467,15 @@ impl SessionIndex {
                 format!("Opening SQLite {}: {e}", db_path.display())
             )
         })?;
+        Self::from_connection(conn)
+    }
+
+    fn from_connection(conn: Connection) -> Result<Self, String> {
         Self::init_connection(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            scan: Mutex::default(),
+            titles_stale: AtomicBool::new(false),
         })
     }
 
@@ -456,10 +488,7 @@ impl SessionIndex {
                 format!("Opening in-memory SQLite: {e}")
             )
         })?;
-        Self::init_connection(&conn)?;
-        Ok(Self {
-            conn: Mutex::new(conn),
-        })
+        Self::from_connection(conn)
     }
 
     /// Trunca il WAL: senza un checkpoint esplicito il file `-wal` cresce con
@@ -545,6 +574,7 @@ impl SessionIndex {
                 format!("Saving the session title to SQLite failed: {e}")
             )
         })?;
+        self.titles_stale.store(true, Ordering::Relaxed);
         Ok(())
     }
 
@@ -757,8 +787,31 @@ impl SessionIndex {
             tx.commit().map_err(|e| e.to_string())?;
         }
 
-        // Sincronizza eventuali titoli OMP
-        let _ = self.sync_omp_history_titles(history_db);
+        // Sincronizza i titoli OMP solo se c'e' qualcosa di nuovo da applicare.
+        if let Some(history) = history_db {
+            // Impronta presa prima della lettura: un titolo scritto nel mezzo
+            // risulta cambiato al giro dopo.
+            let stamp = history_stamp(history);
+            let stale = self.titles_stale.swap(false, Ordering::Relaxed);
+            let (seen, due) = {
+                let scan = self.scan.lock().unwrap_or_else(|p| p.into_inner());
+                let due = match scan.titles_at {
+                    Some(at) => at.elapsed() >= TITLE_RESYNC_INTERVAL,
+                    None => true,
+                };
+                (scan.history, due)
+            };
+            if due || stale || updated > 0 || seen != Some(stamp) {
+                match self.sync_omp_history_titles(Some(history)) {
+                    Ok(_) => {
+                        let mut scan = self.scan.lock().unwrap_or_else(|p| p.into_inner());
+                        scan.history = Some(stamp);
+                        scan.titles_at = Some(started);
+                    }
+                    Err(_) => self.titles_stale.store(true, Ordering::Relaxed),
+                }
+            }
+        }
 
         Ok(SessionIndexStats {
             scanned,
@@ -878,6 +931,7 @@ impl SessionIndex {
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         upsert_sessions(&tx, parsed_items)?;
         tx.commit().map_err(|e| e.to_string())?;
+        self.titles_stale.store(true, Ordering::Relaxed);
         Ok(())
     }
 
@@ -1228,6 +1282,82 @@ mod tests {
         assert_eq!(untitled.len(), 1);
         assert_eq!(untitled[0].session_id, "s_untitled");
         assert_eq!(untitled[0].prompt, "Serve un titolo");
+    }
+
+    #[test]
+    fn una_sessione_vecchia_ripresa_fuori_si_rilegge_al_giro_successivo() {
+        let root = std::env::temp_dir().join(format!("omp_test_old_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let folder = root.join("proj");
+        fs::create_dir_all(&folder).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(10 * 24 * 3600);
+        let write = |name: &str, lines: &str| {
+            let mut f = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(folder.join(format!("{name}.jsonl")))
+                .unwrap();
+            f.write_all(lines.as_bytes()).unwrap();
+            f.set_modified(old).unwrap();
+        };
+        write("s1", "{\"type\":\"session\",\"id\":\"s1\",\"cwd\":\"/repo/light\"}\n");
+
+        let index = SessionIndex::open_in_memory().unwrap();
+        assert_eq!(index.refresh_in_dir(&root, None).unwrap().updated, 1);
+
+        write("s1", "{\"type\":\"title\",\"title\":\"Ripresa fuori\"}\n");
+        write("s2", "{\"type\":\"session\",\"id\":\"s2\",\"cwd\":\"/repo/light\"}\n");
+        let next = index.refresh_in_dir(&root, None).unwrap();
+        assert_eq!((next.scanned, next.updated), (2, 2));
+        assert_eq!(index.get_title_for_session("s1"), Some("Ripresa fuori".to_string()));
+
+        fs::remove_file(folder.join("s1.jsonl")).unwrap();
+        assert_eq!(index.refresh_in_dir(&root, None).unwrap().removed, 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn i_titoli_nel_wal_e_le_righe_nate_fuori_dal_refresh_arrivano() {
+        let root = std::env::temp_dir().join(format!("omp_test_wal_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let project = "/repo/wal";
+        let sessions = root.join("sessions");
+        let folder = sessions.join(session_folder_candidates(project).remove(0));
+        fs::create_dir_all(&folder).unwrap();
+        let history = root.join("history.db");
+        let omp = Connection::open(&history).unwrap();
+        omp.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+             CREATE TABLE session_titles (session_id TEXT PRIMARY KEY, title TEXT NOT NULL);
+             INSERT INTO session_titles VALUES ('s1', 'Primo'), ('s2', 'Secondo');",
+        )
+        .unwrap();
+        let session = |id: &str| {
+            fs::write(
+                folder.join(format!("{id}.jsonl")),
+                format!("{{\"type\":\"session\",\"id\":\"{id}\",\"cwd\":\"{project}\"}}\n"),
+            )
+            .unwrap();
+        };
+        session("s1");
+        let index = SessionIndex::open_in_memory().unwrap();
+        index.refresh_in_dir(&sessions, Some(&history)).unwrap();
+        assert_eq!(index.get_title_for_session("s1"), Some("Primo".to_string()));
+
+        omp.execute("UPDATE session_titles SET title = 'Rinominata' WHERE session_id = 's1'", [])
+            .unwrap();
+        index.refresh_in_dir(&sessions, Some(&history)).unwrap();
+        assert_eq!(index.get_title_for_session("s1"), Some("Rinominata".to_string()));
+
+        // La riga entra dalla lista del progetto: il refresh non trova file
+        // nuovi e `history.db` non cambia, ma il titolo va applicato lo stesso.
+        session("s2");
+        index.sync_project_files(&sessions, project).unwrap();
+        index.refresh_in_dir(&sessions, Some(&history)).unwrap();
+        assert_eq!(index.get_title_for_session("s2"), Some("Secondo".to_string()));
+
+        drop(omp);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// RV11-07: dieci aperture ravvicinate fanno una scansione sola, ma una

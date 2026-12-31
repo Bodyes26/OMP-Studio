@@ -5,7 +5,8 @@
 	// sintattica Monaco, intestazione a fisarmonica (accordion) e copia rapida.
 	// Il codice scorre con il transcript (nessun tetto di altezza interno).
 	import { colorizeCode, getCachedColorizedCode, detectFilePathBlock, type FilePathItem } from '../markdown';
-	import { agentUiHooks, hasAgentUiHooks } from '../ui-context';
+	import { agentUiHooks, chatOnScreen, hasAgentUiHooks } from '../ui-context';
+	import { inView } from './inView.ts';
 	import { IconChevronRight, IconCheck, IconFile, IconCopy, IconViewCode, IconFileImage } from '#lib/icons.ts';
 	import { i18n } from '#lib/i18n/i18n.svelte.ts';
 	import SvgPreview from '#lib/editor/SvgPreview.svelte';
@@ -29,6 +30,8 @@
 	let copied = $state(false);
 	let copiedItemIndex = $state<number | null>(null);
 	let colorizedHtml = $state<string | null>(null);
+	let visible = $state(false);
+	const onScreen = chatOnScreen();
 
 	const openLinger = new Lingering<true>();
 	// Il blocco nasce aperto (collapsed = false): il fold parte gia' disteso.
@@ -91,6 +94,8 @@
 
 		// Nell'attesa si vede il testo corrente, non i colori di quello vecchio.
 		colorizedHtml = null;
+		// Fuori vista o a chat nascosta il testo resta grezzo (PERF-022).
+		if (!visible || !onScreen()) return;
 		let cancelled = false;
 		const timer = setTimeout(() => {
 			colorizeCode(currentText, currentLang)
@@ -155,11 +160,8 @@
 {/snippet}
 
 {#snippet source()}
-	{#if colorizedHtml}
-		<pre class="code-pre colorized">{@html colorizedHtml}</pre>
-	{:else}
-		<pre class="code-pre">{text}</pre>
-	{/if}
+	<!-- Un solo <pre>: colorare non deve ricreare il nodo osservato. -->
+	<pre class="code-pre" class:colorized={colorizedHtml} {@attach inView((next) => (visible = next))}>{#if colorizedHtml}{@html colorizedHtml}{:else}{text}{/if}</pre>
 {/snippet}
 
 {#if isMermaid}

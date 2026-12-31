@@ -1,7 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildHostState, mapAgentState } from '../src/lib/remote/projection.ts';
+import {
+	buildHostHeader,
+	buildHostState,
+	buildRemoteProject,
+	joinHostStateJson,
+	mapAgentState
+} from '../src/lib/remote/projection.ts';
 import type { BuildHostStateInput, SessionInput } from '../src/lib/remote/projection.ts';
 import type { AttentionRequest } from '../src/lib/stores/companion.svelte.ts';
 import type { StudioTask } from '../src/lib/stores/tasks.svelte.ts';
@@ -456,5 +462,27 @@ describe('buildHostState projection', () => {
 		// Terminal lane
 		assert.equal(lanes[1].agent.role, null);
 		assert.equal(lanes[1].agent.thinkingLevel, null);
+	});
+});
+
+describe('proiezione per parti', () => {
+	it('unisce i progetti gia serializzati nello stesso testo dello stato intero', () => {
+		const input: BuildHostStateInput = {
+			projects: [
+				{ id: 'p1', name: 'Uno "citato"', canonicalProjectPath: '/dev/p1' },
+				{ id: 'p2', name: 'Due' }
+			],
+			activeProjectId: 'p2',
+			linkPeerIds: [],
+			activity: { idleSeconds: null }
+		};
+		for (const projects of [input.projects, []]) {
+			const scoped = { ...input, projects };
+			const json = joinHostStateJson(
+				projects.map((project) => JSON.stringify(buildRemoteProject(input, project))),
+				JSON.stringify(buildHostHeader(input))
+			);
+			assert.equal(json, JSON.stringify(buildHostState(scoped)));
+		}
 	});
 });

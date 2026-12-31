@@ -261,8 +261,10 @@
 	/** Ricaricate e in scrittura: una chiamata finita resta finche' l'archivio non e' riletto. */
 	const settling = new Set<string>();
 	$effect(() => {
-		const current = streamBoards(sources, streamFrames);
 		const shownTab = active;
+		// Nascosta e senza tavole in scrittura non c'e' niente da togliere: i frammenti non si leggono.
+		if (!shownTab && untrack(() => streams.length) === 0) return;
+		const current = streamBoards(sources, streamFrames);
 		untrack(() => {
 			const next = nextStreams(streams, current, shownTab);
 			if (!next.list.length && !streams.length) return;

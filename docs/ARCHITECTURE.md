@@ -730,6 +730,29 @@ Tutti gli obiettivi architetturali sono verificati e misurati su build Release:
 | RAM con 3 progetti attivi | < 500 MB | **~220 MB** | 3 sessioni PTY/RPC vive concorrenti |
 | Apertura popover usage | < 100 ms | **< 16 ms** | Lettura cache reattiva Svelte senza chiamate di rete |
 
+### Diagnostica con più agenti (PERF-021/022)
+
+`node scripts/perf-report.mjs` legge le tracce locali; `--json` include `metrics`.
+I gruppi `@2:3` indicano due sessioni al lavoro e tre figli osservati in corso o
+in attesa. I figli di una chat non sottoscritta possono mancare. Le finestre di
+15 secondi contengono conteggi e istogrammi, non testo digitato. I percentili
+derivano dal totale dei campioni, arrotondati al millisecondo superiore; 2001
+indica oltre due secondi. Il massimo non è troncato.
+
+- `keydown`, `input` e `pointerdown` misurano il tempo dall'evento al prossimo
+  callback di animazione, **non** al disegno dei pixel. `frame` misura gli intervalli
+  a finestra visibile durante il lavoro e subito dopo un gesto.
+- `session.batch` distingue i caratteri applicati in vista e fuori vista. `git`
+  distingue motivo e riuso; `remote` separa la preparazione dall'invio. I totali
+  RPC comprendono il primo cumulativo disponibile anche se la traccia è ruotata.
+- `native` riguarda Studio, non i processi degli agenti. `webview` è il processo
+  WebContent principale quando identificabile su macOS o l'albero WebView2 su
+  Windows (memoria condivisa potenzialmente contata più volte). La CPU vale
+  100 per un core. Una misura assente non equivale a zero.
+
+Le soglie con 1, 2, 4 e 8 agenti nel registro sono obiettivi da misurare sul
+desktop reale. Il superamento dei test di rilascio non ne dimostra il rispetto.
+
 ### Regole emerse da PERF-020
 
 Misurate su WKWebView: Chromium sottostima questi costi di tre o quattro volte.

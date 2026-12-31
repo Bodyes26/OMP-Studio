@@ -16,7 +16,8 @@ import { m } from '#lib/paraglide/messages.js';
 import { githubStore, type GitUpstreamStatus } from './github.svelte';
 import { busyPaths } from './copyBusy.ts';
 import { beginCopyRound, endCopyRound } from './copyRound.ts';
-import { CopySyncEngine } from './copySyncEngine.ts';
+import { CopySyncEngine, HEADS_UNKNOWN } from './copySyncEngine.ts';
+import { gitStateStore } from './gitState.svelte.ts';
 import { perfLegacy } from '#lib/perfLegacy.ts';
 import { machineAlertFeed } from './machineAlertFeed.svelte.ts';
 import { normalizeProjectPath, projectStore, type Project } from './projects.svelte';
@@ -260,21 +261,31 @@ class CopySyncStore {
 	 * rilancia il giro quando l'altra macchina committa, quando l'editor salva
 	 * o cambia i file aperti (R-MI-47: un file sporco che i commit non toccano
 	 * non blocca piu', ma se tocca bisogna riprovare) o quando la corsia si libera.
+	 * Le cartelle occupate stanno una per riga dopo lo stato Git: il motore le
+	 * guarda solo al rilascio e se c'e' lavoro in sospeso.
 	 */
 	signature(pair: SyncPair): string {
 		const remoteKey = pair.remote.canonicalProjectPath ? normalizeProjectPath(pair.remote.canonicalProjectPath).toLowerCase() : '';
 		const localKey = pair.local.canonicalProjectPath ? normalizeProjectPath(pair.local.canonicalProjectPath).toLowerCase() : '';
 		const remoteGit = remoteKey ? githubStore.upstreamByPath[remoteKey] : undefined;
 		const localGit = localKey ? githubStore.upstreamByPath[localKey] : undefined;
-		return [
+		// Tutte le cime locali: un commit in corsia non muove `headCommit` della
+		// radice ma cambia i conteggi delle copie. Senza watcher vivo il valore
+		// puo' essere vecchio e non vale.
+		const localPath = pair.local.canonicalProjectPath;
+		const localHeads = localPath && gitStateStore.hasLocalWatcher(localPath)
+			? gitStateStore.snapshotFor(localPath)?.headsFingerprint
+			: null;
+		const git = [
 			remoteGit?.headCommit ?? '-',
 			localGit?.headCommit ?? '-',
 			localGit ? String(localGit.changedFiles ?? (localGit.hasUncommitted ? 1 : 0)) : '-',
-			...busyPaths(pair.local).sort()
+			localHeads ?? HEADS_UNKNOWN
 		].join('|');
+		return [git, ...busyPaths(pair.local).sort()].join('\n');
 	}
 
-	/** Giro solo se l'impronta e' cambiata (effetto della pagina). */
+	/** Giro solo se l'impronta porta lavoro (effetto della pagina). */
 	syncIfChanged(pair: SyncPair, signature: string): void {
 		this.engine.syncIfChanged(pair, signature);
 	}

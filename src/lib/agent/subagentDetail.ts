@@ -91,15 +91,30 @@ export function subagentOf(job: JobResult): string | undefined {
 		(job.jobType === 'task' && job.jobId && job.jobId !== 'unknown' ? job.jobId : undefined);
 }
 
+const NO_OUTCOMES: readonly SubagentOutcome[] = [];
+/** Il risultato di uno strumento si sostituisce, non si muta: si interpreta una volta sola. */
+const awaitedCache = new WeakMap<object, { endedAt: number | undefined; found: readonly SubagentOutcome[] }>();
+const reportedCache = new WeakMap<readonly JobResult[], readonly SubagentOutcome[]>();
+
 /**
  * Esiti ritirati dall'agente principale con `wait`: omp in quel caso non manda
  * piu' il messaggio di fine, quindi si leggono dal risultato dello strumento.
  */
-export function awaitedOutcomes(entry: ToolEntry): SubagentOutcome[] {
-	if (entry.toolName !== 'wait' || entry.running) return [];
-	const details = entry.result?.details;
+export function awaitedOutcomes(entry: ToolEntry): readonly SubagentOutcome[] {
+	if (entry.toolName !== 'wait' || entry.running) return NO_OUTCOMES;
+	const result = entry.result;
+	if (!result) return NO_OUTCOMES;
+	const endedAt = entry.endedAt;
+	const cached = awaitedCache.get(result);
+	if (cached && cached.endedAt === endedAt) return cached.found;
+	const found = parseAwaited(result.details, endedAt);
+	awaitedCache.set(result, { endedAt, found });
+	return found;
+}
+
+function parseAwaited(details: unknown, endedAt: number | undefined): readonly SubagentOutcome[] {
 	const jobs: unknown = details && typeof details === 'object' && 'jobs' in details ? details.jobs : undefined;
-	if (!Array.isArray(jobs)) return [];
+	if (!Array.isArray(jobs)) return NO_OUTCOMES;
 	const found: SubagentOutcome[] = [];
 	for (const job of jobs as Record<string, unknown>[]) {
 		const statusKind = job?.status === 'cancelled' ? 'aborted' : job?.status;
@@ -108,7 +123,7 @@ export function awaitedOutcomes(entry: ToolEntry): SubagentOutcome[] {
 		const text = (value: unknown) => (typeof value === 'string' ? value : '');
 		const raw = text(job.errorText) || text(job.resultText);
 		found.push({
-			at: typeof job.settledAtMs === 'number' ? job.settledAtMs : entry.endedAt,
+			at: typeof job.settledAtMs === 'number' ? job.settledAtMs : endedAt,
 			job: {
 				jobId: job.id,
 				jobType: 'task',
@@ -123,21 +138,97 @@ export function awaitedOutcomes(entry: ToolEntry): SubagentOutcome[] {
 	return found;
 }
 
-/** Ultimo esito di ogni subagente: ripreso, conta quello piu' recente. */
-export function collectOutcomes(entries: readonly TranscriptEntry[]): Map<string, SubagentOutcome> {
-	const found = new Map<string, SubagentOutcome>();
-	for (const entry of entries) {
-		if (entry.kind === 'tool') {
-			for (const outcome of awaitedOutcomes(entry)) found.set(outcome.job.agentId ?? outcome.job.jobId, outcome);
-			continue;
-		}
-		if (entry.kind !== 'subagent-result') continue;
-		for (const job of entry.jobs) {
-			const id = subagentOf(job);
-			if (id) found.set(id, { job, at: entry.at });
-		}
+type OutcomeEntry = ToolEntry | Extract<TranscriptEntry, { kind: 'subagent-result' }>;
+
+function outcomesOf(entry: OutcomeEntry): readonly SubagentOutcome[] {
+	if (entry.kind === 'tool') return awaitedOutcomes(entry);
+	const jobs = entry.jobs;
+	let found = reportedCache.get(jobs);
+	if (!found) {
+		found = jobs.map((job) => ({ job, at: entry.at }));
+		reportedCache.set(jobs, found);
 	}
 	return found;
+}
+
+/**
+ * Esiti e lanci di subagenti di una conversazione. Ogni entry si visita quando
+ * compare; poi si rileggono le sole `wait`, `task` ed esiti arrivati, perche'
+ * il risultato puo' giungere dopo. Se la storia e' stata riscritta si riparte
+ * da capo. Mappa ed elenco cambiano identita' solo quando cambiano, cosi' chi
+ * li legge non si ridisegna a ogni riga nuova.
+ */
+export class OutcomeIndex {
+	#cursor = 0;
+	#first: TranscriptEntry | undefined;
+	#last: TranscriptEntry | undefined;
+	#sources: { index: number; entry: OutcomeEntry; found: readonly SubagentOutcome[] }[] = [];
+	#spawns: readonly ToolEntry[] = [];
+	#outcomes: ReadonlyMap<string, SubagentOutcome> = new Map();
+	#stale = false;
+
+	#scan(entries: readonly TranscriptEntry[]): void {
+		if (
+			entries.length < this.#cursor ||
+			(this.#cursor > 0 && (entries[0] !== this.#first || entries[this.#cursor - 1] !== this.#last)) ||
+			this.#sources.some((source) => entries[source.index] !== source.entry)
+		) {
+			this.#cursor = 0;
+			this.#sources = [];
+			this.#spawns = [];
+			this.#stale = true;
+		}
+		const spawned: ToolEntry[] = [];
+		for (let index = this.#cursor; index < entries.length; index++) {
+			const entry = entries[index];
+			if (entry.kind === 'tool') {
+				if (entry.toolName === 'task') spawned.push(entry);
+				else if (entry.toolName !== 'wait') continue;
+			} else if (entry.kind !== 'subagent-result') continue;
+			this.#sources.push({ index, entry, found: NO_OUTCOMES });
+		}
+		if (spawned.length > 0) this.#spawns = this.#spawns.concat(spawned);
+		this.#cursor = entries.length;
+		this.#first = entries[0];
+		this.#last = entries[entries.length - 1];
+	}
+
+	/** Chiamate `task`: bastano a ricostruire i subagenti che omp non conosce piu'. */
+	spawns(entries: readonly TranscriptEntry[]): readonly ToolEntry[] {
+		this.#scan(entries);
+		return this.#spawns;
+	}
+
+	/** Ultimo esito di ogni subagente: ripreso, conta quello piu' recente. */
+	outcomes(entries: readonly TranscriptEntry[]): ReadonlyMap<string, SubagentOutcome> {
+		this.#scan(entries);
+		for (const source of this.#sources) {
+			const found = outcomesOf(source.entry);
+			if (found === source.found) continue;
+			if (found.length > 0 || source.found.length > 0) this.#stale = true;
+			source.found = found;
+		}
+		if (!this.#stale) return this.#outcomes;
+		const latest = new Map<string, SubagentOutcome>();
+		for (const { found } of this.#sources) {
+			for (const outcome of found) {
+				const id = subagentOf(outcome.job);
+				if (id) latest.set(id, outcome);
+			}
+		}
+		this.#stale = false;
+		this.#outcomes = latest;
+		return latest;
+	}
+}
+
+const indexes = new WeakMap<object, OutcomeIndex>();
+
+/** Indice condiviso fra transcript e riquadro: uno per sessione. */
+export function outcomeIndexFor(session: object): OutcomeIndex {
+	let index = indexes.get(session);
+	if (!index) indexes.set(session, (index = new OutcomeIndex()));
+	return index;
 }
 
 /**

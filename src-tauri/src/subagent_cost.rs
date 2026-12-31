@@ -1,6 +1,7 @@
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
@@ -27,19 +28,25 @@ struct LineEntry {
     message: Option<MessageEntry>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct TranscriptCacheKey {
-    path: PathBuf,
-    mtime: SystemTime,
+#[derive(Debug, Clone, Default)]
+struct CachedCost {
+    mtime: Option<SystemTime>,
     len: u64,
+    /// Fine dell'ultima riga completa e costo fino a li'.
+    offset: u64,
+    committed: f64,
+    /// Digest di tutti i byte prima di `offset`.
+    prefix: Sha256,
+    /// Costo restituito, compresa un'eventuale ultima riga senza a capo.
+    total: f64,
 }
 
 /// Limite massimo di transcript subagent memorizzati in memoria (PERF-17).
 const MAX_CACHE_ENTRIES: usize = 2048;
 
 struct BoundedCostCache {
-    entries: HashMap<TranscriptCacheKey, f64>,
-    order: VecDeque<TranscriptCacheKey>,
+    entries: HashMap<PathBuf, CachedCost>,
+    order: VecDeque<PathBuf>,
 }
 
 impl BoundedCostCache {
@@ -50,11 +57,7 @@ impl BoundedCostCache {
         }
     }
 
-    fn get(&self, key: &TranscriptCacheKey) -> Option<f64> {
-        self.entries.get(key).copied()
-    }
-
-    fn insert(&mut self, key: TranscriptCacheKey, cost: f64) {
+    fn insert(&mut self, key: PathBuf, cost: CachedCost) {
         if let Some(slot) = self.entries.get_mut(&key) {
             *slot = cost;
             return;
@@ -72,36 +75,93 @@ impl BoundedCostCache {
 static COST_CACHE: LazyLock<Mutex<BoundedCostCache>> =
     LazyLock::new(|| Mutex::new(BoundedCostCache::new()));
 
-/// Legge in streaming riga per riga un file di transcript `.jsonl`, estraendo e
-/// sommando i costi dei messaggi assistente senza caricare l'intero file in memoria.
-fn file_subagent_cost(path: &Path) -> f64 {
-    let Ok(file) = File::open(path) else {
+/// Costo di una riga: zero se non e' un messaggio assistente con una spesa valida.
+fn line_cost(line: &[u8]) -> f64 {
+    let Ok(line) = std::str::from_utf8(line) else {
         return 0.0;
     };
-    let reader = BufReader::new(file);
-    let mut total = 0.0;
+    // Fast-path: salta senza deserializzare le righe prive di costo o messaggio assistente
+    if !line.contains("\"cost\"") || !line.contains("\"assistant\"") {
+        return 0.0;
+    }
+    serde_json::from_str::<LineEntry>(line)
+        .ok()
+        .and_then(|entry| entry.message)
+        .filter(|message| message.role.as_deref() == Some("assistant"))
+        .and_then(|message| message.usage?.cost?.total)
+        .filter(|amount| amount.is_finite() && *amount > 0.0)
+        .unwrap_or(0.0)
+}
 
-    for line in reader.lines().map_while(Result::ok) {
-        // Fast-path: salta senza deserializzare le righe prive di costo o messaggio assistente
-        if !line.contains("\"cost\"") || !line.contains("\"assistant\"") {
-            continue;
+/// Consuma i primi `cached.offset` byte e dice se sono ancora quelli gia' sommati.
+fn prefix_unchanged(reader: &mut impl BufRead, cached: &CachedCost) -> std::io::Result<bool> {
+    let mut found = Sha256::new();
+    let mut left = cached.offset;
+    while left > 0 {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            return Ok(false);
         }
-        if let Ok(entry) = serde_json::from_str::<LineEntry>(&line) {
-            if let Some(msg) = entry.message {
-                if msg.role.as_deref() == Some("assistant") {
-                    if let Some(usage) = msg.usage {
-                        if let Some(cost) = usage.cost {
-                            if let Some(amount) = cost.total {
-                                if amount.is_finite() && amount > 0.0 {
-                                    total += amount;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        let take = usize::try_from(left).map_or(chunk.len(), |left| left.min(chunk.len()));
+        found.update(&chunk[..take]);
+        reader.consume(take);
+        left -= take as u64;
+    }
+    Ok(found.finalize() == cached.prefix.clone().finalize())
+}
+
+/// Legge in streaming un transcript `.jsonl`. Se le righe complete gia' sommate
+/// sono identiche non le rianalizza; altrimenti rilegge il file da capo.
+fn read_cost(path: &Path, previous: Option<CachedCost>) -> std::io::Result<CachedCost> {
+    let file = File::open(path)?;
+    let mtime = file.metadata()?.modified().ok();
+    let mut reader = BufReader::new(file);
+    let mut state = match previous {
+        Some(cached) if prefix_unchanged(&mut reader, &cached)? => cached,
+        _ => {
+            reader.seek(SeekFrom::Start(0))?;
+            CachedCost::default()
+        }
+    };
+    state.mtime = mtime;
+    state.len = state.offset;
+    state.total = state.committed;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = reader.read_until(b'\n', &mut line)?;
+        if read == 0 {
+            return Ok(state);
+        }
+        state.len += read as u64;
+        let cost = line_cost(&line);
+        state.total += cost;
+        // Una riga ancora in scrittura si rilegge intera al giro dopo.
+        if line.ends_with(b"\n") {
+            state.offset += read as u64;
+            state.committed += cost;
+            state.prefix.update(&line);
         }
     }
+}
+
+fn file_subagent_cost(path: &Path) -> f64 {
+    let previous = {
+        let cache = COST_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+        cache.entries.get(path).cloned()
+    };
+    if let (Some(cached), Ok(meta)) = (&previous, std::fs::metadata(path)) {
+        if meta.len() == cached.len && meta.modified().ok() == cached.mtime {
+            return cached.total;
+        }
+    }
+    // Un errore di lettura non si memorizza: il giro dopo riprova.
+    let Ok(state) = read_cost(path, previous) else {
+        return 0.0;
+    };
+    let total = state.total;
+    let mut cache = COST_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    cache.insert(path.to_path_buf(), state);
     total
 }
 
@@ -139,37 +199,7 @@ pub fn session_subagent_cost_sync(session_file: &str) -> f64 {
     let mut files = Vec::new();
     collect_subagent_jsonl_files(&artifacts_dir, true, &mut files);
 
-    let mut total = 0.0;
-    for file in files {
-        // Memoizzazione per file (PERF-17): la chiave unisce percorso,
-        // data di modifica e dimensione. Se il transcript e' immutato si
-        // evita di riaprire e ri-deserializzare l'intero file JSONL.
-        let meta = std::fs::metadata(&file).ok();
-        let key = meta.map(|m| TranscriptCacheKey {
-            path: file.clone(),
-            mtime: m.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-            len: m.len(),
-        });
-
-        if let Some(k) = &key {
-            let cached = {
-                let cache = COST_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-                cache.get(k)
-            };
-            if let Some(cost) = cached {
-                total += cost;
-                continue;
-            }
-        }
-
-        let cost = file_subagent_cost(&file);
-        if let Some(k) = key {
-            let mut cache = COST_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-            cache.insert(k, cost);
-        }
-        total += cost;
-    }
-    total
+    files.iter().map(|file| file_subagent_cost(file)).sum()
 }
 
 /// Comando IPC: calcola il costo totale sostenuto dai subagenti scansionando la
@@ -191,6 +221,37 @@ mod tests {
     use super::*;
     use std::fs;
     use std::io::Write;
+
+    #[test]
+    fn appended_and_rewritten_transcripts_keep_the_exact_cost() {
+        let path = std::env::temp_dir().join(format!("omp_test_cost_{}.jsonl", std::process::id()));
+        let line = |total: &str| {
+            format!(r#"{{"message":{{"role":"assistant","usage":{{"cost":{{"total":{total}}}}}}}}}"#)
+        };
+        let check = |expected: f64| assert!((file_subagent_cost(&path) - expected).abs() < 1e-9);
+
+        // Ultima riga senza a capo: contata subito e non due volte quando si chiude.
+        fs::write(&path, format!("{}\n{}", line("0.1"), line("0.2"))).unwrap();
+        check(0.3);
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        write!(file, "\n{}", &line("0.4")[..20]).unwrap();
+        check(0.3);
+        writeln!(file, "{}", &line("0.4")[20..]).unwrap();
+        check(0.7);
+        drop(file);
+
+        // Cambia solo la prima riga e il file cresce: la coda resta identica.
+        let rewritten = fs::read_to_string(&path).unwrap().replacen("0.1", "0.9", 1);
+        fs::write(&path, format!("{rewritten}{}\n", line("0.1"))).unwrap();
+        check(1.6);
+
+        // Riscrittura piu' lunga e poi piu' corta: nessun totale ereditato.
+        fs::write(&path, format!("{}\n", line("1.0")).repeat(6)).unwrap();
+        check(6.0);
+        fs::write(&path, format!("{}\n", line("2.0"))).unwrap();
+        check(2.0);
+        let _ = fs::remove_file(&path);
+    }
 
     #[test]
     fn test_nonexistent_session_returns_zero() {

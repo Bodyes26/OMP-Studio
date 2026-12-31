@@ -8,6 +8,8 @@
 <script lang="ts">
 	import { renderMermaidSvg } from '#lib/mermaidSvg.ts';
 	import { onThemeChange } from '#lib/theme.ts';
+	import { chatOnScreen } from '../ui-context';
+	import { inView } from './inView.ts';
 
 	let {
 		source,
@@ -25,9 +27,17 @@
 
 	$effect(() => onThemeChange(() => themeEpoch++));
 
+	let visible = $state(false);
+	const onScreen = chatOnScreen();
+	/** Sorgente e tema gia' disegnati: rientrare in vista non ridisegna. */
+	let drawnSource: string | null = null;
+	let drawnEpoch = 0;
+
 	$effect(() => {
 		const current = source;
-		void themeEpoch;
+		const epoch = themeEpoch;
+		// Fuori vista o a chat nascosta il disegno aspetta (PERF-022).
+		if (!visible || !onScreen() || (current === drawnSource && epoch === drawnEpoch)) return;
 		let stale = false;
 		// Durante lo streaming la sorgente cambia a ogni token ed e' spesso
 		// incompleta: si ridisegna solo quando smette di cambiare.
@@ -35,12 +45,16 @@
 			renderMermaidSvg(current).then(
 				(rendered) => {
 					if (stale) return;
+					drawnSource = current;
+					drawnEpoch = epoch;
 					svg = rendered;
 					error = null;
 					ready = true;
 				},
 				(failure: unknown) => {
 					if (stale) return;
+					drawnSource = current;
+					drawnEpoch = epoch;
 					svg = '';
 					error = failure instanceof Error ? failure.message : String(failure);
 					ready = false;
@@ -54,10 +68,11 @@
 	});
 </script>
 
-{#if svg}
+<!-- Il contenitore c'e' sempre: e' cio' che dice se il diagramma e' in vista. -->
+<div class="mermaid-host" {@attach inView((next) => (visible = next))}>
 	<!-- SVG di Mermaid (securityLevel strict) passato da sanitizeSvg. -->
-	<div class="mermaid-host">{@html svg}</div>
-{/if}
+	{#if svg}{@html svg}{/if}
+</div>
 
 <style>
 	.mermaid-host {

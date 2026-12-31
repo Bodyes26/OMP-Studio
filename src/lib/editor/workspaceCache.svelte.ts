@@ -31,6 +31,13 @@ export interface PendingSync {
 	stamp: FileStamp | null;
 }
 
+/** Lettura completa in volo per una scheda non ancora in cache. */
+export interface PendingLoad {
+	done: Promise<void>;
+	/** Il disco e' cambiato mentre si leggeva: si riverifica all'arrivo. */
+	changed: boolean;
+}
+
 export function workspaceFileKey(project: string, path: string): string {
 	return `${project}\u0000${path}`;
 }
@@ -58,9 +65,9 @@ export class WorkspaceCache {
 	/** Sync in volo e richieste accodate per chiave: una sola lettura alla volta. */
 	readonly syncs = new Map<string, Promise<void>>();
 	readonly queuedSyncs = new Map<string, PendingSync>();
-	/** Generazione dell'ultima lettura avviata per chiave: una risposta
-	 *  superata non tocca stato, modello ne' dirty (EditorShell-01). */
-	readonly readGenerations = new Map<string, number>();
+	/** Prime letture in volo per chiave: chi riapre la scheda aspetta quella,
+	 *  invece di rileggere il file e scartare la precedente (PERF-022). */
+	readonly loads = new Map<string, PendingLoad>();
 	/** Falso se la macchina non conosce `file_stat_many` (versione precedente, R-MI-10). */
 	statBatchSupported = true;
 	/** Ultimo HEAD osservato per questa radice: se cambia, la base Git in cache decade. */
@@ -88,16 +95,6 @@ export class WorkspaceCache {
 	touchFile(key: string) {
 		const state = this.files.get(key);
 		if (state) state.lastUsed = ++touchClock;
-	}
-
-	beginRead(key: string): number {
-		const next = (this.readGenerations.get(key) ?? 0) + 1;
-		this.readGenerations.set(key, next);
-		return next;
-	}
-
-	isCurrentRead(key: string, generation: number): boolean {
-		return this.readGenerations.get(key) === generation;
 	}
 
 	/** Si chiude solo se nessun buffer e' sporco e nessun salvataggio e' in corso. */

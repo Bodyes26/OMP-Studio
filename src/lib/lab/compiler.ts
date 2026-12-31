@@ -20,6 +20,7 @@ import {
 import type { LabFile, LabPreviewError } from './types.ts';
 import { LAB_JSX_DEV_SHIM } from './inspect/jsxDevShim.ts';
 import { m } from '#lib/paraglide/messages.js';
+import { createPriorityQueue } from './rounds.ts';
 
 export interface LabCompileResult {
 	ok: boolean;
@@ -452,6 +453,7 @@ export async function compileLabPrototype(files: LabFile[]): Promise<LabCompileR
  * cache di esbuild. Si ricrea solo dopo un errore o un timeout.
  */
 interface CompileWorkerPending {
+	id: number;
 	resolve: (result: LabCompileResult) => void;
 	timer: ReturnType<typeof setTimeout>;
 	signature: string;
@@ -460,7 +462,9 @@ interface CompileWorkerPending {
 let compileWorker: Worker | null = null;
 let compileSeq = 0;
 let lastCompiled: { signature: string; result: LabCompileResult } | null = null;
-const compilePending = new Map<number, CompileWorkerPending>();
+/** Al worker va un lavoro per volta: la precedenza si decide qui (PERF-022). */
+let inFlight: CompileWorkerPending | null = null;
+const compileTurn = createPriorityQueue();
 
 /** Firma del contenuto: stesso snapshot -> stesso risultato, senza compilare. */
 export function snapshotSignature(files: LabFile[]): string {
@@ -488,9 +492,9 @@ function ensureCompileWorker(): Worker | null {
 			name: 'omp-lab-compiler'
 		});
 		created.onmessage = (event: MessageEvent<{ id: number; result: LabCompileResult }>) => {
-			const pending = compilePending.get(event.data?.id);
-			if (!pending) return;
-			compilePending.delete(event.data.id);
+			const pending = inFlight;
+			if (!pending || pending.id !== event.data?.id) return;
+			inFlight = null;
 			clearTimeout(pending.timer);
 			// Solo un esito vero si ricorda: un timeout non e' una compilazione.
 			lastCompiled = { signature: pending.signature, result: event.data.result };
@@ -508,24 +512,26 @@ function ensureCompileWorker(): Worker | null {
 function resetCompileWorker(message: string): void {
 	compileWorker?.terminate();
 	compileWorker = null;
-	const waiting = [...compilePending.values()];
-	compilePending.clear();
-	for (const pending of waiting) {
-		clearTimeout(pending.timer);
-		pending.resolve({
-			ok: false,
-			errors: [{ kind: 'compile', message }],
-			compiledJs: '',
-			compiledCss: '',
-			importMap: { ...LOCAL_VENDOR_SPECIFIERS }
-		});
-	}
+	const pending = inFlight;
+	if (!pending) return;
+	inFlight = null;
+	clearTimeout(pending.timer);
+	pending.resolve({
+		ok: false,
+		errors: [{ kind: 'compile', message }],
+		compiledJs: '',
+		compiledCss: '',
+		importMap: { ...LOCAL_VENDOR_SPECIFIERS }
+	});
 }
 
-/** Compila nel worker persistente; `Worker` assente (test Node) -> compilazione diretta. */
+/**
+ * Compila nel worker persistente; `Worker` assente (test Node) -> compilazione
+ * diretta. `urgent` dice se qualcuno sta guardando il risultato.
+ */
 export async function compileLabPrototypeInWorker(
 	files: LabFile[],
-	options?: { timeoutMs?: number }
+	options?: { timeoutMs?: number; urgent?: () => boolean }
 ): Promise<LabCompileResult> {
 	if (typeof Worker === 'undefined') {
 		return compileLabPrototype(files);
@@ -534,16 +540,24 @@ export async function compileLabPrototypeInWorker(
 	const signature = snapshotSignature(files);
 	if (lastCompiled?.signature === signature) return lastCompiled.result;
 
+	return compileTurn(
+		() => postCompile(files, signature, options?.timeoutMs ?? 15_000),
+		options?.urgent ?? (() => false)
+	);
+}
+
+/** Il timeout conta dall'invio al worker, non l'attesa del turno. */
+function postCompile(files: LabFile[], signature: string, timeoutMs: number): Promise<LabCompileResult> {
+	if (lastCompiled?.signature === signature) return Promise.resolve(lastCompiled.result);
 	const instance = ensureCompileWorker();
 	if (!instance) return compileLabPrototype(files);
 
-	const timeoutMs = options?.timeoutMs ?? 15_000;
 	const id = ++compileSeq;
 	const { promise, resolve } = Promise.withResolvers<LabCompileResult>();
 	const timer = setTimeout(() => {
 		resetCompileWorker(m.l10n_lab_remote_compile_timeout({ ms: String(timeoutMs) }));
 	}, timeoutMs);
-	compilePending.set(id, { timer, signature, resolve });
+	inFlight = { id, timer, signature, resolve };
 	try {
 		instance.postMessage({ id, files });
 	} catch (err) {

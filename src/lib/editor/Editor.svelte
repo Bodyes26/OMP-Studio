@@ -32,6 +32,7 @@
 		workspaceFileKey as fileKey,
 		type FileLoadError,
 		type FileState,
+		type PendingLoad,
 		type ViewMode,
 		type WorkspaceCache
 	} from './workspaceCache.svelte.ts';
@@ -187,6 +188,8 @@
 	let saveError = $state<string | null>(null);
 	let loadedKey: string | null = null;
 	let requestedKey: string | null = null;
+	/** Solo l'ultima richiesta di `load` aggancia il file che ha aspettato. */
+	let loadTicket = 0;
 	let handledOpenFileRequest = 0;
 	let pendingDiffFile: string | null = null;
 	let handledEditorDiffRequest = 0;
@@ -287,7 +290,15 @@
 		!textFileView || showDiff || (previewCapable && viewMode === 'preview')
 	);
 	let monacoSplit = $derived(textFileView && !showDiff && previewCapable && viewMode === 'split');
-	let markdownTokens = $derived(isMarkdown && viewMode !== 'code' ? lexMarkdown(currentText) : []);
+	// Con una superficie o il confronto davanti, le anteprime restano ferme
+	// all'ultimo testo mostrato: niente lessico, SVG o Mermaid invisibili, e
+	// lo scorrimento resta dov'era (PERF-022).
+	let shownText = '';
+	let previewText = $derived.by(() => {
+		if (activeSurfaceKey === null && !showDiff) shownText = currentText;
+		return shownText;
+	});
+	let markdownTokens = $derived(isMarkdown && viewMode !== 'code' ? lexMarkdown(previewText) : []);
 	let mermaidSvg = $state('');
 	let mermaidError = $state<string | null>(null);
 	let mermaidThemeEpoch = $state(0);
@@ -300,7 +311,7 @@
 			mermaidError = null;
 			return;
 		}
-		const text = currentText;
+		const text = previewText;
 		void mermaidThemeEpoch;
 		let stale = false;
 
@@ -616,14 +627,8 @@
 				const { [targetKey]: _, ...remaining } = ws.loadErrors;
 				ws.loadErrors = remaining;
 			}
-			if (targetPath === filePath && project === projectPath && editor) {
-				clearGutterDebounce();
-				state.decorationIds = updateGutterDecorations(
-					editor,
-					state.gitHeadContent,
-					newContent,
-					state.decorationIds
-				);
+			if (targetPath === filePath && project === projectPath) {
+				applyGutter(state, state.gitHeadContent, newContent);
 			}
 		} else if (decision.action === 'conflict') {
 			ws.diskConflicts = {
@@ -671,25 +676,52 @@
 
 		const state = ws.files.get(targetKey);
 		if (!state) {
-			try {
-				await invoke('file_read', { projectPath: project, rel: targetPath });
-				if (ws.loadErrors[targetKey] === 'deleted' || ws.loadErrors[targetKey] === 'unverified') {
-					const { [targetKey]: _, ...remaining } = ws.loadErrors;
-					ws.loadErrors = remaining;
-				}
-				clearUnverified(ws, targetKey);
-			} catch (error) {
-				// Anche qui solo il file davvero inesistente e' «cancellato»:
-				// una macchina spenta lascia la scheda e dice «non verificabile».
-				ws.loadErrors = {
-					...ws.loadErrors,
-					[targetKey]: classifyFileReadFailure(error) === 'missing' ? 'deleted' : 'unverified'
-				};
-			}
+			await verifyUncached(ws, project, targetPath, targetKey);
 			return;
 		}
 
 		await syncFileFromDisk(project, targetPath, targetKey, state, null);
+	}
+
+	/**
+	 * Scheda senza contenuto in memoria: serve solo sapere se il file c'e'.
+	 * La stat basta quando lo trova; «mancante» invece non distingue un file
+	 * cancellato da uno non verificabile, e lo decide l'errore della lettura.
+	 */
+	async function verifyUncached(ws: WorkspaceCache, project: string, path: string, key: string) {
+		const inFlight = ws.loads.get(key);
+		if (inFlight) {
+			inFlight.changed = true;
+			return;
+		}
+		const stamp = await statFile(project, path);
+		const loaded = ws.files.get(key);
+		if (loaded) return syncFileFromDisk(project, path, key, loaded);
+		const started = ws.loads.get(key);
+		if (started) {
+			started.changed = true;
+			return;
+		}
+		if (!stamp?.exists) {
+			try {
+				await invoke('file_read', { projectPath: project, rel: path });
+			} catch (error) {
+				// Solo il file davvero inesistente e' «cancellato»: una macchina
+				// spenta lascia la scheda e dice «non verificabile».
+				ws.loadErrors = {
+					...ws.loadErrors,
+					[key]: classifyFileReadFailure(error) === 'missing' ? 'deleted' : 'unverified'
+				};
+				return;
+			}
+		}
+		const recovered = ws.loadErrors[key] === 'deleted' || ws.loadErrors[key] === 'unverified';
+		if (recovered) {
+			const { [key]: _, ...remaining } = ws.loadErrors;
+			ws.loadErrors = remaining;
+		}
+		clearUnverified(ws, key);
+		if (recovered && project === projectPath && path === filePath) await load(project, path, key);
 	}
 	/** Riprova a leggere dal disco una scheda «non verificabile» (EXT-011). */
 	async function retryUnverified() {
@@ -733,14 +765,8 @@
 			}
 			noteShift(targetKey, updateFileModelContent(abs, content, ws.machine));
 			setDirty(targetKey, false, ws);
-			if (targetPath === filePath && project === projectPath && editor) {
-				clearGutterDebounce();
-				state.decorationIds = updateGutterDecorations(
-					editor,
-					state.gitHeadContent,
-					content,
-					state.decorationIds
-				);
+			if (targetPath === filePath && project === projectPath) {
+				applyGutter(state, state.gitHeadContent, content);
 			}
 		}
 		const { [targetKey]: _, ...remaining } = ws.diskConflicts;
@@ -844,6 +870,34 @@
 		diffEditorInstance = null;
 	}
 
+	/** Decorazioni saltate mentre una superficie copriva l'editor. */
+	let gutterStale = false;
+
+	/** Il diff riga per riga del gutter non si calcola sotto una superficie:
+	 *  si rifa' al ritorno (PERF-022). */
+	function applyGutter(state: FileState, base: string | null, content: string) {
+		if (!editor) return;
+		clearGutterDebounce();
+		// `untrack`: l'effetto di caricamento non deve dipendere dalla superficie.
+		if (untrack(() => activeSurfaceKey) !== null) {
+			gutterStale = true;
+			return;
+		}
+		state.decorationIds = updateGutterDecorations(editor, base, content, state.decorationIds);
+	}
+
+	$effect(() => {
+		if (activeSurfaceKey !== null) return;
+		untrack(() => {
+			if (!gutterStale) return;
+			gutterStale = false;
+			const model = editor?.getModel();
+			if (!model || !loadedKey) return;
+			const state = workspaceCacheForKey(backend.machine, loadedKey).files.get(loadedKey);
+			if (state) applyGutter(state, state.gitHeadContent, model.getValue(undefined, true));
+		});
+	});
+
 	function activateLoadedFile(project: string, path: string, key: string, state: FileState, isFresh = false) {
 		const ws = workspaceCacheFor(backend.machine, project);
 		ws.touchFile(key);
@@ -871,15 +925,7 @@
 		currentText = content;
 		setDirty(key, content !== state.initialContent, ws);
 
-		if (editor) {
-			clearGutterDebounce();
-			state.decorationIds = updateGutterDecorations(
-				editor,
-				state.gitHeadContent,
-				content,
-				state.decorationIds
-			);
-		}
+		applyGutter(state, state.gitHeadContent, content);
 		dissolveSwitchedLines();
 		// Un diff rispetto alla base aspetta i due contenuti da git: mostrarlo
 		// qui userebbe HEAD come lato sinistro per un istante.
@@ -972,15 +1018,11 @@
 			// Se questo file e' attualmente visualizzato nell'editor, applichiamo subito le decorazioni
 			if (loadedKey === key && requestedKey === key) {
 				gitHeadContent = targetState.gitHeadContent;
-				if (editor) {
-					clearGutterDebounce();
-					targetState.decorationIds = updateGutterDecorations(
-						editor,
-						targetState.gitHeadContent,
-						getCurrentFileContent(joinProjectPath(project, path), ws.machine) ?? targetState.currentText,
-						targetState.decorationIds
-					);
-				}
+				applyGutter(
+					targetState,
+					targetState.gitHeadContent,
+					getCurrentFileContent(joinProjectPath(project, path), ws.machine) ?? targetState.currentText
+				);
 			}
 		} catch {
 			endHead('error');
@@ -1014,15 +1056,11 @@
 		const state = ws.files.get(key);
 		if (!state) return;
 		gitHeadContent = null;
-		if (editor) {
-			clearGutterDebounce();
-			state.decorationIds = updateGutterDecorations(
-				editor,
-				null,
-				getCurrentFileContent(joinProjectPath(project, filePath), ws.machine) ?? state.currentText,
-				state.decorationIds
-			);
-		}
+		applyGutter(
+			state,
+			null,
+			getCurrentFileContent(joinProjectPath(project, filePath), ws.machine) ?? state.currentText
+		);
 		void fetchGitHeadInBackground(project, filePath, key, state);
 	}
 
@@ -1037,15 +1075,11 @@
 	async function load(project: string, path: string, key: string) {
 		const machine = backend.machine;
 		const ws = workspaceCacheFor(machine, project);
-		const generation = ws.beginRead(key);
-		// La cache e' condivisa fra istanze: una risposta vale solo se questa
-		// radice e questa lettura sono ancora quelle correnti (EditorShell-01).
-		const isCurrent = () =>
-			ws.isCurrentRead(key, generation) && workspaceCacheFor(machine, project) === ws;
+		const ticket = ++loadTicket;
 		const cached = ws.files.get(key);
 		if (cached) {
 			const endOpen = perfSpan('editor', `open ${path} cached`);
-			if (isCurrent() && requestedKey === key) {
+			if (requestedKey === key) {
 				// Passando a un file gia' pronto l'overlay della lettura precedente
 				// deve sparire subito (EditorShell-10).
 				loading = false;
@@ -1056,22 +1090,53 @@
 			}
 			return;
 		}
-		if (isCurrent() && requestedKey === key) loading = true;
+		if (requestedKey === key) loading = true;
+		const endOpen = perfSpan('editor', `open ${path} uncached`);
+		await (ws.loads.get(key) ?? startRead(ws, project, path, key)).done;
+		// La cache e' condivisa fra istanze: l'esito vale solo se questa radice e
+		// questa richiesta sono ancora quelle correnti (EditorShell-01).
+		if (ticket !== loadTicket || requestedKey !== key || workspaceCacheFor(machine, project) !== ws) {
+			endOpen('stale');
+			return;
+		}
+		loading = false;
+		const state = ws.files.get(key);
+		if (state) {
+			activateLoadedFile(project, path, key, state, true);
+			endOpen('ok');
+		} else {
+			if (ws.loadErrors[key]) loadedKey = key;
+			endOpen('error');
+		}
+	}
+
+	function startRead(ws: WorkspaceCache, project: string, path: string, key: string): PendingLoad {
+		const pending: PendingLoad = { done: Promise.resolve(), changed: false };
+		ws.loads.set(key, pending);
+		pending.done = readIntoCache(ws, project, path, key).finally(() => {
+			ws.loads.delete(key);
+			if (!pending.changed) return;
+			const state = ws.files.get(key);
+			if (state) void syncFileFromDisk(project, path, key, state);
+			else void verifyUncached(ws, project, path, key);
+		});
+		return pending;
+	}
+
+	async function readIntoCache(ws: WorkspaceCache, project: string, path: string, key: string) {
+		const isCurrent = () => workspaceCacheFor(ws.machine, project) === ws;
 		if (ws.loadErrors[key]) {
 			const { [key]: _, ...remaining } = ws.loadErrors;
 			ws.loadErrors = remaining;
 		}
 		clearUnverified(ws, key);
-		const endOpen = perfSpan('editor', `open ${path} uncached`);
 		try {
 			// Impronta PRIMA della lettura: una scrittura in mezzo non puo'
 			// passare per contenuto aggiornato (PERF-020).
 			const before = await statFile(project, path);
+			if (!isCurrent()) return;
 			const res: { content: string } = await invoke('file_read', { projectPath: project, rel: path });
-			if (!isCurrent()) {
-				endOpen('stale');
-				return;
-			}
+			if (!isCurrent()) return;
 
 			const state: FileState = {
 				initialContent: res.content,
@@ -1085,18 +1150,8 @@
 			ws.files.set(key, state);
 			ws.touchFile(key);
 			capWorkspaceFiles(ws, key);
-
-			if (requestedKey === key) {
-				loading = false;
-				activateLoadedFile(project, path, key, state, true);
-				endOpen('ok');
-			} else {
-				endOpen('stale');
-			}
-
 			// HEAD recuperato da `activateLoadedFile` per la scheda attiva.
 		} catch (error: any) {
-			endOpen('error');
 			// Una lettura superata, riuscita o fallita, non tocca lo stato
 			// piu' recente ne' il suo modello.
 			if (!isCurrent()) return;
@@ -1111,13 +1166,7 @@
 			ws.files.delete(key);
 			clearDirty(key, ws);
 			disposeFileModel(joinProjectPath(project, path), ws.machine);
-			if (requestedKey === key) {
-				loadedKey = key;
-				loading = false;
-			}
 			console.error('Failed to load file', error);
-		} finally {
-			if (isCurrent() && requestedKey === key) loading = false;
 		}
 	}
 
@@ -1360,12 +1409,7 @@
 				const currentState = targetWs.files.get(targetKey);
 				if (!currentState || !editor || editor.getModel() !== model) return;
 				currentState.currentText = model.getValue(undefined, true);
-				currentState.decorationIds = updateGutterDecorations(
-					editor,
-					currentState.gitHeadContent,
-					currentState.currentText,
-					currentState.decorationIds
-				);
+				applyGutter(currentState, currentState.gitHeadContent, currentState.currentText);
 			}, 150);
 		});
 		if (changeListener && typeof changeListener.dispose === 'function') {
@@ -1543,15 +1587,7 @@
 				ws.loadErrors = remaining;
 			}
 			clearUnverified(ws, key);
-			if (state && loadedKey === key && editor) {
-				clearGutterDebounce();
-				state.decorationIds = updateGutterDecorations(
-					editor,
-					state.gitHeadContent,
-					live,
-					state.decorationIds
-				);
-			}
+			if (state && loadedKey === key) applyGutter(state, state.gitHeadContent, live);
 			onFileSaved?.();
 			saveError = null;
 		} catch (error) {
@@ -2314,7 +2350,7 @@
 {#snippet previewBody()}
 	{#if isSvg}
 		<div class="svg-preview-viewport checkerboard">
-			<SvgPreview content={currentText} title={m.editor_svg_preview_title({ name: fileName(filePath) })} />
+			<SvgPreview content={previewText} title={m.editor_svg_preview_title({ name: fileName(filePath) })} />
 		</div>
 	{:else if isMermaid}
 		<div class="mermaid-preview-viewport">

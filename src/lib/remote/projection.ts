@@ -468,16 +468,22 @@ function mapAttention(requests: AttentionRequest[], projectId: string): RemoteAt
 	});
 }
 
+export function tasksOfProject(
+	tasks: readonly StudioTask[],
+	project: Pick<ProjectInput, 'id' | 'canonicalProjectPath'>
+): StudioTask[] {
+	const norm = (project.canonicalProjectPath ?? '').replace(/\\/g, '/').toLowerCase();
+	return tasks.filter((t) => {
+		const tNorm = (t.projectPath ?? '').replace(/\\/g, '/').toLowerCase();
+		return tNorm === norm || t.projectPath === project.id;
+	});
+}
+
 function resolveTasks(input: BuildHostStateInput, project: ProjectInput): StudioTask[] {
 	if (input.tasksForProject) {
 		return input.tasksForProject(project);
 	}
-	if (!input.tasks) return [];
-	const norm = (project.canonicalProjectPath ?? '').replace(/\\/g, '/').toLowerCase();
-	return input.tasks.filter((t) => {
-		const tNorm = (t.projectPath ?? '').replace(/\\/g, '/').toLowerCase();
-		return tNorm === norm || t.projectPath === project.id;
-	});
+	return input.tasks ? tasksOfProject(input.tasks, project) : [];
 }
 
 function resolveNextCandidateTaskId(
@@ -643,49 +649,45 @@ function mapQuota(reports?: QuotaReport[], fetchedAt?: number | null): RemoteQuo
 	};
 }
 
-/**
- * Costruisce l'istantanea pura HostState per il relay da tutti i dati disponibili.
- */
-export function buildHostState(input: BuildHostStateInput): HostState {
-	const projects: RemoteProject[] = input.projects.map((p) => {
-		const runtime = input.runtimes?.find((r) => r.projectId === p.id);
-		const lanes = resolveLanes(input, p.id);
-		const remoteLanes = mapLanes(
-			p,
-			lanes,
-			input.sessions,
-			runtime,
-			input.rolesMap,
-			input.knownSelectors
-		);
-		const attention = mapAttention(input.attentionRequests || [], p.id);
-		const tasks = mapTasks(resolveTasks(input, p), input, p.id);
-
-		return {
-			id: p.id,
-			name: p.name,
-			path: p.canonicalProjectPath ?? null,
-			hue: typeof p.hue === 'number' ? p.hue : 0,
-			active: Boolean(input.activeProjectId && p.id === input.activeProjectId),
-			lanes: remoteLanes,
-			attention,
-			tasks,
-			autoDispatch: Boolean(p.autoDispatch),
-			canRunTask: runtime?.canRunTask ?? false,
-			runBlockReason: runtime?.runBlockReason ?? null,
-			dispatchConfirmations: input.dispatchConfirmationsForProject?.(p.id),
-			// Chiave di fusione e ultimo uso (R-REM-17, R-REM-18): la PWA unisce
-			// le copie con la stessa chiave e propone quella usata per ultima.
-			identity: p.identity ?? null,
-			lastUsedAt: typeof p.lastUsedAt === 'number' ? p.lastUsedAt : null
-		};
-	});
-
-	const quota = mapQuota(input.quotaReports, input.quotaFetchedAt);
+/** Un solo progetto: la proiezione viva lo ricostruisce solo quando cambia (PERF-021). */
+export function buildRemoteProject(input: Omit<BuildHostStateInput, 'projects'>, p: ProjectInput): RemoteProject {
+	const runtime = input.runtimes?.find((r) => r.projectId === p.id);
+	const full = input as BuildHostStateInput;
+	const remoteLanes = mapLanes(
+		p,
+		resolveLanes(full, p.id),
+		input.sessions,
+		runtime,
+		input.rolesMap,
+		input.knownSelectors
+	);
+	const attention = mapAttention(input.attentionRequests || [], p.id);
+	const tasks = mapTasks(resolveTasks(full, p), full, p.id);
 
 	return {
-		projects,
-		quota,
+		id: p.id,
+		name: p.name,
+		path: p.canonicalProjectPath ?? null,
+		hue: typeof p.hue === 'number' ? p.hue : 0,
+		active: Boolean(input.activeProjectId && p.id === input.activeProjectId),
+		lanes: remoteLanes,
+		attention,
+		tasks,
+		autoDispatch: Boolean(p.autoDispatch),
+		canRunTask: runtime?.canRunTask ?? false,
+		runBlockReason: runtime?.runBlockReason ?? null,
+		dispatchConfirmations: input.dispatchConfirmationsForProject?.(p.id),
+		// Chiave di fusione e ultimo uso (R-REM-17, R-REM-18): la PWA unisce
+		// le copie con la stessa chiave e propone quella usata per ultima.
+		identity: p.identity ?? null,
+		lastUsedAt: typeof p.lastUsedAt === 'number' ? p.lastUsedAt : null
+	};
+}
+
+/** I campi di macchina di HostState, senza i progetti. */
+export function buildHostHeader(input: Omit<BuildHostStateInput, 'projects'>): Omit<HostState, 'projects'> {
+	return {
+		quota: mapQuota(input.quotaReports, input.quotaFetchedAt),
 		theme: input.theme ?? null,
 		// Id di questa macchina nel collegamento fra computer (R-REM-19): senza,
 		// la PWA non sa a chi attribuire i lavori e non disegna il glifo.
@@ -695,5 +697,23 @@ export function buildHostState(input: BuildHostStateInput): HostState {
 		// vuoto: la PWA distingue «nessun peer» da «host vecchio, campo assente».
 		linkPeerIds: input.linkPeerIds ?? [],
 		...(input.activity ? { activity: input.activity } : {})
+	};
+}
+
+/**
+ * Lo stesso testo di `JSON.stringify(HostState)`, riusando i progetti gia'
+ * serializzati: i non cambiati non si rileggono.
+ */
+export function joinHostStateJson(projectJsons: readonly string[], headerJson: string): string {
+	return `{"projects":[${projectJsons.join(',')}],${headerJson.slice(1)}`;
+}
+
+/**
+ * Costruisce l'istantanea pura HostState per il relay da tutti i dati disponibili.
+ */
+export function buildHostState(input: BuildHostStateInput): HostState {
+	return {
+		projects: input.projects.map((p) => buildRemoteProject(input, p)),
+		...buildHostHeader(input)
 	};
 }

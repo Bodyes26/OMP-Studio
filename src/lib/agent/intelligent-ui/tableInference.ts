@@ -35,11 +35,20 @@ export function inferTable(header: string[], rows: string[][], machine: MachineI
 			if (signal.aborted) return 'grid';
 			const sample = [header, ...rows.slice(0, 3)].map(row => row.map(cell => cell.slice(0, 100)));
 			if (header.length > 8 || /\b(password|secret|token|credenziali|api[ _-]?key|authorization|chiave privata)\b/i.test(sample.flat().join(' '))) return 'grid';
-			const { output } = await invoke<{ output: string }>('run_prompt_helper', {
-				kind: 'table', model: '@smol', fallback: '', level: 'A', jobId: `table-${randomUUID() ?? Date.now()}`,
-				text: JSON.stringify({ header: sample[0], rows: sample.slice(1) })
-			}, { machine });
-			answer = output.trim();
+			const jobId = `table-${randomUUID() ?? Date.now()}`;
+			// Il job avviato e non piu' utile si annulla; la coda aspetta comunque
+			// la sua uscita, cosi' resta un solo processo alla volta.
+			const cancel = () => void invoke('cancel_prompt_helper', { jobId }, { machine }).catch(() => {});
+			signal.addEventListener('abort', cancel, { once: true });
+			try {
+				const { output } = await invoke<{ output: string }>('run_prompt_helper', {
+					kind: 'table', model: '@smol', fallback: '', level: 'A', jobId,
+					text: JSON.stringify({ header: sample[0], rows: sample.slice(1) })
+				}, { machine });
+				answer = output.trim();
+			} finally {
+				signal.removeEventListener('abort', cancel);
+			}
 			if (!/^[DLCEVKG]$/.test(answer)) return 'grid';
 			answers.set(key, answer);
 			if (answers.size > 256) answers.delete(answers.keys().next().value!);

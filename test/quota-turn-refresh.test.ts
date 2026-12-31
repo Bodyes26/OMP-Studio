@@ -79,3 +79,17 @@ test('un turno finito durante una lettura produce un solo giro che invalida', as
 		t.mock.timers.reset();
 	}
 });
+
+test('una lettura appena arrivata si riusa, ma non per un gesto forzato o un turno finito', async () => {
+	const before = usageCalls.length;
+	await quotaStore.refresh(false);
+	assert.equal(usageCalls.length, before);
+
+	for (const read of [() => quotaStore.refresh(true), () => quotaStore.refreshAfterTurn()]) {
+		const expected = usageCalls.length + 1;
+		const pending = read();
+		await until(() => usageCalls.length === expected, 'la lettura deve partire');
+		usageCalls[expected - 1].resolve({ raw_json: { reports: [] } });
+		await pending;
+	}
+});

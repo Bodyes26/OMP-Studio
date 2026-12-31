@@ -41,6 +41,30 @@ export const BUSY_RETRY_MAX_MS = 5 * 60_000;
 /** Tetto dell'attesa di una lettura delle cime fallita. */
 export const HEAD_RETRY_MAX_MS = 60_000;
 
+/**
+ * Ultimo campo dello stato Git quando le cime locali non sono seguite (nessuno
+ * stato unico o watcher non vivo): un commit su un altro ramo non si vedrebbe,
+ * quindi ogni rilascio fa un giro.
+ */
+export const HEADS_UNKNOWN = '?';
+
+/**
+ * L'impronta e' `<stato git>` seguito, riga per riga, dalle cartelle
+ * occupate: l'occupazione e' una guardia del giro, non lavoro da fare, quindi
+ * il motore la confronta a parte.
+ */
+function gitPart(signature: string): string {
+	const end = signature.indexOf('\n');
+	return end < 0 ? signature : signature.slice(0, end);
+}
+
+/** Almeno una cartella occupata prima ora e' libera. */
+function folderReleased(before: string, after: string): boolean {
+	if (before === after) return false;
+	const busy = new Set(after.split('\n').slice(1));
+	return before.split('\n').slice(1).some((folder) => folder !== '' && !busy.has(folder));
+}
+
 /** Ramo di un esito di `copy_sync`, quanto serve al motore. */
 export interface EngineBranch {
 	state: string;
@@ -102,6 +126,13 @@ export class CopySyncEngine<P extends { key: string }, R extends EngineReport> {
 	private readonly schedulerFactory: (engine: CopySyncEngine<P, R>) => CopySyncScheduler;
 
 	private inFlight = new Set<string>();
+	/**
+	 * Copie il cui ultimo giro non ha lasciato nulla in sospeso: li' il
+	 * rilascio di una cartella non ha lavoro da sbloccare.
+	 */
+	private clean = new Set<string>();
+	/** Cartelle liberate durante il giro in corso: conta solo se resta lavoro. */
+	private released = new Set<string>();
 	/** Impronta dell'ultimo giro riconciliato. */
 	private signatures = new Map<string, string>();
 	/** Ultima impronta chiesta (dall'effetto della pagina o dal minuto). */
@@ -180,16 +211,39 @@ export class CopySyncEngine<P extends { key: string }, R extends EngineReport> {
 	}
 
 	/**
-	 * L'effetto della pagina vede un'impronta: giro solo se e' nuova. A
-	 * impronta invariata non si parte, nemmeno se la copia aspetta la cartella
-	 * libera: i nuovi tentativi sono di `retryBusy`, con la sua attesa
-	 * crescente (D2 del riesame). Altrimenti ogni rilettura dello stato Git
-	 * durante un turno faceva partire un `copy_sync`.
+	 * L'effetto della pagina vede un'impronta: giro solo se porta lavoro (vedi
+	 * `offer`). A impronta invariata non si parte, nemmeno se la copia aspetta
+	 * la cartella libera: i nuovi tentativi sono di `retryBusy`, con la sua
+	 * attesa crescente (D2 del riesame). Altrimenti ogni rilettura dello stato
+	 * Git durante un turno faceva partire un `copy_sync`.
 	 */
 	syncIfChanged(pair: P, signature: string): void {
-		if (this.desired.get(pair.key) === signature) return;
+		this.offer(pair, signature);
+	}
+
+	/**
+	 * Registra l'impronta e parte se lo stato Git e' cambiato, oppure se si e'
+	 * liberata una cartella e puo' esserci lavoro (vedi `idle`, R-MI-57).
+	 * Occuparsi non crea mai lavoro.
+	 */
+	private offer(pair: P, signature: string): void {
+		const previous = this.desired.get(pair.key);
+		if (previous === signature) return;
 		this.desired.set(pair.key, signature);
+		if (previous !== undefined && gitPart(previous) === gitPart(signature)) {
+			if (!folderReleased(previous, signature)) return;
+			if (this.inFlight.has(pair.key)) {
+				this.released.add(pair.key);
+				return;
+			}
+			if (this.idle(pair.key, signature)) return;
+		}
 		void this.sync(pair);
+	}
+
+	/** Nulla in sospeso, e un commit locale si vedrebbe dall'impronta. */
+	private idle(key: string, signature: string): boolean {
+		return this.clean.has(key) && !gitPart(signature).endsWith(HEADS_UNKNOWN);
 	}
 
 	/**
@@ -205,13 +259,16 @@ export class CopySyncEngine<P extends { key: string }, R extends EngineReport> {
 			if (this.busyTimers.has(pair.key)) continue;
 			const signature = this.deps.signature(pair);
 			if (this.deps.announces(this.deps.machineOf(pair))) {
-				if (this.desired.get(pair.key) === signature) continue;
-				this.desired.set(pair.key, signature);
-				void this.sync(pair);
+				this.offer(pair, signature);
 				continue;
 			}
 			const last = this.lastSyncAt.get(pair.key) ?? 0;
-			if (now - last < SYNC_INTERVAL_MS && this.signatures.get(pair.key) === signature) continue;
+			const reconciled = this.signatures.get(pair.key);
+			if (now - last < SYNC_INTERVAL_MS && reconciled !== undefined
+				&& gitPart(reconciled) === gitPart(signature)) {
+				this.offer(pair, signature);
+				continue;
+			}
 			this.desired.set(pair.key, signature);
 			void this.sync(pair);
 		}
@@ -232,6 +289,7 @@ export class CopySyncEngine<P extends { key: string }, R extends EngineReport> {
 			return null;
 		}
 		this.inFlight.add(pair.key);
+		this.clean.delete(pair.key);
 		this.deps.onRoundStart(pair);
 		const roundSignature = this.desired.get(pair.key) ?? this.deps.signature(pair);
 		this.desired.set(pair.key, roundSignature);
@@ -265,6 +323,12 @@ export class CopySyncEngine<P extends { key: string }, R extends EngineReport> {
 			} else {
 				this.settle(pair.key);
 				this.signatures.set(pair.key, roundSignature);
+				// Un ramo in attesa o divergente puo' sbloccarsi al rilascio
+				// (merge aperto annullato, commit di risoluzione in corsia).
+				if (report.branches.every((branch) =>
+					branch.state !== 'pending' && branch.state !== 'diverged')) {
+					this.clean.add(pair.key);
+				}
 			}
 			return report;
 		} catch (error) {
@@ -281,11 +345,15 @@ export class CopySyncEngine<P extends { key: string }, R extends EngineReport> {
 		} finally {
 			this.inFlight.delete(pair.key);
 			this.deps.onRoundEnd(pair);
-			// Superato: l'impronta e' cambiata durante il giro, o un altro giro
-			// e' stato chiesto. Riparte subito, non dopo l'attesa dei tentativi
-			// (P3 del riesame): il limite «entro 10 s» vale anche qui.
-			const superseded = this.rerun.delete(pair.key) || this.desired.get(pair.key) !== roundSignature;
-			if (superseded && !failed) {
+			// Superato: lo stato Git e' cambiato durante il giro, un altro giro e'
+			// stato chiesto, o si e' liberata una cartella e resta lavoro. Riparte
+			// subito, non dopo l'attesa dei tentativi (P3 del riesame): il limite
+			// «entro 10 s» vale anche qui.
+			const asked = this.rerun.delete(pair.key);
+			const latest = this.desired.get(pair.key) ?? roundSignature;
+			const freed = this.released.delete(pair.key) && !this.idle(pair.key, latest);
+			const moved = gitPart(latest) !== gitPart(roundSignature);
+			if ((asked || freed || moved) && !failed) {
 				this.deps.timers.setTimeout(() => { void this.sync(pair); }, 0);
 			}
 		}

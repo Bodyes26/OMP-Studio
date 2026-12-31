@@ -127,8 +127,8 @@ impl TerminalHub {
         if excess > 0 {
             inner.history.drain(..excess);
         }
-        if inner.consumers.len() == 1 && !chunks.is_empty() {
-            let bytes = if chunks.len() == 1 {
+        if !chunks.is_empty() && !inner.consumers.is_empty() {
+            let mut bytes = if chunks.len() == 1 {
                 chunks.pop().expect("un pezzo")
             } else {
                 let mut merged = Vec::with_capacity(total);
@@ -137,24 +137,17 @@ impl TerminalHub {
                 }
                 merged
             };
-            if !inner.consumers[0].sink.deliver_owned(offset, bytes) {
-                inner.consumers.clear();
-            }
-        } else if !chunks.is_empty() && !inner.consumers.is_empty() {
-            if chunks.len() == 1 {
-                let part = &chunks[0];
-                inner
-                    .consumers
-                    .retain_mut(|consumer| consumer.sink.deliver(offset, part));
-            } else {
-                let mut merged = Vec::with_capacity(total);
-                for part in &chunks {
-                    merged.extend_from_slice(part);
+            // L'ultimo consumatore riceve il buffer stesso: una copia in meno,
+            // e nessuna quando e' l'unico.
+            let mut remaining = inner.consumers.len();
+            inner.consumers.retain_mut(|consumer| {
+                remaining -= 1;
+                if remaining == 0 {
+                    consumer.sink.deliver_owned(offset, std::mem::take(&mut bytes))
+                } else {
+                    consumer.sink.deliver(offset, &bytes)
                 }
-                inner
-                    .consumers
-                    .retain_mut(|consumer| consumer.sink.deliver(offset, &merged));
-            }
+            });
         }
         if inner.consumers.is_empty() && inner.orphaned_since.is_none() {
             inner.orphaned_since = Some(Instant::now());
@@ -201,7 +194,7 @@ impl TerminalHub {
             inner.screen.screen().state_formatted()
         };
         let delivered = sink.resize(inner.size.0, inner.size.1) && (replay.is_empty() || if continued {
-            sink.deliver(start, &replay)
+            sink.deliver_owned(start, replay)
         } else {
             sink.snapshot(start, replay)
         });
@@ -421,6 +414,25 @@ mod tests {
         let mut screen = vt100::Parser::new(24, 80, 0);
         screen.process(&late_out.lock());
         assert_eq!(screen.screen().contents(), "ciao mondo!");
+    }
+
+    #[test]
+    fn con_piu_consumatori_l_ultimo_riceve_il_buffer_e_un_rifiuto_non_toglie_gli_altri() {
+        struct Gone;
+        impl ByteSink for Gone {
+            fn deliver(&mut self, _offset: u64, _bytes: &[u8]) -> bool { false }
+        }
+        let hub = TerminalHub::new(80, 24);
+        let (first, first_out) = recorder();
+        let (last, last_out) = recorder();
+        hub.attach(first, "a".into(), None, None).unwrap();
+        hub.attach(Box::new(Gone), "gone".into(), None, None).unwrap();
+        hub.attach(last, "b".into(), None, None).unwrap();
+        hub.publish_chunks(vec![b"ab".to_vec(), b"cd".to_vec()]);
+        hub.publish(b"ef");
+        assert_eq!(&*first_out.lock(), b"abcdef");
+        assert_eq!(&*last_out.lock(), b"abcdef");
+        assert!(!hub.has_owner("gone"));
     }
 
     #[test]

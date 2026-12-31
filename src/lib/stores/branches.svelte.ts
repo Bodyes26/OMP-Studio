@@ -7,6 +7,7 @@
  * due giri dello stesso repository, come fa `gitStateStore`.
  */
 import { listen, LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
+import { perfSample } from '#lib/perf.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
 import { isGitOpError, type BranchOverview } from '#lib/git/api.ts';
 import { gitApiFor } from '#lib/git/api.ts';
@@ -107,7 +108,11 @@ class BranchStore {
 	private remoteListeners = new Map<string, () => void>();
 	private lastLoad = new Map<string, number>();
 	private pendingTimers = new Map<string, number>();
-	private pendingHints = new Map<string, RepoEventHint>();
+	/** Un suggerimento per radice: piu' worktree nella stessa finestra si
+	 * valutano uno per uno invece di forzare l'overview. */
+	private pendingHints = new Map<string, Map<string, RepoEventHint>>();
+	/** Lettura valida per chiave: la risposta di un progetto chiuso si scarta. */
+	private loadTokens = new Map<string, object>();
 	private inFlight = new Map<string, Promise<void>>();
 	/** Riletture forzate chieste mentre un load era gia' in volo. */
 	private queuedForce = new Set<string>();
@@ -206,6 +211,30 @@ class BranchStore {
 		if (!entry.overview && !entry.loading && !entry.error) void this.load(project, false);
 	}
 
+	/** Dimentica i progetti chiusi: entry, timer e risposte ancora in volo. */
+	prune(): void {
+		const open = new Set<string>();
+		for (const project of projectStore.projects) {
+			if (project.canonicalProjectPath) {
+				open.add(entryKey(project.canonicalProjectPath, (project.machineId ?? LOCAL_MACHINE) as MachineId));
+			}
+		}
+		const closed = Object.keys(this.entries).filter((key) => !open.has(key));
+		if (closed.length === 0) return;
+		const rest = { ...this.entries };
+		for (const key of closed) {
+			delete rest[key];
+			clearTimeout(this.pendingTimers.get(key));
+			this.pendingTimers.delete(key);
+			this.pendingHints.delete(key);
+			this.loadTokens.delete(key);
+			this.inFlight.delete(key);
+			this.queuedForce.delete(key);
+			this.lastLoad.delete(key);
+		}
+		this.entries = rest;
+	}
+
 	/** Rilettura esplicita dopo una mutazione (checkout, rinomina, delete). */
 	refresh(project: Project, force = true): Promise<void> {
 		return this.load(project, force);
@@ -235,10 +264,14 @@ class BranchStore {
 		const paths = worktreePaths(project);
 		const seen = this.seenAt(paths, machine);
 		this.entries[key] = { ...this.entries[key], loading: true, paths };
+		const token = {};
+		this.loadTokens.set(key, token);
+		perfSample(force ? 'git.overview.force' : 'git.overview.load');
 
 		const promise = (async () => {
 			try {
 				const overview = await gitApiFor(machine).overview(path);
+				if (this.loadTokens.get(key) !== token) return;
 				this.entries[key] = {
 					path,
 					machine,
@@ -251,6 +284,7 @@ class BranchStore {
 				};
 				this.lastLoad.set(key, Date.now());
 			} catch (error) {
+				if (this.loadTokens.get(key) !== token) return;
 				// Un errore Git tipizzato e' la risposta del backend, non un guasto
 				// della finestra: si mostra il messaggio senza perdere l'ultimo dato.
 				const message = isGitOpError(error) ? error.message : String(error);
@@ -260,8 +294,10 @@ class BranchStore {
 					error: message
 				};
 			} finally {
-				this.inFlight.delete(key);
-				if (this.queuedForce.delete(key)) void this.load(project, true);
+				if (this.loadTokens.get(key) === token) {
+					this.inFlight.delete(key);
+					if (this.queuedForce.delete(key)) void this.load(project, true);
+				}
 			}
 		})();
 		this.inFlight.set(key, promise);
@@ -361,44 +397,59 @@ class BranchStore {
 
 	/** Una raffica di eventi (agente che scrive) costa una sola rilettura. */
 	private scheduleReload(key: string, hint: RepoEventHint): void {
-		const previous = this.pendingHints.get(key);
-		// Radici diverse nella stessa finestra (copia principale e una corsia):
-		// tenere solo l'ultima potrebbe saltare il controllo della prima, quindi
-		// il giro differito rilegge comunque (PERF-020).
-		const differentRoot = previous?.root !== undefined &&
-			hint.root !== undefined &&
-			seenKey(previous.root) !== seenKey(hint.root);
-		const merged: RepoEventHint = previous
+		let hints = this.pendingHints.get(key);
+		if (!hints) {
+			hints = new Map();
+			this.pendingHints.set(key, hints);
+		}
+		const rootKey = seenKey(hint.root ?? '');
+		const previous = hints.get(rootKey);
+		hints.set(rootKey, previous
 			? {
 				...previous,
 				...hint,
-				force: previous.force === true || hint.force === true || differentRoot,
+				force: previous.force === true || hint.force === true,
 				generation: hint.generation ?? previous.generation
 			}
-			: hint;
+			: hint);
 		const wait = Math.max(
 			0,
 			EVENT_MIN_INTERVAL_MS - (Date.now() - (this.lastLoad.get(key) ?? 0))
 		);
 		if (wait === 0) {
 			this.pendingHints.delete(key);
-			this.reloadFromEvent(key, merged);
+			this.reloadFromEvent(key, hints);
 			return;
 		}
-		this.pendingHints.set(key, merged);
 		if (this.pendingTimers.has(key)) return;
 		this.pendingTimers.set(
 			key,
 			window.setTimeout(() => {
 				this.pendingTimers.delete(key);
-				const pending = this.pendingHints.get(key) ?? {};
+				const pending = this.pendingHints.get(key);
 				this.pendingHints.delete(key);
-				this.reloadFromEvent(key, pending);
+				if (pending) this.reloadFromEvent(key, pending);
 			}, wait)
 		);
 	}
 
-	private reloadFromEvent(key: string, hint: RepoEventHint): void {
+	/** L'overview va riletta per questo evento, o la firma della radice basta? */
+	private needsOverview(entry: BranchEntry, hint: RepoEventHint): boolean {
+		if (hint.force || !hint.root) return true;
+		const seen = entry.seen[seenKey(hint.root)];
+		const snapshot = gitStateStore.snapshotFor(hint.root, entry.machine);
+		const signature = snapshot ? gitStateSignature(snapshot) : null;
+		// Senza generazione coerente lo snapshot potrebbe essere quello di
+		// prima dell'evento: meglio rileggere che credere a un dato vecchio.
+		const current = snapshot !== null && (
+			hint.generation !== undefined
+				? snapshot.generation >= hint.generation
+				: hint.fresh === true
+		);
+		return signature === null || seen === undefined || !current || signature !== seen;
+	}
+
+	private reloadFromEvent(key: string, hints: Map<string, RepoEventHint>): void {
 		const project = projectStore.projects.find(
 			(candidate) =>
 				candidate.canonicalProjectPath &&
@@ -412,23 +463,11 @@ class BranchStore {
 			return;
 		}
 		const entry = this.entries[key];
-		if (!hint.force && entry?.overview && hint.root) {
-			const seen = entry.seen[seenKey(hint.root)];
-			const snapshot = gitStateStore.snapshotFor(hint.root, entry.machine);
-			const signature = snapshot ? gitStateSignature(snapshot) : null;
-			// Senza generazione coerente lo snapshot potrebbe essere quello di
-			// prima dell'evento: meglio rileggere che credere a un dato vecchio.
-			const current = snapshot !== null && (
-				hint.generation !== undefined
-					? snapshot.generation >= hint.generation
-					: hint.fresh === true
-			);
-			if (signature !== null && seen !== undefined && current && signature === seen) {
-				this.lastLoad.set(key, Date.now());
-				return;
-			}
-		}
 		this.lastLoad.set(key, Date.now());
+		if (entry?.overview && ![...hints.values()].some((hint) => this.needsOverview(entry, hint))) {
+			perfSample('git.overview.skip');
+			return;
+		}
 		void this.load(project, true);
 	}
 }

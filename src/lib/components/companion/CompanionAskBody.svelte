@@ -39,7 +39,6 @@
 	import MermaidDiagram from '#lib/agent/components/MermaidDiagram.svelte';
 	import {
 		createAskFormDraft,
-		copyAskFormDraft,
 		type AskFormDraft,
 		type AskFormSubmission
 	} from '#lib/agent/askForm.ts';
@@ -160,7 +159,8 @@
 	});
 
 	const formRequest = $derived(req.pendingUi.form ?? null);
-	let localFormDraft = $state<AskFormDraft | null>(null);
+	// Le bozze sono immutabili: `raw` evita proxy e l'eco della propria modifica.
+	let localFormDraft = $state.raw<AskFormDraft | null>(null);
 
 	$effect(() => {
 		const f = formRequest;
@@ -168,12 +168,15 @@
 			localFormDraft = null;
 			return;
 		}
+		// Letta sempre: e' la dipendenza che segnala una bozza arrivata da
+		// un'altra finestra, anche quando il bus ne ha gia' una.
+		const pushedDraft = req.pendingUi.formDraft;
 		const existingDraft =
 			getFormDraft?.(req.pendingUi.requestId) ??
-			req.pendingUi.formDraft ??
+			pushedDraft ??
 			companionStore.getFormDraft(req.pendingUi.requestId);
 		if (existingDraft) {
-			localFormDraft = copyAskFormDraft(existingDraft);
+			localFormDraft = existingDraft;
 		} else if (!localFormDraft) {
 			localFormDraft = createAskFormDraft(f);
 		}

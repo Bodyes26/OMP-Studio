@@ -286,3 +286,74 @@ describe('PERF-020: regressioni', () => {
 		}
 	});
 });
+
+describe('PERF-022: sessione', () => {
+	it('un progresso di figlio non svuota il testo accorpato, un evento che apre righe si', async () => {
+		const { session, client } = await openSession('/tmp/perf-022-batch');
+		session.setOnScreen(false);
+		client.emit({ type: 'agent_start' });
+		client.emit({ type: 'studio_delta', kind: 'text', contentIndex: 0, delta: 'ciao' });
+		client.emit({
+			type: 'subagent_progress',
+			payload: { id: 'sub-1', index: 0, status: 'started', progress: { id: 'sub-1', status: 'running' } }
+		} as never);
+		assert.equal(assistantText(session), '');
+		client.emit({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'bash', args: {} });
+		assert.deepEqual(session.entries.map((entry) => entry.kind), ['assistant', 'tool']);
+		assert.equal(assistantText(session), 'ciao');
+		await session.close();
+	});
+
+	it('la wait sostituisce solo il figlio mutato e ricopia recentTools solo se cambiano', async () => {
+		const { session, client } = await openSession('/tmp/perf-022-wait');
+		client.emit({ type: 'agent_start' });
+		client.emit({ type: 'turn_start' });
+		const progress = (id: string, tokens: number) =>
+			client.emit({
+				type: 'subagent_progress',
+				payload: {
+					id,
+					index: 0,
+					status: 'started',
+					progress: { id, status: 'running', tokens, recentTools: [{ tool: 'grep' }] }
+				}
+			} as never);
+		progress('sub-1', 1);
+		progress('sub-2', 1);
+		client.emit({ type: 'tool_execution_start', toolCallId: 'w1', toolName: 'wait', args: {} });
+		const card = session.entries.find((entry) => entry.kind === 'tool') as {
+			waitContext: { subagents: { tokens?: number; recentTools?: unknown }[] };
+		};
+		const [first, second] = card.waitContext.subagents;
+		progress('sub-1', 2);
+		await flush();
+		assert.equal(card.waitContext.subagents[0].tokens, 2);
+		assert.equal(card.waitContext.subagents[0].recentTools, first.recentTools);
+		assert.equal(card.waitContext.subagents[1], second);
+		assert.equal(first.tokens, 1, 'la fotografia precedente non viene mutata');
+		await session.close();
+	});
+
+	it('lo storico a piu pagine di una chat nascosta arriva completo e in ordine', async () => {
+		const client = new FakeClient();
+		const send = client.send.bind(client);
+		client.send = async <T>(command: { type: string; cursor?: string }): Promise<T> => {
+			if (command.type !== 'get_messages_page') return send<T>(command);
+			const page = Number(command.cursor ?? 0);
+			return {
+				messages: [{ role: 'user', content: `messaggio ${page}`, timestamp: page + 1 }],
+				nextCursor: page < 2 ? String(page + 1) : undefined,
+				totalMessages: 3
+			} as T;
+		};
+		const session = new AgentSession({ cwd: '/tmp/perf-022-history', client: client as unknown as OmpRpcClient });
+		session.setOnScreen(false);
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached, 'la sessione deve insediarsi');
+		assert.deepEqual(
+			session.entries.flatMap((entry) => (entry.kind === 'user' ? [entry.content] : [])),
+			['messaggio 0', 'messaggio 1', 'messaggio 2']
+		);
+		await session.close();
+	});
+});

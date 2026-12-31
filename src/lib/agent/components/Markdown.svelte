@@ -3,6 +3,7 @@
 	// L'HTML non e' mai interpretato: viene reso come testo grezzo in <pre>.
 	// L'unico {@html} ammesso in tutto il progetto e' il risultato di
 	// `colorizeCode`, che produce markup generato da Monaco.
+	import type { Snippet } from 'svelte';
 	import type { Token } from '../markdown';
 	import CodeBlock from './CodeBlock.svelte';
 	import Markdown from './Markdown.svelte';
@@ -26,10 +27,19 @@
 
 	let {
 		tokens = [],
-		onOpenFile
+		onOpenFile,
+		revealSlot,
+		pending
 	}: {
 		tokens?: Token[];
 		onOpenFile?: (path: string, line?: number | null) => void;
+		/**
+		 * Rivelazione dal vivo, token per token: `hidden` non ancora mostrato,
+		 * `pending` disegnato da `pending`, `wrap`/`lift` in un contenitore che
+		 * resta anche dopo, cosi' l'assestamento non rimonta il blocco.
+		 */
+		revealSlot?: (token: Token, index: number) => 'hidden' | 'pending' | 'wrap' | 'lift' | undefined;
+		pending?: Snippet<[number]>;
 	} = $props();
 
 	function plainInlineTokens(text: string): Token[] {
@@ -39,6 +49,18 @@
 
 <div class="markdown-scope" data-quote-scope>
 {#each tokens as token, i (`${i}:${token.type}`)}
+	{@const slot = revealSlot?.(token, i)}
+	{#if slot === 'pending'}
+		{@render pending?.(i)}
+	{:else if slot === 'wrap' || slot === 'lift'}
+		<div class="reveal-slot" class:rv-lift={slot === 'lift'}>{@render block(token)}</div>
+	{:else if slot !== 'hidden'}
+		{@render block(token)}
+	{/if}
+{/each}
+</div>
+
+{#snippet block(token: Token)}
 	{#if token.type === 'heading'}
 		{#if token.depth === 1}
 			<h1 class="heading h1"><MarkdownInline tokens={token.tokens} {onOpenFile} /></h1>
@@ -169,8 +191,7 @@
 	{:else if 'text' in token && typeof token.text === 'string'}
 		<p class="paragraph"><MarkdownInline tokens={plainInlineTokens(token.text)} {onOpenFile} /></p>
 	{/if}
-{/each}
-</div>
+{/snippet}
 
 <style>
 	.heading {
@@ -227,6 +248,7 @@
 	   margine: il distacco lo danno gia' la rotaia e il margine della voce. */
 	.item-content > :global(:last-child),
 	.blockquote > :global(:last-child),
+	.reveal-slot:last-child > :global(:last-child),
 	:global(.markdown-scope) > :global(:last-child) {
 		margin-bottom: 0;
 	}

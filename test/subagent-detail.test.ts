@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
 	applyTranscript,
 	awaitedOutcomes,
-	collectOutcomes,
+	OutcomeIndex,
 	firstReadableLine,
 	splitJobs,
 	subagentRoster,
@@ -21,6 +21,7 @@ const read = (over: Partial<SubagentTranscript>): SubagentTranscript => ({
 const job = (id: string, statusKind: JobResult['statusKind']): JobResult => ({
 	jobId: `job-${id}`, jobType: 'task', agentId: id, statusKind, raw: '', durationMs: 1000
 });
+const collectOutcomes = (entries: readonly TranscriptEntry[]) => new OutcomeIndex().outcomes(entries);
 const spawn = (ids: string[]): ToolEntry => ({
 	id: 1, kind: 'tool', toolCallId: 'call', toolName: 'task', args: {}, running: false, startedAt: 0, endedAt: 1,
 	result: { details: { progress: ids.map((id) => ({ id, status: 'pending' })) } }
@@ -83,6 +84,34 @@ describe('riquadro dei subagenti (VSUB-013)', () => {
 		assert.equal(failureCause(found[1].job).provider, 'anthropic');
 		assert.equal(collectOutcomes([wait]).size, 2);
 		assert.deepEqual(awaitedOutcomes({ ...wait, running: true }), []);
+	});
+
+	it('indice incrementale: risultato tardivo, ripresa e storia riscritta', () => {
+		const index = new OutcomeIndex();
+		const wait: ToolEntry = { id: 2, kind: 'tool', toolCallId: 'w', toolName: 'wait', args: {}, running: true, startedAt: 0 };
+		const entries = [spawn(['Uno']), wait] as TranscriptEntry[];
+		const pending = index.outcomes(entries);
+		assert.equal(pending.size, 0);
+		entries.push({ id: 3, kind: 'notice' } as TranscriptEntry);
+		assert.equal(index.outcomes(entries), pending, 'una riga estranea non cambia la mappa');
+
+		wait.result = { details: { jobs: [{ id: 'Uno', type: 'task', status: 'failed' }] } };
+		wait.running = false;
+		wait.endedAt = 4;
+		assert.equal(index.outcomes(entries).get('Uno')?.job.statusKind, 'failed');
+
+		entries.push({ id: 4, kind: 'subagent-result', jobs: [job('Uno', 'completed')], at: 9 } as TranscriptEntry);
+		assert.equal(index.outcomes(entries).get('Uno')?.job.statusKind, 'completed');
+		assert.equal(index.spawns(entries).length, 1);
+
+		// Tolta una riga di mezzo e accodata un'altra: stessa lunghezza.
+		entries.splice(1, 1);
+		entries.push({ id: 5, kind: 'subagent-result', jobs: [job('Due', 'aborted')], at: 10 } as TranscriptEntry);
+		assert.deepEqual([...index.outcomes(entries).keys()], ['Uno', 'Due']);
+
+		entries.splice(0);
+		assert.equal(index.outcomes(entries).size, 0);
+		assert.equal(index.spawns(entries).length, 0);
 	});
 
 	it('separa i comandi in background dai subagenti', () => {

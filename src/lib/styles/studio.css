@@ -1386,21 +1386,18 @@ svg.lucide {
 /* Elenchi del markdown: stessa geometria fra Markdown (testo assestato) e la
    rivelazione di AssistantText (D087). Lo scope evita di toccare gli altri
    `.list` dell'app. */
-.markdown-scope .list,
-.markdown-lists .list {
+.markdown-scope .list {
   margin: 0 0 var(--space-2) 0;
   padding-left: 0;
   list-style: none;
   line-height: inherit;
 }
 
-.markdown-scope .list:last-child,
-.markdown-lists .list:last-child {
+.markdown-scope .list:last-child {
   margin-bottom: 0;
 }
 
-.markdown-scope .list-item,
-.markdown-lists .list-item {
+.markdown-scope .list-item {
   display: flex;
   align-items: baseline;
   gap: var(--space-2);
@@ -1408,8 +1405,7 @@ svg.lucide {
   min-width: 0;
 }
 
-.markdown-scope .unordered > .list-item::before,
-.markdown-lists .unordered > .list-item::before {
+.markdown-scope .unordered > .list-item::before {
   content: '';
   flex: none;
   width: 5px;
@@ -1420,8 +1416,7 @@ svg.lucide {
   margin-top: calc(0.5lh - 2.5px);
 }
 
-.markdown-scope .ordered > .list-item::before,
-.markdown-lists .ordered > .list-item::before {
+.markdown-scope .ordered > .list-item::before {
   content: attr(data-num);
   flex: none;
   min-width: 1.5rem;
@@ -1431,25 +1426,21 @@ svg.lucide {
   color: var(--ink-faint);
 }
 
-.markdown-scope .list-item.task-item,
-.markdown-lists .list-item.task-item {
+.markdown-scope .list-item.task-item {
   align-items: flex-start;
 }
 
-.markdown-scope .list-item.task-item::before,
-.markdown-lists .list-item.task-item::before {
+.markdown-scope .list-item.task-item::before {
   content: none;
 }
 
-.markdown-scope .task-checkbox,
-.markdown-lists .task-checkbox {
+.markdown-scope .task-checkbox {
   margin: var(--space-1) 0 0 0;
   accent-color: var(--brand);
   cursor: default;
 }
 
-.markdown-scope .item-content,
-.markdown-lists .item-content {
+.markdown-scope .item-content {
   flex: 1;
   min-width: 0;
 }

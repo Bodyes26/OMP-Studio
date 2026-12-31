@@ -249,7 +249,7 @@ describe('Rilettura changed e lettura in volo (PERF-020)', () => {
 		await Promise.all([firstForced, joined]);
 	});
 
-	it('hint di radici diverse nella stessa finestra non si perdono', async () => {
+	it('piu radici nella stessa finestra: overview solo se una firma cambia', async () => {
 		const root = `/dev/radici-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 		const laneRoot = `${root}-worktree`;
 		const project = {
@@ -272,11 +272,12 @@ describe('Rilettura changed e lettura in volo (PERF-020)', () => {
 		const listeners = new Map<string, Array<(event: { detail: unknown }) => void>>();
 		const timers: Array<() => void> = [];
 		let overviewCalls = 0;
+		let reply = snapshot(root, 1);
 		const internals = {
 			transformCallback: () => 1,
 			invoke: (cmd: string) => {
 				if (cmd === 'git_state_snapshot' || cmd === 'git_state_refresh') {
-					return Promise.resolve(snapshot(root, 1));
+					return Promise.resolve(reply);
 				}
 				if (cmd === 'git_branches_overview') {
 					overviewCalls += 1;
@@ -334,10 +335,100 @@ describe('Rilettura changed e lettura in volo (PERF-020)', () => {
 			assert.ok(timers.length > 0, 'giro differito armato');
 			timers.shift()?.();
 			await flush();
-			assert.equal(overviewCalls, 2, 'radici diverse nella finestra: si rilegge');
+			assert.equal(overviewCalls, 1, 'firme invariate: niente overview forzata');
+
+			// Checkout nel worktree: la firma di quella radice cambia, anche se
+			// l'altra radice della stessa finestra e' invariata.
+			reply = snapshot(root, 2, { branch: 'feature' });
+			await gitStateStore.load(laneRoot, { force: true });
+			for (const listener of refresh) {
+				listener({ detail: { projectPath: laneRoot, fresh: true, generation: 2 } });
+				listener({ detail: { projectPath: root, fresh: true, generation: 1 } });
+			}
+			timers.shift()?.();
+			await flush();
+			assert.equal(overviewCalls, 2, 'il checkout non va perso');
 		} finally {
 			projectStore.projects = previousProjects;
 			projectStore.remoteLanes = previousRemoteLanes;
 		}
+	});
+});
+
+describe('Rilascio dei percorsi e avvisi dell agente (PERF-022)', () => {
+	const globals = globalThis as unknown as { window?: unknown };
+	let previousWindow: unknown;
+
+	beforeEach(() => {
+		previousWindow = globals.window;
+	});
+
+	afterEach(() => {
+		globals.window = previousWindow;
+	});
+
+	function fakeWindow(invoke: (cmd: string) => Promise<unknown>) {
+		const timers: Array<() => void> = [];
+		globals.window = {
+			addEventListener() {},
+			removeEventListener() {},
+			dispatchEvent() {},
+			setTimeout: (fn: () => void) => {
+				timers.push(fn);
+				return timers.length;
+			},
+			clearTimeout() {},
+			__TAURI_INTERNALS__: { transformCallback: () => 1, invoke }
+		};
+		return timers;
+	}
+
+	it('una risposta tardiva dopo il rilascio non conserva lo stato ne riaccende il watcher', async () => {
+		const root = `/dev/release-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+		const read = Promise.withResolvers<GitStateSnapshot>();
+		const calls: string[] = [];
+		fakeWindow((cmd) => {
+			calls.push(cmd);
+			if (cmd === 'git_state_snapshot') return read.promise;
+			return Promise.resolve(null);
+		});
+		const pending = gitStateStore.load(root);
+		await gitStateStore.release(root);
+		read.resolve(snapshot(root, 1));
+		await pending;
+		await flush();
+		assert.equal(gitStateStore.snapshotFor(root), null);
+		assert.equal(gitStateStore.isTracked(root), false);
+		assert.equal(calls.filter((cmd) => cmd === 'git_state_watch').length, 0);
+		assert.equal(calls.filter((cmd) => cmd === 'git_state_unwatch').length, 1);
+
+		await gitStateStore.release(root, 'peer-1');
+		assert.equal(calls.filter((cmd) => cmd === 'git_state_unwatch').length, 1, 'niente unwatch per le gemelle');
+	});
+
+	it('l avviso dell agente si appoggia solo a un watcher live, con una lettura non forzata', async () => {
+		const root = `/dev/agente-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+		const degraded = `${root}-b`;
+		const calls: string[] = [];
+		let watching = root;
+		const timers = fakeWindow((cmd) => {
+			calls.push(cmd);
+			if (cmd === 'git_state_watch') return Promise.resolve(watching === root ? 'live' : 'degraded');
+			return Promise.resolve(snapshot(watching, 1));
+		});
+		await gitStateStore.load(root);
+		await flush();
+		watching = degraded;
+		await gitStateStore.load(degraded);
+		await flush();
+
+		assert.equal(gitStateStore.followAgentRefresh(degraded), false, 'albero oltre il tetto: ripiego');
+		assert.equal(gitStateStore.followAgentRefresh(root, 'peer-1'), false, 'gemella: ripiego');
+		calls.length = 0;
+		assert.equal(gitStateStore.followAgentRefresh(root), true);
+		timers.at(-1)?.();
+		await flush();
+		assert.ok(calls.includes('git_state_snapshot'));
+		assert.ok(!calls.includes('git_state_refresh'), 'nessun refresh completo');
 	});
 });

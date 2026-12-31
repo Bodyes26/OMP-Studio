@@ -13,7 +13,8 @@ import {
 import {
 	GIT_FETCH_FOCUS_MIN_INTERVAL_MS,
 	GIT_FETCH_MIN_INTERVAL_MS,
-	gitFetchDuePaths
+	gitFetchDuePaths,
+	sessionIndexDue
 } from '../src/lib/stores/backgroundJobs.svelte.ts';
 
 describe('Background Jobs - Pure Decisions', () => {
@@ -286,6 +287,18 @@ describe('Background Jobs - Pure Decisions', () => {
 			assert.equal(parsed.jobs.gitFetch.enabled, true);
 			assert.equal(parsed.jobs.updateCheck.enabled, false);
 		});
+	});
+});
+
+describe('Cadenza dell\'indice sessioni (PERF-022)', () => {
+	it('riaprire lo storico non riscansiona subito, a finestra nascosta si dirada, il gesto forza', () => {
+		const last = 1_700_000_000_000;
+		assert.equal(sessionIndexDue(last, last + 9_999, 'history'), false);
+		assert.equal(sessionIndexDue(last, last + 10_000, 'history'), true);
+		assert.equal(sessionIndexDue(last, last + 60_000, 'timer'), true);
+		assert.equal(sessionIndexDue(last, last + 299_999, 'hidden'), false);
+		assert.equal(sessionIndexDue(last, last + 300_000, 'hidden'), true);
+		assert.equal(sessionIndexDue(last, last, 'manual'), true);
 	});
 });
 

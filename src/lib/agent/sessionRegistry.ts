@@ -75,6 +75,9 @@ export type SessionFactory<T extends AgentSessionLike> = (config: AgentSessionCo
 
 export class SessionRegistry<T extends AgentSessionLike = AgentSession> {
 	private sessions = new Map<string, T>();
+	// I lettori (tessere, avvisi, sincronizzazioni) condividono la stessa
+	// selezione finche' non cambia l'appartenenza, non a ogni stato del turno.
+	private readonly projectSessions = new Map<string, readonly T[]>();
 	private factory: SessionFactory<T> | null = null;
 	private sessionCreatedListeners = new Set<(session: T) => void>();
 	// La mappa resta non reattiva: `getOrCreate*` viene chiamato anche dentro
@@ -93,6 +96,7 @@ export class SessionRegistry<T extends AgentSessionLike = AgentSession> {
 	});
 
 	private membershipChanged(): void {
+		this.projectSessions.clear();
 		if (!this.notifyMembership || this.membershipQueued) return;
 		this.membershipQueued = true;
 		queueMicrotask(() => {
@@ -235,13 +239,20 @@ export class SessionRegistry<T extends AgentSessionLike = AgentSession> {
 	 * Restituisce tutte le sessioni legate a un determinato progetto:
 	 * ogni corsia e gli eventuali prototipi attivi.
 	 */
-	getSessionsForProject(projectKey: string): T[] {
+	getSessionsForProject(projectKey: string): readonly T[] {
+		this.trackMembership();
 		const needle = projectKey.trim().toLowerCase();
-		return this.getAllSessions().filter(
-			(session) =>
-				session.projectKey.toLowerCase() === needle ||
-				session.sessionKey.toLowerCase().startsWith(`lane:${needle}:`)
-		);
+		const known = this.projectSessions.get(needle);
+		if (known) return known;
+		const prefix = `lane:${needle}:`;
+		const matches: T[] = [];
+		for (const session of this.sessions.values()) {
+			if (session.projectKey.toLowerCase() === needle || session.sessionKey.toLowerCase().startsWith(prefix)) {
+				matches.push(session);
+			}
+		}
+		this.projectSessions.set(needle, matches);
+		return matches;
 	}
 
 	/**

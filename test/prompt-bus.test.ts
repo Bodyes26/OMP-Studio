@@ -507,6 +507,111 @@ describe('PromptBus: Architettura e Resilienza Input Pendenti', () => {
 		});
 	});
 
+	describe('4d. Immagini della bozza fra finestre', () => {
+		const DRAFT_EVENT = 'studio-prompt-draft-updated';
+		type Wire = { draft: { annotations: { images: { data?: string }[] }[] } };
+		const image = (data: string) => ({ type: 'image' as const, data, mimeType: 'image/png' });
+		const draftWith = (note: string, ...data: string[]): AskFormDraft => ({
+			data: { nota: note },
+			annotations: [{ field: 'nota', note: '', images: data.map(image) }],
+			other: {}
+		});
+		const sentData = (wire: Wire) => wire.draft.annotations[0].images.map((item) => item.data);
+		const images = (bus: PromptBus) => bus.getFormDraft('r')?.annotations[0].images;
+
+		async function pair() {
+			const wires: Wire[] = [];
+			let drop = false;
+			const broadcast = async <T,>(event: string, payload: T): Promise<void> => {
+				if (event === DRAFT_EVENT) {
+					wires.push(payload as unknown as Wire);
+					if (drop) return;
+				}
+				await channel.broadcast(event, payload);
+			};
+			const open = async () => {
+				const bus = new PromptBus({ storage, broadcast, listen: channel.listen, autoInit: false });
+				await bus.init();
+				return bus;
+			};
+			const main = await open();
+			const companion = await open();
+			main.registerRequest({ requestId: 'r', projectId: 'p', method: 'form', title: 'M', responder: async () => true });
+			return { main, companion, wires, open, lose: (value: boolean) => { drop = value; } };
+		}
+
+		it('il base64 viaggia una volta sola, in entrambi i versi, e lo storage non lo contiene', async (t) => {
+			t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+			const { main, companion, wires } = await pair();
+
+			main.updateFormDraft('r', draftWith('a', 'AAAA'));
+			t.mock.timers.tick(500);
+			main.updateFormDraft('r', draftWith('b', 'AAAA', 'BBBB'));
+			t.mock.timers.tick(500);
+			companion.updateFormDraft('r', draftWith('c', 'BBBB', 'AAAA'));
+			t.mock.timers.tick(500);
+
+			assert.deepEqual(wires.map(sentData), [['AAAA'], [undefined, 'BBBB'], [undefined, undefined]]);
+			assert.deepEqual(images(main), [image('BBBB'), image('AAAA')]);
+			assert.deepEqual(images(companion), [image('BBBB'), image('AAAA')]);
+			assert.equal(main.getFormDraft('r')?.data.nota, 'c');
+			assert.doesNotMatch(storage.getItem('omp-studio-pending-prompts') ?? '', /AAAA|BBBB/);
+		});
+
+		it('un evento perso fa richiedere la bozza intera', async (t) => {
+			t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+			const { main, companion, wires, lose } = await pair();
+
+			lose(true);
+			main.updateFormDraft('r', draftWith('persa', 'AAAA'));
+			t.mock.timers.tick(500);
+			lose(false);
+			main.updateFormDraft('r', draftWith('dopo', 'AAAA'));
+			// Oltre la diffusione (120 ms), prima del reinvio richiesto.
+			t.mock.timers.tick(150);
+			assert.equal(companion.getFormDraft('r'), undefined, 'una bozza incompleta non si applica');
+			t.mock.timers.tick(500);
+
+			assert.deepEqual(sentData(wires.at(-1)!), ['AAAA']);
+			assert.equal(companion.getFormDraft('r')?.data.nota, 'dopo');
+			assert.deepEqual(images(companion), [image('AAAA')]);
+		});
+
+		it('la finestra aperta o ricaricata dopo riceve le immagini al posto della copia da storage', async (t) => {
+			t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+			const { main, companion, wires, open } = await pair();
+			main.updateFormDraft('r', draftWith('a', 'AAAA'));
+			t.mock.timers.tick(500);
+			companion.destroy();
+
+			const late = await open();
+			assert.deepEqual(images(late), [], 'dallo storage arriva la bozza senza immagini');
+			await channel.broadcast('studio-prompt-sync-request', {});
+			assert.deepEqual(images(late), [image('AAAA')]);
+
+			main.updateFormDraft('r', draftWith('b', 'AAAA'));
+			t.mock.timers.tick(500);
+			assert.deepEqual(sentData(wires.at(-1)!), ['AAAA']);
+			assert.equal(late.getFormDraft('r')?.data.nota, 'b');
+			assert.deepEqual(images(late), [image('AAAA')]);
+		});
+
+		it('dopo l\'invio dalla Companion non restano bozze ne eventi', async (t) => {
+			t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+			const { main, companion, wires } = await pair();
+			main.updateFormDraft('r', draftWith('a', 'AAAA'));
+			t.mock.timers.tick(500);
+			companion.updateFormDraft('r', draftWith('b', 'AAAA'));
+
+			assert.equal(await companion.resolveRequest('r', { action: 'cancel' }), true);
+			t.mock.timers.tick(1000);
+
+			assert.equal(wires.length, 1);
+			assert.equal(main.getFormDraft('r'), undefined);
+			assert.equal(companion.getFormDraft('r'), undefined);
+		});
+	});
+
 	describe('5. Normalizzazione delle risposte utente (normalizePromptAnswer)', () => {
 		it('normalizza formati ad azione esplicita e oggetti primitivi', () => {
 			assert.deepEqual(normalizePromptAnswer({ action: 'select', value: 'Alba' }), {

@@ -1,4 +1,5 @@
-import { invoke, type MachineId } from '#lib/backend/ipc.ts';
+import { invoke, LOCAL_MACHINE, type MachineId } from '#lib/backend/ipc.ts';
+import { perfSample } from '#lib/perf.ts';
 import { pathKey } from '#lib/utils/paths.ts';
 import { projectStore } from './projects.svelte.ts';
 import { gitStateStore, type GitStatusRefreshDetail } from './gitState.svelte.ts';
@@ -61,6 +62,17 @@ class GitDiffStore {
 	/** Lo stato del repository e' gia' stato riletto: si prende quello. */
 	markSharedFresh(projectPath: string, machine?: MachineId): void {
 		this.updatedAt.delete(this.keyOf(projectPath, machine));
+	}
+
+	/** Percorso non piu' usato: niente timer ne' rilettura accodata, che
+	 * riaccenderebbero il watcher appena rilasciato. */
+	release(projectPath: string, machine: MachineId): void {
+		const key = this.keyOf(projectPath, machine);
+		if (!key) return;
+		clearTimeout(this.refreshTimers.get(key));
+		this.refreshTimers.delete(key);
+		this.queuedRefresh.delete(key);
+		this.updatedAt.delete(key);
 	}
 
 	/** Marca obsoleti tutti i progetti tranne quello indicato. */
@@ -146,11 +158,22 @@ export function hasGitChanges(stats: GitDiffStats): boolean {
 	return stats.additions > 0 || stats.deletions > 0;
 }
 
-export function notifyGitStatusRefresh(projectPath?: string): void {
+export function notifyGitStatusRefresh(projectPath?: string, machine?: MachineId, source?: 'agent'): void {
 	if (typeof window === 'undefined') return;
+	if (source === 'agent') {
+		perfSample('git.refresh.agent');
+		// Con il watcher affidabile lo stato arriva gia' da li': niente refresh
+		// completo a ogni edit, write o fine turno.
+		if (projectPath && gitStateStore.followAgentRefresh(projectPath, machine ?? LOCAL_MACHINE)) {
+			perfSample('git.refresh.follow');
+			return;
+		}
+	} else {
+		perfSample('git.refresh.ui');
+	}
 	window.dispatchEvent(
 		new CustomEvent<GitStatusRefreshDetail>('git-status-refresh', {
-			detail: projectPath ? { projectPath } : undefined
+			detail: projectPath ? { projectPath, machine, source } : undefined
 		})
 	);
 }

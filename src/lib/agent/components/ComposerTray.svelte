@@ -272,30 +272,31 @@
 	const panelLinger = new Lingering<DockPanel>();
 
 	// Le Lingering cambiano solo quando il contenuto mostrato cambia davvero:
-	// un evento della sessione che produce un nuovo array uguale non deve
+	// un evento della sessione che produce un nuovo oggetto uguale non deve
 	// riavviare uscite e ridisegnare sotto display:none.
 	function contentKey(value: unknown): string {
 		return value === undefined ? '' : JSON.stringify(value);
 	}
-	let todoKey = '\u0000';
-	let subsKey = '\u0000';
+	// Todo e subagenti no: si confronta il solo riferimento, senza serializzarli a
+	// ogni progresso. Le modifiche sul posto arrivano a video dal proxy di stato,
+	// e le righe a chiave conservano nodi e fuoco quando l'array viene sostituito.
+	let todoValue: TodoPhase[] | undefined;
+	let subsValue: AgentProgress[] | undefined;
 	let askKey = '\u0000';
 	let btwKey = '\u0000';
 	let panelKey = '\u0000';
 	$effect(() => {
 		if (!visible) return;
 		const value = hasTodo ? phases : undefined;
-		const key = contentKey(value);
-		if (key === todoKey) return;
-		todoKey = key;
+		if (value === todoValue) return;
+		todoValue = value;
 		todoLinger.update(value);
 	});
 	$effect(() => {
 		if (!visible) return;
 		const value = hasSubs ? subagents : undefined;
-		const key = contentKey(value);
-		if (key === subsKey) return;
-		subsKey = key;
+		if (value === subsValue) return;
+		subsValue = value;
 		subsLinger.update(value);
 	});
 	$effect(() => {

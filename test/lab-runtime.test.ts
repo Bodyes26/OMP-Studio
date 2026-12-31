@@ -8,7 +8,8 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { hashedBundleName, labFrameSrc, mergeLabFiles, sortedLabFiles } from '../src/lib/lab/labFiles.ts';
+import { hashedBundleName, labFrameSrc, mergeLabFiles, shouldLoadLabFrame, sortedLabFiles } from '../src/lib/lab/labFiles.ts';
+import { CoalescedRounds, createPriorityQueue } from '../src/lib/lab/rounds.ts';
 import { shouldReuseLabRuntime } from '../src/lib/lab/runtimeRegistry.ts';
 import { LabIncrementalCompiler, snapshotSignature } from '../src/lib/lab/compiler.ts';
 import type { LabFile } from '../src/lib/lab/types.ts';
@@ -81,6 +82,70 @@ describe('snapshot incrementale del workspace (PF-L5)', () => {
 		const changed = [file('src/App.tsx', 'unO'), file('src/altro.tsx', 'fermo')];
 		assert.equal(snapshotSignature(before), snapshotSignature(identical));
 		assert.notEqual(snapshotSignature(before), snapshotSignature(changed));
+	});
+});
+
+describe('turni del Laboratorio (PERF-022)', () => {
+	it('i giri superati si uniscono senza perdere percorsi ne\' il lavoro dell\'agente', async () => {
+		const gate = Promise.withResolvers<void>();
+		const runs: Array<{ paths: string[] | undefined; forAgent: boolean }> = [];
+		const rounds = new CoalescedRounds(async (paths, forAgent) => {
+			runs.push({ paths, forAgent });
+			if (runs.length === 1) await gate.promise;
+		});
+		const first = rounds.request(['a'], false);
+		const second = rounds.request(['b'], true);
+		const third = rounds.request(['c', 'b'], false);
+		gate.resolve();
+		await Promise.all([first, second, third]);
+		assert.deepEqual(runs, [
+			{ paths: ['a'], forAgent: false },
+			{ paths: ['b', 'c'], forAgent: true }
+		]);
+	});
+
+	it('uno snapshot completo assorbe i percorsi e un giro fallito non ferma i successivi', async () => {
+		const gate = Promise.withResolvers<void>();
+		const runs: Array<string[] | undefined> = [];
+		const rounds = new CoalescedRounds(async (paths) => {
+			runs.push(paths);
+			if (runs.length === 1) {
+				await gate.promise;
+				throw new Error('rotto');
+			}
+		});
+		const failed = assert.rejects(rounds.request(['a'], false), /rotto/);
+		void rounds.request(['b'], false);
+		void rounds.request(undefined, false);
+		const last = rounds.request(['c'], false);
+		gate.resolve();
+		await failed;
+		await last;
+		assert.deepEqual(runs, [['a'], undefined]);
+	});
+
+	it('il lavoro urgente passa avanti, giudicato al momento della scelta', async () => {
+		const run = createPriorityQueue();
+		const gate = Promise.withResolvers<void>();
+		const order: string[] = [];
+		let watched = 'nessuna';
+		const job = (name: string, wait?: Promise<void>) =>
+			run(async () => {
+				order.push(name);
+				await wait;
+			}, () => watched === name);
+		const all = [job('prima', gate.promise), job('nascosta'), job('visibile')];
+		watched = 'visibile';
+		gate.resolve();
+		await Promise.all(all);
+		assert.deepEqual(order, ['prima', 'visibile', 'nascosta']);
+	});
+
+	it("l'iframe nascosto aspetta solo se ha gia' lo stesso documento e nessuno lo attende", () => {
+		assert.equal(shouldLoadLabFrame(null, 'u', false), true);
+		assert.equal(shouldLoadLabFrame({ url: 'u' }, 'u', false), false);
+		assert.equal(shouldLoadLabFrame({ url: 'u' }, 'u', true), true);
+		assert.equal(shouldLoadLabFrame({ url: 'u' }, 'storica', false), true);
 	});
 });
 

@@ -9,9 +9,23 @@ use protocol::StreamFrame;
 const MAX_QUEUED: usize = 64 * 1024 * 1024;
 /// Tetto dell'attesa di ripresa quando la macchina e' irraggiungibile (S2-02).
 const UNREACHABLE_MAX_DELAY: Duration = Duration::from_secs(30);
+/// Corpo accodato: i frame RPC sono condivisi con la coda di ripresa
+/// dell'hub, i byte del terminale sono gia' posseduti.
+enum Payload {
+    Owned(Vec<u8>),
+    Shared(Arc<String>),
+}
+impl Payload {
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Owned(bytes) => bytes,
+            Self::Shared(frame) => frame.as_bytes(),
+        }
+    }
+}
 struct Packet {
     header: StreamFrame,
-    bytes: Vec<u8>,
+    payload: Payload,
     /// Tipo del frame, solo per quelli che cambiano l'attivita' della corsia.
     kind: Option<&'static str>,
 }
@@ -32,13 +46,13 @@ impl Outbox {
     fn overflow(&self) {
         self.resync.store(true, Ordering::SeqCst);
     }
-    fn queue(&self, header: StreamFrame, kind: Option<&'static str>, size: usize, bytes: impl FnOnce() -> Vec<u8>) -> bool {
+    fn queue(&self, header: StreamFrame, kind: Option<&'static str>, size: usize, payload: impl FnOnce() -> Payload) -> bool {
         if self.bytes.fetch_add(size, Ordering::SeqCst).saturating_add(size) > MAX_QUEUED {
             self.bytes.fetch_sub(size, Ordering::SeqCst);
             self.overflow();
             return false;
         }
-        if self.sender.try_send(Packet { header, bytes: bytes(), kind }).is_err() {
+        if self.sender.try_send(Packet { header, payload: payload(), kind }).is_err() {
             self.bytes.fetch_sub(size, Ordering::SeqCst);
             self.overflow();
             return false;
@@ -46,21 +60,28 @@ impl Outbox {
         true
     }
     fn push(&self, header: StreamFrame, bytes: &[u8]) -> bool {
-        self.queue(header, None, bytes.len(), || bytes.to_vec())
+        self.queue(header, None, bytes.len(), || Payload::Owned(bytes.to_vec()))
     }
-}
-impl FrameSink for Outbox {
-    fn deliver(&mut self, seq: u64, kind: &str, frame: &str) -> bool {
-        let header = match kind {
+    fn frame_header(seq: u64, kind: &str, frame: &str) -> Option<StreamFrame> {
+        Some(match kind {
             "studio_rebind" => {
-                let Ok(value) = serde_json::from_str::<Value>(frame) else { return false; };
-                let Some(id) = value.get("rpcId").and_then(Value::as_u64) else { return false; };
+                let value = serde_json::from_str::<Value>(frame).ok()?;
+                let id = value.get("rpcId").and_then(Value::as_u64)?;
                 StreamFrame::Rebind { id, len: frame.len() }
             }
             "studio_exit" => StreamFrame::Exit { seq, len: frame.len() },
             _ => StreamFrame::Rpc { seq, len: frame.len() },
-        };
-        self.queue(header, activity::watched(kind), frame.len(), || frame.as_bytes().to_vec())
+        })
+    }
+}
+impl FrameSink for Outbox {
+    fn deliver(&mut self, seq: u64, kind: &str, frame: &str) -> bool {
+        let Some(header) = Self::frame_header(seq, kind, frame) else { return false; };
+        self.queue(header, activity::watched(kind), frame.len(), || Payload::Owned(frame.as_bytes().to_vec()))
+    }
+    fn deliver_shared(&mut self, seq: u64, kind: &str, frame: &Arc<String>) -> bool {
+        let Some(header) = Self::frame_header(seq, kind, frame) else { return false; };
+        self.queue(header, activity::watched(kind), frame.len(), || Payload::Shared(frame.clone()))
     }
     fn caught_up(&mut self, seq: u64) -> bool {
         self.push(StreamFrame::Cursor { seq }, &[])
@@ -70,8 +91,11 @@ impl ByteSink for Outbox {
     fn deliver(&mut self, offset: u64, bytes: &[u8]) -> bool {
         self.push(StreamFrame::Bytes { offset, len: bytes.len() }, bytes)
     }
+    fn deliver_owned(&mut self, offset: u64, bytes: Vec<u8>) -> bool {
+        self.queue(StreamFrame::Bytes { offset, len: bytes.len() }, None, bytes.len(), || Payload::Owned(bytes))
+    }
     fn snapshot(&mut self, offset: u64, bytes: Vec<u8>) -> bool {
-        self.queue(StreamFrame::Snapshot { offset, len: bytes.len() }, None, bytes.len(), || bytes)
+        self.queue(StreamFrame::Snapshot { offset, len: bytes.len() }, None, bytes.len(), || Payload::Owned(bytes))
     }
     fn resize(&mut self, cols: u16, rows: u16) -> bool {
         self.push(StreamFrame::Resize { cols, rows }, &[])
@@ -270,16 +294,17 @@ impl Runtime {
             }
             // I delta non hanno `kind`: escono subito senza toccare il JSON.
             // Solo un cambio di stato della corsia pubblica.
+            let bytes = packet.payload.as_bytes();
             if let (Some((project, lane)), Some(kind)) = (lane.as_ref(), packet.kind) {
-                if let Ok(frame) = std::str::from_utf8(&packet.bytes) {
+                if let Ok(frame) = std::str::from_utf8(bytes) {
                     if self.activity.observe(project, lane, kind, frame, epoch_ms()) != activity::FrameEffect::Unchanged {
                         publish_activity(&self.app, &self.activity);
                     }
                 }
             }
             send_json(send, &packet.header).await?;
-            send.write_all(&packet.bytes).await.map_err(|error| error.to_string())?;
-            queued.fetch_sub(packet.bytes.len(), Ordering::SeqCst);
+            send.write_all(bytes).await.map_err(|error| error.to_string())?;
+            queued.fetch_sub(bytes.len(), Ordering::SeqCst);
         }
         trace.done("ok");
         Ok(())
@@ -576,6 +601,19 @@ mod tests {
         // Il contatore non e' stato toccato: il frame e' stato scartato, non
         // accodato.
         assert_eq!(bytes.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_shared_frame_is_queued_without_copy_and_still_counts_against_the_cap() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Packet>(1);
+        let bytes = Arc::new(AtomicUsize::new(0));
+        let resync = Arc::new(AtomicBool::new(false));
+        let mut outbox = Outbox { sender: tx, bytes: bytes.clone(), resync: resync.clone() };
+        let frame = Arc::new("{}".to_string());
+        assert!(outbox.deliver_shared(1, "message_end", &frame));
+        assert_eq!(bytes.load(Ordering::SeqCst), 2);
+        let Ok(Packet { payload: Payload::Shared(queued), .. }) = rx.try_recv() else { panic!("frame copied") };
+        assert!(Arc::ptr_eq(&queued, &frame));
     }
 
     #[test]

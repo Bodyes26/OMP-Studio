@@ -11,6 +11,7 @@ import {
 	hostHistorySignature
 } from '#lib/agent/sessionCopies.ts';
 import { projectStore } from '#lib/stores/projects.svelte.ts';
+import { perfSample } from '#lib/perf.ts';
 import { dropQuotaStoresExcept } from '#lib/stores/quota.svelte.ts';
 import {
 	NO_ACTIVITY,
@@ -343,6 +344,7 @@ class LinkStore {
 	}
 
 	private applyHost(machine: string, received: unknown): void {
+		const start = performance.now();
 		let state: DesktopHostSnapshot;
 		if (isReducedHostSnapshot(received)) {
 			// Versione incompatibile (R-MI-10): arriva solo l'elenco dei progetti.
@@ -373,6 +375,10 @@ class LinkStore {
 		// lettura alla prossima apertura.
 		applyHostSessionsSignature(machine, hostHistorySignature(state));
 		projectStore.syncRemoteProjects(machine, this.status.peers.find((peer) => peer.id === machine)?.name ?? machine, state);
+		perfSample('link.apply_host', performance.now() - start);
+		perfSample('link.host_projects', state.projects.length);
+		perfSample('link.host_lanes', state.lanes.length);
+		perfSample('link.host_tasks', state.tasks.length);
 	}
 
 	/** Toglie l'errore dalla sezione Dispositivi (e' una riga d'esito archiviabile). */

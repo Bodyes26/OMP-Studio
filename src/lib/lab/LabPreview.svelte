@@ -25,7 +25,7 @@
 	import { useProjectBackend } from '#lib/backend/projectScope.ts';
 	import { getOrCreateLabRuntime, type LabLaneRuntime } from './runtime.svelte';
 	import { perfMark } from '#lib/perf.ts';
-	import { labFrameSrc } from './labFiles';
+	import { labFrameSrc, shouldLoadLabFrame } from './labFiles';
 	import type { LabRevision } from './types';
 	import { labVisualNotesFor } from './visualNotesStore.svelte';
 	import { labNoteLabel } from './visualNotesLabels';
@@ -98,6 +98,15 @@
 	let iframeEl = $state<HTMLIFrameElement | null>(null);
 	let viewportMode = $state<'desktop' | 'tablet' | 'mobile'>('desktop');
 
+	// Prima dell'avvio del runtime: la precedenza sul worker vale dal primo giro.
+	$effect(() => {
+		const current = runtime;
+		current.visible = visible;
+		return () => {
+			current.visible = false;
+		};
+	});
+
 	// Ogni pubblicazione ricrea l'iframe: finche' il documento nuovo non emette
 	// `load` resta vuoto, quindi lo nascondiamo sotto il velo di caricamento.
 	let frameLoadedSeq = $state(0);
@@ -115,7 +124,20 @@
 	// ignora), ma e' una navigazione nuova: niente `location.reload()`, che
 	// su un documento di un'altra origine verrebbe rifiutato. Il documento e'
 	// `no-store` e nomina il bundle nuovo con hash.
-	const frameSrc = $derived(runtime.url ? labFrameSrc(runtime.url, runtime.publishSeq) : '');
+	// Nascosta e ad agente fermo la pubblicazione aspetta il ritorno: resta il
+	// documento di prima, col suo stato (PERF-022).
+	let frame = $state.raw<{ url: string; seq: number } | null>(null);
+	const agentActive = $derived(session.isStreaming || session.agentState === 'working');
+	$effect.pre(() => {
+		const url = runtime.url;
+		const seq = runtime.publishSeq;
+		const wanted = visible || runtime.publishedForAgent || agentActive;
+		untrack(() => {
+			if (!url) frame = null;
+			else if (shouldLoadLabFrame(frame, url, wanted)) frame = { url, seq };
+		});
+	});
+	const frameSrc = $derived(frame ? labFrameSrc(frame.url, frame.seq) : '');
 
 	// «Indica e disegna»
 	type InspectMode = 'off' | 'point' | 'area';
@@ -369,7 +391,8 @@
 			if (!data || data.source !== 'lab-preview') return;
 
 			if (data.type === 'runtime_error' && data.error) {
-				runtime.reportRuntimeError(data.error);
+				// Il documento rimasto indietro parla del codice vecchio.
+				if (frame?.seq === runtime.publishSeq) runtime.reportRuntimeError(data.error);
 			} else if (typeof data.type === 'string' && data.type.startsWith('inspect_')) {
 				handleInspectorMessage(data);
 			}
@@ -564,7 +587,7 @@
 
 	// Ogni pubblicazione ricrea l'iframe: l'ispettore nuovo manda `inspect_ready`.
 	$effect(() => {
-		void runtime.publishSeq;
+		void frameSrc;
 		inspectorReady = false;
 		popover = null;
 		captureGeneration += 1;
@@ -1041,7 +1064,7 @@
 						title={m.lab_preview_frame_title()}
 						class="preview-iframe"
 						class:is-loading={frameRendering}
-						onload={() => handleFrameLoad(runtime.publishSeq)}
+						onload={() => handleFrameLoad(frame?.seq ?? 0)}
 					></iframe>
 				{/key}
 			{/if}

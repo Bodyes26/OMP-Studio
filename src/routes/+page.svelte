@@ -2,7 +2,7 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import ProjectScope from '#lib/backend/ProjectScope.svelte';
 	import { attachEditorContext } from '#lib/editor/editorContext.ts';
-	import { perfMark, perfSpan } from '#lib/perf.ts';
+	import { perfLoad, perfMark, perfSpan, startPerfMetrics } from '#lib/perf.ts';
 	import { perfLegacy } from '#lib/perfLegacy.ts';
 	import { promptBus } from '#lib/agent/promptBus.ts';
 	import type TerminalSurface from '#lib/terminal/Terminal.svelte';
@@ -1275,6 +1275,19 @@
 		})
 	);
 
+	onMount(startPerfMetrics);
+	$effect(() => {
+		let lanes = 0;
+		let children = 0;
+		for (const session of sessionRegistry.getAllSessions()) {
+			if (session.isStreaming || session.agentState === 'working') lanes++;
+			for (const child of session.subagents) {
+				if (child.status === 'running' || child.status === 'pending') children++;
+			}
+		}
+		perfLoad(lanes, children);
+	});
+
 	onMount(() => {
 		void notificationManager.init();
 		void freeModelsStore.ensureListening();
@@ -1571,30 +1584,33 @@
 		let quotaBlocked = false;
 		let failed = false;
 		let observationQueued = false;
+		const automationRoot = () => projectStore.projects.find((project) => project.id === session.projectKey)?.canonicalProjectPath ?? session.cwd;
 		session.subscribeSessionEvent((event) => {
 			if (session.scope !== 'lane' || !session.cwd) return;
-			const root = projectStore.projects.find((project) => project.id === session.projectKey)?.canonicalProjectPath ?? session.cwd;
+			// I frammenti di testo non cambiano la quota. Non scandire i
+			// progetti e non accodare un microtask per ogni frammento.
+			if (event.type === 'studio_delta') return;
 			if (event.type === 'agent_start') {
 				ran = true;
 				failed = false;
 			}
 			if (event.type === 'studio_error') {
 				failed = true;
-				void notifyAutomationAgentEvent('agentError', root, event.error);
+				void notifyAutomationAgentEvent('agentError', automationRoot(), event.error);
 			}
 			if (!observationQueued) {
 				observationQueued = true;
 				queueMicrotask(() => {
 					observationQueued = false;
 					const blocked = session.blockedQuotaState !== null;
-					if (blocked && !quotaBlocked) void notifyAutomationAgentEvent('agentQuota', root);
+					if (blocked && !quotaBlocked) void notifyAutomationAgentEvent('agentQuota', automationRoot());
 					quotaBlocked = blocked;
 				});
 			}
 			if (event.type === 'session_settled' && ran) {
 				queueMicrotask(() => {
 					if (session.pendingUi || session.isStreaming || session.backgroundPending) return;
-					if (!failed && !session.blockedQuotaState) void notifyAutomationAgentEvent('agentFinished', root);
+					if (!failed && !session.blockedQuotaState) void notifyAutomationAgentEvent('agentFinished', automationRoot());
 					ran = false;
 				});
 			}
@@ -2685,9 +2701,16 @@
 		const offlineMachines = new Set(
 			linkStore.status.peers.filter((peer) => !peer.online).map((peer) => peer.id)
 		);
+		// Un cambio di stato in una corsia non riallinea tutte le altre
+		// tessere. Svelte smonta gli effetti figli quando cambia l'elenco.
 		for (const p of projectStore.projects) {
-			const activeSession = registeredSessionFor(p);
 			if (p.machineId && offlineMachines.has(p.machineId)) continue;
+			$effect(() => syncProjectSessions(p));
+		}
+	});
+
+	function syncProjectSessions(p: Project) {
+			const activeSession = registeredSessionFor(p);
 			if (p.lane.surface === 'gui' && activeSession) {
 				if (activeSession.exited) {
 					void activeSession.recoverRemoteExit()
@@ -2816,8 +2839,7 @@
 					projectStore.acknowledgeFinished(p.id);
 				}
 			}
-		}
-	});
+	}
 
 	// Risposte rapide arrivate dalla finestra Companion o da scorciatoia esterna
 	$effect(() => {

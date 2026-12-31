@@ -153,6 +153,8 @@ function createDefaultStorage(): PromptBusStorage {
  * 3. Apertura tardiva: la Companion recupera e renderizza lo stato corretto istantaneamente.
  */
 const PROMPT_BUS_DRAFT_EVENT = 'studio-prompt-draft-updated';
+/** Chi non riconosce un riferimento immagine chiede al mittente la bozza intera. */
+const PROMPT_BUS_DRAFT_RESYNC_EVENT = 'studio-prompt-draft-resync';
 /** Raffica di tasti: una sola diffusione dopo la pausa, mai oltre il tetto. */
 const DRAFT_SYNC_DELAY_MS = 120;
 const DRAFT_SYNC_MAX_WAIT_MS = 400;
@@ -165,6 +167,15 @@ export class PromptBus {
 	private requests = new Map<string, PromptRequest>();
 	private resolvingRequests = new Set<string>();
 	private formDrafts = new Map<string, AskFormDraft>();
+	/**
+	 * Immagini dell'ultima bozza scambiata per richiesta (base64 -> riferimento):
+	 * le altre finestre le hanno gia', quindi viaggia solo il riferimento.
+	 */
+	private draftImages = new Map<string, Map<string, string>>();
+	private readonly busId = Math.random().toString(36).slice(2, 10);
+	private imageSequence = 0;
+	/** Bozze rilette dallo storage, quindi senza immagini: la sync le sostituisce. */
+	private restoredDrafts = new Set<string>();
 	/**
 	 * Id chiusi di recente, in ordine di chiusura. Una voce chiusa non si
 	 * ricrea da un `SYNC_RESPONSE` o da un annuncio in ritardo della
@@ -194,6 +205,8 @@ export class PromptBus {
 		request.form = undefined;
 		request.formDraft = undefined;
 		this.formDrafts.delete(request.requestId);
+		this.draftImages.delete(request.requestId);
+		this.restoredDrafts.delete(request.requestId);
 		// Una bozza in attesa per una voce chiusa non parte piu': sarebbe un
 		// replay tardivo sulla risposta o sulla revoca (ASK-009).
 		this.draftBroadcasts.delete(request.requestId);
@@ -289,6 +302,9 @@ export class PromptBus {
 			const uSyncReq = await this.listenFn<unknown>(
 				PROMPT_BUS_EVENTS.SYNC_REQUEST,
 				() => {
+					// La finestra nuova o ricaricata non ha nessuna immagine: la
+					// prossima bozza riparte intera.
+					this.draftImages.clear();
 					this.broadcastSync();
 				}
 			);
@@ -304,13 +320,27 @@ export class PromptBus {
 			if (uSyncRes) this.unlistenBridge.push(uSyncRes);
 
 			// 6. Aggiornamento bozza form interattivo tra finestre
-			const uDraft = await this.listenFn<{ requestId: string; draft: AskFormDraft; owner?: string | null }>(
-				PROMPT_BUS_DRAFT_EVENT,
+			const uDraft = await this.listenFn<{
+				requestId: string;
+				draft: AskFormDraft;
+				owner?: string | null;
+				from?: string;
+			}>(PROMPT_BUS_DRAFT_EVENT, (payload) => {
+				if (payload.from === this.busId) return;
+				this.handleRemoteDraftUpdate(payload.requestId, payload.draft, payload.owner, payload.from);
+			});
+			if (uDraft) this.unlistenBridge.push(uDraft);
+
+			const uDraftResync = await this.listenFn<{ requestId: string; to: string }>(
+				PROMPT_BUS_DRAFT_RESYNC_EVENT,
 				(payload) => {
-					this.handleRemoteDraftUpdate(payload.requestId, payload.draft, payload.owner);
+					if (payload.to !== this.busId || !this.formDrafts.has(payload.requestId)) return;
+					this.draftImages.delete(payload.requestId);
+					this.draftBroadcasts.add(payload.requestId);
+					this.scheduleDraftSync();
 				}
 			);
-			if (uDraft) this.unlistenBridge.push(uDraft);
+			if (uDraftResync) this.unlistenBridge.push(uDraftResync);
 
 			// 7. Richiesta di risoluzione da secondaria (Companion) verso owner
 			const uResolveReq = await this.listenFn<{
@@ -386,6 +416,7 @@ export class PromptBus {
 		this.subscribers.clear();
 		this.pendingAcks.clear();
 		this.resolvingRequests.clear();
+		this.draftImages.clear();
 		this.initialized = false;
 	}
 
@@ -429,6 +460,7 @@ export class PromptBus {
 			if (incomingDraft) {
 				enriched.formDraft = incomingDraft;
 				this.formDrafts.set(requestId, incomingDraft);
+				this.restoredDrafts.delete(requestId);
 			}
 			this.requests.set(requestId, enriched);
 			this.broadcastRegistration(enriched);
@@ -582,6 +614,8 @@ export class PromptBus {
 		if (request?.status !== 'pending' || this.resolvingRequests.has(requestId)) return;
 		this.requests.delete(requestId);
 		this.formDrafts.delete(requestId);
+		this.draftImages.delete(requestId);
+		this.restoredDrafts.delete(requestId);
 		this.draftBroadcasts.delete(requestId);
 		this.cancelDraftTimerIfIdle();
 		this.saveToStorage();
@@ -713,6 +747,7 @@ export class PromptBus {
 		// crea a ogni modifica); il bus la prende in carico senza ricopiarla.
 		// Stato locale immediato; storage e finestre seguono coalescati.
 		this.formDrafts.set(requestId, draft);
+		this.restoredDrafts.delete(requestId);
 		if (req) {
 			req.formDraft = draft;
 		}
@@ -738,9 +773,10 @@ export class PromptBus {
 	private handleRemoteDraftUpdate(
 		requestId: string,
 		draft: AskFormDraft,
-		owner?: string | null
+		owner?: string | null,
+		from?: string
 	): void {
-		if (!requestId || !draft || !isAskFormDraft(draft)) return;
+		if (!requestId || !draft) return;
 		// Una bozza arrivata dopo resolve o cancel non riapre la voce: la
 		// richiesta non esiste piu' e la bozza (fino a ~700 KB con immagini
 		// base64) resterebbe in `formDrafts` per sempre, perche' `closeRequest`
@@ -750,10 +786,89 @@ export class PromptBus {
 		if (req) {
 			if (owner && req.owner && req.owner !== owner) return;
 		}
-		const copied = copyAskFormDraft(draft);
-		if (req) req.formDraft = copied;
-		this.formDrafts.set(requestId, copied);
+		const decoded = this.decodeDraft(requestId, draft);
+		if (decoded === 'missing') {
+			// Un evento perso: la bozza attuale resta intera finche' non arriva quella completa.
+			if (from) void this.broadcastFn(PROMPT_BUS_DRAFT_RESYNC_EVENT, { requestId, to: from });
+			return;
+		}
+		if (!decoded) return;
+		if (req) req.formDraft = decoded;
+		this.formDrafts.set(requestId, decoded);
+		this.restoredDrafts.delete(requestId);
 		this.notifySubscribers();
+	}
+
+	/** Le immagini gia' scambiate partono come solo riferimento, le nuove per intero. */
+	private encodeDraft(requestId: string, draft: AskFormDraft): unknown {
+		if (!draft.annotations.some((annotation) => annotation.images.length > 0)) {
+			this.draftImages.delete(requestId);
+			return draft;
+		}
+		const known = this.draftImages.get(requestId);
+		const next = new Map<string, string>();
+		const annotations = draft.annotations.map((annotation) => ({
+			...annotation,
+			images: annotation.images.map((image) => {
+				// Un doppione nuovo nella stessa bozza porta i dati entrambe le volte.
+				const sent = known?.get(image.data);
+				const ref = sent ?? next.get(image.data) ?? `${this.busId}.${this.imageSequence++}`;
+				next.set(image.data, ref);
+				if (!sent) return { ...image, ref };
+				const { data: _, ...rest } = image;
+				return { ...rest, ref };
+			})
+		}));
+		this.draftImages.set(requestId, next);
+		return { ...draft, annotations };
+	}
+
+	/**
+	 * Ricompone una bozza ricevuta. `null` se malformata, `missing` se cita
+	 * un'immagine mai arrivata. Le immagini gia' note non si rivalidano.
+	 */
+	private decodeDraft(requestId: string, wire: AskFormDraft): AskFormDraft | 'missing' | null {
+		type WireImage = { data?: string; ref?: string };
+		const annotations: unknown = wire.annotations;
+		if (!Array.isArray(annotations)) return null;
+		let byRef: Map<string, string> | undefined;
+		/** Per ogni immagine, in ordine: base64 e riferimento da rimettere dopo la validazione. */
+		const images: Array<{ data?: string; ref?: string }> = [];
+		let missing = false;
+		const checked = annotations.map((annotation) => {
+			if (!Array.isArray(annotation?.images)) return annotation;
+			return {
+				...annotation,
+				images: annotation.images.map((image: WireImage) => {
+					if (typeof image?.ref !== 'string' || image.data !== undefined) {
+						images.push({ data: image?.data, ref: image?.ref });
+						return image;
+					}
+					byRef ??= new Map(Array.from(this.draftImages.get(requestId) ?? [], ([data, ref]) => [ref, data]));
+					const data = byRef.get(image.ref);
+					if (data === undefined) missing = true;
+					images.push({ data, ref: image.ref });
+					return { ...image, data: 'AA==' };
+				})
+			};
+		});
+		const slim = { ...wire, annotations: checked };
+		if (!isAskFormDraft(slim)) return null;
+		if (missing) return 'missing';
+		const draft = copyAskFormDraft(slim);
+		const next = new Map<string, string>();
+		let index = 0;
+		for (const annotation of draft.annotations) {
+			for (const image of annotation.images as Array<WireImage & { data: string }>) {
+				const { data, ref } = images[index++];
+				image.data = data!;
+				delete image.ref;
+				if (typeof ref === 'string') next.set(data!, ref);
+			}
+		}
+		if (next.size > 0) this.draftImages.set(requestId, next);
+		else this.draftImages.delete(requestId);
+		return draft;
 	}
 
 	clearPendings(projectId?: string): void {
@@ -904,6 +1019,7 @@ export class PromptBus {
 				this.formDrafts.set(serialized.requestId, incomingDraft);
 			}
 			this.requests.set(serialized.requestId, enriched);
+			if (incomingDraft) this.restoredDrafts.delete(serialized.requestId);
 			this.notifySubscribers();
 			return;
 		}
@@ -1067,6 +1183,15 @@ export class PromptBus {
 			} else if (existing.status === 'pending') {
 				let updated: PromptRequest = { ...existing };
 				let itemChanged = false;
+				// La copia riletta dallo storage non ha immagini: vale quella viva.
+				if (this.restoredDrafts.delete(item.requestId)) {
+					if (item.form) updated.form = item.form;
+					if (incomingDraft) {
+						updated.formDraft = incomingDraft;
+						this.formDrafts.set(item.requestId, incomingDraft);
+					}
+					itemChanged = Boolean(item.form || incomingDraft);
+				}
 				const storedDraft = this.formDrafts.get(item.requestId);
 				if (item.questions && (!existing.questions || existing.questions.length === 0)) {
 					updated = {
@@ -1137,8 +1262,9 @@ export class PromptBus {
 			if (!draft) continue;
 			void this.broadcastFn(PROMPT_BUS_DRAFT_EVENT, {
 				requestId,
-				draft,
-				owner: req?.owner ?? null
+				draft: this.encodeDraft(requestId, draft),
+				owner: req?.owner ?? null,
+				from: this.busId
 			});
 		}
 		if (this.draftStorageDirty) this.saveToStorage();
@@ -1207,6 +1333,7 @@ export class PromptBus {
 						status: 'pending'
 					};
 					this.requests.set(item.requestId, req);
+					this.restoredDrafts.add(item.requestId);
 					if (restoredDraft) {
 						this.formDrafts.set(item.requestId, restoredDraft);
 					}

@@ -13,6 +13,7 @@ import { invoke, listen, LOCAL_MACHINE, supportsGitState, type MachineId } from 
 import { pathKey } from '#lib/utils/paths.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
 import { perfLegacy } from '#lib/perfLegacy.ts';
+import { perfSample } from '#lib/perf.ts';
 import { projectStore } from './projects.svelte.ts';
 import { gitStateKey, WatchBackoff } from './gitPoll.ts';
 
@@ -127,6 +128,8 @@ export interface GitStateReadOptions {
  */
 export interface GitStatusRefreshDetail {
 	projectPath?: string;
+	/** `agent`: richiesta nata da una scrittura o da un fine turno dell'agente. */
+	source?: 'agent';
 	/** Macchina che ha prodotto il cambiamento: stesso percorso su due copie
 	 * sono due stati diversi (R-MI-45). */
 	machine?: string;
@@ -155,6 +158,9 @@ const EVENT_MIN_INTERVAL_MS = 1_200;
 /** Richieste forzate nate dallo stesso gesto (il ritorno a fuoco avvisa barra,
  * albero e pannello insieme): la lettura appena partita vale per tutte. */
 const JOIN_MS = 30;
+/** Attesa dopo un avviso dell'agente: oltre il debounce del watcher (200 ms),
+ * cosi' la lettura di conferma vede l'ultima scrittura. */
+const AGENT_SETTLE_MS = 400;
 
 interface Target {
 	path: string;
@@ -174,6 +180,9 @@ class GitStateStore {
 	 * non si rilegge piu' spesso di `EVENT_MIN_INTERVAL_MS` (P2-12). */
 	private lastEventLoad = new Map<string, number>();
 	private eventTimers = new Map<string, number>();
+	private agentTimers = new Map<string, number>();
+	/** Watcher confermato `live` dal backend: solo di questi ci si fida. */
+	private live = new Set<string>();
 	private updatedAt = new Map<string, number>();
 	private pending = new Map<string, Promise<GitStateSnapshot | null>>();
 	/** La lettura in volo e' forzata? Una forzata non si aggancia a una normale. */
@@ -246,7 +255,15 @@ class GitStateStore {
 		this.watched.add(key);
 		try {
 			const health = await invoke<GitWatchHealth | null>('git_state_watch', { projectPath }, { machine });
+			// Rilasciato mentre il watcher si accendeva: l'unwatch puo' essere
+			// arrivato prima, quindi si spegne di nuovo.
+			if (!this.targets.has(key)) {
+				await this.unwatchBackend(projectPath, machine);
+				return;
+			}
 			this.watchBackoff.succeeded(key);
+			if (health === 'live') this.live.add(key);
+			else this.live.delete(key);
 			if (health === 'degraded') this.degraded.add(key);
 			else this.degraded.delete(key);
 		} catch {
@@ -288,6 +305,7 @@ class GitStateStore {
 		// Solo fusione di chiamanti ravvicinati: chi ha bisogno di un dato
 		// fresco (sicurezza, fuoco, gesto) passa `force` e rilegge davvero.
 		if (!force && !options.changed && Date.now() - (this.updatedAt.get(key) ?? 0) < COALESCE_MS) {
+			perfSample('git.state.hit');
 			return Promise.resolve(this.snapshots[key] ?? null);
 		}
 
@@ -327,12 +345,16 @@ class GitStateStore {
 		else this.pendingForce.delete(key);
 		// `force` va fino al backend: `git_state_refresh` alza la generazione
 		// prima di leggere, cosi' nessuna cache la intercetta (P0-1).
+		perfSample(force ? 'git.state.force' : 'git.state.read');
 		const request = invoke<GitStateSnapshot>(
 			force ? 'git_state_refresh' : 'git_state_snapshot',
 			{ projectPath },
 			{ machine, background: options.background === true }
 		)
 			.then((snapshot) => {
+				// Risposta tardiva di un percorso rilasciato: non si conserva e
+				// non si riaccende il watcher.
+				if (!this.targets.has(key)) return snapshot;
 				this.snapshots[key] = snapshot;
 				this.updatedAt.set(key, Date.now());
 				void this.watch(projectPath, machine);
@@ -389,6 +411,7 @@ class GitStateStore {
 			const changed = this.compareFingerprint(key, report.fingerprint);
 			// Il watcher si e' fermato: la prossima lettura lo riarma.
 			if (report.watcher === 'dead') this.watched.delete(key);
+			if (report.watcher !== 'live') this.live.delete(key);
 			if (report.watcher === 'degraded') this.degraded.add(key);
 			// Senza watcher vivo l'impronta non copre l'albero di lavoro.
 			return changed || report.watcher !== 'live';
@@ -419,19 +442,65 @@ class GitStateStore {
 
 	private fingerprints = new Map<string, string | null>();
 
-	/** Spegne il watcher di un progetto chiuso o di una corsia rimossa (P2-9). */
-	async unwatch(projectPath: string, machine: MachineId = LOCAL_MACHINE): Promise<void> {
-		if (machine !== LOCAL_MACHINE) return;
+	/**
+	 * Un percorso non serve piu' a nessun progetto o corsia aperta (P2-9):
+	 * si fermano timer e letture accodate e, in locale, il watcher. Il chiamante
+	 * garantisce che il percorso non e' condiviso con altri. Lo snapshot resta
+	 * per non far lampeggiare chi lo mostra ancora; la prossima lettura rilegge.
+	 */
+	async release(projectPath: string, machine: MachineId = LOCAL_MACHINE): Promise<void> {
+		if (!pathKey(projectPath)) return;
 		const key = this.keyOf(projectPath, machine);
+		this.targets.delete(key);
+		clearTimeout(this.eventTimers.get(key));
+		this.eventTimers.delete(key);
+		clearTimeout(this.agentTimers.get(key));
+		this.agentTimers.delete(key);
+		const queued = this.queued.get(key);
+		if (queued) {
+			this.queued.delete(key);
+			queued.resolve(this.snapshots[key] ?? null);
+		}
+		this.lastEventLoad.delete(key);
+		this.updatedAt.delete(key);
+		this.fingerprints.delete(key);
 		this.watched.delete(key);
+		this.live.delete(key);
 		this.degraded.delete(key);
 		this.watchBackoff.succeeded(key);
-		this.updatedAt.delete(key);
+		// Il watcher di una gemella vive sulla sua macchina: non si tocca.
+		if (machine === LOCAL_MACHINE) await this.unwatchBackend(projectPath, machine);
+	}
+
+	private async unwatchBackend(projectPath: string, machine: MachineId): Promise<void> {
 		try {
 			await invoke('git_state_unwatch', { projectPath }, { machine });
 		} catch {
 			// Nessun watcher da spegnere: niente da fare.
 		}
+	}
+
+	/**
+	 * Avviso dell'agente su un percorso coperto da un watcher affidabile: niente
+	 * refresh completo, solo una lettura non forzata (cache del backend se la
+	 * generazione non e' cambiata) che poi annuncia lo stato come `fresh`.
+	 * `false`: il chiamante deve usare il refresh completo di ripiego.
+	 */
+	followAgentRefresh(projectPath: string, machine: MachineId = LOCAL_MACHINE): boolean {
+		if (typeof window === 'undefined' || machine !== LOCAL_MACHINE || perfLegacy('gitWatch')) return false;
+		if (!pathKey(projectPath)) return false;
+		const key = this.keyOf(projectPath, machine);
+		const target = this.targets.get(key);
+		if (!target || !this.live.has(key) || this.degraded.has(key)) return false;
+		clearTimeout(this.agentTimers.get(key));
+		this.agentTimers.set(
+			key,
+			window.setTimeout(() => {
+				this.agentTimers.delete(key);
+				this.scheduleEventLoad(key, target, machine, target.path);
+			}, AGENT_SETTLE_MS)
+		);
+		return true;
 	}
 
 	private startListeners(): void {
@@ -440,7 +509,7 @@ class GitStateStore {
 		void listen<GitStateEvent>('git://state', (event) => this.onStateEvent(event.payload));
 		window.addEventListener('git-status-refresh', (event) => {
 			const detail = (event as CustomEvent<GitStatusRefreshDetail>).detail;
-			if (!detail?.fresh) this.markStale(detail?.projectPath);
+			if (!detail?.fresh) this.markStale(detail?.projectPath, detail?.machine);
 		});
 		this.syncRemoteListeners();
 	}
@@ -500,10 +569,15 @@ class GitStateStore {
 		const wait = Math.max(0, EVENT_MIN_INTERVAL_MS - (now - last));
 		const reload = () => {
 			this.eventTimers.delete(key);
-			this.lastEventLoad.set(key, Date.now());
+			const asked = Date.now();
+			this.lastEventLoad.set(key, asked);
+			perfSample('git.refresh.watcher');
 			void this.load(target.path, { machine, changed: true }).then((snapshot) => {
-				if (typeof window === 'undefined') return;
-				const fresh = snapshot !== null && gitSnapshotCoversGeneration(snapshot, eventGeneration);
+				if (typeof window === 'undefined' || !this.targets.has(key)) return;
+				// Una lettura fallita restituisce lo snapshot vecchio: non fa fede.
+				const fresh = snapshot !== null &&
+					(this.updatedAt.get(key) ?? 0) >= asked &&
+					gitSnapshotCoversGeneration(snapshot, eventGeneration);
 				window.dispatchEvent(
 					new CustomEvent<GitStatusRefreshDetail>('git-status-refresh', {
 						detail: {

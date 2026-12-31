@@ -19,7 +19,7 @@ use std::fmt;
 use std::io::{BufRead, BufReader, Write};
 use std::marker::PhantomData;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -55,6 +55,10 @@ const DELTA_WINDOW: Duration = Duration::from_millis(16);
 /// finestra (200 ms, sotto il tetto di 250 ms chiesto dal piano) anche se omp
 /// tace.
 const PROGRESS_WINDOW: Duration = Duration::from_millis(200);
+
+/// Cadenza della riga di traffico di una sessione in `perf-trace.log`. Si
+/// valuta sulle righe lette da omp: una sessione muta non scrive nulla.
+const TRAFFIC_WINDOW: Duration = Duration::from_secs(30);
 
 /// Righe di stderr conservate per la diagnostica di crash. Un avvio fallito
 /// (binario mancante, provider non autenticato, estensione rotta) altrimenti
@@ -1373,6 +1377,8 @@ struct PendingProgress {
 struct ProgressState {
     pending: Vec<PendingProgress>,
     closed: bool,
+    /// Istantanee sostituite prima di uscire.
+    merged: u64,
 }
 
 /// Accorpa gli aggiornamenti di progresso per chiave (S1-rpc-07).
@@ -1394,6 +1400,8 @@ pub(super) struct ProgressCoalescer {
     gate: Mutex<()>,
     state: Mutex<ProgressState>,
     wake: parking_lot::Condvar,
+    /// Delta assorbiti in un frame gia' in attesa.
+    merged_deltas: AtomicU64,
 }
 
 impl ProgressCoalescer {
@@ -1403,7 +1411,16 @@ impl ProgressCoalescer {
             gate: Mutex::new(()),
             state: Mutex::new(ProgressState::default()),
             wake: parking_lot::Condvar::new(),
+            merged_deltas: AtomicU64::new(0),
         })
+    }
+
+    /// I delta del messaggio e le istantanee di progresso riguardano oggetti
+    /// diversi: un delta non svuota la coda, o la finestra di 200 ms si
+    /// ridurrebbe ai 16 ms dei delta. Lo pubblica solo il lettore, lo stesso
+    /// thread che poi chiama `close`.
+    fn publish_delta(&self, buffer: DeltaBuffer) {
+        self.hub.publish("studio_delta", buffer.into_frame());
     }
 
     /// Inoltra subito un frame, dopo aver spedito gli aggiornamenti che lo
@@ -1437,6 +1454,7 @@ impl ProgressCoalescer {
         if let Some(entry) = state.pending.iter_mut().find(|entry| entry.key == key) {
             entry.label = label.to_string();
             entry.frame = frame;
+            state.merged += 1;
         } else {
             state.pending.push(PendingProgress {
                 key,
@@ -1534,6 +1552,64 @@ fn progress_key(peek: &FramePeek<'_>) -> Option<String> {
     }
 }
 
+/// Vero se l'istantanea porta un segnale che la successiva potrebbe non
+/// ripetere: un retry in corso o fallito (FREE-015 lo osserva solo sui frame
+/// pubblicati) o la fine di un subagente (VSUB-024) o di un job in background.
+/// Quei frame escono subito. Il frame comune si ferma al controllo a
+/// sottostringa; il parse mirato serve solo a distinguere lo stato
+/// dell'oggetto da quello di una voce annidata (un todo completato).
+fn carries_signal(line: &str) -> bool {
+    #[derive(Deserialize)]
+    struct State {
+        status: Option<String>,
+        state: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct Payload {
+        status: Option<String>,
+        progress: Option<State>,
+    }
+    #[derive(Deserialize)]
+    struct Details {
+        #[serde(rename = "async")]
+        job: Option<State>,
+    }
+    #[derive(Deserialize)]
+    struct PartialResult {
+        details: Option<Details>,
+    }
+    #[derive(Deserialize)]
+    struct Snapshot {
+        payload: Option<Payload>,
+        #[serde(rename = "partialResult")]
+        partial_result: Option<PartialResult>,
+    }
+
+    if line.contains("\"retryState\"") || line.contains("\"retryFailure\"") {
+        return true;
+    }
+    if !["\"completed\"", "\"failed\"", "\"aborted\""].iter().any(|state| line.contains(state))
+        || !(line.contains("\"subagent_progress\"") || line.contains("\"async\""))
+    {
+        return false;
+    }
+    let Ok(snapshot) = serde_json::from_str::<Snapshot>(line) else {
+        return false;
+    };
+    let terminal = |state: Option<&str>| matches!(state, Some("completed" | "failed" | "aborted"));
+    snapshot.payload.is_some_and(|payload| {
+        terminal(payload.status.as_deref())
+            || terminal(payload.progress.and_then(|progress| progress.status).as_deref())
+    }) || terminal(
+        snapshot
+            .partial_result
+            .and_then(|result| result.details)
+            .and_then(|details| details.job)
+            .and_then(|job| job.state)
+            .as_deref(),
+    )
+}
+
 /// Legge stdout riga per riga. Le righe arrivano fino a 1 MiB, quindi
 /// `read_until` su un `Vec` che si ridimensiona, non `lines()` con il buffer
 /// di default.
@@ -1600,8 +1676,13 @@ fn reader_loop(args: ReaderLoopArgs) {
     // che li svuoti allo scadere: omp puo' tacerne uno per minuti.
     let progress = ProgressCoalescer::new(hub.clone());
     spawn_progress_flusher(progress.clone());
+    let mut traffic_at = Instant::now();
 
     loop {
+        if traffic_at.elapsed() >= TRAFFIC_WINDOW {
+            traffic_at = Instant::now();
+            record_traffic(rpc_id, "periodic", &stats, &progress);
+        }
         raw.clear();
         match reader.read_until(b'\n', &mut raw) {
             Ok(0) => break,
@@ -1672,7 +1753,7 @@ fn reader_loop(args: ReaderLoopArgs) {
     }
 
     if let Some(buffer) = pending_delta.take() {
-        progress.publish("studio_delta", buffer.into_frame());
+        progress.publish_delta(buffer);
     }
     // Il flusher esce: gli ultimi aggiornamenti accorpati escono comunque
     // prima del frame che racconta la fine.
@@ -1725,6 +1806,24 @@ fn reader_loop(args: ReaderLoopArgs) {
             "stderr": tail,
         })
         .to_string(),
+    );
+    record_traffic(rpc_id, "final", &stats, &progress);
+}
+
+/// Riga `rpc` di `perf-trace.log`: conteggi cumulativi dall'avvio della
+/// sessione, senza contenuti.
+fn record_traffic(rpc_id: u64, phase: &str, stats: &RpcStats, progress: &ProgressCoalescer) {
+    let (in_lines, in_bytes) = stats.stdout_totals();
+    let out = progress.hub.traffic();
+    let delta_merged = progress.merged_deltas.load(Ordering::Relaxed);
+    let progress_merged = progress.state.lock().merged;
+    crate::perf_trace::record(
+        "rpc",
+        &format!(
+            "traffic session={rpc_id} phase={phase} in_lines={in_lines} in_bytes={in_bytes} frames={} bytes={} sent={} sent_bytes={} delta_merged={delta_merged} progress_merged={progress_merged}",
+            out.frames, out.bytes, out.sent, out.sent_bytes,
+        ),
+        Duration::ZERO,
     );
 }
 
@@ -1963,10 +2062,11 @@ fn dispatch(
                 match pending_delta {
                     Some(buffer) if buffer.kind == kind && buffer.content_index == index => {
                         buffer.text.push_str(delta);
+                        progress.merged_deltas.fetch_add(1, Ordering::Relaxed);
                     }
                     _ => {
                         if let Some(buffer) = pending_delta.take() {
-                            progress.publish("studio_delta", buffer.into_frame());
+                            progress.publish_delta(buffer);
                         }
                         *pending_delta = Some(DeltaBuffer {
                             kind,
@@ -1984,7 +2084,7 @@ fn dispatch(
                     .is_some_and(|buffer| buffer.since.elapsed() >= DELTA_WINDOW)
                 {
                     let buffer = pending_delta.take().expect("appena verificato");
-                    progress.publish("studio_delta", buffer.into_frame());
+                    progress.publish_delta(buffer);
                 }
                 return;
             }
@@ -1993,11 +2093,22 @@ fn dispatch(
 
     // Qualsiasi frame che non sia un delta e' un punto di riallineamento:
     // i delta accumulati vanno spediti prima, o arriverebbero dopo il
-    // `*_end` che li rende autorevoli.
-    if line.contains("\"command\":\"abort\"") {
+    // `*_end` che li rende autorevoli. Fanno eccezione le istantanee
+    // accorpabili, indipendenti dal messaggio: lasciano crescere il delta e lo
+    // fanno uscire solo a finestra scaduta (non c'e' un timer per i delta).
+    let coalesce_key = peek.as_ref().and_then(progress_key);
+    if coalesce_key.is_some() {
+        if pending_delta
+            .as_ref()
+            .is_some_and(|buffer| buffer.since.elapsed() >= DELTA_WINDOW)
+        {
+            let buffer = pending_delta.take().expect("appena verificato");
+            progress.publish_delta(buffer);
+        }
+    } else if line.contains("\"command\":\"abort\"") {
         *pending_delta = None;
     } else if let Some(buffer) = pending_delta.take() {
-        progress.publish("studio_delta", buffer.into_frame());
+        progress.publish_delta(buffer);
     }
 
     if let Some(peek) = &peek {
@@ -2080,7 +2191,7 @@ fn dispatch(
     };
     // Aggiornamenti di progresso: l'ultimo per chiave vince entro
     // `PROGRESS_WINDOW`. Senza chiave (payload inatteso) passano subito.
-    if let Some(key) = peek.as_ref().and_then(progress_key) {
+    if let Some(key) = coalesce_key.filter(|_| !carries_signal(line)) {
         progress.push(key, &label, frame);
     } else {
         progress.publish(&label, frame);
@@ -4679,6 +4790,67 @@ mod tests {
         assert_eq!(second["partialResult"]["content"][0]["text"], 1, "call_b conserva la sua istantanea");
         let third: serde_json::Value = serde_json::from_str(&frames[2]).unwrap();
         assert_eq!(third["type"], "tool_execution_end", "il frame terminale arriva per ultimo");
+    }
+
+    /// Delta e istantanee sono indipendenti: ne' l'uno ne' l'altro anticipa
+    /// l'uscita dell'altro, ma un frame terminale li fa uscire entrambi prima.
+    #[test]
+    fn delta_e_progressi_non_si_svuotano_a_vicenda_e_il_frame_terminale_li_precede() {
+        let (progress, received) = progresso_di_prova();
+        let stdin = Arc::new(Mutex::new(None));
+        let protocol = Arc::new(AtomicU8::new(2));
+        let session = Arc::new(Mutex::new(None));
+        let mut pending = None;
+        let mut feed = |line: &str| dispatch(line, &progress, &stdin, &protocol, &mut pending, &session);
+        let update = |value: u32| format!(r#"{{"type":"tool_execution_update","toolCallId":"a","value":{value}}}"#);
+        let delta = |text: &str| format!(
+            r#"{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","contentIndex":0,"delta":"{text}"}}}}"#
+        );
+
+        feed(&update(1));
+        feed(&delta("ci"));
+        feed(&delta("ao"));
+        feed(&update(2));
+        feed(r#"{"type":"message_end"}"#);
+
+        let frames = received.lock().clone();
+        assert_eq!(frames.len(), 3, "{frames:?}");
+        assert!(frames[0].contains(r#""delta":"ciao""#));
+        assert_eq!(frames[1], update(2));
+        assert_eq!(frames[2], r#"{"type":"message_end"}"#);
+        assert_eq!(progress.merged_deltas.load(Ordering::Relaxed), 1);
+        assert_eq!(progress.state.lock().merged, 1);
+    }
+
+    /// Un retry o una fine non possono essere sostituiti dall'istantanea dopo;
+    /// uno stato annidato (un todo completato) non toglie l'accorpamento.
+    #[test]
+    fn retry_e_stati_terminali_escono_subito_e_gli_stati_annidati_no() {
+        let (progress, received) = progresso_di_prova();
+        let stdin = Arc::new(Mutex::new(None));
+        let protocol = Arc::new(AtomicU8::new(2));
+        let session = Arc::new(Mutex::new(None));
+        let mut pending = None;
+        let mut feed = |line: &str| dispatch(line, &progress, &stdin, &protocol, &mut pending, &session);
+        let subagent = |progress: &str| format!(
+            r#"{{"type":"subagent_progress","payload":{{"id":"s1","progress":{progress}}}}}"#
+        );
+
+        feed(&subagent(r#"{"status":"running","todos":[{"status":"completed"}]}"#));
+        assert!(received.lock().is_empty(), "uno stato annidato si accorpa");
+
+        let signals = [
+            subagent(r#"{"status":"running","retryState":{"attempt":1}}"#),
+            subagent(r#"{"status":"failed","retryFailure":{"attempt":5}}"#),
+            subagent(r#"{"status":"aborted"}"#),
+            r#"{"type":"tool_execution_update","toolCallId":"b","partialResult":{"details":{"async":{"state":"completed"}}}}"#.to_string(),
+        ];
+        for signal in &signals {
+            feed(signal);
+            assert_eq!(received.lock().last(), Some(signal));
+        }
+        // L'istantanea in attesa esce prima del primo segnale, non dopo.
+        assert_eq!(received.lock().len(), signals.len() + 1);
     }
 
     /// Il timer deve svuotare la coda anche se omp tace dopo un aggiornamento.

@@ -13,7 +13,6 @@
 	import type { AssistantEntry, Block } from '../session.svelte';
 	import Markdown from './Markdown.svelte';
 	import MarkdownInline from './MarkdownInline.svelte';
-	import CodeBlock from './CodeBlock.svelte';
 	import ThinkingBlock from './ThinkingBlock.svelte';
 	import { RevealScheduler } from '../revealScheduler.svelte';
 	import RowBoundary from './RowBoundary.svelte';
@@ -68,6 +67,8 @@
 	let parseInterval = STREAM_PARSE_INTERVAL_MS;
 	let throttledText = $state('');
 	let throttledTokens = $state<Token[] | null>(null);
+	/** Blocco a cui appartengono testo e token in streaming. */
+	let throttledKey = $state('');
 	let lastParseTime = 0;
 	let throttleTimer: number | null = null;
 	// Un lessicatore incrementale per blocco in streaming: a ogni tick si
@@ -138,58 +139,47 @@
 	type RevealSegment =
 		| {
 				kind: 'list';
-				key: number;
 				ordered: boolean;
 				start: number;
 				items: Array<{ block: RevealBlock; meta: RevealListMeta }>;
 		  }
-		| { kind: 'block'; key: string; block: RevealBlock };
+		| { kind: 'text'; block: RevealBlock }
+		| { kind: 'atom'; unit: number };
 
 	/**
-	 * Ricompone le liste della rivelazione con lo stesso markup del Markdown
-	 * assestato: `parseReveal` appiattisce le voci in blocchi separati, qui si
-	 * risale al token della lista per conoscere ordine, numerazione, checkbox e
-	 * raggruppamento (D087).
+	 * Lega ogni token del Markdown alle unita' della rivelazione: `parseReveal`
+	 * appiattisce le voci di lista in blocchi separati, qui si risale al token
+	 * per conoscere ordine, numerazione, checkbox e raggruppamento (D087).
 	 */
-	const revealSegments = $derived.by<RevealSegment[]>(() => {
+	const revealSegments = $derived.by<Array<RevealSegment | undefined>>(() => {
 		const parsed = scheduler.parsed;
 		if (!parsed) return [];
 		const tokens = revealParsedTokens ?? lexMarkdown(revealParsedText);
-		const metas = new Map<number, RevealListMeta>();
+		const segments: Array<RevealSegment | undefined> = [];
 		let blockIndex = 0;
-		let groupId = 0;
-		for (const token of tokens) {
-			if (blockIndex >= parsed.blocks.length) break;
+		for (let t = 0; t < tokens.length && blockIndex < parsed.blocks.length; t++) {
+			const token = tokens[t];
 			if (token.type === 'space') continue;
 			if (token.type === 'list') {
 				const ordered = Boolean(token.ordered);
 				const start = typeof token.start === 'number' ? token.start : 1;
-				const group = groupId++;
+				const items: Array<{ block: RevealBlock; meta: RevealListMeta }> = [];
 				token.items.forEach((item: Tokens.ListItem, index: number) => {
 					if (blockIndex >= parsed.blocks.length) return;
 					if (splitSentences(item.text).length === 0) return;
-					const block = parsed.blocks[blockIndex];
-					if (block && (block.kind === 'li' || block.kind === 'oli')) {
-						metas.set(blockIndex, {
-							group,
-							ordered,
-							start,
-							index,
-							task: Boolean(item.task),
-							checked: Boolean(item.checked)
-						});
-					}
-					blockIndex++;
+					items.push({
+						block: parsed.blocks[blockIndex++],
+						meta: { index, task: Boolean(item.task), checked: Boolean(item.checked) }
+					});
 				});
+				segments[t] = { kind: 'list', ordered, start, items };
 				continue;
 			}
 			if (token.type === 'paragraph' || token.type === 'heading') {
 				const text = 'text' in token && typeof token.text === 'string' ? token.text : '';
-				if (splitSentences(text).length > 0) blockIndex++;
-				continue;
-			}
-			if (token.type === 'code' || token.type === 'blockquote' || token.type === 'table') {
-				blockIndex++;
+				if (splitSentences(text).length > 0) {
+					segments[t] = { kind: 'text', block: parsed.blocks[blockIndex++] };
+				}
 				continue;
 			}
 			const text =
@@ -198,38 +188,62 @@
 					: 'raw' in token && typeof token.raw === 'string'
 						? token.raw
 						: '';
-			if (text) blockIndex++;
-		}
-		const segments: RevealSegment[] = [];
-		for (let index = 0; index < parsed.blocks.length; index++) {
-			const block = parsed.blocks[index];
-			const meta = metas.get(index);
-			if (meta) {
-				const last = segments[segments.length - 1];
-				if (last?.kind === 'list' && last.key === meta.group) {
-					last.items.push({ block, meta });
-				} else {
-					segments.push({
-						kind: 'list',
-						key: meta.group,
-						ordered: meta.ordered,
-						start: meta.start,
-						items: [{ block, meta }]
-					});
-				}
-			} else {
-				segments.push({ kind: 'block', key: `b-${index}`, block });
+			if (token.type === 'code' || token.type === 'blockquote' || token.type === 'table' || text) {
+				segments[t] = { kind: 'atom', unit: parsed.blocks[blockIndex++].units[0].index };
 			}
 		}
 		return segments;
 	});
 
+	/** Ultimi token mostrati per blocco: a chat nascosta la vista resta questa. */
+	const views: Array<{ text: string; tokens: Token[] } | undefined> = [];
+	/** Blocchi rivelati dal vivo: tengono i contenitori anche dopo l'assestamento. */
+	const revealSlots: Array<((token: Token, index: number) => 'hidden' | 'pending' | 'wrap' | 'lift' | undefined) | undefined> = [];
+	const lifted = new Set<string>();
+
+	function liveTokens(i: number): Token[] {
+		if (throttledKey !== `${entry.id}:${i}` || !throttledTokens) return [];
+		views[i] = { text: throttledText, tokens: throttledTokens };
+		return throttledTokens;
+	}
+
+	function settledTokens(block: Extract<Block, { type: 'text' }>, i: number): Token[] {
+		const view = views[i];
+		// Il testo di una chat nascosta non si legge nemmeno: si lessica al ritorno.
+		if (!onScreen()) return view?.tokens ?? [];
+		const text = block.text;
+		if (view?.text === text) return view.tokens;
+		const key = `${entry.id}:${i}`;
+		// Stesso lessicatore dello streaming: i blocchi chiusi restano gli stessi token.
+		const tokens = key === blockLexerKey ? lexStreaming(key, text) : lexMarkdown(text);
+		views[i] = { text, tokens };
+		return tokens;
+	}
+
+	function revealSlotFor(i: number, live: boolean) {
+		if (!live || scheduler.effectiveMode !== 'blur') return revealSlots[i];
+		return (revealSlots[i] ??= (token: Token, t: number) => {
+			if (token.type === 'space') return undefined;
+			const text = token.type === 'paragraph' || token.type === 'heading' || token.type === 'list';
+			const revealing = i === lastBlockIndex && revealLastText && scheduler.effectiveMode === 'blur';
+			if (text) return revealing ? 'pending' : undefined;
+			const key = `${i}:${t}`;
+			if (revealing) {
+				const segment = revealSegments[t];
+				if (segment?.kind !== 'atom' || segment.unit >= scheduler.revealedCount) return 'hidden';
+				if (segment.unit >= staticUnits) lifted.add(key);
+			}
+			return lifted.has(key) ? 'lift' : 'wrap';
+		});
+	}
+
 	$effect(() => {
 		const key = `${entry.id}:${lastBlockIndex}`;
 		const streamingText = isStreamingLastText;
-		// Chat nascosta: il testo in arrivo non si legge nemmeno, cosi' i
-		// frammenti non fanno ripartire l'effetto. Si riallinea al ritorno.
-		if (!onScreen() && streamingText) {
+		// Chat nascosta: il testo non si legge ne' si lessica, nemmeno quando lo
+		// stream finisce, cosi' i frammenti non fanno ripartire l'effetto. Si
+		// riallinea al ritorno.
+		if (!onScreen()) {
 			clearThrottleTimer();
 			scheduler.suspend();
 			suspended = true;
@@ -245,9 +259,7 @@
 			}
 			if (suspended) throttledTokens = null;
 			applyText(key, text, streamingText);
-			if (!onScreen()) {
-				scheduler.suspend();
-			} else if (suspended) {
+			if (suspended) {
 				staticUnits = scheduler.catchUp();
 				skipAnnounced = true;
 			}
@@ -257,6 +269,7 @@
 
 	function parseStreaming(key: string, text: string) {
 		const started = performance.now();
+		throttledKey = key;
 		throttledText = text;
 		throttledTokens = lexStreaming(key, text);
 		revealParsedText = text;
@@ -272,8 +285,13 @@
 	function applyText(key: string, targetText: string, isStreamingLastText: boolean) {
 		if (!isStreamingLastText) {
 			clearThrottleTimer();
+			throttledKey = key;
 			throttledText = targetText;
-			throttledTokens = targetText ? lexMarkdown(targetText) : null;
+			throttledTokens = !targetText
+				? null
+				: key === blockLexerKey
+					? lexStreaming(key, targetText)
+					: lexMarkdown(targetText);
 			revealParsedText = targetText;
 			revealParsedTokens = throttledTokens;
 			scheduler.update(key, targetText, false, throttledTokens ?? undefined);
@@ -303,7 +321,7 @@
 	// rivelazione; in stream e final le frasi complete del testo accodato.
 	$effect(() => {
 		const key = `${entry.id}:${lastBlockIndex}`;
-		if (liveKey !== key) return;
+		if (liveKey !== key || !onScreen()) return;
 		const mode = scheduler.effectiveMode;
 		let parsed: RevealResult | null = null;
 		let complete = 0;
@@ -355,6 +373,49 @@
 	);
 </script>
 
+{#snippet sentences(block: RevealBlock)}
+	{#each block.units.filter((u) => u.index < scheduler.revealedCount) as u, ui (u.index)}
+		{#if ui > 0}{' '}{/if}
+		<span class:rv-blur={u.index >= staticUnits}><MarkdownInline tokens={inlineTokens(u.text)} /></span>
+	{/each}
+{/snippet}
+
+<!-- Testo ancora in rivelazione: stesso markup del Markdown, frase per frase. -->
+{#snippet pendingText(index: number)}
+	{@const seg = revealSegments[index]}
+	{#if seg?.kind === 'list'}
+		{@const visibleItems = seg.items.filter(({ block }) => block.units[0].index < scheduler.revealedCount)}
+		{#if visibleItems.length > 0}
+			<svelte:element
+				this={seg.ordered ? 'ol' : 'ul'}
+				start={seg.ordered ? seg.start : undefined}
+				class={seg.ordered ? 'list ordered' : 'list unordered'}
+			>
+				{#each visibleItems as { block, meta } (meta.index)}
+					<li
+						class="list-item"
+						class:task-item={meta.task}
+						data-num={seg.ordered ? `${seg.start + meta.index}.` : undefined}
+					>
+						{#if meta.task}
+							<input type="checkbox" checked={meta.checked} disabled class="task-checkbox" />
+						{/if}
+						<div class="item-content">{@render sentences(block)}</div>
+					</li>
+				{/each}
+			</svelte:element>
+		{/if}
+	{:else if seg?.kind === 'text' && seg.block.units[0].index < scheduler.revealedCount}
+		{#if seg.block.kind === 'h'}
+			<svelte:element this={'h' + (seg.block.depth || 3)} class="heading h{seg.block.depth || 3}">
+				{@render sentences(seg.block)}
+			</svelte:element>
+		{:else}
+			<p class="paragraph">{@render sentences(seg.block)}</p>
+		{/if}
+	{/if}
+{/snippet}
+
 <div class="assistant-entry" class:streaming data-assistant-id={entry.id} oncontextmenu={handleMessageMenu}>
 	{#if isRemoteOrigin(entry.origin, LOCAL_MACHINE)}
 		<div class="entry-origin"><OriginSeal machine={entry.origin} size={11} /></div>
@@ -368,107 +429,24 @@
 				{@const isLastBlock = i === lastBlockIndex}
 				<div class="assistant-block">
 					{#if block.type === 'text'}
-						{#if isLastBlock && revealLastText}
-							{#if scheduler.effectiveMode === 'final'}
-								<div class="writing-label">{m.chat_v2_reveal_writing()}</div>
-							{:else if scheduler.effectiveMode === 'stream'}
-								<div class="markdown-wrap">
-									<Markdown tokens={throttledTokens || lexMarkdown(block.text)} />
-								</div>
-							{:else if scheduler.parsed}
-								<div class="markdown-wrap markdown-lists">
-									{#each revealSegments as seg (seg.kind === 'list' ? `list-${seg.key}` : seg.key)}
-										{#if seg.kind === 'list'}
-											{@const visibleItems = seg.items.filter(({ block }) =>
-												block.units.some((u) => u.index < scheduler.revealedCount)
-											)}
-											{#if visibleItems.length > 0}
-												<svelte:element
-													this={seg.ordered ? 'ol' : 'ul'}
-													start={seg.ordered ? seg.start : undefined}
-													class={seg.ordered ? 'list ordered' : 'list unordered'}
-												>
-													{#each visibleItems as { block, meta } (meta.index)}
-														{@const vis = block.units.filter(
-															(u) => u.index < scheduler.revealedCount
-														)}
-														<li
-															class="list-item"
-															class:task-item={meta.task}
-															data-num={seg.ordered ? `${seg.start + meta.index}.` : undefined}
-														>
-															{#if meta.task}
-																<input
-																	type="checkbox"
-																	checked={meta.checked}
-																	disabled
-																	class="task-checkbox"
-																/>
-															{/if}
-															<div class="item-content">
-																{#each vis as u, ui (u.index)}
-																	{#if ui > 0}{' '}{/if}
-																	<span class:rv-blur={u.index >= staticUnits}><MarkdownInline tokens={inlineTokens(u.text)} /></span>
-																{/each}
-															</div>
-														</li>
-													{/each}
-												</svelte:element>
-											{/if}
-										{:else if seg.block.kind === 'code'}
-											{#if seg.block.units[0].index < scheduler.revealedCount}
-												<div class:rv-lift={seg.block.units[0].index >= staticUnits}>
-													<CodeBlock lang={seg.block.lang} text={seg.block.units[0].text} />
-												</div>
-											{/if}
-										{:else if seg.block.kind === 'table' || seg.block.kind === 'blockquote'}
-											{#if seg.block.units[0].index < scheduler.revealedCount}
-												<div class:rv-lift={seg.block.units[0].index >= staticUnits}>
-													<Markdown tokens={lexMarkdown(seg.block.units[0].text)} />
-												</div>
-											{/if}
-										{:else if seg.block.kind === 'h'}
-											{@const vis = seg.block.units.filter(
-												(u) => u.index < scheduler.revealedCount
-											)}
-											{#if vis.length > 0}
-												<svelte:element
-													this={'h' + (seg.block.depth || 3)}
-													class="heading h{seg.block.depth || 3}"
-												>
-													{#each vis as u, ui (u.index)}
-														{#if ui > 0}{' '}{/if}
-														<span class:rv-blur={u.index >= staticUnits}><MarkdownInline tokens={inlineTokens(u.text)} /></span>
-													{/each}
-												</svelte:element>
-											{/if}
-										{:else}
-											{@const vis = seg.block.units.filter(
-												(u) => u.index < scheduler.revealedCount
-											)}
-											{#if vis.length > 0}
-												<p class="paragraph">
-													{#each vis as u, ui (u.index)}
-														{#if ui > 0}{' '}{/if}
-														<span class:rv-blur={u.index >= staticUnits}><MarkdownInline tokens={inlineTokens(u.text)} /></span>
-													{/each}
-												</p>
-											{/if}
-										{/if}
-									{/each}
-
-									{#if showGhost}
-										<div class="ghost-wrap" aria-hidden="true">
-											{#each scheduler.ghostLines as line, li (li)}
-												<GhostText width="{line.width}%" seed={li} />
-											{/each}
-										</div>
-									{/if}
-								</div>
-							{/if}
+						{@const live = isLastBlock && revealLastText}
+						{#if live && scheduler.effectiveMode === 'final'}
+							<div class="writing-label">{m.chat_v2_reveal_writing()}</div>
 						{:else}
+							<!-- Un solo ramo per vivo e assestato: il blocco non si rimonta. -->
 							<div class="markdown-wrap">
-								<Markdown tokens={lexMarkdown(block.text)} />
+								<Markdown
+									tokens={live ? liveTokens(i) : settledTokens(block, i)}
+									revealSlot={revealSlotFor(i, live)}
+									pending={pendingText}
+								/>
+								{#if live && showGhost}
+									<div class="ghost-wrap" aria-hidden="true">
+										{#each scheduler.ghostLines as line, li (li)}
+											<GhostText width="{line.width}%" seed={li} />
+										{/each}
+									</div>
+								{/if}
 							</div>
 						{/if}
 					{:else if block.type === 'thinking'}

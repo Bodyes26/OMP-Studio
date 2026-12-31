@@ -14,7 +14,7 @@ import { turnCommit } from '#lib/stores/turnCommitLive.ts';
 import type { TurnContext, TurnOutcome } from '#lib/stores/turnCommit.ts';
 import { nameExistingPrototypeIfLong, nameLaneFromPrompt } from '#lib/lanes/laneNaming.ts';
 import { projectStore } from '#lib/stores/projects.svelte.ts';
-import { perfMark, perfSpan } from '#lib/perf.ts';
+import { perfMark, perfSample, perfSpan } from '#lib/perf.ts';
 import { perfLegacy } from '#lib/perfLegacy.ts';
 import { studioLog } from '#lib/diagnostics/studioLog.ts';
 import { trackAnswer, trackUsage } from '#lib/usage/track.ts';
@@ -287,6 +287,64 @@ import { PlanController } from './planController.svelte';
 import { PLAN_STATUS_KEY, parsePlanReviewRequest, reanchorEntries } from './planMode';
 import { SessionBtw } from './btwState.svelte';
 /** Stato dell'agente per la barra dei progetti: stessa semantica del PTY. */
+/**
+ * PERF-022: eventi che non aprono ne' chiudono righe del transcript: non devono
+ * svuotare il testo accorpato. Tutto il resto lo fa, per conservare l'ordine.
+ */
+const TEXT_INDEPENDENT_EVENTS: Record<string, true> = {
+	subagent_lifecycle: true,
+	subagent_progress: true,
+	tool_execution_update: true,
+	cache_warming_start: true,
+	cache_warming_end: true,
+	available_commands_update: true
+};
+
+/**
+ * PERF-022: cede al loop degli eventi fra due pagine di storico. Un messaggio
+ * di canale e non un timer: nelle finestre in secondo piano i timer rallentano
+ * fino a un secondo e rinvierebbero la sessione.
+ */
+function yieldToForeground(): Promise<void> {
+	const { port1, port2 } = new MessageChannel();
+	const { promise, resolve } = Promise.withResolvers<void>();
+	port1.onmessage = () => {
+		port1.close();
+		port2.close();
+		resolve();
+	};
+	port2.postMessage(null);
+	return promise;
+}
+
+function sameShallow(a: object, b: object): boolean {
+	const keys = Object.keys(a);
+	return keys.length === Object.keys(b).length &&
+		keys.every((key) => (a as Record<string, unknown>)[key] === (b as Record<string, unknown>)[key]);
+}
+
+/**
+ * Fotografia del progresso di un figlio per la card `wait`. Rende `previous`
+ * se nulla e' cambiato e ricopia `recentTools` solo quando differiscono.
+ */
+function waitProgressSnapshot(previous: AgentProgress, current: AgentProgress): AgentProgress {
+	const sameTools = previous.recentTools?.length === current.recentTools?.length &&
+		(current.recentTools ?? []).every((tool, i) => sameShallow(previous.recentTools![i], tool));
+	const sameOutput = previous.recentOutput?.length === current.recentOutput?.length &&
+		(current.recentOutput ?? []).every((line, i) => previous.recentOutput![i] === line);
+	let changed = !sameTools || !sameOutput;
+	for (const key of Object.keys(current) as (keyof AgentProgress)[]) {
+		if (changed) break;
+		if (key !== 'recentTools' && key !== 'recentOutput') changed = previous[key] !== current[key];
+	}
+	if (!changed) return previous;
+	return {
+		...current,
+		recentTools: sameTools ? previous.recentTools : current.recentTools?.map((tool) => ({ ...tool })),
+		recentOutput: sameOutput ? previous.recentOutput : current.recentOutput
+	};
+}
+
 export type AgentSurfaceState = 'idle' | 'working' | 'attention' | 'unknown';
 
 export type Block =
@@ -1533,6 +1591,9 @@ export class AgentSession {
 	private idleWaiters: Array<(idle: boolean) => void> = [];
 	private unsubscribeEvent: (() => void) | null = null;
 	private deltaBatcher = new StreamBatcher((items) => {
+		let chars = 0;
+		for (const item of items) chars += item.delta.length;
+		perfSample(this.onScreen ? 'session.batch.visible' : 'session.batch.hidden', chars);
 		for (const item of items) {
 			this.applyBufferedDelta(item.kind, item.contentIndex, item.delta);
 		}
@@ -2503,7 +2564,7 @@ export class AgentSession {
 		if (this.gitStatusRefreshTimer !== null) clearTimeout(this.gitStatusRefreshTimer);
 		this.gitStatusRefreshTimer = setTimeout(() => {
 			this.gitStatusRefreshTimer = null;
-			notifyGitStatusRefresh(this.cwd);
+			notifyGitStatusRefresh(this.cwd, this.machineId, 'agent');
 		}, GIT_STATUS_REFRESH_DEBOUNCE_MS);
 	}
 
@@ -2513,7 +2574,7 @@ export class AgentSession {
 			clearTimeout(this.gitStatusRefreshTimer);
 			this.gitStatusRefreshTimer = null;
 		}
-		notifyGitStatusRefresh(this.cwd);
+		notifyGitStatusRefresh(this.cwd, this.machineId, 'agent');
 	}
 
 	/** Serba solo l'ultimo parziale del tool; un solo timer per sessione. */
@@ -3173,6 +3234,7 @@ export class AgentSession {
 					const following = cursor ? requestPage(cursor) : null;
 					pageIndex += 1;
 					perfMark('transcript', `page ${pageIndex} ${collected.length}`);
+					perfSample('session.history.page', pageMessages.length);
 					if (history) {
 						const fresh = this.mapHistory(pageMessages, history);
 						if (pageIndex === 1 && this.provisionalEntries) {
@@ -3191,6 +3253,13 @@ export class AgentSession {
 					}
 					if (!following) break;
 					pendingPage = following;
+					// PERF-022: una chat che nessuno guarda lascia passare input e
+					// disegno fra una pagina e l'altra, anche se la successiva e' pronta.
+					if (history && !this.onScreen && this.remoteChatListeners.size === 0) {
+						perfSample('session.history.yield');
+						await yieldToForeground();
+						if (seq !== this.viewSeq) return;
+					}
 				}
 
 				if (failed === null) {
@@ -3751,7 +3820,8 @@ export class AgentSession {
 			}
 		}
 
-		if (event.type !== 'studio_delta') {
+		perfSample('session.event');
+		if (event.type !== 'studio_delta' && TEXT_INDEPENDENT_EVENTS[event.type] !== true) {
 			this.deltaBatcher.flush();
 		}
 
@@ -5567,7 +5637,10 @@ export class AgentSession {
 		this.refreshWaitContexts();
 	}
 
-	/** Aggiorna solo le identita gia presenti nell'attesa; a fine chiamata il contesto resta congelato. */
+	/**
+	 * Aggiorna solo le identita gia presenti nell'attesa, sostituendo le sole
+	 * voci mutate; a fine chiamata il contesto resta congelato.
+	 */
 	private refreshWaitContexts() {
 		for (const id of this.liveWaits) {
 			const entry = this.toolEntries.get(id);
@@ -5575,15 +5648,18 @@ export class AgentSession {
 				this.liveWaits.delete(id);
 				continue;
 			}
-			entry.waitContext = {
-				subagents: entry.waitContext.subagents?.map((sub) => {
-					const current = this.subagents.find((candidate) => candidate.id === sub.id);
-					return current ? { ...current, recentTools: current.recentTools?.map((tool) => ({ ...tool })) } : sub;
-				}),
-				jobs: entry.waitContext.jobs?.map((job) =>
-					this.backgroundJobs.find((candidate) => candidate.id === job.id) ?? job
-				)
-			};
+			const { subagents, jobs } = entry.waitContext;
+			for (let i = 0; i < (subagents?.length ?? 0); i++) {
+				const previous = subagents![i];
+				const current = this.subagents.find((candidate) => candidate.id === previous.id);
+				if (!current) continue;
+				const next = waitProgressSnapshot(previous, current);
+				if (next !== previous) subagents![i] = next;
+			}
+			for (let i = 0; i < (jobs?.length ?? 0); i++) {
+				const current = this.backgroundJobs.find((candidate) => candidate.id === jobs![i].id);
+				if (current && !sameShallow(jobs![i], current)) jobs![i] = { ...current };
+			}
 		}
 	}
 

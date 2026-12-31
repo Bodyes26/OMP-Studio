@@ -13,6 +13,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Added
 
+- **Performance: Multi-agent diagnostics** — The local report shows response times for keystrokes and clicks, frame delays and session load without recording what you type (PERF-021).
+
 - **Design: Real components on boards** — Try Svelte 5 and React components with data, styles and variants without changing the project. Each version keeps its compiled page (SD-049…SD-051).
 
 - **Queue: Read tasks without opening the editor** — In the list below the composer and on the board, “Read” expands the full text. Copy it, compare several open tasks or use the pencil to edit. Model and directive names wrap on the board instead of getting cut off (CMP-093).
@@ -20,6 +22,9 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Changed
 
+- **Performance: Concurrent chats** — Studio batches subagent updates and defers syntax highlighting and diagram rendering outside the visible area (PERF-022).
+- **Performance: Background work** — Git, the editor, history and linked copies avoid repeated reads. Visible Lab previews and composer requests take priority (PERF-022).
+- **Performance: Linked windows and machines** — Ask drafts reuse images already sent, and Remote rebuilds only the parts of projects that changed (PERF-022).
 - **Chat: Queued messages** — Above the composer, see when each message will be sent. Edit, remove or move it to the current turn directly from its bubble (CMP-092).
 - **Design: Approve in chat** — When you approve a design or ask to implement it, the agent marks the chosen version and its spec as approved without asking for another click (SD-048).
 - **Composer: Images work the same everywhere** — Companion, tasks and Remote handle images like the chat: a badge in the text, no thumbnails above. With several attachments you get the collection (CMP-091).

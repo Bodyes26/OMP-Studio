@@ -173,6 +173,21 @@ describe('W05 — Routing esatto PromptBus, SessionRegistry e Companion', () => 
 			return session;
 		}
 
+		it('PERF-022: dopo una sostituzione o chiusura non instrada verso la sessione precedente', async () => {
+			const registry = new SessionRegistry<MockSession>();
+			const old = createMockSession({ projectKey: 'proj', laneId: 'main', sessionId: 'old', pendingReqId: 'first' });
+			const next = createMockSession({ projectKey: 'proj', laneId: 'main', sessionId: 'new', pendingReqId: 'second' });
+			registry.setLaneSession('proj', 'main', old);
+			assert.deepEqual(registry.getSessionsForProject('PROJ'), [old]);
+			registry.setLaneSession('proj', 'main', next);
+			const answer: UiResponsePayload = { projectId: 'proj', response: { action: 'confirm', confirmed: true } };
+			assert.equal(await registry.routeUiResponse(answer), true);
+			assert.equal(next.answeredConfirmed, true);
+			assert.equal(old.answeredConfirmed, undefined);
+			registry.removeLaneSession('proj', 'main');
+			assert.deepEqual(registry.getSessionsForProject('proj'), []);
+		});
+
 		it('instrada correttamente due Ask simultanei sulle rispettive corsie tramite laneId', async () => {
 			const registry = new SessionRegistry<MockSession>();
 			const mainSession = createMockSession({

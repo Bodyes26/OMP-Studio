@@ -11,6 +11,37 @@
  */
 
 import { invoke } from '#lib/backend/ipc.ts';
+import { observeResponsiveness, PerfWindow, type Responsiveness } from './perfMetrics.ts';
+
+let samples: PerfWindow | undefined;
+let observer: Responsiveness | undefined;
+
+/** Solo chiavi fisse e numeri. Un solo lotto per finestra, non un IPC per delta. */
+export function perfSample(metric: string, value = 1): void {
+	samples?.add(metric, value);
+}
+
+export function perfLoad(lanes: number, children: number): void {
+	observer?.load(lanes, children);
+}
+
+function publishMetrics(): void {
+	const payload = samples?.drain();
+	if (payload) write('metrics', 0, payload);
+}
+
+/** Solo il guscio principale: le finestre ausiliarie non duplicano il carico. */
+export function startPerfMetrics(): () => void {
+	samples = new PerfWindow();
+	observer = observeResponsiveness(samples, publishMetrics);
+	return () => {
+		observer?.stop();
+		observer = undefined;
+		publishMetrics();
+		samples = undefined;
+		flush();
+	};
+}
 
 const FLUSH_DELAY_MS = 2000;
 const FLUSH_THRESHOLD = 128;
@@ -69,5 +100,8 @@ export function perfSpan(scope: string, label: string): (outcome?: string) => vo
 }
 
 if (typeof window !== 'undefined') {
-	window.addEventListener('beforeunload', flush);
+	window.addEventListener('beforeunload', () => {
+		publishMetrics();
+		flush();
+	});
 }

@@ -26,7 +26,8 @@
 	import ProjectPopover from './ProjectPopover.svelte';
 	import GitDiffBadge from './GitDiffBadge.svelte';
 	import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
-	import { perfSpan } from '#lib/perf.ts';
+	import { perfSample, perfSpan } from '#lib/perf.ts';
+	import { branchStore } from '#lib/stores/branches.svelte.ts';
 	import {
 		gitDiffStore,
 		hasGitChanges,
@@ -80,6 +81,7 @@
 		createGitSafetyPoller,
 		DEGRADED_CHECK_MS,
 		GitSafetyRound,
+		gitStateKey,
 		planGitSafetyCheck
 	} from '#lib/stores/gitPoll.ts';
 	import { studioLog } from '#lib/diagnostics/studioLog.ts';
@@ -473,6 +475,14 @@
 	 * Aggiorna le statistiche git e upstream di un singolo progetto,
 	 * proteggendo l'operazione con soglia temporale e tracciando i tempi.
 	 */
+	const TOPBAR_REFRESH_METRIC = {
+		interval: 'git.topbar.interval',
+		focus: 'git.topbar.focus',
+		visible: 'git.topbar.visible',
+		event: 'git.topbar.event',
+		boot: 'git.topbar.boot'
+	} as const;
+
 	/**
 	 * `false` quando la lettura non ha prodotto nulla (copia remota non ancora
 	 * raggiungibile): chi ha una coda d'avvio se ne ricorda e riprova, invece
@@ -503,9 +513,12 @@
 			gitDiffStore.wasRefreshedRecently(workspacePath, 5000, project.machineId) &&
 			githubStore.wasUpstreamRefreshedRecently(identityPath, 5000)
 		) {
+			perfSample('git.topbar.hit');
 			return true;
 		}
 
+		perfSample(TOPBAR_REFRESH_METRIC[reason]);
+		if (force) perfSample('git.topbar.force');
 		const end = perfSpan('poll', `topbar ${project.name} reason=${reason}`);
 		try {
 			const [, upstream] = await Promise.all([
@@ -547,9 +560,34 @@
 	 * venivano mai lette senza un clic.
 	 */
 	const bootedProjects = new Set<string>();
-	/** Percorsi il cui watcher e' stato acceso, per progetto: si spengono alla
-	 * chiusura del progetto o della corsia (P2-9). */
-	const watchedProjectPaths = new Map<string, string[]>();
+	/** Percorsi (per macchina) usati da progetti e corsie aperte: quelli che
+	 * escono dall'insieme si rilasciano (P2-9). */
+	let referencedGitPaths = new Map<string, { path: string; machine: string }>();
+
+	$effect(() => {
+		const next = new Map<string, { path: string; machine: string }>();
+		for (const project of projectStore.projects) {
+			const machine = project.machineId ?? LOCAL_MACHINE;
+			const add = (path: string | null | undefined) => {
+				if (path) next.set(gitStateKey(machine, path), { path, machine });
+			};
+			add(project.canonicalProjectPath);
+			add(project.lane.workspacePath);
+			for (const lane of laneStore.lanesFor(project.id as ProjectId)) {
+				if (lane.status !== 'closed' && lane.status !== 'archived') add(lane.workspacePath);
+			}
+		}
+		untrack(() => {
+			// Un percorso condiviso resta finche' almeno uno lo usa.
+			for (const [key, { path, machine }] of referencedGitPaths) {
+				if (next.has(key)) continue;
+				gitDiffStore.release(path, machine);
+				void gitStateStore.release(path, machine);
+			}
+			referencedGitPaths = next;
+			branchStore.prune();
+		});
+	});
 	const bootQueue: string[] = [];
 	let bootRunning = false;
 	let bootStopped = false;
@@ -594,12 +632,6 @@
 				// Segnata prima della lettura: una riesecuzione dell'effetto la
 				// esclude, ma il giro già partito arriva comunque in fondo.
 				bootedProjects.add(id);
-				watchedProjectPaths.set(
-					id,
-					[project.lane.workspacePath, project.canonicalProjectPath]
-						.filter((path): path is NonNullable<typeof path> => path != null)
-						.map((path) => String(path))
-				);
 				const read = await refreshTopBarProject(project, 'boot', true);
 				// Una copia remota che non ha risposto non e' «letta»: si riprova
 				// da sola invece di lasciare la tessera senza stato git finche'
@@ -629,13 +661,6 @@
 		// torna va riletta: senza questo il segno restava per sempre.
 		const present = new Set<string>(projects.map((p) => p.id));
 		for (const id of bootedProjects) if (!present.has(id)) bootedProjects.delete(id);
-		// Progetti chiusi: il loro watcher va spento, non deve restare acceso
-		// (e accumulare handle di sistema) fino al riavvio (P2-9).
-		for (const [id, paths] of watchedProjectPaths) {
-			if (present.has(id)) continue;
-			watchedProjectPaths.delete(id);
-			for (const path of paths) void gitStateStore.unwatch(path);
-		}
 		const pending = projects
 			.filter((p) => p.id !== activeId && p.lane.kind !== 'lab' && p.lane.workspacePath && !bootedProjects.has(p.id))
 			.map((p, index) => ({ p, index, known: p.canonicalProjectPath ? projectStore.knownIdentityOf(p) : null }))
@@ -661,7 +686,7 @@
 			if (projectPath) {
 				const key = normalizeProjectPath(projectPath).toLowerCase();
 				const proj = projectStore.projects.find((p) =>
-					(sourceMachine === undefined || p.machineId === sourceMachine) &&
+					(sourceMachine === undefined || (p.machineId ?? LOCAL_MACHINE) === sourceMachine) &&
 					[p.lane.workspacePath, p.canonicalProjectPath].some(
 						(candidate) => candidate && normalizeProjectPath(candidate).toLowerCase() === key
 					)

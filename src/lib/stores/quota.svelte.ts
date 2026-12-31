@@ -4,7 +4,7 @@ import { accountPinHash, shortestWindowLimit, remainingFractionOf } from '../quo
 import { providersMatch } from '../quota/providers';
 import { m as msg } from '#lib/paraglide/messages.js';
 import { createAdaptivePoller, type AdaptivePoller } from '#lib/utils/windowActivity.svelte.ts';
-import { QUOTA_IDLE_POLL_MS, QUOTA_POLL_MS, QUOTA_QUIET_AFTER_MS } from '#lib/quota/pollBudget.ts';
+import { QUOTA_IDLE_POLL_MS, QUOTA_POLL_MS, QUOTA_QUIET_AFTER_MS, QUOTA_REUSE_MS } from '#lib/quota/pollBudget.ts';
 import {
 	buildAccountResetSummaries,
 	findResetSummaryForReport,
@@ -315,6 +315,9 @@ class QuotaStore {
 			});
 			return this.queuedForce;
 		}
+		// Un dato appena letto vale ancora; non dopo un turno o un errore.
+		if (!force && !this.dirty && this.status !== 'offline' && this.lastFetchedAt !== null
+			&& Date.now() - this.lastFetchedAt < QUOTA_REUSE_MS) return;
 		// TM-11: la macchina sta rispondendo a un gesto; il giro di fondo riparte
 		// appena finisce, senza perdere il `force` chiesto.
 		if (background && pendingCalls.waitingOn(this.machine).count > 0) {

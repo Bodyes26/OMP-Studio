@@ -81,6 +81,29 @@ describe('Progetti remoti in barra (R-MI-03/MI-04)', () => {
 		assert.deepEqual(projectStore.projects.map((p) => p.machineId), ['pc-1']);
 	});
 
+	it('uno snapshot invariato non sostituisce elenco, corsie o stati; uno cambiato solo cio che cambia', () => {
+		const first = snapshot();
+		first.lanes = [{ ...first.projects[0].lane }];
+		first.laneStates = [{ projectId: 'host-project', laneId: MAIN_LANE_ID, agentState: 'working', attention: false, headsUp: null, turn: 1 }];
+		projectStore.syncRemoteProjects('mac-1', 'Mac Studio', first);
+		const list = projectStore.projects;
+		const lane = list[0].lane;
+		const lanes = projectStore.remoteLanes;
+		const states = projectStore.remoteLaneStates;
+
+		projectStore.syncRemoteProjects('mac-1', 'Mac Studio', structuredClone(first));
+		assert.equal(projectStore.projects, list);
+		assert.equal(projectStore.projects[0].lane, lane);
+		assert.equal(projectStore.remoteLanes, lanes);
+		assert.equal(projectStore.remoteLaneStates, states);
+
+		// Una macchina tornata in linea ripristina gli stati azzerati, anche con lo stesso riepilogo.
+		projectStore.markRemoteMachineOffline('mac-1');
+		projectStore.syncRemoteProjects('mac-1', 'Mac Studio', structuredClone(first));
+		assert.equal(projectStore.projects[0].lane.agentState, 'working');
+		assert.equal(projectStore.remoteLaneStates[list[0].id]?.length, 1);
+	});
+
 	it('tiene le copie locali separate e fuori dalla persistenza', () => {
 		projectStore.projects = [{
 			id: 'local-project' as never,

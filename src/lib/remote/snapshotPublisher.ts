@@ -1,7 +1,16 @@
-/** Un invio alla volta e solo l'ultimo stato in attesa, anche con un bridge lento. */
+export interface PendingSnapshot {
+	key: string;
+	send: () => Promise<void>;
+}
+
+/**
+ * Un invio alla volta e solo l'ultimo stato in attesa, anche con un bridge lento.
+ * La chiave (e il testo da inviare) si compone solo al momento dell'invio, non a
+ * ogni cambio dentro l'attesa.
+ */
 export function snapshotPublisher() {
 	let sent: string | undefined;
-	let pending: { key: string; send: () => Promise<void> } | undefined;
+	let pending: (() => PendingSnapshot) | undefined;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let deadline = 0;
 	let busy = false;
@@ -9,7 +18,7 @@ export function snapshotPublisher() {
 
 	async function flush() {
 		if (busy || !pending || timer !== undefined) return;
-		const next = pending;
+		const next = pending();
 		pending = undefined;
 		if (next.key === sent) return;
 		const current = generation;
@@ -35,14 +44,9 @@ export function snapshotPublisher() {
 	}
 
 	return {
-		schedule(key: string, send: () => Promise<void>) {
-			if (!busy && sent === key) {
-				cancelPending();
-				return;
-			}
-			if (pending?.key === key) return;
+		schedule(snapshot: () => PendingSnapshot) {
 			const alreadyDue = pending && timer === undefined;
-			pending = { key, send };
+			pending = snapshot;
 			if (alreadyDue) return;
 			// A raffica continua non spostare mai la scadenza oltre 1,5 s.
 			const now = Date.now();

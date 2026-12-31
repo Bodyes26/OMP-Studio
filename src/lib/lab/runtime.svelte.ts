@@ -11,6 +11,7 @@ import type { UnlistenFn } from '#lib/backend/ipc.ts';
 import type { AgentSession } from '#lib/agent/session.svelte.ts';
 import { labApi as localLabApi, type LabApi } from './api';
 import { compileLabPrototypeInWorker } from './compiler';
+import { CoalescedRounds } from './rounds';
 import { buildLabPreviewHtml } from './preview-builder';
 import { perfSpan } from '#lib/perf.ts';
 import { hashedBundleName, mergeLabFiles, sortedLabFiles } from './labFiles';
@@ -81,6 +82,16 @@ export class LabLaneRuntime {
 	private debounceTimer: number | null = null;
 	/** Percorsi arrivati da `lab://changed` e non ancora compilati. */
 	private pendingPaths = new Set<string>();
+	/** Almeno uno dei percorsi in attesa e' arrivato con l'agente al lavoro. */
+	private pendingForAgent = false;
+	private rounds = new CoalescedRounds((paths, forAgent) => this.runRound(paths, forAgent));
+	/** Anteprima a video: le sue compilazioni passano avanti sul worker (PERF-022). */
+	visible = false;
+	/**
+	 * La pubblicazione corrente nasce da lavoro dell'agente: l'iframe la carica
+	 * anche nascosto, perche' gli errori di esecuzione arrivano solo da li'.
+	 */
+	publishedForAgent = $state(false);
 	private unlistenFn: UnlistenFn | null = null;
 	private isStarted = false;
 	private startGeneration = 0;
@@ -171,6 +182,7 @@ export class LabLaneRuntime {
 		if (!this.isStarted) return;
 		this.isStarted = false;
 		this.startGeneration += 1;
+		this.rounds.clear();
 
 		if (this.debounceTimer !== null) {
 			window.clearTimeout(this.debounceTimer);
@@ -189,22 +201,31 @@ export class LabLaneRuntime {
 
 	scheduleRecompile(paths: string[] = []): void {
 		for (const path of paths) this.pendingPaths.add(path);
+		this.pendingForAgent ||= this.agentActive();
 		if (this.debounceTimer !== null) {
 			window.clearTimeout(this.debounceTimer);
 		}
 		this.debounceTimer = window.setTimeout(() => {
 			this.debounceTimer = null;
 			const changed = [...this.pendingPaths];
+			const forAgent = this.pendingForAgent;
 			this.pendingPaths.clear();
-			void this.recompileAndPublish(this.prototypeId, changed);
+			this.pendingForAgent = false;
+			void this.rounds.request(changed, forAgent);
 		}, 150);
 	}
 
-	/**
-	 * Ricompila e pubblica. `changedPaths` assente = snapshot completo (avvio,
-	 * ripristino); con i percorsi si rileggono solo quelli (PF-L5).
-	 */
-	async recompileAndPublish(key = this.prototypeId, changedPaths?: string[]): Promise<void> {
+	private agentActive(): boolean {
+		return this.session.isStreaming || this.session.agentState === 'working';
+	}
+
+	/** Ricompila e pubblica da uno snapshot completo (avvio, ricarica, ripristino). */
+	recompileAndPublish(): Promise<void> {
+		return this.rounds.request(undefined, this.agentActive());
+	}
+
+	/** Con i percorsi si rileggono solo quelli (PF-L5). */
+	private async runRound(changedPaths: string[] | undefined, forAgent: boolean): Promise<void> {
 		this.isCompiling = true;
 		const closeSpan = perfSpan('lab', 'compile round trip');
 		try {
@@ -219,7 +240,7 @@ export class LabLaneRuntime {
 				: new Map(snapshot.map((file) => [file.path, file]));
 			const files = sortedLabFiles(this.files.values());
 			const sourceStamp = Date.now();
-			const result = await compileLabPrototypeInWorker(files);
+			const result = await compileLabPrototypeInWorker(files, { urgent: () => this.visible });
 			this.compileErrors = result.errors;
 			this.runtimeErrors = [];
 
@@ -256,7 +277,8 @@ export class LabLaneRuntime {
 				}
 			];
 
-			const published = await this.api.publish(key, servedFiles);
+			const published = await this.api.publish(this.prototypeId, servedFiles);
+			this.publishedForAgent = forAgent || this.agentActive();
 			this.url = published.url;
 			this.publishSeq += 1;
 			this.lastCompiledAt = Date.now();
@@ -275,6 +297,8 @@ export class LabLaneRuntime {
 				errors: []
 			});
 		} catch (err) {
+			// I percorsi di questo giro sono persi: il prossimo rilegge tutto.
+			this.files.clear();
 			const errMsg = err instanceof Error ? err.message : String(err);
 			this.compileErrors = [{ kind: 'compile', message: errMsg }];
 			await this.api.writePreviewStatus(this.workspacePath, {
@@ -364,7 +388,7 @@ export class LabLaneRuntime {
 		try {
 			await ensureSharedVendorPublished();
 			const files = await this.api.filesAt(this.workspacePath, sha);
-			const result = await compileLabPrototypeInWorker(files);
+			const result = await compileLabPrototypeInWorker(files, { urgent: () => this.visible });
 			if (!result.ok) {
 				this.compileErrors = result.errors;
 				return;

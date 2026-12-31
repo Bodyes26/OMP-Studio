@@ -94,6 +94,7 @@ function quantile(sorted, q) {
 export function summarize(rows) {
 	const groups = new Map();
 	for (const row of rows) {
+		if (row.scope === 'metrics' || row.scope === 'resources' || (row.scope === 'rpc' && row.label.startsWith('traffic '))) continue;
 		const key = `${row.origin}/${row.scope}\t${normalizeLabel(row.label)}`;
 		let list = groups.get(key);
 		if (!list) groups.set(key, (list = []));
@@ -151,6 +152,58 @@ export function boots(rows) {
 	return out;
 }
 
+/** Somma i campioni, non i percentili. I contatori RPC sono cumulativi per processo. */
+export function metrics(rows) {
+	const groups = new Map();
+	const traffic = new Map();
+	function add(name, sample) {
+		if (!Number.isSafeInteger(sample?.n) || sample.n <= 0 ||
+			!Number.isFinite(sample.sum) || !Number.isFinite(sample.max)) return;
+		let group = groups.get(name);
+		if (!group) {
+			group = { name, n: 0, sum: 0, max: sample.max, bins: new Map(), over100: 0 };
+			groups.set(name, group);
+		}
+		group.n += sample.n;
+		group.sum += sample.sum;
+		group.max = Math.max(group.max, sample.max);
+		for (const [ms, count] of Object.entries(sample.bins ?? {})) {
+			if (!Number.isSafeInteger(count) || count <= 0 || !Number.isFinite(+ms)) continue;
+			group.bins.set(+ms, (group.bins.get(+ms) ?? 0) + count);
+		}
+		if (Number.isSafeInteger(sample.over100)) group.over100 += sample.over100;
+	}
+	for (const { scope, label } of rows) {
+		if (scope === 'app' && label.startsWith('--- avvio Studio ')) traffic.clear();
+		if (scope === 'rpc' && label.startsWith('traffic ')) {
+			const fields = Object.fromEntries(label.split(' ').slice(1).map(pair => pair.split('=')));
+			const previous = traffic.get(fields.session);
+			for (const key of ['in_lines', 'in_bytes', 'frames', 'bytes', 'sent', 'sent_bytes', 'delta_merged', 'progress_merged']) {
+				const value = Number(fields[key]) - Number(previous?.[key] ?? 0);
+				if (value >= 0) add(`rpc.${key}`, { n: 1, sum: value, max: value });
+			}
+			if (fields.phase === 'final') traffic.delete(fields.session);
+			else traffic.set(fields.session, fields);
+		}
+		if (scope !== 'resources' && scope !== 'metrics') continue;
+		let payload;
+		try { payload = JSON.parse(label); } catch { continue; } // rotazione o ultima riga incompleta
+		for (const [key, value] of Object.entries(payload ?? {})) {
+			add(key, scope === 'resources' ? { n: 1, sum: value, max: value } : value);
+		}
+	}
+	return [...groups.values()].map(({ bins, over100, ...group }) => {
+		if (!bins.size) return group;
+		const sorted = [...bins].sort(([a], [b]) => a - b);
+		function percentile(q) {
+			let target = Math.ceil(group.n * q);
+			for (const [ms, n] of sorted) if ((target -= n) <= 0) return ms;
+			return null;
+		}
+		return { ...group, p50: percentile(.5), p95: percentile(.95), over100 };
+	});
+}
+
 function main() {
 	const { files, check, json, since, until } = parseArgs(process.argv.slice(2));
 	if (files.length === 0) {
@@ -162,7 +215,7 @@ function main() {
 	const start = Math.max(since, trace[0]?.at ?? Infinity);
 	const end = Math.min(until, trace.at(-1)?.at ?? 0);
 	const rows = trace.filter((row) => row.at >= since && row.at < until);
-	const report = { files, rows: rows.length, rates: rates(rows, start, end), budgets: BUDGETS, groups: summarize(rows), boots: boots(rows) };
+	const report = { files, rows: rows.length, rates: rates(rows, start, end), budgets: BUDGETS, groups: summarize(rows), boots: boots(rows), metrics: metrics(rows) };
 	if (check && report.rates.minutes < 59) {
 		console.error('Servono almeno 59 minuti di traccia a riposo per valutare i budget.');
 		process.exitCode = 2;
@@ -176,6 +229,12 @@ function main() {
 		for (const [key, limit] of Object.entries(BUDGETS)) {
 			const value = report.rates[key];
 			console.log(`${value > limit ? 'OLTRE' : 'ok   '} ${key.padEnd(18)} ${value.toFixed(2).padStart(8)} (budget ${limit})`);
+		}
+		if (report.metrics.length) console.log('\nmetriche (@corsie:figli osservati, input fino al prossimo rAF; 2001 = oltre 2 s)');
+		for (const m of report.metrics) {
+			const detail = m.p95 == null ? `tot ${m.sum.toFixed(1)} media ${(m.sum / m.n).toFixed(1)}`
+				: `p50 ${m.p50} p95 ${m.p95} >100ms ${m.over100}`;
+			console.log(`${m.name.padEnd(36)} n ${m.n} ${detail} max ${m.max.toFixed(1)}`);
 		}
 		console.log('\nambito/etichetta (prime 40 per tempo totale)');
 		for (const g of report.groups.slice(0, 40)) {

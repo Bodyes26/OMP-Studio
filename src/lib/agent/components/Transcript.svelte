@@ -50,7 +50,7 @@
 	import AskTrace from './AskTrace.svelte';
 	import SubagentOutcomes from './SubagentOutcomes.svelte';
 	import type { JobResult } from '../notices';
-	import { awaitedOutcomes, collectOutcomes, splitJobs } from '../subagentDetail';
+	import { awaitedOutcomes, outcomeIndexFor, splitJobs } from '../subagentDetail';
 	import LaneLandingCard from './LaneLandingCard.svelte';
 	import PlanEntryView from './PlanEntryView.svelte';
 	import PlanApprovedCard from './PlanApprovedCard.svelte';
@@ -487,7 +487,7 @@
 	}
 
 	const uiHooks = agentUiHooks();
-	const outcomes = $derived(collectOutcomes(session.entries));
+	const outcomes = $derived(outcomeIndexFor(session).outcomes(session.entries));
 	setBrowserTurnContext((toolCallId) => browserTurnPath(session.entries, toolCallId));
 
 	/**

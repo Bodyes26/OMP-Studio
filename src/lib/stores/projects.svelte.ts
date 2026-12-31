@@ -207,6 +207,30 @@ function tabsSnapshotProject(project: Project): Project {
 	};
 }
 
+/** Uguaglianza di dati JSON: un campo assente vale `undefined`. */
+function sameData(a: unknown, b: unknown): boolean {
+	if (Object.is(a, b)) return true;
+	if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+	if (Array.isArray(a) || Array.isArray(b)) {
+		return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => sameData(item, b[index]));
+	}
+	const left = a as Record<string, unknown>;
+	const right = b as Record<string, unknown>;
+	for (const key in left) if (!sameData(left[key], right[key])) return false;
+	for (const key in right) if (!(key in left) && right[key] !== undefined) return false;
+	return true;
+}
+
+/** Riusa le voci invariate; se lo sono tutte restituisce il record di prima. */
+function keepEntries<T>(current: Record<string, T>, next: Record<string, T>): Record<string, T> {
+	let unchanged = Object.keys(current).length === Object.keys(next).length;
+	for (const key in next) {
+		if (key in current && sameData(current[key], next[key])) next[key] = current[key];
+		else unchanged = false;
+	}
+	return unchanged ? current : next;
+}
+
 class ProjectStore {
 	projects = $state<Project[]>([]);
 	activeId = $state<string | null>(null);
@@ -1577,7 +1601,8 @@ class ProjectStore {
 			};
 			// I riepiloghi precedenti possono non portarla: si conserva quella
 			// già nota invece di azzerarla a ogni giro.
-			project.identity = normalizeStoredIdentity(host.identity) ?? project.identity ?? null;
+			const identity = normalizeStoredIdentity(host.identity) ?? project.identity ?? null;
+			if (!sameData(project.identity, identity)) project.identity = identity;
 			project.name = host.name || name;
 			project.hostProjectId = host.id;
 			project.canonicalProjectPath = canonical;
@@ -1595,7 +1620,7 @@ class ProjectStore {
 				project.autoDispatch = Boolean(host.autoDispatch);
 				project.autoDispatchAt = host.autoDispatchAt;
 			}
-			project.lane = {
+			const shownLane: Project['lane'] = {
 				...project.lane,
 				projectId: id,
 				laneId: lane?.laneId ?? MAIN_LANE_ID,
@@ -1616,6 +1641,7 @@ class ProjectStore {
 				openFiles: lane ? [...lane.openFiles] : [...project.lane.openFiles],
 				activeFile: lane ? lane.activeFile : project.lane.activeFile
 			};
+			if (!sameData(project.lane, shownLane)) project.lane = shownLane;
 			// Sempre presente, anche vuoto: un progetto che non ha più nulla di
 			// aperto là non deve restare elencato dallo snapshot precedente.
 			const hostOpenItems = openItemsByProject.get(host.id) ?? [];
@@ -1645,7 +1671,12 @@ class ProjectStore {
 			incoming.delete(p.id);
 			return project ? [project] : [];
 		});
-		this.projects = [...placed, ...incoming.values()];
+		// Uno snapshot con sola attivita' non deve toccare elenco, corsie e file
+		// aperti: a parita' di dati restano gli stessi riferimenti (PERF-021).
+		const ordered = [...placed, ...incoming.values()];
+		if (ordered.length !== this.projects.length || ordered.some((project, index) => project !== this.projects[index])) {
+			this.projects = ordered;
+		}
 		// Chiusura remota confermata: il progetto non arriva piu' dal riepilogo,
 		// quindi la tesi non serve piu' e non deve nascondere una riapertura (R-MI-88).
 		const closing = this.closingRemote.filter((id) => this.projects.some((p) => p.id === id));
@@ -1653,15 +1684,18 @@ class ProjectStore {
 		const otherLanes = Object.fromEntries(
 			Object.entries(this.remoteLanes).filter(([id]) => kept.some((p) => p.id === id))
 		);
-		this.remoteLanes = { ...otherLanes, ...lanes };
+		const nextLanes = keepEntries(this.remoteLanes, { ...otherLanes, ...lanes });
+		if (nextLanes !== this.remoteLanes) this.remoteLanes = nextLanes;
 		const otherLaneStates = Object.fromEntries(
 			Object.entries(this.remoteLaneStates).filter(([id]) => kept.some((p) => p.id === id))
 		);
-		this.remoteLaneStates = { ...otherLaneStates, ...laneStates };
+		const nextLaneStates = keepEntries(this.remoteLaneStates, { ...otherLaneStates, ...laneStates });
+		if (nextLaneStates !== this.remoteLaneStates) this.remoteLaneStates = nextLaneStates;
 		const otherOpenItems = Object.fromEntries(
 			Object.entries(this.remoteOpenItems).filter(([id]) => kept.some((p) => p.id === id))
 		);
-		this.remoteOpenItems = { ...otherOpenItems, ...openItems };
+		const nextOpenItems = keepEntries(this.remoteOpenItems, { ...otherOpenItems, ...openItems });
+		if (nextOpenItems !== this.remoteOpenItems) this.remoteOpenItems = nextOpenItems;
 		if (this.activeId && !this.projects.some((p) => p.id === this.activeId)) {
 			this.activeId = this.projects[0]?.id ?? null;
 		}

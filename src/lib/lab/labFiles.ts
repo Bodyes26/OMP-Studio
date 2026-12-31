@@ -8,6 +8,15 @@
 import type { LabFile } from './types';
 
 /**
+ * PERF-022: un iframe nascosto non si ricarica per lavoro che nessuno aspetta.
+ * Il primo documento e un cambio di radice si caricano sempre; `wanted` e' vero
+ * se l'anteprima e' a video o l'agente ha bisogno dei suoi errori.
+ */
+export function shouldLoadLabFrame(current: { url: string } | null, url: string, wanted: boolean): boolean {
+	return wanted || current?.url !== url;
+}
+
+/**
  * Copia dei file aggiornata con i soli percorsi cambiati (PF-L5).
  *
  * `changed` arriva da `lab://changed`, `delta` e' cio' che il backend ha

@@ -4,7 +4,53 @@ use std::fmt::Write;
 use std::sync::LazyLock;
 
 // Una sola generazione per volta: non contendere la memoria unificata fra finestre.
-static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+// Chi scrive nel composer aspetta a schermo: in coda passa davanti a titoli e nomi,
+// senza interrompere la generazione gia' partita.
+static SLOT: LazyLock<Slot> = LazyLock::new(Slot::new);
+
+struct Slot {
+    permits: tokio::sync::Semaphore,
+    interactive_waiting: tokio::sync::watch::Sender<usize>,
+}
+
+// Conteggio rilasciato anche se la richiesta viene abbandonata mentre e' in coda.
+struct Waiting<'a>(&'a tokio::sync::watch::Sender<usize>);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count -= 1);
+    }
+}
+
+impl Slot {
+    fn new() -> Self {
+        Self {
+            permits: tokio::sync::Semaphore::new(1),
+            interactive_waiting: tokio::sync::watch::Sender::new(0),
+        }
+    }
+
+    async fn acquire(&self, interactive: bool) -> Result<tokio::sync::SemaphorePermit<'_>, String> {
+        let cancelled = |_| "cancelled".to_string();
+        if interactive {
+            self.interactive_waiting.send_modify(|count| *count += 1);
+            let _waiting = Waiting(&self.interactive_waiting);
+            return self.permits.acquire().await.map_err(cancelled);
+        }
+        let mut waiting = self.interactive_waiting.subscribe();
+        loop {
+            waiting
+                .wait_for(|count| *count == 0)
+                .await
+                .map_err(|_| "cancelled")?;
+            let permit = self.permits.acquire().await.map_err(cancelled)?;
+            // Il composer puo' essersi messo in coda mentre aspettavamo il posto.
+            if *self.interactive_waiting.borrow() == 0 {
+                return Ok(permit);
+            }
+        }
+    }
+}
 
 #[tauri::command]
 pub async fn local_model_available() -> bool {
@@ -249,7 +295,9 @@ pub async fn generate_local_text(
     existing_names: Option<Vec<String>>,
     job_id: Option<String>,
 ) -> Result<Option<String>, String> {
-    let permit = SLOT.acquire().await.map_err(|_| "cancelled")?;
+    let permit = SLOT
+        .acquire(matches!(kind.as_str(), "rewrite" | "classify"))
+        .await?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let id = job_id.as_deref();
@@ -275,6 +323,31 @@ pub async fn generate_local_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn local_intelligence_composer_overtakes_queued_titles() {
+        let slot = std::sync::Arc::new(Slot::new());
+        let running = slot.acquire(false).await.unwrap();
+        let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut queued = Vec::new();
+        for (name, interactive) in [("title", false), ("abandoned", true), ("composer", true)] {
+            let (slot, order) = (slot.clone(), order.clone());
+            queued.push(tokio::spawn(async move {
+                let _permit = slot.acquire(interactive).await.unwrap();
+                order.lock().unwrap().push(name);
+            }));
+            tokio::task::yield_now().await;
+        }
+        // Una richiesta abbandonata in coda non deve bloccare i titoli per sempre.
+        let abandoned = queued.remove(1);
+        abandoned.abort();
+        assert!(abandoned.await.is_err());
+        drop(running);
+        for task in queued {
+            task.await.unwrap();
+        }
+        assert_eq!(*order.lock().unwrap(), ["composer", "title"]);
+    }
 
     #[test]
     fn local_intelligence_merged_title_keeps_subject() {

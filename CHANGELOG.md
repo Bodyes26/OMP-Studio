@@ -13,6 +13,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Added
 
+- **Prestazioni: Diagnostica con più agenti** — Il rapporto locale mostra i tempi di risposta a tasti e clic, i rallentamenti dei fotogrammi e il carico delle sessioni senza registrare il testo digitato (PERF-021).
+
 - **Design: Componenti reali nelle tavole** — Prova componenti Svelte 5 e React con dati, stili e varianti senza modificare il progetto. Ogni versione conserva la pagina compilata (SD-049…SD-051).
 
 - **Coda: Leggi i task senza aprire l’editor** — Nell’elenco sotto il composer e in bacheca, «Leggi» espande il testo completo. Puoi copiarlo, confrontare più task aperti e modificarli dalla matita. In bacheca modello e direttive vanno a capo senza tagli (CMP-093).
@@ -20,6 +22,9 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Changed
 
+- **Prestazioni: Chat simultanee** — Studio accorpa gli aggiornamenti dei subagenti e rimanda la colorazione del codice e il disegno dei diagrammi fuori vista (PERF-022).
+- **Prestazioni: Lavoro in secondo piano** — Git, editor, storico e copie collegate evitano letture ripetute. Le anteprime visibili del Laboratorio e le richieste del composer hanno precedenza (PERF-022).
+- **Prestazioni: Finestre e macchine collegate** — Le bozze Ask riusano le immagini già inviate e Remote prepara di nuovo solo le parti cambiate dei progetti (PERF-022).
 - **Chat: Messaggi in attesa** — Sopra il composer vedi quando partirà ogni messaggio. Puoi modificarlo, ritirarlo o anticiparlo direttamente nella bolla (CMP-092).
 - **Design: Approva dalla chat** — Se approvi la proposta o chiedi di implementarla, l’agente registra il via libera sulla versione scelta e sulla specifica senza chiederti un altro clic (SD-048).
 - **Composer: Immagini uguali ovunque** — Companion, task e Remote trattano le immagini come la chat: il badge nel testo, senza miniature sopra. Con più allegati si apre la raccolta (CMP-091).

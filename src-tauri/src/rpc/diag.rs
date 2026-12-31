@@ -190,6 +190,11 @@ impl RpcStats {
         self.last_stdout_ms.store(epoch_ms(), Ordering::Relaxed);
     }
 
+    /// Righe e byte letti da stdout dall'avvio, per la traccia dei tempi.
+    pub(super) fn stdout_totals(&self) -> (u64, u64) {
+        (self.stdout_lines.load(Ordering::Relaxed), self.stdout_bytes.load(Ordering::Relaxed))
+    }
+
     pub(super) fn reader_exited(&self) {
         self.reader_exited.store(true, Ordering::Relaxed);
     }

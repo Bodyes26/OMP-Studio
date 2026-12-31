@@ -37,6 +37,11 @@ pub(super) const ORPHAN_GRACE: Duration = Duration::from_secs(600);
 /// riceverne: il distributore la toglie dagli iscritti.
 pub(crate) trait FrameSink: Send {
     fn deliver(&mut self, seq: u64, kind: &str, frame: &str) -> bool;
+    /// Come `deliver`, ma con il frame condiviso con la coda di ripresa: chi
+    /// lo accoda (il collegamento) prende il riferimento invece di copiarlo.
+    fn deliver_shared(&mut self, seq: u64, kind: &str, frame: &Arc<String>) -> bool {
+        self.deliver(seq, kind, frame)
+    }
     /// Solo la finestra locale riceve la bozza vocale, mai il collegamento.
     fn deliver_dictation(&mut self, _kind: &str, _frame: &str) -> bool { true }
     fn caught_up(&mut self, _seq: u64) -> bool { true }
@@ -97,7 +102,18 @@ pub(crate) struct Attached {
 struct Backlogged {
     seq: u64,
     kind: Box<str>,
-    frame: String,
+    frame: Arc<String>,
+}
+
+/// Traffico di una sessione dall'avvio: solo conteggi, mai contenuti.
+/// `sent` conta una consegna per ogni consumatore, riprese comprese; la
+/// dettatura resta fuori.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Traffic {
+    pub frames: u64,
+    pub bytes: u64,
+    pub sent: u64,
+    pub sent_bytes: u64,
 }
 
 struct Consumer {
@@ -115,17 +131,18 @@ struct HubInner {
     backlog_bytes: usize,
     /// L'handshake del processo, emesso una sola volta: e' cio' da cui riparte
     /// un consumatore che non puo' riprendere dalla coda.
-    ready: Option<(u64, String)>,
+    ready: Option<(u64, Arc<String>)>,
     /// Stato pubblicato dalle estensioni (`setStatus`, `setWidget`): l'ultimo
     /// per chiave. Chi si aggancia dopo vede piano, obiettivo e loop correnti.
-    retained: Vec<(String, u64, String)>,
+    retained: Vec<(String, u64, Arc<String>)>,
     /// Domande dell'agente ancora senza risposta (MI04, R-MI-07): chi si
     /// aggancia dopo le vede, la prima risposta le chiude per tutti.
-    pending_ui: Vec<(String, u64, String)>,
+    pending_ui: Vec<(String, u64, Arc<String>)>,
     answered_ui: VecDeque<String>,
     consumers: Vec<Consumer>,
     next_consumer_id: u64,
     orphaned_since: Option<Instant>,
+    traffic: Traffic,
 }
 
 /// Esito della consegna di una risposta a una domanda dell'agente.
@@ -196,6 +213,7 @@ impl SessionHub {
                 consumers: Vec::new(),
                 next_consumer_id: 1,
                 orphaned_since: Some(Instant::now()),
+                traffic: Traffic::default(),
             }),
         }
     }
@@ -224,21 +242,33 @@ impl SessionHub {
                 *active = Some(model);
             }
         }
+        // Allocazione del solo contatore: i byte restano quelli ricevuti.
+        let frame = Arc::new(frame);
+        // Il parse della domanda sta fuori dal lock dei consumatori.
+        let ui = (kind == "extension_ui_request")
+            .then(|| serde_json::from_str::<UiRequestPeek>(&frame).ok())
+            .flatten();
         let mut inner = self.inner.lock();
         let seq = inner.next_seq;
         inner.next_seq += 1;
 
         inner
             .consumers
-            .retain_mut(|consumer| consumer.sink.deliver(seq, kind, &frame));
+            .retain_mut(|consumer| consumer.sink.deliver_shared(seq, kind, &frame));
         if inner.consumers.is_empty() && inner.orphaned_since.is_none() {
             inner.orphaned_since = Some(Instant::now());
         }
+        let len = frame.len() as u64;
+        let delivered = inner.consumers.len() as u64;
+        inner.traffic.frames += 1;
+        inner.traffic.bytes += len;
+        inner.traffic.sent += delivered;
+        inner.traffic.sent_bytes += delivered * len;
 
         if kind == "ready" {
             inner.ready = Some((seq, frame.clone()));
-        } else if kind == "extension_ui_request" {
-            track_ui_request(&mut inner, seq, &frame);
+        } else if let Some(peek) = ui {
+            track_ui_request(&mut inner, seq, peek, &frame);
         }
         inner.backlog_bytes += frame.len();
         inner.backlog.push_back(Backlogged {
@@ -365,20 +395,25 @@ impl SessionHub {
             .front()
             .map_or(inner.next_seq, |frame| frame.seq);
 
+        let (mut replayed, mut replayed_bytes) = (0u64, 0u64);
         let continued = match resume {
             Resume::After(seen) if seen <= last_seq && seen + 1 >= first_available => {
                 for frame in inner.backlog.iter().filter(|frame| frame.seq > seen) {
-                    if !sink.deliver(frame.seq, &frame.kind, &frame.frame) {
+                    if !sink.deliver_shared(frame.seq, &frame.kind, &frame.frame) {
                         return Err(attach_failed());
                     }
+                    replayed += 1;
+                    replayed_bytes += frame.frame.len() as u64;
                 }
                 true
             }
             _ => {
                 if let Some((seq, frame)) = &inner.ready {
-                    if !sink.deliver(*seq, "ready", frame) {
+                    if !sink.deliver_shared(*seq, "ready", frame) {
                         return Err(attach_failed());
                     }
+                    replayed += 1;
+                    replayed_bytes += frame.len() as u64;
                 }
                 let mut retained = inner.retained.iter().peekable();
                 let mut pending = inner.pending_ui.iter().peekable();
@@ -390,9 +425,11 @@ impl SessionHub {
                         (None, None) => break,
                     };
                     if let Some((_, seq, frame)) = next {
-                        if !sink.deliver(*seq, "extension_ui_request", frame) {
+                        if !sink.deliver_shared(*seq, "extension_ui_request", frame) {
                             return Err(attach_failed());
                         }
+                        replayed += 1;
+                        replayed_bytes += frame.len() as u64;
                     }
                 }
                 false
@@ -401,6 +438,8 @@ impl SessionHub {
         if !sink.caught_up(last_seq) {
             return Err(attach_failed());
         }
+        inner.traffic.sent += replayed;
+        inner.traffic.sent_bytes += replayed_bytes;
 
         let consumer_id = inner.next_consumer_id;
         inner.next_consumer_id += 1;
@@ -505,6 +544,10 @@ impl SessionHub {
         taken
     }
 
+    pub(crate) fn traffic(&self) -> Traffic {
+        self.inner.lock().traffic
+    }
+
     /// Da quanto la sessione e' senza consumatori, se lo e'.
     pub(crate) fn orphaned_for(&self, now: Instant) -> Option<Duration> {
         let inner = self.inner.lock();
@@ -539,10 +582,7 @@ pub(crate) fn question_change(frame: &str) -> Option<QuestionChange> {
     }
 }
 
-fn track_ui_request(inner: &mut HubInner, seq: u64, frame: &str) {
-    let Ok(peek) = serde_json::from_str::<UiRequestPeek>(frame) else {
-        return;
-    };
+fn track_ui_request(inner: &mut HubInner, seq: u64, peek: UiRequestPeek, frame: &Arc<String>) {
     let Some(method) = peek.method.as_deref() else {
         return;
     };
@@ -559,12 +599,12 @@ fn track_ui_request(inner: &mut HubInner, seq: u64, frame: &str) {
                 _ => return,
             };
             inner.retained.retain(|(retained, _, _)| retained != &key);
-            inner.retained.push((key, seq, frame.to_string()));
+            inner.retained.push((key, seq, frame.clone()));
         }
         method if UI_METHODS_WITHOUT_ANSWER.contains(&method) => {}
         _ => {
             if let Some(id) = peek.id {
-                inner.pending_ui.push((id, seq, frame.to_string()));
+                inner.pending_ui.push((id, seq, frame.clone()));
             }
         }
     }
@@ -791,6 +831,25 @@ mod tests {
         }
         let error = hub.answer_ui_request("q0", || panic!("stale answer was sent")).unwrap_err();
         assert_eq!(error["code"], "ui_request_closed");
+    }
+
+    #[test]
+    fn il_traffico_conta_ogni_consegna_riprese_comprese_e_non_la_dettatura() {
+        let hub = SessionHub::new();
+        hub.publish("ready", "ready".into());
+        let (first, _, _) = recorder();
+        let (second, _, second_alive) = recorder();
+        hub.attach(first, None, Resume::Fresh).unwrap();
+        hub.attach(second, None, Resume::Fresh).unwrap();
+        hub.publish("message_end", "uno".into());
+        hub.publish("dictation_levels", "volume".into());
+        second_alive.store(false, std::sync::atomic::Ordering::SeqCst);
+        // La consegna rifiutata non conta.
+        hub.publish("message_end", "due".into());
+        assert_eq!(
+            hub.traffic(),
+            Traffic { frames: 3, bytes: 11, sent: 5, sent_bytes: 5 + 5 + 3 + 3 + 3 }
+        );
     }
 
     #[test]

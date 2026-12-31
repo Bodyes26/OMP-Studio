@@ -69,7 +69,20 @@ function getTaskQuietDelayMs(): number {
 	return Math.max(1, Math.min(60, sec)) * 1000;
 }
 const TICK_MS = 60_000;
-const SESSION_INDEX_MIN_INTERVAL_MS = 60_000;
+const SESSION_INDEX_INTERVALS_MS = {
+	timer: 60_000,
+	/** A finestra nascosta nessuno guarda lo storico: basta non restare indietro. */
+	hidden: 5 * 60_000,
+	/** Riaprire lo storico ripetutamente non riscansiona l'albero: le sessioni del
+	 *  progetto le rilegge comunque `sessions_list`. */
+	history: 10_000,
+	manual: 0
+} as const;
+export type SessionIndexTrigger = keyof typeof SESSION_INDEX_INTERVALS_MS;
+
+export function sessionIndexDue(lastAt: number, now: number, trigger: SessionIndexTrigger): boolean {
+	return now - lastAt >= SESSION_INDEX_INTERVALS_MS[trigger];
+}
 export const GIT_FETCH_MIN_INTERVAL_MS = 5 * 60_000;
 /** Al ritorno in primo piano il fetch non deve ripetersi a ogni alt-focus:
  * un minimo di 90 s per repository, piu' basso del tick periodico (PERF-020). */
@@ -453,10 +466,9 @@ function enqueueGitFetch(trigger: GitFetchTrigger = 'timer'): void {
 	if (gitFetchQueue.length > 0) void drain();
 }
 
-function enqueueSessionIndex(force = false): void {
+function enqueueSessionIndex(trigger: SessionIndexTrigger = 'timer'): void {
 	if (windowLabel !== 'main') return;
-	const now = Date.now();
-	if (!force && now - lastSessionIndexAt < SESSION_INDEX_MIN_INTERVAL_MS) return;
+	if (!sessionIndexDue(lastSessionIndexAt, Date.now(), trigger)) return;
 	sessionIndexPending = true;
 	void drain();
 }
@@ -999,7 +1011,7 @@ export const backgroundJobs = {
 		} else if (id === 'sessionTitles') {
 			cancelledSessionFor.clear();
 			void drain();
-			enqueueSessionIndex(true);
+			enqueueSessionIndex('manual');
 		} else if (id === 'gitFetch') {
 			enqueueGitFetch('timer');
 		} else if (id === 'updateCheck') {
@@ -1024,7 +1036,7 @@ export const backgroundJobs = {
 		cancelledFor.clear();
 		cancelledSessionFor.clear();
 		sweepUntitledTasks();
-		enqueueSessionIndex(false);
+		enqueueSessionIndex();
 		enqueueGitFetch('timer');
 		enqueueUpdateCheck(false);
 		void drain();
@@ -1045,7 +1057,7 @@ export const backgroundJobs = {
 				void startSessionTitlesBackfill();
 				break;
 			case 'sessionIndex':
-				enqueueSessionIndex(true);
+				enqueueSessionIndex('manual');
 				break;
 			case 'gitFetch':
 				enqueueGitFetch('manual');
@@ -1094,7 +1106,7 @@ export const backgroundJobs = {
 			};
 
 			const handleHistoryOpened = () => {
-				enqueueSessionIndex(true);
+				enqueueSessionIndex('history');
 			};
 
 			window.addEventListener('focus', handleFocus);
@@ -1127,13 +1139,13 @@ export const backgroundJobs = {
 		tickIntervalId = setInterval(() => {
 			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
 				sweepUntitledTasks();
-				enqueueSessionIndex(false);
+				enqueueSessionIndex('hidden');
 				enqueueUpdateCheck(false);
 				void drain();
 				return;
 			}
 			sweepUntitledTasks();
-			enqueueSessionIndex(false);
+			enqueueSessionIndex();
 			enqueueGitFetch('timer');
 			enqueueUpdateCheck(false);
 			void drain();
@@ -1144,7 +1156,7 @@ export const backgroundJobs = {
 		// riconciliazione: prima `projects` contiene l'istantanea del disegno.
 		scheduleStartupUpdateCheck();
 		const startProjectJobs = () => {
-			enqueueSessionIndex(false);
+			enqueueSessionIndex();
 			enqueueGitFetch('timer');
 			sweepUntitledTasks();
 			void drain();

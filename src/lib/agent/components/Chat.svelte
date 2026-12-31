@@ -77,7 +77,7 @@
 	import QueueChips from './QueueChips.svelte';
 	import SubagentPanel from './SubagentPanel.svelte';
 	import { SubagentPeek } from '../subagentPeek.svelte';
-	import { collectOutcomes, subagentRoster } from '../subagentDetail';
+	import { outcomeIndexFor, subagentRoster } from '../subagentDetail';
 	import SuggestionChips from './SuggestionChips.svelte';
 	import QuoteSelection from './QuoteSelection.svelte';
 	import Transcript from './Transcript.svelte';
@@ -411,14 +411,18 @@
 		return unsub;
 	});
 	const subagentPeek = new SubagentPeek();
-	const subagentOutcomes = $derived(collectOutcomes(subagentPeek.open ? session.entries : []));
+	// A riquadro chiuso non si legge nulla; all'apertura l'indice e' quello del transcript.
+	const subagentOutcomes = $derived(
+		subagentPeek.open ? outcomeIndexFor(session).outcomes(session.entries) : new Map<never, never>()
+	);
+	const subagentSpawns = $derived(subagentPeek.open ? outcomeIndexFor(session).spawns(session.entries) : []);
 	// Falliti per primi, come i segni sopra il composer.
 	const SUBAGENT_ORDER = ['failed', 'running', 'pending', 'completed', 'aborted'];
 	const peekSubagents = $derived.by(() => {
 		if (!subagentPeek.open) return [];
 		const list = subagentPeek.ids === null
 			? [...session.subagents]
-			: subagentRoster(subagentPeek.ids, session.subagents, session.entries, subagentOutcomes, session.isStreaming || session.backgroundPending);
+			: subagentRoster(subagentPeek.ids, session.subagents, subagentSpawns, subagentOutcomes, session.isStreaming || session.backgroundPending);
 		return list.sort((a, b) => SUBAGENT_ORDER.indexOf(a.status ?? 'pending') - SUBAGENT_ORDER.indexOf(b.status ?? 'pending'));
 	});
 

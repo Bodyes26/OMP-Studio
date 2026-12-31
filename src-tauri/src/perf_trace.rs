@@ -15,6 +15,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{command, AppHandle, Manager};
 
+mod resources;
+
 use crate::link::epoch_ms;
 
 /// Oltre questa soglia il file passa a `perf-trace.prev.log` e riparte: la
@@ -91,12 +93,19 @@ pub fn init(app: &AppHandle) {
     std::thread::spawn(move || {
         // Un recv bloccante per riga, poi si svuota cio' che e' gia' in coda:
         // una raffica di spawn git diventa una sola scrittura.
+        let mut sampler = resources::Sampler::default();
+        let mut next = Instant::now();
         while let Ok(first) = rx.recv() {
             let mut batch = vec![first];
             while let Ok(next) = rx.try_recv() {
                 batch.push(next);
             }
             let _ = append_lines(&path, &batch);
+            // Sullo scrittore, senza risvegli se Studio non produce tracce.
+            if Instant::now() >= next {
+                next = Instant::now() + Duration::from_secs(15);
+                sampler.sample();
+            }
         }
     });
 }
@@ -154,7 +163,16 @@ pub fn command_label(program: &str, args: impl IntoIterator<Item = impl AsRef<st
 
 /// Righe gia' formattate dal frontend (origine `web`).
 #[command]
-pub async fn perf_trace_append(lines: Vec<String>) -> Result<(), String> {
+pub async fn perf_trace_append(
+    webview: tauri::Webview,
+    lines: Vec<String>,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if webview.label() == "main" && lines.iter().any(|line| line.contains(" web metrics ")) {
+        resources::note_webview(&webview);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = webview;
     for line in lines {
         push(line);
     }
