@@ -5606,6 +5606,7 @@
   "session_move_readonly": "This session is read-only here. It continues on {machine}.",
   "moved_session_dialog_moving": "Moving…",
   "session_move_resume_failed": "Could not reopen the session. Try again from history.",
+  "session_move_not_open": "This chat is not open. Reopen it from history, then move it.",
   "session_switch_deferred": "Switch to {machine} at the end of the turn",
   "session_switch_blocked_agent": "An agent is working on {machine} in folder {folder}: the machine change starts as soon as it finishes.",
   "session_switch_blocked_question": "On {machine} a question is waiting for an answer in folder {folder}: answer it, then change machine.",

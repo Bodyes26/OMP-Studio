@@ -38,6 +38,9 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Updates: No more 403 error** — Studio checks for and downloads updates with your GitHub account when connected. Without it, when GitHub limits requests from your network, you see what time to try again (AGG-016).
 - **Machines: Chats move again** — Moving a chat no longer stops with “Invalid session transcript”, even after its title changes. If a chat cannot be moved, Studio says so before stopping the agent (R-MI-14, R-MI-101).
 - **Chat: Move result** — The message for a failed move now looks like the other requests in the chat (COM-008).
+- **Machines: Reopening after a move** — Studio waits until the chat has really opened on the other computer, even a slow one, then resumes the work. If it doesn't open, “Try again” reopens it without moving it again (R-MI-101).
+- **Machines: Chat closed for a move** — The computer it left now says where the chat continues, instead of showing an omp error (R-MI-101).
+- **General: Readable shortcuts** — The key shown inside coloured buttons is now legible.
 
 
 ## [2.0.2] - 2026-12-30

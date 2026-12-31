@@ -1305,6 +1305,37 @@ describe('Domanda interrotta dalla chiusura (ASK-033)', () => {
 	});
 });
 
+describe('Chat spostata fra macchine (R-MI-101)', () => {
+	it('la ripresa aspetta che omp dica quale chat ha aperto', async () => {
+		const { session, client } = openSession('/tmp/ripresa-spostata');
+		const state = deferred<void>();
+		const send = client.send.bind(client);
+		client.send = async (command: { type: string }) => {
+			if (command.type === 'get_state') await state.promise;
+			return (await send(command)) as never;
+		};
+		const resumed = session.waitUntilResumed('S', 60_000);
+		const other = session.waitUntilResumed('altra', 60_000);
+		client.emit({ type: 'ready' });
+		await flush();
+		assert.equal(session.sessionId, null, 'pronto, ma la chat aperta non e\' ancora nota');
+		state.resolve();
+		assert.equal(await resumed, true);
+		assert.equal(await other, false, 'un\'altra chat non vale come ripresa');
+	});
+
+	it('la chiusura per spostamento non si racconta come un guasto', async () => {
+		const { session, client } = openSession('/tmp/chiusa-spostata');
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached, 'insediamento');
+		client.emit({ type: 'studio_exit', rpcId: 7, code: null, stderr: [], movedTo: 'pc-1' });
+		const notice = session.entries.at(-1);
+		assert.ok(notice?.kind === 'notice');
+		assert.equal(notice.level, 'info');
+		assert.match(notice.message, /pc-1/);
+	});
+});
+
 describe('Riapertura della stessa sessione (PF-S3)', () => {
 	it('una ripresa programmatica riusa il processo, la scelta esplicita lo riavvia', async () => {
 		const { session, client } = openSession('/tmp/riapertura');

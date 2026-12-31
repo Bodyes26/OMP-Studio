@@ -1064,6 +1064,43 @@ async function importTranscript(
 	throw lastError;
 }
 
+/**
+ * Chat arrivate e non ancora riaperte. Un nuovo tentativo le riapre e basta:
+ * la partenza e' gia' congelata e un secondo export fallirebbe (R-MI-101).
+ */
+const arrivedMoves = new Map<string, { to: ProjectId; result: SessionMoveResume }>();
+
+/**
+ * Riapre una chat gia' arrivata. Se non riesce resta li' e si riprova senza un
+ * secondo export (S11-S2): la riga vive nella chat di arrivo, dove la sessione
+ * non ha ripreso (COM-008).
+ */
+async function openArrived(
+	to: Project, result: SessionMoveResume, resume: (result: SessionMoveResume) => Promise<void>
+): Promise<boolean> {
+	const key = arrivalLaneKey(to, result.lane);
+	const machine = machineName(to.machineId);
+	try {
+		await resume(result);
+	} catch (error) {
+		studioLog.warn('session', `chat arrivata ma non riaperta: ${moveErrorText(error)}`);
+		noteMoveOutcome(key, {
+			key: 'move-resume-failed',
+			tone: 'error',
+			title: m.move_outcome_resume_title({ machine }),
+			body: m.session_move_resume_failed(),
+			actions: [
+				{ label: m.move_outcome_retry(), run: () => openArrived(to, result, resume), primary: true },
+				{ label: m.move_outcome_open_machine({ machine }), run: () => goToCopy(to.id) }
+			]
+		});
+		return false;
+	}
+	arrivedMoves.delete(result.sessionId);
+	clearMoveOutcome(key, 'move-resume-failed');
+	return true;
+}
+
 interface MoveRun {
 	entry: MoveDecisionEntry;
 	from: Project;
@@ -1354,24 +1391,10 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 			return 'blocked';
 		}
 		setMoveStep(entry, 'resume', 'active');
-		try {
-			await resume({ sessionId, lane: targetLane, model, continueWork: entry.continueWork });
-		} catch {
-			// La chat è arrivata e non si riapre qui: resta lì e si riprova
-			// senza un secondo export (S11-S2). La riga vive nella chat di
-			// arrivo, dove la sessione non ha ripreso (COM-008).
+		const arrived: SessionMoveResume = { sessionId, lane: targetLane, model, continueWork: entry.continueWork };
+		arrivedMoves.set(sessionId, { to: to.id, result: arrived });
+		if (!await openArrived(to, arrived, resume)) {
 			setMoveStep(entry, 'resume', 'failed');
-			noteMoveOutcome(arrivalLaneKey(to, targetLane), {
-				key: 'move-resume-failed',
-				tone: 'error',
-				title: m.move_outcome_resume_title({ machine: machineName(destination) }),
-				body: m.session_move_resume_failed(),
-				actions: [{
-					label: m.move_outcome_open_machine({ machine: machineName(destination) }),
-					run: () => goToCopy(to.id),
-					primary: true
-				}]
-			});
 			return 'blocked';
 		}
 		setMoveStep(entry, 'resume', 'done');
@@ -1652,6 +1675,32 @@ export async function continueSessionOn(
 	// Da qui in poi la sessione c'e' e ha una conversazione: la scheda e il
 	// flusso la ricevono sempre come parametro.
 	const active = session!;
+	// Senza processo non c'e' nulla da esportare: o la chat e' gia' arrivata e
+	// va solo riaperta, o qui non e' aperta.
+	if (active.client.id === null) {
+		const arrived = arrivedMoves.get(active.sessionId ?? '');
+		if (arrived?.to !== to.id) {
+			noteMoveOutcome(sessionKey, {
+				key: 'move-failed',
+				tone: 'error',
+				title: m.move_outcome_failed_title(),
+				body: m.session_move_not_open()
+			});
+			return 'blocked';
+		}
+		const laneKey = laneSessionKey(from.id, from.lane.laneId);
+		running.add(laneKey);
+		const transit = beginTransit(sessionKey, machineName(from.machineId), machineName(to.machineId));
+		updateTransit(sessionKey, { phase: 'resume' });
+		try {
+			if (!await openArrived(to, arrived.result, resume)) return 'blocked';
+			clearMoveOutcome(sessionKey, 'move-failed');
+			return 'moved';
+		} finally {
+			running.delete(laneKey);
+			endTransit(transit);
+		}
+	}
 	const result = decision(from, to, active);
 	if (result === 'defer') {
 		deferSwitch(from, to, active, sessionKey, resume, continueWork);

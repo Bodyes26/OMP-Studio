@@ -2265,7 +2265,9 @@
 		if (!target || !lane || lane.surface !== 'gui') throw new Error(m.session_move_resume_failed());
 		const session = agentSessionFor(target, lane);
 		await session.reopen(sessionId, { modelOverride: model });
-		if (!await session.waitUntilReady(15_000) || session.sessionId !== sessionId) throw new Error(m.session_move_resume_failed());
+		// Una chat lunga su un PC lento puo' impiegare decine di secondi ad
+		// aprirsi: si aspetta omp, che se si chiude lo dice subito.
+		if (!await session.waitUntilResumed(sessionId, 180_000)) throw new Error(m.session_move_resume_failed());
 		// Il trasferimento termina anche in background, senza rubare il progetto scelto nel frattempo.
 		if (projectStore.activeId === fromId) projectStore.setActive(target.id);
 		// Lavoro interrotto per spostarlo (R-MI-101): riparte da solo. Un invio

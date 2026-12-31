@@ -4,6 +4,8 @@ import { branchDrafts } from '#lib/lanes/branchDrafts.svelte.ts';
 import { GIT_CONTEXT_MARKER } from '#lib/editor/editorContextParsing.ts';
 import { invoke as backendInvoke, LOCAL_MACHINE, type MachineId, type BackendCommand, type InvokeArgs } from '#lib/backend/ipc.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
+import { machineName } from '#lib/stores/projectMachines.svelte.ts';
+import { sleep } from '#lib/utils/sleep.ts';
 import { orchestratePromptPreflight, type PromptPreflightDeps } from './promptPreflight';
 import { settingsStore } from '#lib/stores/settings.svelte.ts';
 import { formatTokens } from '#lib/utils/format.ts';
@@ -1122,6 +1124,20 @@ export class AgentSession {
 		});
 	}
 
+	/**
+	 * Attende che omp abbia riaperto proprio `sessionId`. Il frame `ready` non
+	 * basta: quale chat e' aperta lo dice `get_state`, durante l'insediamento.
+	 */
+	async waitUntilResumed(sessionId: string, timeoutMs: number): Promise<boolean> {
+		const deadline = Date.now() + timeoutMs;
+		if (!await this.waitUntilReady(timeoutMs)) return false;
+		while (!this.isAttached) {
+			if (!this.isReady || Date.now() >= deadline) return false;
+			await sleep(100);
+		}
+		return this.sessionId === sessionId;
+	}
+
 	entries = $state<TranscriptEntry[]>([]);
 	visibleCount = $state(RENDER_WINDOW);
 	/**
@@ -1463,6 +1479,8 @@ export class AgentSession {
 	private reconcilePending = false;
 	private opening: Promise<void> | null = null;
 	private lastRecoveryTarget: { rpcId: number | null } | undefined;
+	/** Processo chiuso perche' la chat e' passata a un'altra macchina: non si riaggancia. */
+	private movedRpcId: number | null = null;
 
 	private get remoteTarget() {
 		if (this.machineId === LOCAL_MACHINE || this.labConfig || this.automationConfig ||
@@ -1477,7 +1495,7 @@ export class AgentSession {
 	async recoverRemoteExit(): Promise<void> {
 		if (!this.exited || this.reopening || this.client.isOpen) return;
 		const target = this.remoteTarget;
-		if (!target || target === this.lastRecoveryTarget) return;
+		if (!target || target === this.lastRecoveryTarget || target.rpcId === this.movedRpcId) return;
 		// Un exit puo' arrivare nel replay prima che rpc_open sia rientrato.
 		if (this.opening) {
 			await this.opening;
@@ -1956,7 +1974,10 @@ export class AgentSession {
 
 		const recovering = opts?.followHost === 'recover';
 		const opening = (async () => {
-			if (!recovering) this.exited = false;
+			if (!recovering) {
+				this.exited = false;
+				this.movedRpcId = null;
+			}
 			this.requestedResume = requestedResume;
 			this.clearPrewalkState();
 			try {
@@ -4856,6 +4877,13 @@ export class AgentSession {
 				}
 
 				this.requestedResume = null;
+				if (event.movedTo) {
+					// Chiusura voluta: la chat prosegue altrove, non e' un guasto.
+					this.movedRpcId = event.rpcId ?? null;
+					const machine = event.movedTo === linkStore.status.machineId ? LOCAL_MACHINE : event.movedTo;
+					this.pushNotice('info', messages.session_move_readonly({ machine: machineName(machine) }));
+					return;
+				}
 				this.push({
 					id: this.nextEntryId++,
 					kind: 'notice',

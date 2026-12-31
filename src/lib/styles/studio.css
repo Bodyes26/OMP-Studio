@@ -991,6 +991,12 @@ svg.lucide {
   background: color-mix(in oklab, var(--brand-ink) 88%, var(--ink));
 }
 
+/* Sul fondo pieno il grigio della scorciatoia non si legge: segue il testo. */
+:is(.ui-button-primary, .ui-button-danger) .ui-kbd {
+  color: inherit;
+  border-color: color-mix(in srgb, currentColor 40%, transparent);
+}
+
 .ui-button-danger {
   background: var(--danger);
   border-color: transparent;

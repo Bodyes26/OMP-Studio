@@ -38,6 +38,9 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Aggiornamenti: Niente più errore 403** — Studio cerca e scarica gli aggiornamenti con il tuo accesso GitHub, se è collegato. Senza, quando GitHub limita le richieste della rete, leggi a che ora riprovare (AGG-016).
 - **Macchine: La chat si sposta di nuovo** — Lo spostamento non si ferma più con «Invalid session transcript», nemmeno dopo aver cambiato titolo. Se una chat non si può spostare, Studio lo dice prima di fermare l'agente (R-MI-14, R-MI-101).
 - **Chat: Esito dello spostamento** — Il messaggio di uno spostamento non riuscito ha lo stesso aspetto delle altre richieste in chat (COM-008).
+- **Macchine: Riapertura dopo lo spostamento** — Studio aspetta che la chat si apra davvero sull'altro computer, anche se è lento, e poi riprende il lavoro. Se non si apre, «Riprova» la riapre senza spostarla di nuovo (R-MI-101).
+- **Macchine: Chat chiusa per lo spostamento** — Sul computer di partenza leggi dove prosegue la chat, non più un errore di omp (R-MI-101).
+- **Generale: Scorciatoie leggibili** — Il tasto indicato dentro i pulsanti colorati ora si legge.
 
 
 ## [2.0.2] - 2026-12-30

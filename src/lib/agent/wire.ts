@@ -604,6 +604,9 @@ export interface AgentSessionEvent {
 	/** `studio_exit` */
 	code?: number | null;
 	stderr?: string[];
+	rpcId?: number | null;
+	/** Macchina su cui prosegue la chat, se omp e' stato chiuso per spostarla. */
+	movedTo?: string | null;
 	/** `error`, `agent_error`, `studio_error`, `extension_error` */
 	error?: string;
 	reason?: string;

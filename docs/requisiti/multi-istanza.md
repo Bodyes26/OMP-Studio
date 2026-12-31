@@ -846,6 +846,26 @@ Se l'agente di questa chat o i suoi subagenti lavorano, o c'è una sua domanda i
 **Accettazione:** due subagenti al lavoro su Windows, «Interrompi e continua su Mac»: nessuno dei due continua su Windows, le modifiche arrivano sul Mac e l'agente riparte lì senza altri clic.
 **Errore da evitare:** agente fermato per una macchina spenta o per una chat non trasferibile; modifiche portate via mentre un subagente scrive; ripartenza quando il lavoro era già finito.
 **Prova del 2026-12-31, non riuscita:** chat sul Mac comandata da Windows, due subagenti. Agente e subagenti fermati, poi «Invalid session transcript»: `session_move.rs` cercava l'intestazione nella prima riga, dove omp scrive `title`. Corretto lo stesso giorno: la riga del titolo si salta e non conta nel confronto fra le copie, e la chat si verifica prima di fermare l'agente. Test Rust `la_riga_del_titolo_non_ferma_lo_spostamento_ne_il_ritorno`, `test/session-move-safety.test.ts`. Andata e ritorno fra le due macchine da riprovare.
+**Seconda prova del 2026-12-31, non riuscita:** stessa chat, Nightly 2.0.3-nightly.5 su entrambe. Agente fermato, chat e file arrivati, ma «Impossibile riaprire la sessione»: omp su Windows è stato pronto dopo 27 s e Studio ne aspettava 15. Per lettura del codice la ripresa falliva comunque: confrontava l'identità della chat al frame `ready`, prima che `get_state` la dicesse. «Riprova» rifaceva l'export di una chat già congelata. Corretti attesa e identità (`waitUntilResumed`), nuovo tentativo senza secondo export (`openArrived`) e avviso di chiusura voluta (`movedTo` in `studio_exit`). Prove: `test/agent-session-recovery.test.ts`, `test/session-move-safety.test.ts`. Andata e ritorno fra le due macchine da riprovare.
+
+## R-MI-102 — Un solo posto per lo spostamento, visibile su ogni computer
+
+**Fonte e stato:** attivo, chiesto il 2026-12-31: «la grafica si vede solo sul computer da cui ho fatto partire il trasferimento ma non sull'altro […] secondo me dovrebbe vedersi ovunque»; «è tutto un po' troppo raffazzonato e buttato lì a caso, va riorganizzato e raggruppato». Precisa R-MI-14, R-MI-81, COM-005, COM-007, COM-008 e COM-009. Grafica scelta il 2026-12-31: variante C, «Tutto dentro il velo», del design `trasferimento-chat-fra-computer`. Da implementare.
+
+Conferma, attesa, avanzamento, errori ed esito dello spostamento usano una sola superficie, nello stesso punto. Partenza, arrivo e ogni altra finestra sulla stessa corsia vedono lo stesso stato.
+
+**Dopo l'arrivo (2026-12-31):** «deve farmi controllare la conversazione come si può fare quando parte una conversazione, cioè io dal pc posso far partire una conversazione sul mac e gestirla completamente dal pc windows». La finestra di partenza resta sulla chat e la guida per intero, con l'indicatore sulla macchina dove gira. Sostituisce, per quella finestra, la «sola lettura» di R-MI-14: resta vietato solo un secondo agente sulla copia di partenza.
+
+**Accettazione:** sposto una chat dal Mac al PC: tutti e due mostrano passi e tempo; se la riapertura fallisce, «Riapri» compare su entrambi e funziona da entrambi.
+**Errore da evitare:** una scheda per la conferma e un'altra per l'errore; un computer che resta muto mentre riceve una chat; «sola lettura» sul computer da cui la chat è partita.
+
+## R-MI-103 — La finestra passa alla chat in corso
+
+**Fonte e stato:** attivo, approvato il 2026-12-31 («ok fixiamo queste cose») sulla segnalazione «dal pc windows anche se questa sessione sta girando lì non la vedo». Precisa R-MI-91 e R-MI-94. Da implementare con R-MI-102.
+
+Se un altro computer apre una chat in una corsia di questa macchina, la finestra locale ferma su una chat vuota passa a quella. Se ha una chat con contenuto resta dov'è e propone «Apri».
+
+**Scenario:** riavvio Studio su entrambi; il Mac riapre per primo la chat che vive sul PC: il PC, su una chat nuova e vuota, la mostra da solo.
 
 ## R-MI-63 — Le modifiche non committate seguono il cambio di macchina
 

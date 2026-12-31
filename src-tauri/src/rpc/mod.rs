@@ -1797,6 +1797,12 @@ fn reader_loop(args: ReaderLoopArgs) {
         );
     }
     crate::lane_bridge::revoke_owner("agent", rpc_id);
+    // Chiusa per spostare la chat: chi la guardava deve sapere dove prosegue,
+    // non leggere un'uscita anomala. Il marker e' scritto prima della chiusura.
+    let current = session_id.lock().clone();
+    let moved_to = current
+        .and_then(|id| crate::session_move::moved(&id).ok().flatten())
+        .map(|target| target.machine);
     progress.publish(
         "studio_exit",
         serde_json::json!({
@@ -1804,6 +1810,7 @@ fn reader_loop(args: ReaderLoopArgs) {
             "rpcId": rpc_id,
             "code": code,
             "stderr": tail,
+            "movedTo": moved_to,
         })
         .to_string(),
     );

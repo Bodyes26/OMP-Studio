@@ -599,6 +599,33 @@ describe('Andata, ritorno e nuovo tentativo (S11-S2)', () => {
 		assert.equal(moveOutcomesFor('lane:dest:main')[0]?.key, 'move-resume-failed');
 		assert.match(outcomeText('lane:dest:main'), /reopen the session/);
 	});
+
+	it('un nuovo tentativo riapre la chat gia arrivata senza spostarla di nuovo', async () => {
+		backend = standardBackend({ session_move_export: () => exported() });
+		const [source, dest] = projectStore.projects;
+		const chat = session() as unknown as { client: { id: number | null } };
+		let ready = false;
+		const resume = async () => {
+			if (!ready) throw new Error('omp lento');
+		};
+		const { running } = await startMove(source, dest, chat, resume);
+		assert.equal(await running, 'blocked');
+
+		// L'export ha chiuso omp sulla partenza: la chat li' non ha piu' un processo.
+		chat.client.id = null;
+		ready = true;
+		calls = [];
+		assert.equal(await continueSessionOn(source, dest, chat as never, resume), 'moved');
+		assert.ok(!commands().some((command) => command.startsWith('session_move_')), 'nessun secondo trasferimento');
+		assert.equal(moveOutcomesFor('lane:dest:main').length, 0, 'il problema risolto sparisce');
+	});
+
+	it('una chat senza processo e mai spostata lo dice in chiaro', async () => {
+		const [source, dest] = projectStore.projects;
+		const chat = { ...(session() as Record<string, unknown>), sessionId: 'mai-spostata', client: { id: null } };
+		assert.equal(await continueSessionOn(source, dest, chat as never, async () => {}), 'blocked');
+		assert.match(outcomeText(), /not open/);
+	});
 });
 
 describe('«Annulla» della prenotazione (S11-S3)', () => {
