@@ -361,6 +361,14 @@
 		const paths: string[] = root ? filePaths.map((p: string) => joinProjectPath(root, p)) : [];
 		const previous = watchedPaths;
 		if (previous && paths.length === previous.length && paths.every((p, i) => p === previous[i])) return;
+		// Dopo la chiusura non riceviamo piu' eventi sul file: una futura
+		// riapertura non puo' riusare una lettura iniziata prima della chiusura.
+		if (root && workspace.loads.size) {
+			const open = new Set(filePaths.map((path: string) => fileKey(root, path)));
+			for (const key of workspace.loads.keys()) {
+				if (!open.has(key)) workspace.loads.delete(key);
+			}
+		}
 		watchedPaths = paths;
 		void invoke('file_watch_set', { owner: editorOwnerId, paths }).catch(() => {
 			if (watchedPaths === paths) watchedPaths = null;
@@ -1113,7 +1121,8 @@
 	function startRead(ws: WorkspaceCache, project: string, path: string, key: string): PendingLoad {
 		const pending: PendingLoad = { done: Promise.resolve(), changed: false };
 		ws.loads.set(key, pending);
-		pending.done = readIntoCache(ws, project, path, key).finally(() => {
+		pending.done = readIntoCache(ws, project, path, key, pending).finally(() => {
+			if (ws.loads.get(key) !== pending) return;
 			ws.loads.delete(key);
 			if (!pending.changed) return;
 			const state = ws.files.get(key);
@@ -1123,8 +1132,8 @@
 		return pending;
 	}
 
-	async function readIntoCache(ws: WorkspaceCache, project: string, path: string, key: string) {
-		const isCurrent = () => workspaceCacheFor(ws.machine, project) === ws;
+	async function readIntoCache(ws: WorkspaceCache, project: string, path: string, key: string, pending: PendingLoad) {
+		const isCurrent = () => ws.loads.get(key) === pending && workspaceCacheFor(ws.machine, project) === ws;
 		if (ws.loadErrors[key]) {
 			const { [key]: _, ...remaining } = ws.loadErrors;
 			ws.loadErrors = remaining;

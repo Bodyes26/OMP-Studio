@@ -136,6 +136,7 @@ export class WorkspaceCache {
 	}
 
 	dispose() {
+		this.loads.clear();
 		for (const key of [...this.files.keys()]) this.dropFile(key);
 		this.loadErrors = {};
 		this.diskConflicts = {};

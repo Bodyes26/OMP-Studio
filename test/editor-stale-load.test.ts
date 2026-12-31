@@ -119,7 +119,7 @@ it('riepiloghi identici non rispediscono le schede, chiusura e smontaggio libera
 		[['/work/watch/a.ts', '/work/watch/b.ts'], ['/work/watch/a.ts'], []]);
 });
 
-async function raceScenario(project: string, staleFails: boolean) {
+async function raceScenario(project: string, staleFails: boolean | null) {
 	const filePath = state('a.ts');
 	const filePaths = state(['a.ts', 'b.ts']);
 	const requests: PendingRead[] = [];
@@ -146,15 +146,25 @@ async function raceScenario(project: string, staleFails: boolean) {
 		flushSync();
 		await flush();
 		assert.equal(requests.length, 1, 'la prima apertura di a.ts avvia una lettura');
-		// Prima lettura ancora in volo: si passa a b.ts e subito di nuovo a a.ts,
-		// che non e' in cache e avvia una seconda lettura sulla stessa chiave.
+		// Una scheda ancora osservata condivide la lettura; chiuderla e
+		// riaprirla richiede una nuova lettura, isolata dalla prima.
 		set(filePath, 'b.ts');
+		if (staleFails !== null) set(filePaths, ['b.ts']);
 		flushSync();
 		await flush();
+		if (staleFails !== null) set(filePaths, ['a.ts', 'b.ts']);
 		set(filePath, 'a.ts');
 		flushSync();
 		await flush();
-		assert.equal(requests.length, 2, 'il ritorno su a.ts avvia una seconda lettura');
+		if (staleFails === null) {
+			assert.equal(requests.length, 1);
+			requests[0].resolve({ content: 'lettura condivisa' });
+			await flush();
+			flushSync();
+			assert.equal(getActiveModelContent(), 'lettura condivisa');
+			return;
+		}
+		assert.equal(requests.length, 2, 'la riapertura di a.ts avvia una seconda lettura');
 
 		requests[1].resolve({ content: 'seconda lettura' });
 		await flush();
@@ -191,6 +201,9 @@ async function raceScenario(project: string, staleFails: boolean) {
 }
 
 describe('EditorShell-01: risposte superate di load() non toccano lo stato corrente', () => {
+	it('PERF-022: tornare su una scheda ancora aperta condivide la lettura e attiva il modello', async () => {
+		await raceScenario('/work/race-shared', null);
+	});
 	it('una risposta riuscita arrivata dopo la piu\' recente non la sovrascrive', async () => {
 		await raceScenario('/work/race-success', false);
 	});
