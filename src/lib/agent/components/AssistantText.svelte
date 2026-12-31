@@ -128,9 +128,6 @@
 	}
 
 	interface RevealListMeta {
-		group: number;
-		ordered: boolean;
-		start: number;
 		index: number;
 		task: boolean;
 		checked: boolean;
