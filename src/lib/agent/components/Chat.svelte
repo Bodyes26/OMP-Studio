@@ -102,7 +102,7 @@
 	import { projectStore } from '#lib/stores/projects.svelte.ts';
 	import { projectNeedsGit } from '#lib/lanes/branchDraftLaunch.ts';
 	import MoveDecisionCard from './MoveDecisionCard.svelte';
-	import OutcomeRow from '#lib/ui/OutcomeRow.svelte';
+	import ChatAskBlock from './ChatAskBlock.svelte';
 	import { remoteStore } from '#lib/remote/remoteStore.svelte.ts';
 	import { remoteMessageId } from '#lib/remote/chatProjection.ts';
 	import {
@@ -2011,13 +2011,16 @@
 			<!-- Esiti dello spostamento della chat: restano dove sono successi,
 			     con l'azione concreta, finche' non si archiviano (COM-008). -->
 			{#each moveOutcomes as outcome (outcome.id)}
-				<OutcomeRow
-					tone={outcome.tone}
-					title={outcome.title}
-					body={outcome.body}
-					actions={outcome.actions}
-					onDismiss={() => dismissMoveOutcome(session.sessionKey, outcome.id)}
-				/>
+				{@const archive = { label: m.ui_outcome_archive(), run: () => dismissMoveOutcome(session.sessionKey, outcome.id) }}
+				{@const primary = outcome.actions.find((action) => action.primary) ?? outcome.actions[0] ?? archive}
+				<div role={outcome.tone === 'error' ? 'alert' : 'status'}>
+					<ChatAskBlock
+						title={outcome.title}
+						text={outcome.body}
+						{primary}
+						secondary={[...outcome.actions, archive].filter((action) => action !== primary)}
+					/>
+				</div>
 			{/each}
 
 			{#if session.streamAsk && !session.pendingUi && session.streamAsk.state.questions.length > 0}

@@ -8,7 +8,7 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
-	import { needsManualUpdate, needsUpdate, peerUpdate } from '#lib/backend/peerUpdate.svelte.ts';
+	import { compareStudioVersions, needsManualUpdate, needsUpdate, peerUpdate } from '#lib/backend/peerUpdate.svelte.ts';
 	import { phaseIsTerminal } from '#lib/backend/peerUpdateOperation.ts';
 	import { updateCenter } from '#lib/stores/updateCenter.svelte.ts';
 	import { waitReasonText } from '#lib/updates/waitReasonText.ts';
@@ -21,6 +21,8 @@
 	const own = $derived(studioUpdaterStore.currentVersion);
 	const incompatible = $derived(machine ? needsUpdate(machine, own) : false);
 	const needed = $derived(machine ? needsManualUpdate(machine, own) : false);
+	/** Quella vecchia e' questa macchina: si aggiorna qui, non di la' (AGG-015). */
+	const behindHere = $derived(incompatible && compareStudioVersions(machine?.version, own) > 0);
 
 	const text = $derived.by(() => {
 		if (!machine) return '';
@@ -50,7 +52,11 @@
 {#if text || canStart}
 	<div class="peer-update" class:compact role="status">
 		{#if text}<span>{text}</span>{/if}
-		{#if canStart && machine}
+		{#if behindHere}
+			<button type="button" class="ui-button ui-button-secondary" onclick={() => updateCenter.show()}>
+				{m.updates_action_studio()}
+			</button>
+		{:else if canStart && machine}
 			<button type="button" class="ui-button ui-button-secondary" onclick={() => updateCenter.show()}>
 				{m.peer_update_button({ name: machine.name })}
 			</button>

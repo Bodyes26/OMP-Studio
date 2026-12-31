@@ -1246,7 +1246,7 @@ L'esito di un'operazione che chiede un intervento **dopo** — modifiche rimaste
 - **Azioni:** `.ui-button` compatte nel piede della riga. L'azione `primary` resta bordata (`.ui-button-secondary`), le altre sono fantasma (`.ui-button-ghost`); nessun fondo brand, l'esito appartiene alla riga e non è una card d'azione. Azioni asincrone: l'eventuale rifiuto va nel registro di Studio, la riga non si rompe.
 - **Archiviazione:** «Archivia» (`.ui-button-ghost`) compare solo se il chiamante passa `onDismiss`; la rimozione segue `chatReveal`.
 - **Accessibilità:** `role="status"` per `info` e `warn`, `role="alert"` per `error` (l'annuncio è parte dell'esito); le icone sono `aria-hidden`, il testo è il messaggio.
-- **Consumatori (fase comunicazioni):** esiti dello spostamento della chat (COM-008) e blocchi dell'avvio remoto di un task (MI-2/R-MI-76).
+- **Consumatori:** pannelli e impostazioni. In chat gli esiti dello spostamento (COM-008) usano «Ti chiede» (`ChatAskBlock`), come le altre richieste: azione principale piena, le altre e «Archivia» sotto.
 
 ### Ragionamento e piè di turno
 

@@ -998,6 +998,15 @@ fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
     Some(ordered_version(left)?.cmp(&ordered_version(right)?))
 }
 
+/// Una versione inferiore non e' mai un aggiornamento, nemmeno se la chiede
+/// un'altra macchina (AGG-015). Senza un ordine decide la sola differenza.
+fn is_update(candidate: &str, current: &str) -> bool {
+    match compare_versions(candidate, current) {
+        Some(relation) => relation == std::cmp::Ordering::Greater,
+        None => candidate != normalize_version(current),
+    }
+}
+
 fn no_release_info(current_version: &str, channel: StudioUpdateChannel) -> StudioUpdateInfo {
     StudioUpdateInfo {
         current_version: current_version.to_string(),
@@ -1449,15 +1458,9 @@ pub async fn check_studio_update(
         (None, None) => return Ok(no_release_info(current_version, channel)),
     };
 
-    let relation = compare_versions(&candidate.version, current_version);
-    let exact = Some(candidate.version.as_str()) == preferred;
-    let has_update = match relation {
-        Some(std::cmp::Ordering::Greater) => true,
-        Some(std::cmp::Ordering::Less) => exact,
-        Some(std::cmp::Ordering::Equal) => false,
-        None => candidate.version != normalize_version(current_version),
-    };
-    let ahead_of_channel = relation == Some(std::cmp::Ordering::Less);
+    let has_update = is_update(&candidate.version, current_version);
+    let ahead_of_channel =
+        compare_versions(&candidate.version, current_version) == Some(std::cmp::Ordering::Less);
     let mut best_asset = pick_versioned_asset(
         &candidate.release.assets,
         &candidate.version,
@@ -3505,6 +3508,16 @@ mod tests {
         for pair in ordered.windows(2) {
             assert_eq!(compare_versions(pair[1], pair[0]), Some(std::cmp::Ordering::Greater), "{pair:?}");
         }
+    }
+
+    /// AGG-015: il caso reale, un PC con la 2.0.2 e un Mac con la 2.0.2.3.
+    #[test]
+    fn una_versione_inferiore_non_e_mai_un_aggiornamento() {
+        assert!(!is_update("2.0.2", "2.0.3-nightly.3"));
+        assert!(!is_update("2.0.3-nightly.2", "2.0.3-nightly.3"));
+        assert!(!is_update("2.0.2", "2.0.2"));
+        assert!(is_update("2.0.3-nightly.3", "2.0.2"));
+        assert!(is_update("2.0.3", "2.0.3-nightly.3"));
     }
 
     #[test]

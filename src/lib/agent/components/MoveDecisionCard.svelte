@@ -109,6 +109,8 @@
 					title: m.move_card_stop_failed_title({ machine: block.machine }),
 					body: m.move_card_stop_failed_body()
 				};
+			case 'chat':
+				return { title: m.move_outcome_failed_title(), body: block.detail };
 			case 'unsaved':
 				return {
 					title: m.move_card_block_unsaved_title({ machine: block.machine }),

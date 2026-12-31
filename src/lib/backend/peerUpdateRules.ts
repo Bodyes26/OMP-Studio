@@ -98,15 +98,15 @@ export function peerBehind(peer: PeerVersion, own: string | null): boolean {
 }
 
 /**
- * Aggiornamento comandato a mano di un'altra macchina (R-MI-38): serve
- * quando la base non si capisce (R-MI-10) o quando quella macchina e' piu'
- * vecchia della versione da raggiungere, anche se il canale e' diverso.
+ * Aggiornamento comandato a mano di un'altra macchina (R-MI-38): serve solo
+ * quando quella macchina e' piu' vecchia della versione da raggiungere, anche
+ * se il canale e' diverso. Una base incompatibile non basta: se la piu'
+ * vecchia e' questa, e' questa che si aggiorna (AGG-015).
  * L'auto-aggiornamento resta `peerBehind`, che i canali li tiene separati
  * (R-MI-64): qui si decide solo se offrire l'azione nella finestra unica.
  */
 export function needsManualUpdate(peer: PeerVersion, own: string | null): boolean {
 	if (!peer.online || !peer.version || !own) return false;
-	if (needsUpdate(peer, own)) return true;
 	return compareStudioVersions(peer.version, own) < 0;
 }
 

@@ -137,26 +137,39 @@ fn uncertain(message: impl std::fmt::Display) -> String {
     format!("The transfer was applied but the destination was not confirmed: {message}")
 }
 
-/// Prima riga del transcript: la sessione e la radice che dichiara. Non passa
-/// da `session_index` perche' li' la radice di un arrivo viene gia'
-/// sostituita con la destinazione, mentre qui serve la provenienza.
-fn header_of_line(line: &str) -> Option<(String, String)> {
-    let value: serde_json::Value = serde_json::from_str(line.trim_end()).ok()?;
-    if value.get("type")?.as_str()? != "session" {
-        return None;
+/// Intestazione del transcript: la sessione e la radice che dichiara. omp la
+/// fa precedere da una riga `title`; ogni altro tipo prima di `session` non e'
+/// un transcript. Non passa da `session_index` perche' li' la radice di un
+/// arrivo viene gia' sostituita con la destinazione, mentre qui serve la
+/// provenienza.
+fn header_from(mut reader: impl std::io::BufRead) -> Option<(String, String)> {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        let value: serde_json::Value = serde_json::from_str(line.trim_end()).ok()?;
+        match value.get("type")?.as_str()? {
+            "title" => {}
+            "session" => {
+                return Some((value.get("id")?.as_str()?.to_string(), value.get("cwd")?.as_str()?.to_string()));
+            }
+            _ => return None,
+        }
     }
-    Some((value.get("id")?.as_str()?.to_string(), value.get("cwd")?.as_str()?.to_string()))
-}
-fn header_of_bytes(bytes: &[u8]) -> Option<(String, String)> {
-    let end = bytes.iter().position(|byte| *byte == b'\n').unwrap_or(bytes.len());
-    header_of_line(std::str::from_utf8(&bytes[..end]).ok()?)
 }
 fn header_of(path: &Path) -> Option<(String, String)> {
-    use std::io::BufRead;
-    let file = std::fs::File::open(path).ok()?;
-    let mut line = String::new();
-    std::io::BufReader::new(file).read_line(&mut line).ok()?;
-    header_of_line(&line)
+    header_from(std::io::BufReader::new(std::fs::File::open(path).ok()?))
+}
+
+/// La storia senza la riga `title`: omp la riscrive sul posto a ogni cambio di
+/// titolo, quindi due copie della stessa chat possono differire solo li'.
+fn history(bytes: &[u8]) -> &[u8] {
+    let Some(end) = bytes.iter().position(|byte| *byte == b'\n') else { return bytes };
+    let titled = serde_json::from_slice::<serde_json::Value>(&bytes[..end])
+        .is_ok_and(|value| value.get("type").and_then(|kind| kind.as_str()) == Some("title"));
+    if titled { &bytes[end + 1..] } else { bytes }
 }
 
 /// Stem esatto (non un prefisso abbreviato di `--resume`): due sessioni con
@@ -228,13 +241,19 @@ fn imported_here(root: &Path, session: &str, cwd: &str, declared: &str) -> bool 
 /// queste verifiche e nessun'altra.
 fn source_in(root: &Path, session: &str, cwd: &str) -> Result<PathBuf, String> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
-    let path = crate::omp_ops::find_session_file_in(&root, session).ok_or("Session transcript not found")?;
+    let path = crate::omp_ops::find_session_file_in(&root, session).ok_or_else(|| {
+        crate::tr!("Il file di questa chat non si trova", "The file of this chat was not found").to_string()
+    })?;
     let path = path.canonicalize().map_err(|e| e.to_string())?;
     if !path.starts_with(&root) || path.metadata().map_err(|e| e.to_string())?.len() > MAX {
         return Err("Session transcript is outside its folder or too large to transfer".into());
     }
     let Some((found, declared)) = header_of(&path) else {
-        return Err("Invalid session transcript".into());
+        return Err(crate::tr!(
+            "Il file di questa chat non si legge: manca l'intestazione della sessione",
+            "The file of this chat cannot be read: the session header is missing"
+        )
+        .into());
     };
     if found != session {
         return Err("The session does not belong to the workspace".into());
@@ -363,7 +382,8 @@ fn provenance(root: &Path, session: &str, source_path: &str, project_path: &str)
 ///   ha gia' uno importato (stessa sessione e provenienza nota); l'origine che
 ///   la partenza dichiara vale solo se e' quella dell'intestazione (S3);
 /// - riusa l'import solo se la versione coincide, altrimenti aggiorna la copia
-///   inattiva soltanto se e' un predecessore verificato (prefisso esatto);
+///   inattiva soltanto se e' un predecessore verificato (prefisso esatto, a
+///   parte la riga del titolo: vedi `history`);
 /// - se la destinazione e' *avanti* (ha gia' questa storia con altri turni) o
 ///   se la copia e' proseguita per conto suo nello stesso trasferimento, non
 ///   risponde un rifiuto certo: la destinazione e' gia' uno scrittore e la
@@ -387,7 +407,7 @@ fn import_into(
     if bytes.len() as u64 > MAX || !Path::new(project_path).is_dir() {
         return Err(refused("Invalid destination or transcript size"));
     }
-    let Some((header_session, declared)) = header_of_bytes(bytes) else {
+    let Some((header_session, declared)) = header_from(bytes) else {
         return Err(refused("Empty transcript"));
     };
     if header_session != session {
@@ -430,10 +450,13 @@ fn import_into(
                 return Err(refused("The destination already has this session from another workspace"));
             }
             let there = std::fs::read(&existing).map_err(|error| refused(error.to_string()))?;
+            let (ours, theirs) = (history(bytes), history(&there));
+            // In un nuovo tentativo con la stessa storia la destinazione puo'
+            // gia' essere aperta e rinominata: il suo titolo non si tocca.
             if there == bytes {
                 reused = true;
-            } else if !bytes.starts_with(&there) {
-                if there.starts_with(bytes) {
+            } else if !ours.starts_with(theirs) || (retry && ours == theirs) {
+                if theirs.starts_with(ours) {
                     // La destinazione e' avanti: questa chiamata non ha
                     // scritto nulla, ma non e' un rifiuto certo perche' la
                     // destinazione e' gia' lo scrittore del trasferimento. La
@@ -844,6 +867,52 @@ mod tests {
         assert_eq!(second.version, first.version);
         assert_eq!(find_transcript(&sessions_root, &session).unwrap(), found, "nessun file in piu'");
         assert_eq!(fs::read(&found).unwrap(), bytes.as_bytes());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// omp scrive una riga `title` prima dell'intestazione e la cambia sul
+    /// posto: la chat parte lo stesso, e un titolo diverso non e' una storia
+    /// divergente ne' al ritorno ne' in un nuovo tentativo.
+    #[test]
+    fn la_riga_del_titolo_non_ferma_lo_spostamento_ne_il_ritorno() {
+        let root = scratch("titolo");
+        let sessions_root = sessions(&root);
+        let destination = workspace(&root, "dest");
+        let source = "/Users/me/dev/app";
+        let session = uuid::Uuid::new_v4().to_string();
+        let titled = |title: &str, body: &str| {
+            format!("{{\"type\":\"title\",\"v\":1,\"title\":\"{title}\"}}\n{}", transcript(&session, source, body))
+        };
+        let first = titled("", "{\"n\":1}\n");
+        let dir = sessions_root.join("partenza");
+        fs::create_dir_all(&dir).unwrap();
+        let departure = dir.join(format!("2026-01-01_{session}.jsonl"));
+        fs::write(&departure, &first).unwrap();
+        source_in(&sessions_root, &session, source).expect("la chat col titolo e' trasferibile");
+        fs::remove_file(&departure).unwrap();
+
+        import_into(&sessions_root, &destination, source, &session, first.as_bytes(), None, Some("t-1")).unwrap();
+        let path = find_transcript(&sessions_root, &session).unwrap();
+
+        // Nuovo tentativo dopo una rinomina a destinazione: resta la sua copia.
+        let renamed = titled("Rinominata", "{\"n\":1}\n");
+        fs::write(&path, &renamed).unwrap();
+        assert!(import_into(&sessions_root, &destination, source, &session, first.as_bytes(), None, Some("t-1")).unwrap().reused);
+        assert_eq!(fs::read(&path).unwrap(), renamed.as_bytes());
+
+        // Ritorno: la storia e' proseguita altrove con un altro titolo.
+        let back = titled("Altro titolo", "{\"n\":1}\n{\"n\":2}\n");
+        import_into(&sessions_root, &destination, source, &session, back.as_bytes(), None, Some("t-2")).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), back.as_bytes());
+
+        // Una storia davvero diversa resta rifiutata anche a parita' di titolo.
+        let other = titled("Altro titolo", "{\"n\":9}\n");
+        let error = import_into(&sessions_root, &destination, source, &session, other.as_bytes(), None, Some("t-3")).unwrap_err();
+        assert!(error.starts_with(REFUSED), "{error}");
+
+        // Un file senza intestazione non passa.
+        fs::write(&path, "{\"type\":\"title\"}\n{\"type\":\"message\"}\n").unwrap();
+        assert!(source_in(&sessions_root, &session, source).is_err());
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -104,9 +104,12 @@ class UpdateCenter {
 		if (this.restartPending) return this.waiting.length > 0 ? 'busy' : 'ready';
 		if (studioUpdaterStore.actionError ?? ompUpdater.actionError) return 'error';
 		// Ricontrollare, anche senza riuscirci, non nasconde un aggiornamento gia' trovato (AGG-012).
-		if (this.studioChange || this.ompChange || this.peersBehind) return 'available';
-		if (this.error) return 'error';
-		return this.checking ? 'checking' : 'current';
+		if (this.studioChange) return 'available';
+		// Prima si sa se c'e' una versione nuova per questa macchina, poi si
+		// propone alle altre: il controllo decide la versione da mandare (AGG-015).
+		if (this.checking) return 'checking';
+		if (this.ompChange || this.peersBehind) return 'available';
+		return this.error ? 'error' : 'current';
 	}
 
 	/** Novita' non lette, contate insieme per l'avviso in barra. */
@@ -150,7 +153,7 @@ class UpdateCenter {
 		this.view = 'update';
 		this.nothingNewer = false;
 		this.#loadNextNews();
-		if (this.phase === 'current') void this.check();
+		if (!this.studioChange && (this.phase === 'current' || this.phase === 'available')) void this.check(false);
 	}
 
 	#loadNextNews(): void {
@@ -173,9 +176,10 @@ class UpdateCenter {
 	/**
 	 * Vale anche con un aggiornamento gia' in attesa (AGG-012). Se nel frattempo
 	 * e' uscita una versione piu' nuova di quella scaricata qui, il pacchetto
-	 * vecchio si scarta e si propone la nuova.
+	 * vecchio si scarta e si propone la nuova. `manual` e' falso per il controllo
+	 * che parte aprendo la finestra: non annuncia che non c'era altro.
 	 */
-	async check(): Promise<void> {
+	async check(manual = true): Promise<void> {
 		if (this.checking) return;
 		this.nothingNewer = false;
 		const studioBefore = this.studioChange?.to ?? null;
@@ -188,7 +192,7 @@ class UpdateCenter {
 			await studioUpdaterStore.cancelDownload();
 			this.waiting = [];
 		}
-		this.nothingNewer = this.error === null && latest === studioBefore && ompUpdater.latest === ompBefore;
+		this.nothingNewer = manual && this.error === null && latest === studioBefore && ompUpdater.latest === ompBefore;
 		if (this.view === 'update') this.#loadNextNews();
 	}
 

@@ -844,7 +844,8 @@ Dall'indicatore sotto il composer o con `Ctrl+Alt+↑/↓`: una chat vuota passa
 Se l'agente di questa chat o i suoi subagenti lavorano, o c'è una sua domanda in attesa, la scheda dello spostamento propone subito «Interrompi e continua su M»: controlla che M risponda, ferma agente e subagenti, sposta chat e modifiche e su M manda da sola la richiesta di riprendere. Chi non sceglie aspetta come in R-MI-62. Il motivo di uno spostamento fallito si scrive anche in `studio.log`.
 
 **Accettazione:** due subagenti al lavoro su Windows, «Interrompi e continua su Mac»: nessuno dei due continua su Windows, le modifiche arrivano sul Mac e l'agente riparte lì senza altri clic.
-**Errore da evitare:** agente fermato per una macchina spenta; modifiche portate via mentre un subagente scrive; ripartenza quando il lavoro era già finito.
+**Errore da evitare:** agente fermato per una macchina spenta o per una chat non trasferibile; modifiche portate via mentre un subagente scrive; ripartenza quando il lavoro era già finito.
+**Prova del 2026-12-31, non riuscita:** chat sul Mac comandata da Windows, due subagenti. Agente e subagenti fermati, poi «Invalid session transcript»: `session_move.rs` cercava l'intestazione nella prima riga, dove omp scrive `title`. Corretto lo stesso giorno: la riga del titolo si salta e non conta nel confronto fra le copie, e la chat si verifica prima di fermare l'agente. Test Rust `la_riga_del_titolo_non_ferma_lo_spostamento_ne_il_ritorno`, `test/session-move-safety.test.ts`. Andata e ritorno fra le due macchine da riprovare.
 
 ## R-MI-63 — Le modifiche non committate seguono il cambio di macchina
 

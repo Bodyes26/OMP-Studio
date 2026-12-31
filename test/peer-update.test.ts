@@ -100,7 +100,12 @@ describe('Aggiornamento di un\'altra macchina (R-MI-38, R-MI-64)', () => {
 		assert.equal(
 			needsManualUpdate({ online: true, version: '1.11.1-nightly.123', compatible: false }, '1.12.0'),
 			true,
-			'base incompatibile: la riga deve offrire l aggiornamento'
+			'base incompatibile e piu vecchia: la riga deve offrire l aggiornamento'
+		);
+		assert.equal(
+			needsManualUpdate({ online: true, version: '2.0.3-nightly.3', compatible: false }, '2.0.2'),
+			false,
+			'base incompatibile ma piu nuova: non si riporta indietro (AGG-015)'
 		);
 		assert.equal(
 			needsManualUpdate({ online: true, version: '1.12.0-nightly.5', compatible: true }, '1.12.0'),

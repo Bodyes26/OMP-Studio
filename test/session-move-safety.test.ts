@@ -1326,4 +1326,18 @@ describe('Interrompi, sposta e riprendi (R-MI-101)', () => {
 		assert.equal(chat.aborts, 0);
 		cancelMoveDecision(id);
 	});
+
+	it('con una chat non trasferibile non ferma l agente e dice perche', async (t) => {
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		const chat = workingChat();
+		const id = await begin(chat, []);
+		backend = standardBackend({ session_move_export: () => { throw new Error('file illeggibile'); } });
+		void interruptAndMove(id);
+		await pump(t, () => moveDecisionFor('lane:source:main')?.interruptBlock != null);
+		const block = moveDecisionFor('lane:source:main')?.interruptBlock;
+		assert.ok(block?.reason === 'chat');
+		assert.match(block.detail, /file illeggibile/);
+		assert.equal(chat.aborts, 0);
+		cancelMoveDecision(id);
+	});
 });

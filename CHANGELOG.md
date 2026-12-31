@@ -34,6 +34,9 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 - **Git: Elimina ramo con cartella sparita** — Il ramo si elimina anche se la sua cartella è già stata cancellata a mano. Se Git rifiuta, leggi il motivo e il ramo non compare tra quelli chiusi (RAM-043).
 - **Agenti: Lo Stop ferma anche i subagenti** — Prima sembravano fermi ma continuavano a lavorare e a modificare i file (VSUB-024).
+- **Aggiornamenti: Nessun computer torna indietro** — Aprendo gli aggiornamenti Studio controlla prima il computer che stai usando. Un altro computer con una versione più recente non viene più riportato a quella vecchia (AGG-015).
+- **Macchine: La chat si sposta di nuovo** — Lo spostamento non si ferma più con «Invalid session transcript», nemmeno dopo aver cambiato titolo. Se una chat non si può spostare, Studio lo dice prima di fermare l'agente (R-MI-14, R-MI-101).
+- **Chat: Esito dello spostamento** — Il messaggio di uno spostamento non riuscito ha lo stesso aspetto delle altre richieste in chat (COM-008).
 
 
 ## [2.0.2] - 2026-12-30

@@ -26,6 +26,7 @@ provato nell'app installata.
 | AGG-012 | Attivo, chiesto il 2026-12-28: «non c'è un modo per aggiornare e controllare se ci sono nuovi aggiornamenti se c'è già uno in attesa riconosciuto, studio o omp che sia» | «Controlla» resta disponibile con un aggiornamento in attesa o già scaricato. Una versione più nuova di quella scaricata qui la sostituisce; un pacchetto chiesto da un altro computer non si tocca. | 2.0.0.4 in attesa, esce la 2.0.0.5: Controlla propone la 2.0.0.5. |
 | AGG-013 | Attivo, chiesto il 2026-12-28: «non ha la barra progresso il download di studio su un'altra macchina» | La riga di un altro computer mostra la percentuale reale dello scarico di Studio. Un computer con una versione precedente mostra solo «scarica». | Aggiorno il PC dal Mac: la barra del PC avanza. |
 | AGG-014 | Attivo, chiesto il 2026-12-28: «ci sta che si possa già scrivere ma togli il ring focus» | All'apertura delle novità il fuoco è nella ricerca, segnalato da una sottolineatura. | Apro le novità e scrivo subito, senza anello intorno al campo. |
+| AGG-015 | Attivo, chiesto il 2026-12-31: «da una nightly il pc windows ha forzato il mac a tornare indietro invece di controllare se c'era l'aggiornamento per lui prima e fare quello, non ha senso non deve capitare»; precisa AGG-007 e R-MI-38 | Aprendo la finestra Studio controlla prima la macchina in uso; fino all'esito non c'è nulla da premere. Una macchina non viene mai portata a una versione inferiore, nemmeno su richiesta di un'altra: lo rifiuta anche chi riceve. | PC con la 2.0.2, Mac con la 2.0.2.3: il PC trova la 2.0.2.3 e aggiorna solo sé stesso. |
 
 ## Cutover
 
@@ -62,6 +63,7 @@ Le rimozioni sono state chieste e confermate una per una il 2026-12-23.
 | AGG-011 | `scripts/nightly-version.mjs`, `formatVersion`, `compareStudioVersions`, `ordered_version` in `studio_updater.rs` | 2026-12-28: `test/studio-updater.test.ts`, `test/peer-update.test.ts`, test Rust `le_nightly_del_vecchio_schema_precedono_quelle_nuove`. Passaggio 2.1.0.2 → 2.1.0.3 → 2.0.0.4 su un'installazione vera da provare |
 | AGG-012, 014 | `updateCenter.svelte.ts`, `UpdateView.svelte`, `NewsView.svelte` | 2026-12-28: app nel browser con IPC simulato, da 2.0.0.4 a 2.0.0.5, esito «Niente di più recente», fuoco senza anello. Sostituzione di un pacchetto già scaricato da provare |
 | AGG-013 | `progress` in `RemoteUpdateStatus`, `note_remote_progress` | 2026-12-28: test Rust `lo_stato_remoto_riporta_l_avanzamento_del_proprio_scarico`, barra nel browser con dati simulati. Due computer veri da provare |
+| AGG-015 | `needsManualUpdate`, `phase` e `show` in `updateCenter.svelte.ts`, `is_update` in `studio_updater.rs` | 2026-12-31: `test/update-center.test.ts`, `test/peer-update.test.ts`, test Rust `una_versione_inferiore_non_e_mai_un_aggiornamento`. Due computer veri da provare |
 
 **Passaggio da 2.1.0.x (AGG-011).** Le 2.1.0.1 e 2.1.0.2 già installate propongono solo ciò
 che semver dice più nuovo, quindi non vedrebbero la 2.0.0.x. La prossima Nightly resta

@@ -34,6 +34,9 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 - **Git: Delete a branch whose folder is gone** — The branch is deleted even if its folder was already removed by hand. If Git refuses, you see why and the branch doesn't show up among closed ones (RAM-043).
 - **Agents: Stop also stops subagents** — They used to look stopped but kept working and changing files (VSUB-024).
+- **Updates: No computer goes back** — When you open updates, Studio first checks the computer you are using. Another computer on a newer version is no longer taken back to the old one (AGG-015).
+- **Machines: Chats move again** — Moving a chat no longer stops with “Invalid session transcript”, even after its title changes. If a chat cannot be moved, Studio says so before stopping the agent (R-MI-14, R-MI-101).
+- **Chat: Move result** — The message for a failed move now looks like the other requests in the chat (COM-008).
 
 
 ## [2.0.2] - 2026-12-30

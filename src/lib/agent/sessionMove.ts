@@ -240,7 +240,8 @@ export type MoveBlock =
 	| { reason: 'align'; machine: string; detail: string }
 	| { reason: 'offline'; machine: string }
 	| { reason: 'model'; machine: string; model: string }
-	| { reason: 'stop'; machine: string };
+	| { reason: 'stop'; machine: string }
+	| { reason: 'chat'; machine: string; detail: string };
 
 export interface MoveDecisionRequest {
 	id: number;
@@ -402,8 +403,8 @@ export function cancelMoveDecision(id: number): void {
 /**
  * «Interrompi e continua» (R-MI-101): ferma agente e subagenti di questa chat;
  * l'attesa gia' in corso vede la chat ferma e fa partire lo spostamento. La
- * destinazione si controlla prima: fermare il lavoro per una macchina spenta
- * lo lascerebbe fermo e basta.
+ * destinazione e la chat si controllano prima: fermare il lavoro per una
+ * macchina spenta o una chat non trasferibile lo lascerebbe fermo e basta.
  */
 export async function interruptAndMove(id: number): Promise<void> {
 	const entry = decisionById.get(id);
@@ -412,7 +413,7 @@ export async function interruptAndMove(id: number): Promise<void> {
 	updateDecision(entry, { interrupt: 'stopping', interruptBlock: null });
 	let failure: MoveBlock | null;
 	try {
-		failure = (await readMovePlan(from, to, session)).block;
+		failure = (await readMovePlan(from, to, session)).block ?? await transcriptBlock(from, to, session);
 		if (entry.cancelled) return;
 		// Se nel frattempo ha finito da solo non c'e' nulla da riprendere.
 		if (!failure && (chatWorking(session) || session.pendingUi)) {
@@ -428,6 +429,23 @@ export async function interruptAndMove(id: number): Promise<void> {
 		failure = { reason: 'stop', machine: entry.request.fromMachine };
 	}
 	updateDecision(entry, { interrupt: failure ? 'available' : null, interruptBlock: failure });
+}
+
+/** Il transcript si puo' esportare? Stesse verifiche dell'export, senza congelare nulla. */
+async function transcriptBlock(from: Project, to: Project, session: AgentSession): Promise<MoveBlock | null> {
+	const targetPath = to.canonicalProjectPath ?? '';
+	try {
+		await invoke('session_move_export', {
+			projectPath: session.cwd, session: session.sessionId, rpcId: session.client.id, checkOnly: true,
+			target: {
+				machine: machineTrueId(to.machineId ?? LOCAL_MACHINE), projectPath: targetPath,
+				sourcePath: session.cwd, targetPath, model: null
+			}
+		}, { machine: from.machineId ?? LOCAL_MACHINE });
+		return null;
+	} catch (error) {
+		return { reason: 'chat', machine: machineName(from.machineId), detail: moveErrorText(error) };
+	}
 }
 
 /**
@@ -465,7 +483,7 @@ export type MoveOutcomeTone = 'info' | 'warn' | 'error';
 
 export interface MoveOutcomeAction {
 	label: string;
-	run: () => unknown;
+	run: () => void | Promise<unknown>;
 	primary?: boolean;
 }
 
