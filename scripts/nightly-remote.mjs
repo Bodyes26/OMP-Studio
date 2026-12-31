@@ -113,10 +113,12 @@ export async function chooseWorker({ bridge, localPlatform, signal, log = consol
 }
 
 /**
- * Lancia la build dell'altra piattaforma e ne segue il log, con il prefisso
- * della macchina. Il guinzaglio fa fermare il job se questo script muore.
+ * Lancia la Nightly sull'altra macchina e ne segue il log, con il prefisso
+ * della macchina. Con `buildId` compila solo la propria piattaforma per questo
+ * coordinatore; senza, esegue li' l'intera pubblicazione (NLC-017).
+ * Il guinzaglio fa fermare il job se questo script muore.
  */
-export async function startWorker({ bridge, machine, buildId, commit, signal, write = (line) => process.stdout.write(line), fetchImpl = bridgeFetch, pollMs = 1000 }) {
+export async function startWorker({ bridge, machine, buildId = null, args = [], commit, signal, write = (line) => process.stdout.write(line), fetchImpl = bridgeFetch, pollMs = 1000 }) {
 	// Dipendenze come in CI (`bun install --frozen-lockfile`, nightly.yml): il
 	// progetto usa bun.lock, e la cartella di lavoro riusata le tiene calde.
 	// Su macOS/Linux il job gira in una shell di login, che legge .zprofile ma
@@ -124,12 +126,13 @@ export async function startWorker({ bridge, machine, buildId, commit, signal, wr
 	// worker falliva con «bun: command not found». Su Windows bun e' nel PATH
 	// utente e cmd.exe non capirebbe la sintassi.
 	const bunPath = machine.platform === 'windows' ? '' : 'export PATH="$HOME/.bun/bin:$PATH" && ';
-	const command = `${bunPath}bun install --frozen-lockfile && npm run nightly -- --worker --build-id ${buildId}`;
+	const nightlyArgs = buildId ? ['--worker', '--build-id', buildId, ...args] : args;
+	const command = [`${bunPath}bun install --frozen-lockfile && npm run nightly`, ...(nightlyArgs.length ? ['--', ...nightlyArgs] : [])].join(' ');
 	const started = await call(bridge, 'esegui', {
 		macchina: machine.id,
 		commit,
 		comando: command,
-		artefatti: [`${WORKER_STAGING}/*`],
+		artefatti: buildId ? [`${WORKER_STAGING}/*`] : [],
 		guinzaglio: true
 	}, signal, fetchImpl);
 	const job = started.details?.job;

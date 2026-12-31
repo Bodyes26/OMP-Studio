@@ -8,6 +8,7 @@
 // Si pubblica solo con i gate verdi; il cloud aggiunge poi i propri installer.
 // Il PC collegato resta la riserva per Windows (R-MI-37, `nightly-remote.mjs`):
 // lo si usa con --remote o se GitHub non accetta il run.
+// Dal PC l'intera pubblicazione passa al Mac collegato (NLC-017).
 //
 // Uso:
 //   npm run nightly                    # build locale e pubblicazione completa
@@ -41,7 +42,7 @@ import {
 	notifyStudio,
 	startWorker
 } from './nightly-remote.mjs';
-import { cancelRuns, dispatchNightlyRun, waitForGate, waitForRun } from './nightly-cloud.mjs';
+import { cancelRuns, dispatchNightlyRun, findRedCheck, redCheckMessage, waitForGate, waitForRun } from './nightly-cloud.mjs';
 import { printSummary, verifyNightly, withNightlyLock } from './verify-nightly.mjs';
 import { wrapWindowsInstaller } from './build-windows-installer.mjs';
 import { computeFrontendFingerprint, computeFrontendFingerprintDetails } from './nightly-cache.mjs';
@@ -77,6 +78,7 @@ function parseArgs() {
 		worker: false,
 		noRemote: false,
 		remote: false,
+		ignoreRed: false,
 		help: false
 	};
 
@@ -104,6 +106,8 @@ function parseArgs() {
 			opts.noRemote = true;
 		} else if (arg === '--remote') {
 			opts.remote = true;
+		} else if (arg === '--ignore-red') {
+			opts.ignoreRed = true;
 		} else if (arg === '--build-id') {
 			opts.buildId = args[++i];
 		} else if (/^[1-9]\d*$/.test(arg)) {
@@ -135,6 +139,7 @@ Opzioni:
   --full             Riesegue tutti i gate, senza riusare verifiche precedenti
   --remote           Dal Mac: compila Windows sul PC collegato invece che su GitHub
   --no-remote        Dentro Studio non usa mai l'altra macchina collegata
+  --ignore-red       Ripete un commit gia' bocciato dai controlli (test instabile)
   --worker           Uso interno della build distribuita: compila e prepara gli
                      installer per il coordinatore, senza preflight ne' upload
   -h, --help          Mostra questo messaggio di aiuto
@@ -623,6 +628,40 @@ async function main() {
 	await withNightlyLock(ROOT, () => publish(opts), { signal: abortController.signal });
 }
 
+/** Un commit bocciato per il codice fallirebbe di nuovo, dopo minuti (NLC-016). */
+async function assertCommitNotRed(commitSha) {
+	let red;
+	try {
+		red = await findRedCheck(commitSha, { signal: abortController.signal });
+	} catch (error) {
+		abortController.signal.throwIfAborted();
+		console.warn(`Controlli precedenti del commit non leggibili (${error.message}): proseguo.`);
+		return;
+	}
+	if (red) throw new Error(redCheckMessage(commitSha, red));
+}
+
+/** Il Mac compila, controlla e pubblica; da qui si segue il log fino all'esito. */
+async function publishFromMac({ opts, machine, commitSha }) {
+	const { signal } = abortController;
+	const bridge = bridgeFromEnv();
+	console.log(`Nightly affidata a ${machine.name}: compila il DMG e avvia Windows e Linux su GitHub.`);
+	const job = await startWorker({ bridge, machine, commit: commitSha, args: opts.ignoreRed ? ['--ignore-red'] : [], signal });
+	try {
+		const status = await job.done;
+		if (status.state !== 'exited' || status.code !== 0) {
+			const reason = status.state === 'exited' ? `codice ${status.code}` : status.error || status.state;
+			throw new Error(`Nightly su ${machine.name} non riuscita (${reason}). Per compilare da qui: npm run nightly -- --no-remote`);
+		}
+	} finally {
+		if (!job.finished) await job.cancel();
+	}
+	const { version, commit } = publishedNightlyManifest() ?? {};
+	if (commit !== commitSha) throw new Error(`${machine.name} ha finito, ma la Nightly pubblicata e' del commit ${commit ?? 'sconosciuto'}.`);
+	await notifyStudio({ bridge, version, machineIds: [machine.id] });
+	console.log(`\nNightly ${version} pubblicata da ${machine.name}.`);
+}
+
 async function publish(opts) {
 	const totalStart = performance.now();
 	// Il worker gira nella cartella di lavoro dedicata di «Esegui su macchina»,
@@ -639,12 +678,22 @@ async function publish(opts) {
 	// Dal Mac i controlli lunghi non precedono la build: girano insieme a lei e
 	// nel cloud, e la pubblicazione li aspetta tutti (NLC-012).
 	const parallel = platform.key === 'macos' && !opts.worker && !opts.skipBuild;
+	let remote = null;
+	if (!opts.worker && !opts.dryRun) {
+		verifyGhAuth();
+		if (!opts.ignoreRed) await assertCommitNotRed(commitSha);
+		if (platform.key === 'windows' && !opts.noRemote && !opts.skipBuild && !opts.buildId) {
+			assertCommitOnMain(commitSha);
+			remote = await chooseWorker({ bridge: bridgeFromEnv(), localPlatform: platform.key, signal: abortController.signal });
+		}
+	}
+	const delegated = remote?.mode === 'machine';
 	if (!opts.worker) {
 		const verification = await verifyNightly({
 			root: ROOT,
 			full: opts.full,
-			frontend: !parallel,
-			rust: !parallel,
+			frontend: !parallel && !delegated,
+			rust: !parallel && !delegated,
 			lockHeld: true,
 			signal: abortController.signal,
 			skipCommandCheck: opts.skipCommandCheck,
@@ -658,6 +707,7 @@ async function publish(opts) {
 			throw new Error('Commit cambiato durante il preflight: pubblicazione interrotta.');
 		}
 	}
+	if (delegated) return publishFromMac({ opts, machine: remote.machine, commitSha });
 	// Con CI=true (impostata anche da alcuni terminali e agenti) il bundler di
 	// Tauri salta lo script Finder del DMG: niente sfondo ne' posizioni delle icone.
 	if (process.platform === 'darwin') {
@@ -695,10 +745,6 @@ async function publish(opts) {
 		console.warn('Dry-run senza --build-id: numero e versione sono provvisori, GitHub non viene interrogato.');
 	}
 
-	if (!opts.dryRun && !opts.worker) {
-		verifyGhAuth();
-	}
-
 	// Un run per piattaforma: Linux non deve mai trattenere Windows, e un suo
 	// errore si recupera alla Nightly successiva.
 	const cloudRuns = {};
@@ -717,12 +763,11 @@ async function publish(opts) {
 
 	// Build distribuita (R-MI-37): l'altra piattaforma la compila l'altra
 	// macchina collegata, in parallelo a questa; fuori da Studio `mode: none`.
-	let remote = null;
 	let worker = null;
 	let published = false;
 	if (!opts.worker && !opts.noRemote && !opts.skipBuild && !cloudRuns.windows) {
 		const bridge = bridgeFromEnv();
-		remote = await chooseWorker({ bridge, localPlatform: platform.key, signal: abortController.signal });
+		remote ??= await chooseWorker({ bridge, localPlatform: platform.key, signal: abortController.signal });
 		if (remote.mode === 'machine') {
 			console.log(`Build ${remote.platform} affidata a ${remote.machine.name}, in parallelo a questa.`);
 			try {
@@ -978,8 +1023,9 @@ async function publish(opts) {
 			// versione) e aggiunge i propri asset senza toccare quelli appena caricati.
 			if (!opts.noCloud) {
 				const others = cloudPlatforms({ all: ALL_PLATFORMS, local: platform.key, remote }).filter((target) => !cloudRuns[target]);
-				if (others.length > 0) {
-					console.log(`\nAvvio su GitHub la build di ${others.join(', ')} per il commit ${commitSha}...`);
+				// Un run per piattaforma: un runner macOS mai assegnato non trattiene Linux.
+				for (const target of others) {
+					console.log(`\nAvvio su GitHub la build di ${target} per il commit ${commitSha}...`);
 					runCommand('gh', [
 						'workflow',
 						'run',
@@ -991,7 +1037,9 @@ async function publish(opts) {
 						'-f',
 						`build_id=${buildId}`,
 						'-f',
-						`platforms=${others.join(',')}`
+						`platforms=${target}`,
+						'-f',
+						'ignore_red=true'
 					]);
 				}
 			}

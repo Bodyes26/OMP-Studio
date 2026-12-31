@@ -16,6 +16,8 @@
  *    il cloud dopo minuti di build.
  * 5b. Impronta del setup grafico di omp (`check-setup-flow.mjs`, SET-043) eseguita ad ogni run
  *    senza cache; può essere omessa solo con `--skip-setup-flow-check` (emergenza).
+ * 5c. Changelog e bundle di Studio Design (NLC-015): gli stessi test del gate cloud, che da soli
+ *    durano pochi secondi e altrimenti si scoprono rossi solo a run avviato.
  * 6. Gate icone strict (`check-icons.mjs --strict`).
  * 6b. Lint Rust (`cargo clippy --all-targets -- -D warnings`) come nei job di build CI, senza cache.
  * 7. Riuso conservativo: Cargo compila sempre per determinare freschezza e artifact;
@@ -178,7 +180,7 @@ export function findWhitespaceErrors(root) {
  * @param {boolean} [options.lockHeld=false] Se true, indica che il chiamante detiene già il lock
  * @param {boolean} [options.skipCommandCheck=false] Salta la verifica del catalogo comandi omp (emergenza)
  * @param {boolean} [options.skipSetupFlowCheck=false] Salta la verifica dell'impronta del setup di omp (emergenza)
- * @param {boolean} [options.quick=true] Controlli da pochi secondi: icone, comandi, setup di omp, spazi
+ * @param {boolean} [options.quick=true] Controlli da pochi secondi: icone, comandi, setup di omp, spazi, changelog, bundle Design
  * @param {boolean} [options.frontend=true] Tipi, test JS e relay
  * @param {boolean} [options.rust=true] Test, doctest e clippy Rust
  * @param {(signal: AbortSignal) => Promise<unknown>} [options.whileTesting] Lavoro che usa Cargo, eseguito
@@ -305,6 +307,17 @@ export async function verifyNightly(options = {}) {
 				const script = join(root, 'scripts', 'check-setup-flow.mjs');
 				await spawnNodeStep([script], { cwd: root, signal: localSignal, stdio });
 				return { status: 'passed', durationMs: performance.now() - start };
+			},
+			async () => {
+				const start = performance.now();
+				const script = join(root, 'scripts', 'run-smoke-tests.mjs');
+				// Nessuno dei due file legge messaggi o tipi generati: niente preparazione.
+				const files = ['update-news.test.ts', 'design-extension-bundle.test.ts'];
+				await spawnNodeStep(
+					[script, '--prepared', ...files.flatMap((file) => ['--file', file])],
+					{ cwd: root, signal: localSignal, stdio }
+				);
+				return { status: 'passed', durationMs: performance.now() - start };
 			}
 		];
 		let independentError = null;
@@ -318,7 +331,7 @@ export async function verifyNightly(options = {}) {
 				})
 			)
 		);
-		const gateNames = ['whitespace', 'icons', 'commands', 'setupFlow'];
+		const gateNames = ['whitespace', 'icons', 'commands', 'setupFlow', 'quickTests'];
 		independentResults.forEach((result, index) => {
 			if (result.status === 'fulfilled') gates[gateNames[index]] = result.value;
 		});

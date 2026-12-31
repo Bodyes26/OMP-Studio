@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { cancelRuns, dispatchNightlyRun, gateState, waitForGate, waitForRun } from '../scripts/nightly-cloud.mjs';
+import { cancelRuns, dispatchNightlyRun, findRedCheck, gateState, waitForGate, waitForRun } from '../scripts/nightly-cloud.mjs';
 
 const run = { id: '7', url: 'https://github.com/o/r/actions/runs/7' };
 const done = (name: string, conclusion = 'success') => ({ name, status: 'completed', conclusion });
@@ -47,6 +47,27 @@ describe('Run cloud avviati insieme alla build sul Mac (NLC-012)', () => {
 		await assert.rejects(waiting, { name: 'AbortError' });
 		await assert.rejects(waitForRun(run, { gh: pending, pollMs: 1, timeoutMs: 0 }), /nessun esito/);
 		await assert.rejects(waitForRun(run, { gh: async () => { throw new Error('giu\''); }, pollMs: 1 }), /giu'/);
+	});
+
+	it('riconosce un commit gia\' bocciato dal codice, non da rete o runner (NLC-016)', async () => {
+		type Job = { name: string; conclusion: string | null; failed: string[] };
+		const types = (conclusion: string, ...failed: string[]): Job => ({ name: 'Gate di qualita / Tipi', conclusion, failed });
+		const check = (...runs: Job[][]) => findRedCheck('abc', {
+			gh: async (args: string[]) => {
+				const id = /runs\/(\d+)\/jobs/.exec(args[1])?.[1];
+				if (id) return JSON.stringify(runs[Number(id)]);
+				// Dal piu' vecchio, per non dipendere dall'ordine di GitHub.
+				return JSON.stringify(runs.map((_, index) => ({ id: index, url: `run-${index}`, createdAt: `2026-12-31T1${index}:00:00Z` })));
+			}
+		});
+		const smoke = 'Smoke test delle funzionalita critiche';
+		assert.equal(await check(), null, 'commit mai controllato');
+		assert.deepEqual(await check([types('failure', smoke)]), { job: 'Gate di qualita / Tipi', step: smoke, url: 'run-0' });
+		assert.equal(await check([types('failure', 'Installa le dipendenze')]), null, 'errore di rete: si puo\' ritentare');
+		assert.equal(await check([{ name: 'Build macOS', conclusion: 'cancelled', failed: [] }]), null, 'runner mai assegnato');
+		assert.equal(await check([types('failure', smoke)], [types('success')]), null, 'ripetuto e passato');
+		assert.equal((await check([types('success')], [types('failure', smoke)]))?.url, 'run-1');
+		assert.equal((await check([types('failure', smoke)], [types('cancelled')]))?.url, 'run-0', 'un annullamento non assolve');
 	});
 
 	it('annulla tutti i run anche se uno rifiuta', async () => {

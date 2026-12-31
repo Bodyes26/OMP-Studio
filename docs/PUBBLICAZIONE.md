@@ -27,7 +27,15 @@ Dal Mac `npm run nightly` fa tutto in parallelo:
 Se un controllo fallisce non si pubblica nulla e i run vengono annullati. **Linux non
 blocca** (NLC-013): nessuno aspetta il suo run e un errore si recupera alla Nightly dopo.
 Il PC collegato compila Windows solo con `--remote` o se GitHub non accetta il run.
-Lanciata dal PC, la Nightly segue ancora il percorso in serie, più lento.
+**Dal PC** lo stesso comando affida tutto al Mac collegato (NLC-017) e ne mostra il log. Solo
+se il Mac non è disponibile il PC compila Windows da sé, in serie e più lentamente. Non
+avviare `nightly.yml` a mano al posto dello script: i runner macOS a volte non arrivano.
+
+**Un commit già bocciato non si rilancia** (NLC-016): lo script si ferma e indica il passo
+fallito. Correggi e crea un commit nuovo; `--ignore-red` serve solo per un test instabile.
+Ogni push su `main` esegue gli stessi controlli (`controlli-main.yml`, NLC-014): prima di
+pubblicare guarda se l'ultimo è rosso. Gli avvisi di sicurezza sulle dipendenze fermano
+soltanto la stabile (NLC-018).
 
 **La build contiene tutto il lavoro in attesa.** I lavori chiusi con l'opzione C («Commit e
 push senza build») sono già su `main`, ciascuno con il suo commit. Le modifiche ancora nel
@@ -38,8 +46,8 @@ corrente; se il working tree è pulito quel commit non serve. Prima di pubblicar
   committati: per la Nightly parti dal commit indicato nel `nightly.json` pubblicato, per la
   stabile dall'ultimo tag `v*`;
 - `git status --short` (senza filtro di percorso) per vedere tutto ciò che entra;
-- `npm run verify:nightly -- --quick`: versioni, spazi, icone, catalogo e setup di omp in
-  pochi secondi. **Non eseguire prima il preflight completo**: la pubblicazione ripete
+- `npm run verify:nightly -- --quick`: versioni, spazi, icone, changelog, bundle di
+  Studio Design, catalogo e setup di omp in pochi secondi. **Non eseguire prima il preflight completo**: la pubblicazione ripete
   tutti i controlli e si ferma da sola, quindi anteporlo aggiunge solo 5–9 minuti.
   Per diagnosi: `npm run verify:nightly`, con `--full` per ignorare le prove in cache.
   Se fallisce il catalogo o l'impronta del setup di omp consulta `docs/COMMANDS.md`
@@ -74,9 +82,10 @@ gh api "repos/{owner}/{repo}/releases/$(gh api 'repos/{owner}/{repo}/releases/ta
 ```
 
 La verifica è completa quando la prerelease `nightly` contiene l'installer del sistema
-operativo in uso (es. `.exe` su Windows) e `nightly.json`. Per compilare la matrice
-multipiattaforma completa in cloud è sempre possibile avviare manualmente
-`gh workflow run nightly.yml --ref main`; in quel solo caso Linux blocca gli altri. Con
+operativo in uso (es. `.exe` su Windows) e `nightly.json`. Come riserva,
+`gh workflow run nightly.yml --ref main` compila in cloud Windows e Linux, e in quel solo
+caso Linux blocca Windows; il DMG manca fino alla Nightly successiva dal Mac, salvo
+aggiungere `-f platforms=windows,macos,linux`. Con
 `-f dry_run=true` lo stesso workflow compila e verifica senza pubblicare, e scalda le cache.
 ## Release stabile
 

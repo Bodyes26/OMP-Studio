@@ -2,7 +2,8 @@ name: Nightly multipiattaforma
 
 on:
   workflow_dispatch:
-    # Senza input: nightly multipiattaforma completa del commit corrente di main.
+    # Senza input: Windows e Linux del commit corrente di main. Il DMG lo compila il
+    # Mac (NLC-017): i runner macOS a volte non vengono assegnati e fermano tutto.
     # Con input: completamento di una nightly pubblicata in locale
     # (scripts/publish-nightly.mjs) con gli installer degli altri sistemi operativi,
     # sullo stesso commit e con la stessa versione.
@@ -20,10 +21,15 @@ on:
       platforms:
         description: "Piattaforme da compilare, separate da virgola (windows,macos,linux)"
         required: false
-        default: "windows,macos,linux"
+        default: "windows,linux"
         type: string
       wait_for_local:
         description: "Avviato insieme alla build sul Mac: pubblica solo dopo che il tag nightly punta al commit"
+        required: false
+        default: false
+        type: boolean
+      ignore_red:
+        description: "Ripete un commit gia' bocciato dai controlli (test instabile)"
         required: false
         default: false
         type: boolean
@@ -49,6 +55,10 @@ jobs:
   resolve:
     name: Risoluzione versione nightly
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Legge gli esiti precedenti dello stesso commit.
+      actions: read
     outputs:
       build_id: ${{ steps.version.outputs.build_id }}
       version: ${{ steps.version.outputs.version }}
@@ -84,6 +94,15 @@ jobs:
             exit 1
           fi
           echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+
+      - name: Rifiuta un commit gia' bocciato dai controlli
+        if: ${{ !inputs.ignore_red }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_COMMIT: ${{ steps.commit.outputs.commit }}
+        run: node scripts/nightly-cloud.mjs --check-red "$TARGET_COMMIT"
 
       - name: Verifica che il commit sia ancora la nightly corrente
         id: fresh

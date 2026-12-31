@@ -4,6 +4,9 @@ name: Gate di qualita
 # uno di questi controlli fallisce. I gate Rust (test e clippy) e i bundle
 # girano in job paralleli separati per sistema operativo; la pubblicazione li
 # richiede tutti.
+#
+# I nomi dei passi che dipendono dal codice sono anche in CODE_STEPS di
+# scripts/nightly-cloud.mjs: rinominandoli va aggiornato quell'elenco (NLC-016).
 
 on:
   workflow_call:
@@ -13,6 +16,11 @@ on:
         required: false
         default: ""
         type: string
+      audit_blocking:
+        description: "Un avviso di sicurezza sulle dipendenze ferma il gate (solo stabile)"
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   gate:
@@ -71,7 +79,10 @@ jobs:
       # nessuna versione corretta (4.0.7 e' l'ultima). Arriva solo da vite, svelte-check e
       # unplugin di Paraglide in fase di build, con glob scritti da noi e mai dall'utente;
       # non finisce nel bundle. Toglierlo quando picomatch pubblica una correzione.
+      # Un avviso nasce fuori dal progetto e puo' uscire in qualsiasi momento: sulla
+      # Nightly si segnala soltanto, sulla stabile blocca (NLC-018).
       - name: Vulnerabilita delle dipendenze
+        continue-on-error: ${{ !inputs.audit_blocking }}
         run: bun audit --ignore=GHSA-gcqx-w48m-w2h4 --ignore=GHSA-fc5q-39xc-vjpf
 
       - name: Igiene del diff dell'ultimo commit

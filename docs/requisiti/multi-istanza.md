@@ -604,6 +604,8 @@ Uno script avviato da Studio (attraverso il bridge locale che Studio passa ad ag
 
 **Precisazione del 2026-12-28 (NLC-012):** dal Mac Windows si compila su GitHub, in parallelo; il PC collegato è la riserva, con `npm run nightly -- --remote` o se GitHub non accetta il run. Richiesta dell'utente: «sicuramente fai i punti da 1 a 4 come consigliato». Dal PC il comportamento non cambia.
 
+**Precisazione del 2026-12-31 (NLC-017):** dal PC l'intera pubblicazione passa al Mac collegato, che compila il DMG e avvia Windows e Linux su GitHub. Richiesta dell'utente: «tanto il Mac è sempre acceso quindi la build la può fare sempre lui». Senza Mac, o con `--no-remote`, vale il percorso precedente. Non ancora provata fra i due computer.
+
 ## R-MI-38 — Aggiornare l'altra macchina con un clic
 
 **Fonti:** F28. Precisa R-MI-10 e completa la riga R-MI-10 della tabella (indicazione e aggiornamento comandato).

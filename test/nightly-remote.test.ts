@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { chooseWorker, cloudPlatforms, mergeWorker, readWorkerManifest } from '../scripts/nightly-remote.mjs';
+import { chooseWorker, cloudPlatforms, mergeWorker, readWorkerManifest, startWorker } from '../scripts/nightly-remote.mjs';
 
 const BRIDGE = { url: 'http://127.0.0.1:1', token: 't' };
 
@@ -103,6 +103,22 @@ describe('Build Nightly distribuita (R-MI-37)', () => {
 		assert.deepEqual(cloudPlatforms({ all, local: 'macos', remote: { mode: 'local', platform: 'windows' } }), ['linux']);
 		assert.deepEqual(cloudPlatforms({ all, local: 'macos', remote: { mode: 'cloud', platform: 'windows' } }), ['windows', 'linux']);
 		assert.deepEqual(cloudPlatforms({ all, local: 'windows', remote: null }), ['macos', 'linux']);
+	});
+
+	it('dal PC il Mac esegue la pubblicazione intera; come worker compila soltanto (NLC-017)', async () => {
+		const { fetchImpl, calls } = fakeBridge({ esegui: () => ({ job: 'j' }), stato: () => ({ state: 'exited', code: 0, log: '', next: 0 }) });
+		const start = async (options: { buildId?: number; args?: string[] }) => {
+			const job = await startWorker({ bridge: BRIDGE, machine: mac, commit: 'abc', signal: undefined, fetchImpl, pollMs: 1, ...options });
+			assert.equal((await job.done).code, 0);
+			return calls.filter((call) => call.verb === 'esegui').at(-1)!.body;
+		};
+		const whole = await start({});
+		assert.match(String(whole.comando), /&& npm run nightly$/);
+		assert.deepEqual([whole.commit, whole.guinzaglio, whole.artefatti], ['abc', true, []]);
+		assert.match(String((await start({ args: ['--ignore-red'] })).comando), /npm run nightly -- --ignore-red$/);
+		const worker = await start({ buildId: 7 });
+		assert.match(String(worker.comando), /npm run nightly -- --worker --build-id 7$/);
+		assert.deepEqual(worker.artefatti, ['staging-nightly-worker/*']);
 	});
 
 	it('unisce gli installer remoti solo con la stessa versione e lo stesso commit', () => {

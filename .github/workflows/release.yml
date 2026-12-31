@@ -99,6 +99,7 @@ jobs:
     needs: resolve
     uses: ./.github/workflows/gate.yml
     with:
+      audit_blocking: true
       ref: ${{ needs.resolve.outputs.target_sha }}
 
   # Test e lint Rust su runner separati dai bundle, in parallelo per sistema
