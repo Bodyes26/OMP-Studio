@@ -106,6 +106,16 @@ Citazioni di Maurizio, 2026-12-21 (sessione di questa chat, moduli `ask`):
 
 Verifica SD-048, 2026-12-30: `test/design-versions.test.ts` supera l'approvazione di V1 con V2 presente, il rifiuto della citazione assente e della revisione estranea. Archivio reale «Messaggi in attesa» V4 aggiornato tramite `DesignStore`: `get_version_history` restituisce `approved: true`, `get_spec` restituisce `confirmedByUser: true`. L'estensione già caricata nella sessione non espone ancora il nuovo parametro.
 
+### Componenti nella tavola (31/12/2026)
+
+Fonte: richiesta «se l'agente ha già il codice di un componente in svelte lo possa far renderizzare in un colpo su design […] Stessa cosa per react» e approvazione «ok allora facciamolo! […] più facile e leggero possibile per l'agente dando la maggior fedeltà nella visualizzazione». Estensione di SD-002 e SD-040: si può partire direttamente dai sorgenti; la tavola resta una pagina HTML isolata, senza avviare l'app.
+
+- SD-049 — Attivo, approvato. In una pubblicazione si possono mescolare HTML, componenti Svelte 5 e React JSX/TSX, da percorso o codice, con proprietà. Scenario: mostrare il logo reale e provare un pulsante TSX senza riscriverli.
+- SD-050 — Attivo, approvato. Import locali, tema, risorse e varianti in memoria, anche per fornire dati e servizi di prova espliciti. Scenario: due varianti dello stesso componente con un figlio diverso, senza modifiche nel progetto; segnalare import mancanti senza pubblicare una versione incompleta.
+- SD-051 — Attivo, approvato. Conservare il risultato compilato per versione, riusare il lavoro fra varianti, non eseguire configurazioni o codice del progetto nell'agente. Scenario: riaprire V1 dopo aver cambiato il sorgente, interagire con la versione originale e confrontarla con V2.
+
+Verifica 31/12/2026 — SD-049…051 implementati. In Bun, `publish_boards` del bundle distribuito ha pubblicato quattro tavole in un archivio isolato. In WebKit, `frameSource` in iframe `sandbox="allow-scripts"`: `BrandMark` e `StatusMark` reali con `studio.css`, clic da «In corso» a «Finito» con spunta Lucide da 16 px; seconda variante indipendente, contatore React TSX da 3 a 4 e sostituzione in memoria visibile. `test/design-versions.test.ts` verifica il ripristino senza il file figlio e la pubblicazione atomica; `test/design-component-{files,svelte}.test.ts` coprono risoluzione, confini ed errori. Non verificato il caricamento in una nuova sessione desktop.
+
 ## Cutover
 
 Approvato il 2026-12-21 (F8). Nessuna rimozione; la sostituzione parziale di ANT-008 ha avuto conferma dedicata.

@@ -3,7 +3,7 @@
 import { after, before, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import studioDesign from '../extensions/studio-design.ts';
@@ -17,7 +17,7 @@ type Part = { type: string; text?: string };
 type Result = { content: Part[]; isError?: boolean };
 type Tool = { execute: (id: string, params: unknown, signal: undefined, update: undefined, ctx: unknown) => Promise<Result> };
 const schema = (): Record<string, unknown> => ({ optional: schema, describe: schema });
-const zod = { object: schema, string: schema, number: schema, boolean: schema, array: schema, enum: schema };
+const zod = { object: schema, string: schema, number: schema, boolean: schema, array: schema, enum: schema, record: schema, unknown: schema };
 const tools = new Map<string, Tool>();
 studioDesign({ zod, registerTool: (def: { name: string }) => tools.set(def.name, def as unknown as Tool) } as never);
 
@@ -63,6 +63,44 @@ const versions = () => roundsOf(openStore(project).history(DESIGN, 1000));
 const frames = () => pageFrames(openStore(project).read(DESIGN));
 
 describe('una versione per richiesta', () => {
+	it('congela insieme componenti e HTML, senza riscrivere il progetto o ricalcolare una versione ripristinata', async () => {
+		const c = chat('componenti');
+		c.ask('Confronta le varianti');
+		const child = join(project, 'Child.svelte');
+		const original = '<button>Prima</button>';
+		writeFileSync(child, original);
+		writeFileSync(join(project, 'Card.svelte'), `<script>import Child from './Child.svelte'</script><Child/>`);
+		const component = { path: 'Card.svelte', edits: [{ path: 'Child.svelte', find: 'Prima', replace: 'Alternativa' }] };
+		const card = { name: 'Svelte', width: 200, height: 100, component };
+		const result = await publish(c, { name: 'Chat', title: 'Prove', boards: [
+			card, board('HTML', 'Statica'),
+			{ name: 'React', width: 200, height: 100, component: { code: 'export default ({x}:{x:string}) => <button>{x}</button>', props: { x: '</script><img src=x>' } } }
+		] });
+		assert.ok(!result.isError, text(result));
+		const store = openStore(project);
+		const doc = store.read(DESIGN);
+		const [svelte, html, react] = pageFrames(doc);
+		assert.equal(doc.nodes[svelte!.id]!.component, 'Embed');
+		assert.notEqual(doc.nodes[html!.id]!.component, 'Embed');
+		assert.doesNotMatch(frameSource(doc, react!.id), /<img src=x>/);
+		const frozen = frameSource(doc, svelte!.id);
+		assert.equal(readFileSync(child, 'utf8'), original);
+		const info = await c.call('get_tree_summary', { nodeId: svelte!.id });
+		assert.deepEqual(JSON.parse(info.content[1]!.text!).component, component);
+		c.ask('Aggiorna');
+		writeFileSync(child, '<button>Dopo</button>');
+		assert.ok(!(await publish(c, { title: 'Aggiornata', boards: [{ ...card, component: { path: 'Card.svelte' } }] })).isError);
+		assert.notEqual(frameSource(store.read(DESIGN), svelte!.id), frozen);
+		rmSync(child);
+		c.ask('Ripristina');
+		const restored = await publish(c, { title: 'Originale', restore: [{ version: 'V1', board: 'Svelte' }] });
+		assert.ok(!restored.isError, text(restored));
+		assert.equal(frameSource(store.read(DESIGN), svelte!.id), frozen);
+		const failure = await publish(c, { title: 'Errore', boards: [board('Altra', 'Non salvare'), { ...card, component: { path: 'Card.svelte' } }] });
+		assert.ok(failure.isError);
+		assert.match(text(failure), /Child\.svelte/);
+		assert.equal(frames().length, 3);
+	});
 	it('piu\' salvataggi della stessa richiesta sono una versione; un risveglio automatico non ne apre un\'altra', async () => {
 		const c = chat('s1');
 		c.ask('Fammi la chat');

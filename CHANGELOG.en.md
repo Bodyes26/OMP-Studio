@@ -13,6 +13,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Added
 
+- **Design: Real components on boards** — Try Svelte 5 and React components with data, styles and variants without changing the project. Each version keeps its compiled page (SD-049…SD-051).
+
 - **Queue: Read tasks without opening the editor** — In the list below the composer and on the board, “Read” expands the full text. Copy it, compare several open tasks or use the pencil to edit. Model and directive names wrap on the board instead of getting cut off (CMP-093).
 - **Agents: Provider logo** — Each subagent's model now shows its provider logo, as in the model picker (VSUB-023).
 

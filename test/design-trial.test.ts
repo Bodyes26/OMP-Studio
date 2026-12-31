@@ -16,7 +16,7 @@ type Schema = { optional(): Schema; describe(text: string): Schema };
 type Hook = (event: { toolName: string; input: Record<string, unknown> }, ctx: unknown) => { block: true; reason: string } | undefined;
 
 const schema = (): Schema => ({ optional: schema, describe: schema });
-const zod = { object: schema, string: schema, number: schema, boolean: schema, array: schema, enum: schema };
+const zod = { object: schema, string: schema, number: schema, boolean: schema, array: schema, enum: schema, record: schema, unknown: schema };
 const tools = new Map<string, Tool>();
 let hook: Hook;
 studioDesign({

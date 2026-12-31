@@ -18,7 +18,7 @@ type Tool = { name: string; approval: string; execute: (id: string, params: Reco
 // Costruttore di schemi minimo: gli strumenti lo usano solo per dichiarare i parametri.
 type Schema = { optional(): Schema; describe(text: string): Schema };
 const schema = (): Schema => ({ optional: schema, describe: schema });
-const zod = { object: schema, string: schema, number: schema, boolean: schema, array: schema, enum: schema };
+const zod = { object: schema, string: schema, number: schema, boolean: schema, array: schema, enum: schema, record: schema, unknown: schema };
 
 const PNG_1PX = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 const CARD =

@@ -36,6 +36,7 @@ import { currentTurn, rememberMainSession, type TurnSession } from "./design/tur
 import { endWorking, followWorking, openStore, projectRoots, StoreError, type Change, type DesignState, type DesignStore, type LockedArchive } from "./design/store.ts";
 import { knownLayout, snapshotFrame } from "./design/snapshot.ts";
 import { htmlFrom, writeSource } from "./design/source.ts";
+import { componentPages, componentRecipe, type ComponentInput } from "./design/component.ts";
 import { partWarnings } from "./design/lint.ts";
 import { boardInBrowser, noteDesignWork, type BrowserCall } from "./design/browser.ts";
 import { boardHtml, guardedUpdate, markPartSeen, markSeen, markSharedSeen } from "./design/guard.ts";
@@ -48,6 +49,8 @@ interface ZodType {
 }
 
 interface ZodBuilder {
+	record(key: ZodType, value: ZodType): ZodType;
+	unknown(): ZodType;
 	object(shape: Record<string, ZodType>): ZodType;
 	string(): ZodType;
 	number(): ZodType;
@@ -395,7 +398,7 @@ export default function studioDesignExtension(pi: StudioDesignApi): void {
 		description: `A compact, indented outline of a subtree.
 - One line per node with its component type, name, id and size; sizes show "?" when they depend on layout not yet measured (get_screenshot measures the artboard).
 - Use it to orient yourself before reading specific nodes.
-- An interactive board is one node: its HTML (or one part of it) is written to a file, returned as htmlPath: edit that file and publish it back with htmlPath. With shared styles, renderedPath is the page as drawn (read only).
+- A component board returns its component recipe for publish_boards. Other interactive boards return htmlPath: edit that file and publish it back with htmlPath. With shared styles, renderedPath is the page as drawn (read only).
 - Errors if the node does not exist.`,
 		parameters: z.object({
 			nodeId: z.string().describe("Id of the root node."),
@@ -426,6 +429,11 @@ export default function studioDesignExtension(pi: StudioDesignApi): void {
 			}
 			// Una pagina interattiva e' un livello solo: il suo contenuto e' l'HTML.
 			const page = node.html ?? "";
+			const component = !part && componentRecipe(page);
+			if (component) {
+				if (whole) markSeen(ctx, file.store, file.id, file.state, [node.id]);
+				return dataResult(file.id, file.doc, { ...summary, component, edit: "Republish component with props or edits. Paths read the current project; restore to get the original frozen render." });
+			}
 			const html = part ? partContents(page).get(part) : page;
 			if (html === undefined) return errorResult(`There is no part "${part}". Parts: ${listParts(page).map((p) => p.id).join(", ") || "none"}.`, file);
 			const htmlPath = writeSource(file.store.renderDir(file.id), ctx?.sessionManager?.getSessionId?.() ?? "", part ? `${node.id}-${part}` : node.id, html);
@@ -584,6 +592,7 @@ Markup rules:
 
 interface BoardParam {
 	name: string;
+	component?: ComponentInput;
 	html?: string;
 	htmlPath?: string;
 	shared?: boolean;
@@ -670,6 +679,16 @@ This is the visual conversation with the user, not a report at the end: publish 
 						height: z.number().describe("px, no inner scrolling."),
 						html: z.string().optional().describe("Page HTML with its <style>. Default for new boards: the user watches it arrive."),
 						htmlPath: z.string().optional().describe("File to read instead of html, only to touch up a board already published."),
+						component: z.object({
+							path: z.string().optional().describe("Project-relative .svelte, .tsx or .jsx entry."),
+							code: z.string().optional().describe("Inline entry instead of disk, optionally at path."),
+							framework: z.enum(["svelte", "react"]).optional().describe("Inferred from path; inline defaults to React TSX."),
+							exportName: z.string().optional().describe("Named React export instead of default."),
+							props: z.record(z.string(), z.unknown()).optional(),
+							styles: z.array(z.string()).optional().describe("Project CSS paths, in order."),
+							files: z.array(z.object({ path: z.string(), code: z.string() })).optional().describe("Virtual project files or overrides."),
+							edits: z.array(z.object({ path: z.string().optional(), find: z.string(), replace: z.string() })).optional().describe("Unique literal replacements in memory; path defaults to entry.")
+						}).optional().describe("Interactive Svelte 5 or React component instead of html. Prefer the actual project file."),
 						interactive: z.boolean().optional().describe("Page with scripts and real controls. Otherwise HTML/CSS layers (flexbox)."),
 						shared: z.boolean().optional().describe("false: without the shared styles."),
 						note: z.string().optional().describe("Why this board or variant exists."),
@@ -716,7 +735,24 @@ This is the visual conversation with the user, not a report at the end: publish 
 			try {
 				store = openStore(cwdOf(ctx));
 				if (!creating) file = openFile(ctx, params.fileId);
-				pages = boards.map((board) => htmlFrom(cwdOf(ctx), ctx?.sessionManager, join(store.studioDir, "render"), board, `Board "${board?.name}"`));
+				pages = [];
+				const cwd = cwdOf(ctx);
+				const compile = boards.some(b => b.component) ? componentPages(projectRoots(cwd).root) : null;
+				for (const board of boards) {
+					const label = `Board "${board.name}"`;
+					if (!board.component) {
+						pages.push(htmlFrom(cwd, ctx?.sessionManager, join(store.studioDir, "render"), board, label));
+						continue;
+					}
+					if (board.html || board.htmlPath || board.interactive === false) throw new Error(`${label}: component is interactive and replaces html/htmlPath.`);
+					signal?.throwIfAborted();
+					try {
+						pages.push(await compile!(board.component));
+					} catch (error) {
+						throw new Error(`${label}: ${error instanceof Error ? error.message : String(error)}`);
+					}
+					signal?.throwIfAborted();
+				}
 			} catch (error) {
 				return errorResult(error instanceof Error ? error.message : String(error), file ?? undefined);
 			}
@@ -759,10 +795,11 @@ This is the visual conversation with the user, not a report at the end: publish 
 					const height = Math.round(Number(board.height));
 					if (!(width >= 16 && width <= 8000 && height >= 16 && height <= 20000)) throw new Error(`Board "${label}" needs width and height in px.`);
 					const options = cleanOptions(Array.isArray(board.options) ? board.options.map((o) => (o?.type === "toggle" ? { ...o, value: o.value === true || o.value === "true" } : o)) : board.options);
-					if (options.length && !board.interactive) throw new Error(`Board "${label}" declares options but is still: pass interactive: true.`);
-					const broken = board.interactive ? partProblems(html) : [];
+					const interactive = !!board.component || board.interactive === true;
+					if (options.length && !interactive) throw new Error(`Board "${label}" declares options but is still: pass interactive: true.`);
+					const broken = interactive && !board.component ? partProblems(html) : [];
 					if (broken.length) throw new Error(`Board "${label}": ${broken.join("; ")}.`);
-					const put = putBoard(doc, { name: label, html, width, height, interactive: board.interactive === true, id: board.id });
+					const put = putBoard(doc, { name: label, html, width, height, interactive, id: board.id });
 					doc = put.doc;
 					meta[put.id] = { ...(board.note?.trim() ? { note: board.note.trim() } : {}), ...(board.group?.trim() ? { group: board.group.trim() } : {}), ...(options.length ? { options } : {}) };
 					if (board.shared === false) own[put.id] = null;

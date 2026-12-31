@@ -20,7 +20,7 @@ import { roundsOf } from '../src/lib/design/rounds.ts';
 type Result = { content: Array<{ type: string; text?: string }>; isError?: boolean };
 type Tool = { execute: (id: string, params: unknown, signal: undefined, update: undefined, ctx: unknown) => Promise<Result> };
 const schema = (): Record<string, unknown> => ({ optional: schema, describe: schema });
-const zod = { object: schema, string: schema, number: schema, boolean: schema, array: schema, enum: schema };
+const zod = { object: schema, string: schema, number: schema, boolean: schema, array: schema, enum: schema, record: schema, unknown: schema };
 const tools = new Map<string, Tool>();
 studioDesign({ zod, registerTool: (def: { name: string }) => tools.set(def.name, def as unknown as Tool) } as never);
 
@@ -88,7 +88,7 @@ function inProcess(part: string, html: string, session = `proc-${part}`) {
 		const { default: ext } = await import(${JSON.stringify(pathToFileURL(join(process.cwd(), 'extensions/studio-design.ts')).href)});
 		const schema = () => ({ optional: schema, describe: schema });
 		const tools = new Map();
-		ext({ zod: { object: schema, string: schema, number: schema, boolean: schema, array: schema, enum: schema }, registerTool: (d) => tools.set(d.name, d) });
+		ext({ zod: { object: schema, string: schema, number: schema, boolean: schema, array: schema, enum: schema, record: schema, unknown: schema }, registerTool: (d) => tools.set(d.name, d) });
 		const [part, html, session, cwd] = process.argv.slice(-4);
 		const ctx = { sessionManager: { getCwd: () => cwd, getSessionId: () => session } };
 		const r = await tools.get('write_part').execute('call', { board: 'Grande', part, html }, undefined, undefined, ctx);

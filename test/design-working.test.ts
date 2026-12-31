@@ -24,7 +24,7 @@ registerHooks({
 type Tool = { execute: (id: string, params: unknown, signal: undefined, update: undefined, ctx: unknown) => Promise<{ isError?: boolean; content: unknown }> };
 type Handler = (event: unknown, ctx: unknown) => void;
 const schema = (): Record<string, unknown> => ({ optional: schema, describe: schema });
-const zod = { object: schema, string: schema, number: schema, boolean: schema, array: schema, enum: schema };
+const zod = { object: schema, string: schema, number: schema, boolean: schema, array: schema, enum: schema, record: schema, unknown: schema };
 const tools = new Map<string, Tool>();
 const handlers = new Map<string, Handler>();
 studioDesign({
