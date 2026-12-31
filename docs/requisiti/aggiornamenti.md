@@ -27,6 +27,7 @@ provato nell'app installata.
 | AGG-013 | Attivo, chiesto il 2026-12-28: «non ha la barra progresso il download di studio su un'altra macchina» | La riga di un altro computer mostra la percentuale reale dello scarico di Studio. Un computer con una versione precedente mostra solo «scarica». | Aggiorno il PC dal Mac: la barra del PC avanza. |
 | AGG-014 | Attivo, chiesto il 2026-12-28: «ci sta che si possa già scrivere ma togli il ring focus» | All'apertura delle novità il fuoco è nella ricerca, segnalato da una sottolineatura. | Apro le novità e scrivo subito, senza anello intorno al campo. |
 | AGG-015 | Attivo, chiesto il 2026-12-31: «da una nightly il pc windows ha forzato il mac a tornare indietro invece di controllare se c'era l'aggiornamento per lui prima e fare quello, non ha senso non deve capitare»; precisa AGG-007 e R-MI-38 | Aprendo la finestra Studio controlla prima la macchina in uso; fino all'esito non c'è nulla da premere. Una macchina non viene mai portata a una versione inferiore, nemmeno su richiesta di un'altra: lo rifiuta anche chi riceve. | PC con la 2.0.2, Mac con la 2.0.2.3: il PC trova la 2.0.2.3 e aggiorna solo sé stesso. |
+| AGG-016 | Attivo, segnalato il 2026-12-31: «github dà errore 403 forbidden ad aggiornare il pc windows a 2.0.2.4» | Controllo e scarico di Studio usano l'accesso GitHub già configurato (token o `gh`), con quota propria invece delle 60 richieste l'ora condivise dalla rete. Un accesso non valido non blocca: si riprova senza. A quota finita il messaggio dice a che ora riprovare. | Rete con quota anonima esaurita e GitHub collegato: il PC trova e scarica la Nightly. |
 
 ## Cutover
 
@@ -64,6 +65,7 @@ Le rimozioni sono state chieste e confermate una per una il 2026-12-23.
 | AGG-012, 014 | `updateCenter.svelte.ts`, `UpdateView.svelte`, `NewsView.svelte` | 2026-12-28: app nel browser con IPC simulato, da 2.0.0.4 a 2.0.0.5, esito «Niente di più recente», fuoco senza anello. Sostituzione di un pacchetto già scaricato da provare |
 | AGG-013 | `progress` in `RemoteUpdateStatus`, `note_remote_progress` | 2026-12-28: test Rust `lo_stato_remoto_riporta_l_avanzamento_del_proprio_scarico`, barra nel browser con dati simulati. Due computer veri da provare |
 | AGG-015 | `needsManualUpdate`, `phase` e `show` in `updateCenter.svelte.ts`, `is_update` in `studio_updater.rs` | 2026-12-31: `test/update-center.test.ts`, `test/peer-update.test.ts`, test Rust `una_versione_inferiore_non_e_mai_un_aggiornamento`. Due computer veri da provare |
+| AGG-016 | `GithubClient` in `studio_updater.rs`, `api_credential` in `github/auth.rs` | 2026-12-31: dal Mac con quota anonima esaurita e accesso `gh`, controllo Nightly riuscito e installer Windows raggiungibile (200); senza accesso o con token errato, messaggio con l'ora. Test Rust `solo_la_quota_esaurita_dice_quando_riprovare`, `il_token_va_solo_all_api_di_github`. PC Windows da provare |
 
 **Passaggio da 2.1.0.x (AGG-011).** Le 2.1.0.1 e 2.1.0.2 già installate propongono solo ciò
 che semver dice più nuovo, quindi non vedrebbero la 2.0.0.x. La prossima Nightly resta

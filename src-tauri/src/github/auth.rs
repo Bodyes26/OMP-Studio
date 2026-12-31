@@ -468,6 +468,25 @@ pub(super) fn http_client(timeout: Option<Duration>) -> reqwest::Result<reqwest:
     .build()
 }
 
+/// Credenziale gia' configurata in Studio per l'API di github.com: il token
+/// salvato, altrimenti quello di gh se l'utente non l'ha scollegata.
+pub(crate) async fn api_credential() -> Option<String> {
+    run_blocking(|| {
+        get_saved_token().map(|token| token.trim().to_string()).or_else(|| {
+            let mut cmd = Command::new(find_authorized_gh_binary()?);
+            cmd.args(["auth", "token", "--hostname", "github.com"]);
+            #[cfg(target_os = "windows")]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let out = capture_with_timeout(&mut cmd, GIT_GH_TIMEOUT).ok()??;
+            let token = String::from_utf8(out.stdout).ok()?.trim().to_string();
+            (out.status.success() && !token.is_empty()).then_some(token)
+        })
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// GET autenticata verso l'API di GitHub.
 pub(super) async fn api_get(url: &str, token: &str) -> Result<reqwest::Response, String> {
     http_client(None)

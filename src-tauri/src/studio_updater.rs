@@ -666,29 +666,83 @@ fn pick_versioned_asset(
     )
 }
 
-fn github_get(
-    client: &reqwest::Client,
-    url: &str,
-    current_version: &str,
-) -> reqwest::RequestBuilder {
-    client
-        .get(url)
-        .header("User-Agent", format!("omp-studio-app/{}", current_version))
-        .header("Accept", "application/vnd.github.v3+json")
-        .header("Cache-Control", "no-cache, no-store, must-revalidate")
-        .header("Pragma", "no-cache")
+const ACCEPT_JSON: &str = "application/vnd.github.v3+json";
+/// L'endpoint API di un asset restituisce il file solo con questo Accept.
+const ACCEPT_FILE: &str = "application/octet-stream";
+
+/// Richieste a GitHub con l'accesso gia' configurato in Studio. Senza, l'API
+/// concede 60 richieste l'ora per indirizzo IP, condivise da tutti i computer
+/// della stessa rete: finite quelle risponde 403 (AGG-016).
+struct GithubClient {
+    http: reqwest::Client,
+    token: Option<String>,
+}
+
+impl GithubClient {
+    async fn new(timeout_secs: u64) -> reqwest::Result<Self> {
+        Ok(Self {
+            http: http_client(timeout_secs)?,
+            token: crate::github::auth::api_credential().await,
+        })
+    }
+
+    async fn get(&self, url: &str, accept: &str) -> reqwest::Result<reqwest::Response> {
+        let request = || {
+            self.http
+                .get(url)
+                .header("User-Agent", concat!("omp-studio-app/", env!("CARGO_PKG_VERSION")))
+                .header("Accept", accept)
+                .header("Cache-Control", "no-cache, no-store, must-revalidate")
+                .header("Pragma", "no-cache")
+        };
+        if let Some(token) = self.token.as_deref().filter(|_| is_github_api(url)) {
+            let response = request().bearer_auth(token).send().await?;
+            // Un token scaduto o limitato non deve impedire di leggere una
+            // release pubblica.
+            if !matches!(response.status().as_u16(), 401 | 403) {
+                return Ok(response);
+            }
+        }
+        request().send().await
+    }
+}
+
+/// Il token va solo all'API, mai agli altri host da cui si scaricano file.
+fn is_github_api(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some("api.github.com"))
+}
+
+/// Messaggio per la quota di richieste esaurita, con l'ora in cui riprovare.
+/// `None` se la risposta e' un errore diverso.
+fn rate_limit_message(response: &reqwest::Response) -> Option<String> {
+    let reset = rate_limit_reset(response.status().as_u16(), response.headers())?;
+    let time = reset.with_timezone(&chrono::Local).format("%H:%M");
+    Some(crate::tr!(
+        format!("GitHub ha raggiunto il limite di richieste da questa rete. Riprova dopo le {time}, oppure collega GitHub nelle Impostazioni."),
+        format!("GitHub reached its request limit for this network. Try again after {time}, or connect GitHub in Settings.")
+    ))
+}
+
+fn rate_limit_reset(
+    status: u16,
+    headers: &reqwest::header::HeaderMap,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    let header = |name: &str| headers.get(name)?.to_str().ok()?.parse::<i64>().ok();
+    if !matches!(status, 403 | 429) || header("x-ratelimit-remaining") != Some(0) {
+        return None;
+    }
+    chrono::DateTime::from_timestamp(header("x-ratelimit-reset")?, 0)
 }
 
 async fn fetch_latest_stable_release(
-    client: &reqwest::Client,
-    current_version: &str,
+    client: &GithubClient,
 ) -> Result<Option<GithubRelease>, String> {
     let url = format!(
         "https://api.github.com/repos/{}/releases/latest",
         GITHUB_REPO
     );
-    let response = github_get(client, &url, current_version)
-        .send()
+    let response = client.get(&url, ACCEPT_JSON)
         .await
         .map_err(|e| {
             crate::tr!(
@@ -711,17 +765,16 @@ async fn fetch_latest_stable_release(
     }
 
     if response.status().as_u16() != 404 {
-        return Err(crate::tr!(
+        return Err(rate_limit_message(&response).unwrap_or_else(|| crate::tr!(
             format!("GitHub API ha risposto con errore HTTP {}", response.status()),
             format!("GitHub API answered with HTTP error {}", response.status())
-        ));
+        )));
     }
 
     // Se non esiste una "latest", la lista resta il fallback. Le prerelease
     // non devono mai entrare nel canale stabile.
     let list_url = format!("https://api.github.com/repos/{}/releases", GITHUB_REPO);
-    let list_response = github_get(client, &list_url, current_version)
-        .send()
+    let list_response = client.get(&list_url, ACCEPT_JSON)
         .await
         .map_err(|e| {
             crate::tr!(
@@ -731,10 +784,10 @@ async fn fetch_latest_stable_release(
         })?;
 
     if !list_response.status().is_success() {
-        return Err(crate::tr!(
+        return Err(rate_limit_message(&list_response).unwrap_or_else(|| crate::tr!(
             format!("GitHub API ha risposto con codice {}", list_response.status()),
             format!("GitHub API answered with code {}", list_response.status())
-        ));
+        )));
     }
 
     let releases = list_response
@@ -753,15 +806,13 @@ async fn fetch_latest_stable_release(
 }
 
 async fn fetch_nightly_release(
-    client: &reqwest::Client,
-    current_version: &str,
+    client: &GithubClient,
 ) -> Result<Option<StudioReleaseCandidate>, String> {
     let url = format!(
         "https://api.github.com/repos/{}/releases/tags/nightly",
         GITHUB_REPO
     );
-    let response = github_get(client, &url, current_version)
-        .send()
+    let response = client.get(&url, ACCEPT_JSON)
         .await
         .map_err(|e| {
             crate::tr!(
@@ -774,7 +825,7 @@ async fn fetch_nightly_release(
         return Ok(None);
     }
     if !response.status().is_success() {
-        return Err(crate::tr!(
+        return Err(rate_limit_message(&response).unwrap_or_else(|| crate::tr!(
             format!(
                 "GitHub API ha risposto con errore HTTP {} per il canale nightly",
                 response.status()
@@ -783,7 +834,7 @@ async fn fetch_nightly_release(
                 "GitHub API answered with HTTP error {} for the nightly channel",
                 response.status()
             )
-        ));
+        )));
     }
 
     let listed = response.json::<GithubRelease>().await.map_err(|e| {
@@ -811,8 +862,7 @@ async fn fetch_nightly_release(
         "https://api.github.com/repos/{}/releases/{}",
         GITHUB_REPO, listed.id
     );
-    let fresh_response = github_get(client, &fresh_url, current_version)
-        .send()
+    let fresh_response = client.get(&fresh_url, ACCEPT_JSON)
         .await
         .map_err(|e| {
             crate::tr!(
@@ -821,7 +871,7 @@ async fn fetch_nightly_release(
             )
         })?;
     if !fresh_response.status().is_success() {
-        return Err(crate::tr!(
+        return Err(rate_limit_message(&fresh_response).unwrap_or_else(|| crate::tr!(
             format!(
                 "GitHub API ha risposto con errore HTTP {} per la release nightly",
                 fresh_response.status()
@@ -830,7 +880,7 @@ async fn fetch_nightly_release(
                 "GitHub API answered with HTTP error {} for the nightly release",
                 fresh_response.status()
             )
-        ));
+        )));
     }
     let release = fresh_response.json::<GithubRelease>().await.map_err(|e| {
         crate::tr!(
@@ -853,22 +903,12 @@ async fn fetch_nightly_release(
     // Anche `releases/download/nightly/nightly.json` passa da una cache legata
     // al tag e puo' servire il manifest di una build precedente: il manifest
     // si scarica per id dall'API.
-    let manifest_response = if manifest_asset.url.is_empty() {
-        github_get(
-            client,
-            &manifest_asset.browser_download_url,
-            current_version,
-        )
+    let manifest_url = if manifest_asset.url.is_empty() {
+        &manifest_asset.browser_download_url
     } else {
-        client
-            .get(&manifest_asset.url)
-            .header("User-Agent", format!("omp-studio-app/{}", current_version))
-            .header("Accept", "application/octet-stream")
-            .header("Cache-Control", "no-cache, no-store, must-revalidate")
-            .header("Pragma", "no-cache")
-    }
-    .send()
-    .await
+        &manifest_asset.url
+    };
+    let manifest_response = client.get(manifest_url, ACCEPT_FILE).await
     .map_err(|e| {
         crate::tr!(
             format!("Impossibile scaricare il manifest nightly: {}", e),
@@ -877,7 +917,7 @@ async fn fetch_nightly_release(
     })?;
 
     if !manifest_response.status().is_success() {
-        return Err(crate::tr!(
+        return Err(rate_limit_message(&manifest_response).unwrap_or_else(|| crate::tr!(
             format!(
                 "Download del manifest nightly fallito con HTTP {}",
                 manifest_response.status()
@@ -886,7 +926,7 @@ async fn fetch_nightly_release(
                 "Nightly manifest download failed with HTTP {}",
                 manifest_response.status()
             )
-        ));
+        )));
     }
 
     let manifest = manifest_response.json::<NightlyManifest>().await.map_err(|e| {
@@ -1030,13 +1070,11 @@ fn no_release_info(current_version: &str, channel: StudioUpdateChannel) -> Studi
 
 /// Hash di `file_name` nel file di checksum pubblicato con la release, se si legge.
 async fn published_hash(
-    client: &reqwest::Client,
+    client: &GithubClient,
     checksums: &GithubAsset,
-    current_version: &str,
     file_name: &str,
 ) -> Option<String> {
-    let response = github_get(client, &checksums.browser_download_url, current_version)
-        .send()
+    let response = client.get(&checksums.browser_download_url, ACCEPT_FILE)
         .await
         .ok()?;
     if !response.status().is_success() {
@@ -1047,12 +1085,11 @@ async fn published_hash(
 
 /// Tenta di risolvere il checksum SHA256 per l'asset selezionato consultando manifest o file compagni.
 async fn resolve_asset_sha256(
-    client: &reqwest::Client,
+    client: &GithubClient,
     asset: &mut StudioReleaseAsset,
     all_assets: &[GithubAsset],
     manifest_checksums: &std::collections::HashMap<String, String>,
     manifest_sha256: Option<&str>,
-    current_version: &str,
 ) {
     if asset.sha256.is_some() {
         return;
@@ -1080,7 +1117,7 @@ async fn resolve_asset_sha256(
         a.name.eq_ignore_ascii_case(&companion_name)
             || a.name.eq_ignore_ascii_case(&companion_name_alt)
     }) {
-        asset.sha256 = published_hash(client, companion, current_version, clean_name).await;
+        asset.sha256 = published_hash(client, companion, clean_name).await;
         if asset.sha256.is_some() {
             return;
         }
@@ -1091,7 +1128,7 @@ async fn resolve_asset_sha256(
         let n = a.name.to_lowercase();
         n == "sha256sums" || n == "sha256sums.txt" || n == "checksums.txt"
     }) {
-        asset.sha256 = published_hash(client, sums_asset, current_version, clean_name).await;
+        asset.sha256 = published_hash(client, sums_asset, clean_name).await;
     }
 
     // 4. Se il manifest ha un singolo hash sha256/digest legacy (riferito all'EXE Windows):
@@ -1406,7 +1443,7 @@ pub async fn check_studio_update(
     preferred_version: Option<String>,
 ) -> Result<StudioUpdateInfo, String> {
     let current_version = env!("CARGO_PKG_VERSION");
-    let client = http_client(12).map_err(|e| {
+    let client = GithubClient::new(12).await.map_err(|e| {
         crate::tr!(
             format!("Impossibile inizializzare client HTTP: {}", e),
             format!("Could not initialize the HTTP client: {}", e)
@@ -1417,17 +1454,17 @@ pub async fn check_studio_update(
     let stable = async {
         if let Some(version) = preferred.filter(|v| semver::Version::parse(v).is_ok_and(|parsed| parsed.pre.is_empty())) {
             let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/tags/v{version}");
-            let response = github_get(&client, &url, current_version).send().await.map_err(|error| error.to_string())?;
+            let response = client.get(&url, ACCEPT_JSON).await.map_err(|error| error.to_string())?;
             if response.status().is_success() {
                 let release: GithubRelease = response.json().await.map_err(|error| error.to_string())?;
                 if !release.draft && !release.prerelease && normalize_version(&release.tag_name) == version {
                     return Ok(Some(release));
                 }
             } else if response.status() != reqwest::StatusCode::NOT_FOUND {
-                return Err(format!("GitHub returned {}", response.status()));
+                return Err(rate_limit_message(&response).unwrap_or_else(|| format!("GitHub returned {}", response.status())));
             }
         }
-        fetch_latest_stable_release(&client, current_version).await
+        fetch_latest_stable_release(&client).await
     }.await?.map(|release| StudioReleaseCandidate {
         source_ref: Some(release.tag_name.clone()),
         version: normalize_version(&release.tag_name).to_string(),
@@ -1439,7 +1476,7 @@ pub async fn check_studio_update(
     });
 
     let nightly = if channel == StudioUpdateChannel::Nightly {
-        fetch_nightly_release(&client, current_version).await?
+        fetch_nightly_release(&client).await?
     } else {
         None
     };
@@ -1479,7 +1516,6 @@ pub async fn check_studio_update(
             &candidate.release.assets,
             candidate_checksums,
             candidate.manifest_sha256.as_deref(),
-            current_version,
         )
         .await;
         // Memorizza l'hash verificato per l'URL di questo asset (RV-U1): la
@@ -1643,7 +1679,7 @@ pub async fn start_studio_update_download(
             );
         };
 
-        let client = match http_client(300) {
+        let client = match GithubClient::new(300).await {
             Ok(c) => c,
             Err(e) => {
                 cleanup_temp_files();
@@ -1665,15 +1701,7 @@ pub async fn start_studio_update_download(
             }
         };
 
-        // L'endpoint API dell'asset restituisce il file solo con questo Accept
-        // e rifiuta le richieste senza User-Agent.
-        let response = match client
-            .get(&download_url)
-            .header("User-Agent", format!("omp-studio-app/{}", env!("CARGO_PKG_VERSION")))
-            .header("Accept", "application/octet-stream")
-            .send()
-            .await
-        {
+        let response = match client.get(&download_url, ACCEPT_FILE).await {
             Ok(res) if res.status().is_success() => res,
             Ok(res) => {
                 cleanup_temp_files();
@@ -1686,13 +1714,13 @@ pub async fn start_studio_update_download(
                     0,
                     0,
                     0,
-                    Some(crate::tr!(
+                    Some(rate_limit_message(&res).unwrap_or_else(|| crate::tr!(
                         format!(
                             "Server di download ha risposto con codice {}",
                             res.status()
                         ),
                         format!("Download server answered with code {}", res.status())
-                    )),
+                    ))),
                 );
                 return;
             }
@@ -3917,6 +3945,34 @@ b0613893715ab033d81414c1f905a91e76710ed06c03815d700d62cc76403b5b  OMP.Studio_1.2
                 .map(|s| s.as_str()),
             Some("8e4b2d119c8eb2198217d7ff68bd3ff727924c203a6eb294cbe2fbf20d4006ad")
         );
+    }
+
+    #[test]
+    fn il_token_va_solo_all_api_di_github() {
+        assert!(is_github_api("https://api.github.com/repos/o/r/releases/assets/1"));
+        for url in [
+            "http://api.github.com/repos/o/r",
+            "https://github.com/o/r/releases/download/nightly/nightly.json",
+            "https://api.github.com.example.com/repos/o/r",
+            "https://release-assets.githubusercontent.com/x",
+        ] {
+            assert!(!is_github_api(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn solo_la_quota_esaurita_dice_quando_riprovare() {
+        let headers = |remaining: &str| {
+            let mut map = reqwest::header::HeaderMap::new();
+            map.insert("x-ratelimit-remaining", remaining.parse().unwrap());
+            map.insert("x-ratelimit-reset", "1798714083".parse().unwrap());
+            map
+        };
+        assert_eq!(rate_limit_reset(403, &headers("0")).map(|at| at.timestamp()), Some(1798714083));
+        assert!(rate_limit_reset(429, &headers("0")).is_some());
+        assert!(rate_limit_reset(403, &headers("12")).is_none());
+        assert!(rate_limit_reset(404, &headers("0")).is_none());
+        assert!(rate_limit_reset(403, &Default::default()).is_none());
     }
 
     #[test]
