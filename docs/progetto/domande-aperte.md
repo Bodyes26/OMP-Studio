@@ -197,4 +197,4 @@ Studio Design come dialogo (2026-12-28), da decidere con Maurizio: «io voglio c
 
 Tabelle in chat (GRA-016, Design «Tabelle in chat» V1, 30/12): quali contenuti rendere come spiegazioni, elenchi di lavoro o esiti invece della griglia? Maurizio preferisce il menu integrato per le tabelle; ricerca e download non meritano spazio fisso nelle risposte discorsive. Da decidere sui casi reali, non solo sul numero di righe. [sessione 01a2c6a6]
 
-Studio Design — Conviene accettare in publish_boards componenti Svelte 5 e React da file o in memoria, con props e tema, conservando la pagina compilata senza avviare l’app? Da valutare su componenti reali con import locali e stato applicativo. Proposta non approvata. [sessione 01a2cb15]
+Studio Design — Conviene accettare in publish_boards componenti Svelte 5 e React da file o in memoria, con props e tema, conservando la pagina compilata senza avviare l’app? Da valutare su componenti reali con import locali e stato applicativo. Proposta non approvata. [sessione 01a2cb15] [superseded by: SD-049…051, approvati e implementati il 31/12/2026, 2026-12-31]
