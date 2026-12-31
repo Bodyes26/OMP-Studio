@@ -185,7 +185,7 @@ Le sei strade valutate sono illustrate in `proto/multi-istanza-strade.html` (loc
 | R-MI-98 | 2 | Attivo, 2026-12-21 (S72) | Vassoio temporaneo tra macchine | Da verificare |
 | R-MI-99 | 2 | Attivo, 2026-12-21 (S74) | Compatibilità e diagnosi locale | Da verificare |
 | R-MI-100 | 2 | Attivo, 2026-12-21 (S75) | Ricollegamento reversibile | Da verificare |
-| R-MI-101 | 3 | Attivo, chiesto il 2026-12-30 (F42); precisa R-MI-62 | 2026-12-30: `interruptAndMove` in `sessionMove.ts`, scelta in `MoveDecisionCard.svelte`, ripresa in `resumeTransferredChat` | 2026-12-30: `test/session-move-safety.test.ts`; scenario reale a due macchine da provare |
+| R-MI-101 | 3 | Attivo, chiesto il 2026-12-30 (F42); precisa R-MI-62 | 2026-12-30: `interruptAndMove` in `sessionMove.ts`, scelta in `MovePanel.svelte`, ripresa in `resumeTransferredChat` | 2026-12-30: `test/session-move-safety.test.ts`; scenario reale a due macchine da provare |
 
 Nei testi che seguono **W** è la macchina da cui si guarda (nello scenario il PC Windows) e **M** quella che possiede il progetto (il Mac).
 
@@ -850,7 +850,7 @@ Se l'agente di questa chat o i suoi subagenti lavorano, o c'è una sua domanda i
 
 ## R-MI-102 — Un solo posto per lo spostamento, visibile su ogni computer
 
-**Fonte e stato:** attivo, chiesto il 2026-12-31: «la grafica si vede solo sul computer da cui ho fatto partire il trasferimento ma non sull'altro […] secondo me dovrebbe vedersi ovunque»; «è tutto un po' troppo raffazzonato e buttato lì a caso, va riorganizzato e raggruppato». Precisa R-MI-14, R-MI-81, COM-005, COM-007, COM-008 e COM-009. Grafica scelta il 2026-12-31: variante C, «Tutto dentro il velo», del design `trasferimento-chat-fra-computer`. Da implementare.
+**Fonte e stato:** attivo, chiesto il 2026-12-31: «la grafica si vede solo sul computer da cui ho fatto partire il trasferimento ma non sull'altro […] secondo me dovrebbe vedersi ovunque»; «è tutto un po' troppo raffazzonato e buttato lì a caso, va riorganizzato e raggruppato». Precisa R-MI-14, R-MI-81, COM-005, COM-007, COM-008 e COM-009. Grafica scelta il 2026-12-31: variante C, «Tutto dentro il velo», del design `trasferimento-chat-fra-computer`; V2 approvata lo stesso giorno («ok sì va bene, procedi»).
 
 Conferma, attesa, avanzamento, errori ed esito dello spostamento usano una sola superficie, nello stesso punto. Partenza, arrivo e ogni altra finestra sulla stessa corsia vedono lo stesso stato.
 
@@ -859,13 +859,18 @@ Conferma, attesa, avanzamento, errori ed esito dello spostamento usano una sola 
 **Accettazione:** sposto una chat dal Mac al PC: tutti e due mostrano passi e tempo; se la riapertura fallisce, «Riapri» compare su entrambi e funziona da entrambi.
 **Errore da evitare:** una scheda per la conferma e un'altra per l'errore; un computer che resta muto mentre riceve una chat; «sola lettura» sul computer da cui la chat è partita.
 
+**Implementazione 2026-12-31:** guida una sola finestra, quella che ha chiesto lo spostamento (`sessionMove.ts`). `moveViews.ts` pubblica il suo stato alle macchine collegate (`move_state`, ripetuto ogni 10 s e scaduto dopo 35) e riceve i clic (`move_answer`); con uno Studio precedente dall'altra parte il velo si vede solo da chi guida. `MovePanel.svelte` è l'unico pannello, nel velo (`MachineTransitVeil`) o nella fascia sopra la chat per le attese lunghe. Il riquadro `MovedSessionDialog` resta solo per rileggere una chat spostata quando l'altro computer non risponde.
+**Verifica:** `test/move-views.test.ts`, `test/session-move-safety.test.ts`, test Rust `una_chat_senza_processo_si_congela_solo_se_nessuno_la_tiene_aperta`. Due computer reali da provare.
+
 ## R-MI-103 — La finestra passa alla chat in corso
 
-**Fonte e stato:** attivo, approvato il 2026-12-31 («ok fixiamo queste cose») sulla segnalazione «dal pc windows anche se questa sessione sta girando lì non la vedo». Precisa R-MI-91 e R-MI-94. Da implementare con R-MI-102.
+**Fonte e stato:** attivo, approvato il 2026-12-31 («ok fixiamo queste cose») sulla segnalazione «dal pc windows anche se questa sessione sta girando lì non la vedo». Precisa R-MI-91 e R-MI-94.
 
 Se un altro computer apre una chat in una corsia di questa macchina, la finestra locale ferma su una chat vuota passa a quella. Se ha una chat con contenuto resta dov'è e propone «Apri».
 
 **Scenario:** riavvio Studio su entrambi; il Mac riapre per primo la chat che vive sul PC: il PC, su una chat nuova e vuota, la mostra da solo.
+
+**Implementazione 2026-12-31:** `liveChat.svelte.ts` e comando locale `rpc_remote_chats`. Prove: `test/live-chat.test.ts`, test Rust `le_chat_aperte_da_un_altra_macchina_si_distinguono_da_quelle_locali`. Due computer reali da provare.
 
 ## R-MI-63 — Le modifiche non committate seguono il cambio di macchina
 

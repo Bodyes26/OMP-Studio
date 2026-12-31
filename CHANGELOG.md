@@ -28,7 +28,9 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Chat: Messaggi in attesa** — Sopra il composer vedi quando partirà ogni messaggio. Puoi modificarlo, ritirarlo o anticiparlo direttamente nella bolla (CMP-092).
 - **Design: Approva dalla chat** — Se approvi la proposta o chiedi di implementarla, l’agente registra il via libera sulla versione scelta e sulla specifica senza chiederti un altro clic (SD-048).
 - **Composer: Immagini uguali ovunque** — Companion, task e Remote trattano le immagini come la chat: il badge nel testo, senza miniature sopra. Con più allegati si apre la raccolta (CMP-091).
-- **Macchine: Sposta una chat anche se l'agente lavora** — Scegli «Interrompi e continua»: agente e subagenti si fermano, chat e modifiche passano sull'altra macchina e il lavoro riprende lì da solo. Oppure aspetti che finisca, come prima (R-MI-101).
+- **Macchine: Sposta una chat anche se l'agente lavora** — Scegli «Interrompi e sposta»: agente e subagenti si fermano, chat e modifiche passano sull'altro computer e il lavoro riprende lì da solo. Oppure aspetti che finisca, come prima (R-MI-101).
+- **Macchine: Spostamento visibile su entrambi i computer** — Conferma, avanzamento ed errori stanno in un solo riquadro, uguale su tutti e due. Puoi rispondere, riprovare o annullare da quello che hai davanti (R-MI-102).
+- **Macchine: Guidi la chat anche dopo averla spostata** — Il computer di partenza resta sulla chat e la controlla per intero, mentre lavora sull'altro. Se non si apre, puoi riportarla indietro con i suoi file (R-MI-102).
 
 ### Fixed
 
@@ -37,9 +39,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Aggiornamenti: Nessun computer torna indietro** — Aprendo gli aggiornamenti Studio controlla prima il computer che stai usando. Un altro computer con una versione più recente non viene più riportato a quella vecchia (AGG-015).
 - **Aggiornamenti: Niente più errore 403** — Studio cerca e scarica gli aggiornamenti con il tuo accesso GitHub, se è collegato. Senza, quando GitHub limita le richieste della rete, leggi a che ora riprovare (AGG-016).
 - **Macchine: La chat si sposta di nuovo** — Lo spostamento non si ferma più con «Invalid session transcript», nemmeno dopo aver cambiato titolo. Se una chat non si può spostare, Studio lo dice prima di fermare l'agente (R-MI-14, R-MI-101).
-- **Chat: Esito dello spostamento** — Il messaggio di uno spostamento non riuscito ha lo stesso aspetto delle altre richieste in chat (COM-008).
-- **Macchine: Riapertura dopo lo spostamento** — Studio aspetta che la chat si apra davvero sull'altro computer, anche se è lento, e poi riprende il lavoro. Se non si apre, «Riprova» la riapre senza spostarla di nuovo (R-MI-101).
-- **Macchine: Chat chiusa per lo spostamento** — Sul computer di partenza leggi dove prosegue la chat, non più un errore di omp (R-MI-101).
+- **Macchine: Riapertura dopo lo spostamento** — Studio aspetta che la chat si apra davvero sull'altro computer, anche se è lento, e poi riprende il lavoro. Se non si apre, «Riapri» ci riprova senza spostarla di nuovo (R-MI-101).
+- **Macchine: La finestra segue la chat in corso** — Se un altro computer apre una chat su questo, una finestra ferma su una chat vuota la mostra da sola. Se stavi usando un'altra chat, un avviso ti propone di aprirla (R-MI-103).
 - **Generale: Scorciatoie leggibili** — Il tasto indicato dentro i pulsanti colorati ora si legge.
 
 

@@ -352,11 +352,20 @@ impl RpcManager {
         f()
     }
 
-    pub(crate) fn freeze_for_move(&self, rpc_id: u64, id: &str, cwd: &str,
+    /// `rpc_id` assente: la chat qui non e' aperta (arrivata e mai riaperta).
+    /// Se un processo la tiene lo stesso, si congela quello.
+    pub(crate) fn freeze_for_move(&self, rpc_id: Option<u64>, id: &str, cwd: &str,
         mark: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
         self.with_open_gate(|| {
+            let mut sessions = self.sessions.lock();
+            let rpc_id = match rpc_id {
+                Some(rpc_id) => rpc_id,
+                None => match sessions.iter().find(|(_, session)| session.session_id.lock().as_deref() == Some(id)) {
+                    Some((rpc_id, _)) => *rpc_id,
+                    None => return mark(),
+                },
+            };
             let session = {
-                let mut sessions = self.sessions.lock();
                 let Some(session) = sessions.get(&rpc_id) else {
                     return if crate::session_move::moved(id)?.is_some() { mark() } else { Err(session_missing(rpc_id)) };
                 };
@@ -369,6 +378,7 @@ impl RpcManager {
                 mark()?;
                 sessions.remove(&rpc_id).ok_or_else(|| session_missing(rpc_id))?
             };
+            drop(sessions);
             crate::lane_bridge::revoke_owner("agent", rpc_id);
             stop_removed_session(session);
             Ok(())
@@ -462,6 +472,23 @@ impl RpcManager {
         let sessions = self.sessions.lock();
         let session = sessions.get(&rpc_id)?;
         Some((session.project_id.clone()?, session.lane_id.clone().unwrap_or_else(|| "main".into())))
+    }
+
+    /// Chat di una corsia aperte da un'altra macchina (R-MI-103). `None`: il
+    /// processo c'e', ma omp non ha ancora detto quale chat ha aperto.
+    pub(crate) fn remote_chats(&self, project: &str, lane: &str) -> Vec<Option<String>> {
+        self.sessions
+            .lock()
+            .values()
+            .filter(|session| {
+                session.adoptable && session.scope == "main"
+                    && !session.killed.load(Ordering::SeqCst)
+                    && session.project_id.as_deref() == Some(project)
+                    && session.lane_id.as_deref().unwrap_or("main") == lane
+                    && session.hub.has_remote_owner()
+            })
+            .map(|session| session.session_id.lock().clone())
+            .collect()
     }
 
     /// Chiusura chiesta da un consumatore. Con altre finestre iscritte la
@@ -3501,6 +3528,15 @@ fn stop_removed_session(session: RpcSession) {
 }
 
 #[tauri::command]
+pub async fn rpc_remote_chats(
+    project_id: String,
+    lane_id: String,
+    manager: State<'_, RpcManager>,
+) -> Result<Vec<Option<String>>, String> {
+    Ok(manager.remote_chats(&project_id, &lane_id))
+}
+
+#[tauri::command]
 pub async fn rpc_close(
     rpc_id: u64,
     replacing: Option<bool>,
@@ -4164,6 +4200,40 @@ mod tests {
         attach(8, "site", "main").unwrap();
         hub.publish("message_end", r#"{"type":"message_end"}"#.into());
         assert_eq!(received.lock().len(), 2);
+    }
+
+    /// R-MI-103: il PC vede la chat che il Mac ha aperto nella stessa corsia;
+    /// quella aperta solo da una sua finestra non conta.
+    #[test]
+    fn le_chat_aperte_da_un_altra_macchina_si_distinguono_da_quelle_locali() {
+        let manager = RpcManager::new();
+        for (id, chat, owner) in [(1, "chat-locale", "main"), (2, "chat-del-mac", "link:mac:main")] {
+            let session = sessione_di_prova("main", chat, true);
+            let (window, _) = channel_di_prova();
+            session.hub.attach(
+                Box::new(ChannelSink::new(window, Arc::new(diag::SinkStats::default()))),
+                Some(owner.into()),
+                Resume::Fresh,
+            ).unwrap();
+            manager.sessions.lock().insert(id, session);
+        }
+        assert_eq!(manager.remote_chats("site", "main"), vec![Some("chat-del-mac".to_string())]);
+        assert!(manager.remote_chats("site", "other").is_empty());
+    }
+
+    /// «Riportala qui» (R-MI-102): la chat arrivata e mai riaperta non ha un
+    /// processo, ma si congela lo stesso; con un processo sconosciuto no.
+    #[test]
+    fn una_chat_senza_processo_si_congela_solo_se_nessuno_la_tiene_aperta() {
+        let manager = RpcManager::new();
+        let chat = uuid::Uuid::new_v4().to_string();
+        let mut marked = false;
+        manager.freeze_for_move(None, &chat, "/work", || { marked = true; Ok(()) }).unwrap();
+        assert!(marked);
+        assert!(manager.freeze_for_move(Some(9), &chat, "/work", || Ok(())).is_err());
+        manager.sessions.lock().insert(3, sessione_di_prova("main", &chat, true));
+        // Aperta, ma in un'altra cartella: il congelamento passa dai controlli.
+        assert!(manager.freeze_for_move(None, &chat, "/altrove", || Ok(())).is_err());
     }
 
     /// Un'altra finestra (o istanza) apre la stessa corsia mentre la prima e'

@@ -203,6 +203,9 @@ fn action_permission(kind: &str) -> Result<&'static str, String> {
         // Reclami di esecuzione fra copie (R-MI-94): chi puo' avviare agenti
         // partecipa alla protezione; senza Agenti non si scrive il registro.
         "execution_guard" => Ok("agents"),
+        // Stato di uno spostamento di chat e risposta dell'altra macchina
+        // (R-MI-102): comandano un agente, come avviarlo o fermarlo.
+        "move_state" | "move_answer" => Ok("agents"),
         "open_project" | "create_project" => Ok("files"),
         // Corsie di un progetto (R-MI-06): creano e rimuovono worktree sul
         // disco di questa macchina, come gli altri comandi «File e Git».
@@ -265,8 +268,18 @@ impl Runtime {
         } else { self.config.lock().name.clone() };
         // Stessa regola di `serve_request`: una riga INFO per le azioni, un
         // conteggio per le letture (S2-07).
-        self.log_command(&name, &kind, permission);
-        if let Some(id) = &peer { self.audit(id, permission, &kind, &command); }
+        // Lo stato di uno spostamento si ripete ogni pochi secondi: non e'
+        // un'azione dell'utente, nel registro sarebbe solo rumore.
+        if kind != "move_state" {
+            self.log_command(&name, &kind, permission);
+            if let Some(id) = &peer { self.audit(id, permission, &kind, &command); }
+        }
+        if matches!(kind.as_str(), "move_state" | "move_answer") {
+            let result = self.app.emit_to("main", "link:move", json!({ "peer": peer, "command": command }))
+                .map_err(|error| error.to_string());
+            trace.done(super::trace_outcome(result.as_ref().err().map(String::as_str)));
+            return result.map(|()| Value::Null).map_err(Value::String);
+        }
         // S69, R-MI-94: il registro di esecuzione per progetto e ramo si
         // aggiorna qui, sotto il lock del runtime, senza passare dalla
         // WebView. Cosi' due richieste simultanee non possono leggere lo

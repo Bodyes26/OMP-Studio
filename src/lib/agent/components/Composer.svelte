@@ -123,14 +123,7 @@
 	import PrewalkCard from './PrewalkCard.svelte';
 	import ComposerStatusLine from './ComposerStatusLine.svelte';
 	import MachineIndicator from './MachineIndicator.svelte';
-	import {
-		cancelMachineSwitch,
-		machineSwitchNotice,
-		subscribeMachineSwitch,
-		switchBlock,
-		switchBlockText,
-		undoMovedChanges
-	} from '#lib/agent/sessionMove.ts';
+	import { switchBlock, switchBlockText } from '#lib/agent/sessionMove.ts';
 	import type { MachineChoice } from '../machineChoice.ts';
 	import ExtensionWidgets from './ExtensionWidgets.svelte';
 	import ComposerPinnedItem from './ComposerPinnedItem.svelte';
@@ -242,15 +235,6 @@
 	let attachPalette = $state<'files' | 'folders' | null>(null);
 	let attachPaletteEl = $state<HTMLDivElement | null>(null);
 
-	// Avviso del cambio macchina (R-MI-62, R-MI-63): prenotato a fine turno,
-	// oppure modifiche portate con «Annulla». Lo stato vive in `sessionMove`,
-	// che lo scrive da fuori; la revisione riletta qui e' l'unico segnale.
-	let switchRevision = $state(0);
-	$effect(() => subscribeMachineSwitch(() => (switchRevision += 1)));
-	const switchNotice = $derived.by(() => {
-		void switchRevision;
-		return machineSwitchNotice(session.sessionKey);
-	});
 	// La copia di questa macchina e le gemelle: le stesse che il flusso del
 	// cambio riceve, cosi' indicatore e spostamento non divergono (R-MI-62).
 	const switchFrom = $derived(projectStore.projects.find((copy) => copy.id === session.projectKey));
@@ -2601,28 +2585,6 @@ $effect(() => {
 	</div>
 
 	<div class="composer-footer">
-		{#if switchNotice}
-			{@const pending = switchNotice}
-			{@const switchText = pending.kind === 'deferred'
-				? m.session_switch_deferred({ machine: pending.machine })
-				: pending.kind === 'moved'
-					? m.copies_moved_notice({ count: pending.count, from: pending.machine })
-					: m.copies_moved_back({ machine: pending.machine })}
-			<div class="switch-notice" role="status">
-				<span class="switch-text" title={switchText}>{switchText}</span>
-				{#if pending.kind !== 'moved-back'}
-					<button
-						type="button"
-						class="switch-action"
-						onclick={() => (pending.kind === 'deferred'
-							? cancelMachineSwitch(session.sessionKey)
-							: void undoMovedChanges(session.sessionKey, pending.id))}
-					>
-						{m.common_cancel()}
-					</button>
-				{/if}
-			</div>
-		{/if}
 		{#if session.machineId && machineChoices.length > 1 && onPickMachine}
 			<MachineIndicator
 				bind:this={machineIndicator}
@@ -2657,38 +2619,6 @@ $effect(() => {
 		flex-direction: column;
 		gap: 2px;
 		padding: 0 2px;
-	}
-
-	/* Avviso del cambio macchina (R-MI-62, R-MI-63): una riga sola sotto il
-	   composer, dove l'utente ha appena cliccato la macchina. */
-	.switch-notice {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-		padding: 1px 2px;
-		font-size: var(--text-caption);
-		line-height: 1.4;
-		color: var(--ink-muted);
-	}
-	.switch-text {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	.switch-action {
-		flex: none;
-		padding: 0;
-		border: 0;
-		background: transparent;
-		color: var(--ink);
-		font: inherit;
-		cursor: pointer;
-		text-decoration: underline;
-		text-underline-offset: 2px;
-	}
-	.switch-action:hover {
-		color: var(--brand-ink);
 	}
 
 	/* Nel top layer (popover="manual") lo sfogliatore non viene tagliato da

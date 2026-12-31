@@ -513,6 +513,15 @@ impl SessionHub {
             .any(|consumer| consumer.owner.as_deref() == Some(owner))
     }
 
+    /// Una finestra di un'altra macchina segue questa sessione.
+    pub(crate) fn has_remote_owner(&self) -> bool {
+        self.inner
+            .lock()
+            .consumers
+            .iter()
+            .any(|consumer| consumer.owner.as_deref().is_some_and(|owner| owner.starts_with("link:")))
+    }
+
     /// Contatori del Channel iscritto con questa etichetta. `None` per una
     /// sessione vista solo dal collegamento (nessun Channel qui) o ripresa
     /// da un'altra finestra.

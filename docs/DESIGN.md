@@ -1220,6 +1220,8 @@ Un messaggio di Studio usa una sola di queste forme, scelta da cosa chiede all'u
 - **Sta succedendo:** una pillola del NoticeDeck, senza X, con al massimo l'azione «Annulla».
 - **È successo** (`LaneLandingCard`): una riga di testo nel racconto, senza riquadro. Segno `--success`, corpo di traccia, azioni testuali in `--brand-ink` («Vedi modifiche», «Annulla»).
 
+Eccezione, lo spostamento di una chat fra computer: conferma, attesa ed errori stanno nel suo pannello (R-MI-102), nel velo oppure, quando bisogna continuare a leggere, in una fascia sopra la chat.
+
 I testi dicono cosa cambia per l'utente: niente «worktree», numero di commit o elenco di file.
 
 ### Barra dei rami (LaneStrip)
@@ -1235,6 +1237,9 @@ I testi dicono cosa cambia per l'utente: niente «worktree», numero di commit o
 - **Vetro leggero:** fondo `color-mix(in oklab, var(--bg-base) 32%, transparent)`, alone ocra `--transit-glow` all'8% in ellisse 52%×46% al 50% 43%, luce interna in alto di 1 px al 10%; niente card, bordo, ombra, grana o dither. La GUI sotto si sfoca con `filter: blur(6px) saturate(1.05)` (180 ms) e torna nitida a fine passaggio.
 - **Scena:** π di pietra in caratteri (`GLYPH_RAMP`), rotta origine → destinazione con freccia ocra, fase in mono 12 px `--ink-muted` e secondi tabulari `--ink-faint` dopo 3 s. Colonna centrata larga al massimo 460 px, canvas 560/232 al 100%, padding 20/16 px, gap 8 px. Rotta e fase restano leggibili anche senza animazione.
 - **Tempi e stati:** ingresso 180 ms; visibile almeno 900 ms; scheda in attesa a opacità 0 e `pointer-events: none`; uscita con scioglimento a celle e opacità 460 ms con ritardo 300 ms; con movimento ridotto scena ferma e uscita 160 ms. Fasi e testi restano quelli di `machineTransit.ts` (`R-MI-81`).
+- **Pannello nel velo** (`MovePanel`, R-MI-102): sotto la rotta, mentre si sposta una chat. La scena scende al 58% della larghezza. Fondo `--bg-raised`, bordo 1 px `--line-strong`, `--radius-2xl`, `--shadow-raise`, padding `--space-4`; titolo `--text-prose-h3`/600, corpo `--ink-muted`, file e dettagli tecnici in mono. Contiene conferma, scelta del modello, blocchi, i tre passi col tempo ed errori. Un solo pulsante pieno; Esc annulla e Ctrl/⌘+Invio esegue l'azione piena, con i tasti scritti sui pulsanti.
+- **Fascia sopra la chat:** stesso pannello senza raggio né ombra, bordo solo sotto, per agente al lavoro, esito incerto e file rimasti su entrambi. Non prende il fuoco e non mostra i tasti; con l'esito incerto il composer è bloccato.
+- **Su entrambi i computer:** stesso stato e stessi pulsanti. Dopo l'arrivo resta una riga nel racconto (`MoveArrivalLine`), come «È successo».
 
 ### Riga di esito persistente (OutcomeRow)
 
@@ -1246,7 +1251,7 @@ L'esito di un'operazione che chiede un intervento **dopo** — modifiche rimaste
 - **Azioni:** `.ui-button` compatte nel piede della riga. L'azione `primary` resta bordata (`.ui-button-secondary`), le altre sono fantasma (`.ui-button-ghost`); nessun fondo brand, l'esito appartiene alla riga e non è una card d'azione. Azioni asincrone: l'eventuale rifiuto va nel registro di Studio, la riga non si rompe.
 - **Archiviazione:** «Archivia» (`.ui-button-ghost`) compare solo se il chiamante passa `onDismiss`; la rimozione segue `chatReveal`.
 - **Accessibilità:** `role="status"` per `info` e `warn`, `role="alert"` per `error` (l'annuncio è parte dell'esito); le icone sono `aria-hidden`, il testo è il messaggio.
-- **Consumatori:** pannelli e impostazioni. In chat gli esiti dello spostamento (COM-008) usano «Ti chiede» (`ChatAskBlock`), come le altre richieste: azione principale piena, le altre e «Archivia» sotto.
+- **Consumatori:** pannelli e impostazioni. Gli esiti dello spostamento di una chat stanno nel suo pannello (`MovePanel`, vedi «Passaggio fra macchine»).
 
 ### Ragionamento e piè di turno
 

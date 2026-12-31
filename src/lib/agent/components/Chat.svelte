@@ -101,17 +101,14 @@
 	import { branchDrafts } from '#lib/lanes/branchDrafts.svelte.ts';
 	import { projectStore } from '#lib/stores/projects.svelte.ts';
 	import { projectNeedsGit } from '#lib/lanes/branchDraftLaunch.ts';
-	import MoveDecisionCard from './MoveDecisionCard.svelte';
-	import ChatAskBlock from './ChatAskBlock.svelte';
+	import MovePanel from './MovePanel.svelte';
+	import MoveArrivalLine from './MoveArrivalLine.svelte';
 	import { remoteStore } from '#lib/remote/remoteStore.svelte.ts';
 	import { remoteMessageId } from '#lib/remote/chatProjection.ts';
-	import {
-		dismissMoveOutcome,
-		moveDecisionFor,
-		moveOutcomesFor,
-		subscribeMoveDecision,
-		subscribeMoveOutcome
-	} from '../sessionMove.ts';
+	import { machineSwitchNotice, undoMovedChanges } from '../sessionMove.ts';
+	import { laneMoves, subscribeLaneMoves, type LaneMove } from '../moveViews.ts';
+	import { liveChats } from '../liveChat.svelte.ts';
+	import { NOTICE_MS, useNotices, type Notice } from '#lib/ui/notices.svelte.ts';
 	import type { OriginProgress } from '#lib/stores/gitPreflight.svelte.ts';
 
 	let {
@@ -371,21 +368,28 @@
 	// riconoscere la propria modifica che ritorna.
 	let currentFormDraft = $state.raw<AskFormDraft | null>(null);
 
-	// Spostamento della chat (COM-005, COM-007, COM-008): la scheda decisione
-	// prende il posto del composer, gli esiti restano nel transcript. Lo stato
-	// vive in `sessionMove`; qui la revisione riletta e' l'unico segnale.
-	let decisionRevision = $state(0);
-	$effect(() => subscribeMoveDecision(() => (decisionRevision += 1)));
-	const moveDecision = $derived.by(() => {
-		void decisionRevision;
-		return moveDecisionFor(session.sessionKey);
+	// Spostamento della chat (R-MI-102): il pannello che decide sta nel velo;
+	// qui restano la fascia delle attese lunghe, gli annunci e la riga di
+	// arrivo. Lo stato vive fuori dalle rune: la revisione e' il segnale.
+	let moveRevision = $state(0);
+	$effect(() => subscribeLaneMoves(() => (moveRevision += 1)));
+	const moves = $derived.by(() => {
+		void moveRevision;
+		return laneMoves(session.sessionKey);
 	});
-	let outcomeRevision = $state(0);
-	$effect(() => subscribeMoveOutcome(() => (outcomeRevision += 1)));
-	const moveOutcomes = $derived.by(() => {
-		void outcomeRevision;
-		return moveOutcomesFor(session.sessionKey);
+	const movedNotice = $derived.by(() => {
+		void moveRevision;
+		return machineSwitchNotice(session.sessionKey);
 	});
+	/** Esito dello spostamento incerto: qui non si scrive finche' non si sa. */
+	const moveLocks = $derived(moves.panel?.view.outcome?.locks ?? false);
+
+	function pillText({ view }: LaneMove): string {
+		const machine = view.from.name;
+		if (view.request?.interrupt === 'stopping') return m.move_pill_stopping({ machine });
+		if (view.request?.interrupt && view.request.block?.reason === 'agent') return m.move_pill_wait({ machine });
+		return m.move_pill_ask({ machine });
+	}
 
 	$effect(() => {
 		const reqId = session.pendingUi?.requestId;
@@ -1624,8 +1628,8 @@
 	// caricamenti nelle chat nascoste, nelle anteprime o nel Laboratorio.
 	const home = $derived(!!taskHome && !readOnly && !session.isLoading && !session.transcriptLoad
 		&& !session.visibleEntries.length && !session.isStreaming && !session.pendingUi && !session.loop
-		&& !session.loopSetup && !session.plan.approvalOpen && !session.plan.handingOff && !guidedAsking && !moveDecision
-		&& !session.originCheck && !moveOutcomes.length && !session.streamAsk
+		&& !session.loopSetup && !session.plan.approvalOpen && !session.plan.handingOff && !guidedAsking
+		&& !session.originCheck && !moves.panel && !moves.line && !session.streamAsk
 		&& !session.isCompacting && !session.compactChoiceOpen && !session.backgroundPending);
 	// La testata segue solo la chat in primo piano. Una nuova callback del
 	// genitore non e' un cambio di stato; al rientro invece si riallinea.
@@ -1819,8 +1823,8 @@
 		openMachineMenu: () => void;
 	} | null = $state(null);
 	const hasDraft = $derived.by(() => homeTasks.length > 0 && !!composerRef?.hasDraft());
-	/** Una scheda (Piano, obiettivo, spostamento) sta al posto del composer. */
-	const composerCovered = $derived(session.plan.approvalOpen || session.plan.handingOff || guidedAsking || moveDecision !== null);
+	/** Una scheda (Piano, obiettivo) sta al posto del composer. */
+	const composerCovered = $derived(session.plan.approvalOpen || session.plan.handingOff || guidedAsking);
 	/** Nuovo ramo in un progetto senza Git: prima si prepara, poi si scrive (RAM-029). */
 	const draftNeedsGit = $derived.by(() => {
 		if (!branchDrafts.get(session.projectKey, session.laneId)) return false;
@@ -1828,6 +1832,35 @@
 		return Boolean(owner && projectNeedsGit(owner));
 	});
 	const noticesHere = $derived(visible && !readOnly && !composerCovered);
+
+	useNotices(() => {
+		if (!noticesHere) return [];
+		const list: (Notice & { key: string })[] = [];
+		if (moves.pill) list.push({ key: `move:${moves.pill.view.id}`, tone: 'info', text: pillText(moves.pill), closable: false });
+		const moved = movedNotice;
+		// Con una chat arrivata lo dice la sua riga; qui il passaggio a chat vuota.
+		if (moved?.kind === 'moved' && !moves.line) {
+			list.push({
+				key: `moved:${moved.id}`,
+				tone: 'info',
+				text: m.copies_moved_notice({ count: moved.count, from: moved.machine }),
+				actions: [{ label: m.common_cancel(), run: () => void undoMovedChanges(session.sessionKey, moved.id) }]
+			});
+		} else if (moved?.kind === 'moved-back') {
+			list.push({ key: `back:${moved.id}`, tone: 'info', text: m.copies_moved_back({ machine: moved.machine }), duration: NOTICE_MS.brief });
+		}
+		const live = liveChats.offers[session.sessionKey];
+		if (live) {
+			list.push({
+				key: `live:${live.sessionId}`,
+				tone: 'info',
+				text: m.move_live_chat({ machine: live.machine }),
+				actions: [{ label: m.move_live_chat_open(), run: live.open, primary: true, closes: true }],
+				onClose: () => liveChats.set(session.sessionKey, null)
+			});
+		}
+		return list;
+	});
 
 	/**
 	 * Il trascinamento dal sistema operativo e' intercettato da Tauri
@@ -1974,6 +2007,9 @@
 				{/if}
 		</div>
 	{/if}
+	{#if moves.panel?.mode === 'strip'}
+		<MovePanel move={moves.panel} surface="strip" active={visible} />
+	{/if}
 	<div
 		class="reading-area"
 		class:has-timeline={timelineMarks.length > 0}
@@ -2008,20 +2044,9 @@
 			{#if !readOnly && !session.labConfig && !session.automationConfig}
 				<BranchChatBlocks {session} visible={noticesHere} onRetry={() => composerRef?.submit()} />
 			{/if}
-			<!-- Esiti dello spostamento della chat: restano dove sono successi,
-			     con l'azione concreta, finche' non si archiviano (COM-008). -->
-			{#each moveOutcomes as outcome (outcome.id)}
-				{@const archive = { label: m.ui_outcome_archive(), run: () => dismissMoveOutcome(session.sessionKey, outcome.id) }}
-				{@const primary = outcome.actions.find((action) => action.primary) ?? outcome.actions[0] ?? archive}
-				<div role={outcome.tone === 'error' ? 'alert' : 'status'}>
-					<ChatAskBlock
-						title={outcome.title}
-						text={outcome.body}
-						{primary}
-						secondary={[...outcome.actions, archive].filter((action) => action !== primary)}
-					/>
-				</div>
-			{/each}
+			{#if moves.line}
+				<MoveArrivalLine move={moves.line} />
+			{/if}
 
 			{#if session.streamAsk && !session.pendingUi && session.streamAsk.state.questions.length > 0}
 				<div class="pending-ui-slot" transition:chatReveal={{ duration: 220, blur: 4, distance: 3 }}>
@@ -2232,10 +2257,6 @@
 						: undefined}
 				/>
 			{/snippet}
-			{#if moveDecision}
-				<!-- Spostamento della chat: la scheda decisione prende il posto del composer. -->
-				<MoveDecisionCard decision={moveDecision} {visible} />
-			{/if}
 			{#if session.plan.approvalOpen}
 				<!-- Revisione del Piano: la scheda prende il posto del composer. -->
 				<PlanApprovalCard {session} {visible} />
@@ -2275,6 +2296,8 @@
 			{/if}
 			<div
 				class:composer-under-ask={composerCovered}
+				inert={moveLocks}
+				style:opacity={moveLocks ? 0.5 : undefined}
 				use:noticeAnchor={visible && !readOnly && !composerCovered}
 			>
 					<div class="notice-room" data-notice-room style:height="{noticesHere ? noticeDeck.room : 0}px"></div>
@@ -2306,7 +2329,7 @@
 				<Composer
 					bind:this={composerRef}
 					{session}
-					visible={visible && !draftNeedsGit && moveDecision === null && (session.pendingUi === null || askMinimized || controller !== null) && !session.plan.approvalOpen && !session.plan.handingOff && !guidedAsking}
+					visible={visible && !draftNeedsGit && (session.pendingUi === null || askMinimized || controller !== null) && !session.plan.approvalOpen && !session.plan.handingOff && !guidedAsking}
 					dropTarget={isDraggingColumn}
 					board={homeTasks.length ? {
 						expanded: boardOpen, selected: selectedTasks.length, cite: citeSelection,

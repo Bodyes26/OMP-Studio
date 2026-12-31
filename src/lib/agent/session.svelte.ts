@@ -4881,7 +4881,7 @@ export class AgentSession {
 					// Chiusura voluta: la chat prosegue altrove, non e' un guasto.
 					this.movedRpcId = event.rpcId ?? null;
 					const machine = event.movedTo === linkStore.status.machineId ? LOCAL_MACHINE : event.movedTo;
-					this.pushNotice('info', messages.session_move_readonly({ machine: machineName(machine) }));
+					this.pushNotice('info', messages.session_moved_to({ machine: machineName(machine) }));
 					return;
 				}
 				this.push({

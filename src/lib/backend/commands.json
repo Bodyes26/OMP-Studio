@@ -14,6 +14,7 @@
 	"rpc_open": ["stream", "agents"],
 	"rpc_open_lab": ["stream", "agents"],
 	"rpc_send": ["routed", "agents"],
+	"rpc_remote_chats": ["local", "local"],
 	"rpc_close": ["routed", "agents"],
 	"rpc_set_prewalk": ["routed", "agents"],
 	"rpc_diagnostics": ["routed", "read"],

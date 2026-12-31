@@ -227,7 +227,7 @@ async function startMove(
 
 /** Testo degli esiti di una chat: quello che l'utente legge. */
 function outcomeText(sessionKey = 'lane:source:main'): string {
-	return moveOutcomesFor(sessionKey).map((outcome) => `${outcome.title} ${outcome.body ?? ''}`).join('\n');
+	return moveOutcomesFor(sessionKey).map((outcome) => `${outcome.title} ${outcome.body ?? ''} ${outcome.detail ?? ''}`).join('\n');
 }
 
 describe('Spostamento chat: il lavoro non resta indietro (R-MI-62)', () => {
@@ -540,8 +540,14 @@ describe('Andata, ritorno e nuovo tentativo (S11-S2)', () => {
 		);
 		const text = outcomeText();
 		assert.equal(moveOutcomesFor('lane:source:main')[0]?.key, 'move-readonly');
-		assert.match(text, /read-only here/, `si dice che prosegue sull'altra macchina: ${text}`);
+		assert.match(text, /stays locked here/, `si dice che la chat resta bloccata: ${text}`);
 		assert.ok(!text.includes('session-move-refused'), 'nessun marker interno a schermo');
+
+		// «Controlla ora» con il collegamento tornato: stesso trasferimento, chat arrivata.
+		backend = standardBackend({ session_move_import: () => ({ reused: true, version: 'v1' }) });
+		await moveOutcomesFor('lane:source:main')[0].actions[0].run?.();
+		assert.equal(moveOutcomesFor('lane:source:main').length, 0, 'l esito incerto si scioglie');
+		assert.equal(moveOutcomesFor('lane:dest:main')[0]?.key, 'move-resume-failed', 'e la chat prova ad aprirsi all arrivo');
 	});
 
 	it('un rifiuto certo riporta indietro chat e modifiche, una volta sola', async () => {
@@ -597,7 +603,7 @@ describe('Andata, ritorno e nuovo tentativo (S11-S2)', () => {
 		);
 		// La riga vive nella chat di arrivo: e' li' che la sessione non riparte.
 		assert.equal(moveOutcomesFor('lane:dest:main')[0]?.key, 'move-resume-failed');
-		assert.match(outcomeText('lane:dest:main'), /reopen the session/);
+		assert.match(outcomeText('lane:dest:main'), /reopen failed/, 'il motivo vero resta nei dettagli');
 	});
 
 	it('un nuovo tentativo riapre la chat gia arrivata senza spostarla di nuovo', async () => {
@@ -618,6 +624,28 @@ describe('Andata, ritorno e nuovo tentativo (S11-S2)', () => {
 		assert.equal(await continueSessionOn(source, dest, chat as never, resume), 'moved');
 		assert.ok(!commands().some((command) => command.startsWith('session_move_')), 'nessun secondo trasferimento');
 		assert.equal(moveOutcomesFor('lane:dest:main').length, 0, 'il problema risolto sparisce');
+	});
+
+	it('una chat arrivata e mai aperta si riporta indietro con le sue modifiche', async () => {
+		backend = standardBackend({ session_move_export: () => exported() });
+		const [source, dest] = projectStore.projects;
+		const reopened: string[] = [];
+		const chat = { ...(session() as Record<string, unknown>), reopen: async (id: string) => void reopened.push(id) };
+		const { running } = await startMove(source, dest, chat, async () => {
+			throw new Error('omp non parte');
+		});
+		assert.equal(await running, 'blocked');
+		calls = [];
+		const back = moveOutcomesFor('lane:dest:main')[0].actions.find((action) => !action.primary);
+		await back?.run?.();
+
+		const exportCall = calls.find((call) => call.command === 'session_move_export');
+		assert.equal(exportCall?.args.projectPath, DEST_PATH, 'parte dalla copia di arrivo');
+		assert.equal(exportCall?.args.rpcId, null, 'li non c e un processo');
+		assert.equal(calls.find((call) => call.command === 'session_move_import')?.args.projectPath, SOURCE_PATH);
+		assert.ok(calls.some((call) => call.command === 'copy_wip_snapshot' && call.args.projectPath === DEST_PATH), 'tornano anche i file');
+		assert.deepEqual(reopened, ['session-1'], 'la chat si riapre alla partenza');
+		assert.equal(moveOutcomesFor('lane:dest:main').length, 0);
 	});
 
 	it('una chat senza processo e mai spostata lo dice in chiaro', async () => {
@@ -963,8 +991,8 @@ describe('Esiti dello spostamento nel transcript (COM-008)', () => {
 		const row = moveOutcomesFor('lane:dest:main')[0];
 		assert.equal(row?.key, 'move-unfinished');
 		assert.equal(row?.tone, 'warn');
-		assert.deepEqual(row?.actions.map((action) => action.primary), [true], 'un azione concreta, in evidenza');
-		assert.match(String(row?.body), /both copies/, 'il corpo dice cosa sistemare');
+		assert.deepEqual(row?.actions.map((action) => action.local), ['git-from'], 'apre Git sulla partenza, dovunque si prema');
+		assert.match(String(row?.title), /both computers/, 'dice cosa sistemare');
 	});
 });
 

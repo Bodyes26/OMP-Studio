@@ -586,7 +586,7 @@ pub(crate) async fn session_move_export(
     manager: State<'_, crate::rpc::RpcManager>,
     project_path: String,
     session: String,
-    rpc_id: u64,
+    rpc_id: Option<u64>,
     target: Redirect,
     check_only: Option<bool>,
     clear_marker: Option<bool>,

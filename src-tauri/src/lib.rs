@@ -52,7 +52,7 @@ use pty::{
 mod rpc;
 use rpc::{
     force_kill_session, rpc_abort, rpc_close, rpc_diagnostics, rpc_force_kill, rpc_open,
-    rpc_open_lab, rpc_send, rpc_set_prewalk, rpc_write_hang_report, rpc_cleanup_automation_sessions,
+    rpc_open_lab, rpc_remote_chats, rpc_send, rpc_set_prewalk, rpc_write_hang_report, rpc_cleanup_automation_sessions,
     RpcManager,
 };
 mod projects;
@@ -418,6 +418,7 @@ pub fn run() {
             rpc_open,
             rpc_open_lab,
             rpc_send,
+            rpc_remote_chats,
             rpc_close,
             rpc_set_prewalk,
             rpc_diagnostics,

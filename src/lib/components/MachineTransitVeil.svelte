@@ -7,20 +7,39 @@
   perso. E' un vetro leggero: la GUI sotto resta visibile e sfocata. Al centro
   il pi del sito; sotto, la rotta e la fase in corso.
 
-  Quando la scheda dello spostamento chiede una decisione o mostra un blocco il
-  velo si toglie: la scheda sta sotto e deve restare cliccabile. Un passaggio
-  rapido resta visibile un minimo, così non diventa un lampo.
+  Con lo spostamento di una chat (R-MI-102) il velo e' anche il posto dove si
+  decide: sotto la rotta sta il pannello con conferma, blocchi, avanzamento ed
+  errori, lo stesso su ogni computer coinvolto. Un passaggio rapido resta
+  visibile un minimo, così non diventa un lampo.
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import { currentTransit, subscribeTransit, type MachineTransit, type TransitPhase } from '#lib/agent/machineTransit.ts';
+	import type { LaneMove } from '#lib/agent/moveViews.ts';
+	import type { MoveDecisionStepKey } from '#lib/agent/sessionMove.ts';
+	import MovePanel from '#lib/agent/components/MovePanel.svelte';
 	import { mountTransitScene, type TransitScene } from './machineTransitScene.ts';
+
+	let { move = null }: {
+		/** Spostamento da mostrare nella corsia a schermo. */
+		move?: LaneMove | null;
+	} = $props();
+
+	interface Passage {
+		from: string;
+		to: string;
+		phase: TransitPhase;
+		files: number;
+		startedAt: number;
+		move: LaneMove | null;
+	}
 
 	const MIN_VISIBLE = 900;
 	const DISSOLVE = 780;
 	const PROGRESS: Record<TransitPhase, number> = { check: 0.15, align: 0.35, carry: 0.6, open: 0.82, resume: 0.82 };
 	const FLOW: Record<TransitPhase, number> = { check: 0.35, align: 0.55, carry: 1, open: 0.6, resume: 0.6 };
+	const STEP_PHASE: Record<MoveDecisionStepKey, TransitPhase> = { align: 'align', transfer: 'carry', resume: 'resume' };
 
 	// Movimento ridotto del sistema o animazioni spente nelle Impostazioni di
 	// Studio (`data-animations` sulla radice): la scena resta ferma. Si segue
@@ -33,8 +52,10 @@
 	}
 
 	let reduced = $state(reducedMotion());
-	let live = $state<MachineTransit | null>(currentTransit());
-	let shown = $state<MachineTransit | null>(currentTransit());
+	let transit = $state<MachineTransit | null>(currentTransit());
+	let shown = $state<Passage | null>(null);
+	/** Un passaggio nuovo riparte dalla scena intera, non da quella sciolta. */
+	let passage = $state(0);
 	let leaving = $state(false);
 	let now = $state(Date.now());
 	let canvas = $state<HTMLCanvasElement | null>(null);
@@ -42,8 +63,21 @@
 
 	$effect(() => {
 		// Il passaggio puo' iniziare tra il montaggio e il primo effect.
-		live = currentTransit();
-		return subscribeTransit(() => (live = currentTransit()));
+		transit = currentTransit();
+		return subscribeTransit(() => (transit = currentTransit()));
+	});
+
+	const live = $derived.by((): Passage | null => {
+		if (move) {
+			const { from, to, request } = move.view;
+			const step = request?.steps.find((candidate) => candidate.state === 'active');
+			return {
+				from: from.name, to: to.name, phase: step ? STEP_PHASE[step.key] : 'check',
+				files: request?.files ?? 0, startedAt: request?.startedAt ?? 0, move
+			};
+		}
+		// Trattenuto: lo spostamento aspetta in una fascia o in un'altra corsia.
+		return transit && !transit.held ? { ...transit, move: null } : null;
 	});
 
 	$effect(() => {
@@ -64,9 +98,12 @@
 	// Un passaggio vivo si mostra subito; finito, resta il minimo e poi la
 	// scena si scioglie insieme al velo.
 	$effect(() => {
-		const transit = live;
-		if (transit) {
-			shown = transit;
+		const next = live;
+		if (next) {
+			untrack(() => {
+				if (!shown || leaving) passage++;
+			});
+			shown = next;
 			leaving = false;
 			return;
 		}
@@ -87,10 +124,8 @@
 		};
 	});
 
-	// Nessun fotogramma dietro la scheda che attende una decisione.
-	const held = $derived(shown?.held ?? false);
 	$effect(() => {
-		if (!canvas || held) return;
+		if (!canvas) return;
 		const mounted = mountTransitScene(canvas, reduced);
 		scene = mounted;
 		return () => {
@@ -100,12 +135,12 @@
 	});
 
 	$effect(() => {
-		if (!canvas || held || !shown || leaving) return;
+		if (!canvas || !shown || leaving) return;
 		scene?.setState(PROGRESS[shown.phase], FLOW[shown.phase]);
 	});
 
 	$effect(() => {
-		if (!shown) return;
+		if (!shown || shown.move) return;
 		now = Date.now();
 		const timer = setInterval(() => (now = Date.now()), 500);
 		return () => clearInterval(timer);
@@ -133,11 +168,12 @@
 </script>
 
 {#if shown}
-	<div class="machine-transit" class:held aria-hidden={held} class:leaving>
+	<div class="machine-transit" class:leaving class:deciding={shown.move !== null}>
 		<div class="stage">
-			{#key shown.id}
+			{#key passage}
 				<canvas bind:this={canvas} aria-hidden="true"></canvas>
 			{/key}
+			{#if shown.from}
 			<div class="route" aria-hidden="true" dir="ltr">
 				<bdi title={shown.from}>{shown.from}</bdi>
 				<svg width="48" height="12" viewBox="0 0 48 12" fill="none" stroke="currentColor">
@@ -145,15 +181,20 @@
 				</svg>
 				<bdi title={shown.to}>{shown.to}</bdi>
 			</div>
-			<p class="phase" role="status" aria-busy={!leaving}>
-				<span class="sr-only">{m.machine_transit_label({ from: shown.from, to: shown.to })}</span>
-				{#key phaseText}
-					<span class="phase-text">{phaseText}</span>
-				{/key}
-				{#if elapsed >= 3 && !leaving}
-					<span class="elapsed">{m.machine_transit_elapsed({ seconds: elapsed })}</span>
-				{/if}
-			</p>
+			{/if}
+			{#if shown.move}
+				<MovePanel move={shown.move} surface="stage" active={!leaving} />
+			{:else}
+				<p class="phase" role="status" aria-busy={!leaving}>
+					<span class="sr-only">{m.machine_transit_label({ from: shown.from, to: shown.to })}</span>
+					{#key phaseText}
+						<span class="phase-text">{phaseText}</span>
+					{/key}
+					{#if elapsed >= 3 && !leaving}
+						<span class="elapsed">{m.machine_transit_elapsed({ seconds: elapsed })}</span>
+					{/if}
+				</p>
+			{/if}
 		</div>
 	</div>
 {/if}
@@ -180,9 +221,17 @@
 		transition: opacity 160ms ease;
 	}
 
-	.machine-transit.held {
-		opacity: 0;
-		pointer-events: none;
+	/* Col pannello la scena cede spazio: si decide leggendo, non guardando. */
+	.deciding {
+		overflow-y: auto;
+		overscroll-behavior: contain;
+	}
+	.deciding canvas {
+		width: 58%;
+		margin-bottom: 0;
+	}
+	.deciding .route {
+		margin-bottom: 8px;
 	}
 
 	/* La scena si scioglie a celle per prima, il velo la segue. */

@@ -58,6 +58,8 @@
 	import { closePreviews } from '#lib/backend/remotePreview.svelte.ts';
 	import { ompSync } from '#lib/backend/ompSync.svelte.ts';
 	import { continueSessionOn, moveErrorText, noteMoveOutcome, sessionMoveManifest, type SwitchResult } from '#lib/agent/sessionMove.ts';
+	import { initMoveSharing, laneMoves, projectAt, subscribeLaneMoves, type MoveView } from '#lib/agent/moveViews.ts';
+	import { followLiveChat, liveChats } from '#lib/agent/liveChat.svelte.ts';
 	import { copySwitchPlan, type CopySwitchDestination } from '#lib/agent/machineSwitch.ts';
 	import { beginTransit, endTransit, updateTransit } from '#lib/agent/machineTransit.ts';
 	import MachineTransitVeil from '#lib/components/MachineTransitVeil.svelte';
@@ -2267,13 +2269,92 @@
 		await session.reopen(sessionId, { modelOverride: model });
 		// Una chat lunga su un PC lento puo' impiegare decine di secondi ad
 		// aprirsi: si aspetta omp, che se si chiude lo dice subito.
-		if (!await session.waitUntilResumed(sessionId, 180_000)) throw new Error(m.session_move_resume_failed());
+		if (!await session.waitUntilResumed(sessionId, 180_000)) {
+			// Un omp che si aprisse piu' tardi terrebbe la chat mentre qui la si
+			// riprova o la si riporta indietro.
+			await session.close(true);
+			throw new Error(m.session_move_resume_failed());
+		}
 		// Il trasferimento termina anche in background, senza rubare il progetto scelto nel frattempo.
 		if (projectStore.activeId === fromId) projectStore.setActive(target.id);
 		// Lavoro interrotto per spostarlo (R-MI-101): riparte da solo. Un invio
 		// fallito lo dice la chat, che e' comunque arrivata.
 		if (continueWork) await session.prompt(m.session_move_continue_prompt(), [], 'steer', { skipEditorContext: true });
 	}
+
+	/** Attende che `session` mostri la chat arrivata, agganciandosi al suo processo. */
+	async function attachArrival(project: Project, laneId: string, sessionId: string): Promise<void> {
+		// Chi gia' seguiva il processo sostituito passa da solo a quello nuovo.
+		await new Promise((resolve) => setTimeout(resolve, 1_500));
+		const session = registeredSessionFor(project, laneId);
+		if (!session?.isOpen || session.isStreaming || session.sessionId === sessionId) return;
+		await session.reopen(sessionId);
+	}
+
+	/**
+	 * Una chat spostata da un'altra finestra e' arrivata (R-MI-102): chi la
+	 * guardava sulla partenza la segue e continua a guidarla, chi sta sulla
+	 * corsia di arrivo la vede al posto della sua.
+	 */
+	async function followArrival(view: MoveView): Promise<void> {
+		const from = projectAt(view.from);
+		const to = projectAt(view.to);
+		if (!to) return;
+		await attachArrival(to, view.to.laneId, view.sessionId);
+		const active = projectStore.activeProject;
+		if (!from || active?.id !== from.id || active.lane.laneId !== view.from.laneId) return;
+		projectStore.setActive(to.id);
+		await showLaneOfCopy(to, view.to.laneId);
+	}
+
+	onMount(() => {
+		const sharing = initMoveSharing((view) => {
+			void followArrival(view).catch((error) => studioLog.warn('session', `chat arrivata non seguita: ${String(error)}`));
+		});
+		sharing.catch((error) => studioLog.warn('session', `spostamenti non condivisi: ${String(error)}`));
+		return () => void sharing.then((stop) => stop(), () => {});
+	});
+
+	let moveRevision = $state(0);
+	$effect(() => subscribeLaneMoves(() => (moveRevision += 1)));
+	/** Spostamento che copre la chat a schermo; al terminale non si mette un velo. */
+	const stageMove = $derived.by(() => {
+		void moveRevision;
+		const active = projectStore.activeProject;
+		if (!active || active.lane.surface !== 'gui') return null;
+		const panel = laneMoves(laneSessionKey(active.id, active.lane.laneId)).panel;
+		return panel?.mode === 'stage' ? panel : null;
+	});
+
+	// R-MI-103: un altro computer ha aperto una chat in una corsia di questa
+	// macchina. Si guarda solo quando cambia chi la segue, non a ogni turno.
+	const liveChatPeers = new Map<string, string>();
+	$effect(() => {
+		const lanes = linkStore.activity.lanes;
+		untrack(() => {
+			const present = new Set<string>();
+			for (const { projectId, laneId, peerIds = [] } of lanes) {
+				const project = projectStore.projects.find((copy) => copy.id === projectId && !projectStore.isRemote(copy));
+				if (!project || peerIds.length === 0) continue;
+				const key = laneSessionKey(project.id, laneId);
+				present.add(key);
+				const peers = peerIds.join(' ');
+				if (liveChatPeers.get(key) === peers) continue;
+				liveChatPeers.set(key, peers);
+				void followLiveChat({
+					key, projectId, laneId,
+					machine: machineName(peerIds[0]),
+					session: () => registeredSessionFor(project, laneId),
+					open: (sessionId) => void handleResumeSession(project.id, sessionId, laneId)
+				}).catch((error) => studioLog.warn('session', `chat in corso non seguita: ${String(error)}`));
+			}
+			for (const key of [...liveChatPeers.keys()]) {
+				if (present.has(key)) continue;
+				liveChatPeers.delete(key);
+				liveChats.set(key, null);
+			}
+		});
+	});
 
 	/**
 	 * Un passaggio alla volta: un secondo clic durante l'attesa non ripete il
@@ -5262,6 +5343,24 @@
 			const machine = redirect.machine === linkStore.status.machineId ? LOCAL_MACHINE : redirect.machine;
 			const name = machineName(machine);
 			const target = [project, ...projectOrder.copiesOf(project)].find((copy) => (copy.machineId ?? LOCAL_MACHINE) === machine && copy.canonicalProjectPath === redirect.projectPath);
+			// La chat vive sull'altro computer: la si guida da qui, senza
+			// passare da una copia di sola lettura (R-MI-102). Il riquadro
+			// serve solo se non risponde o se l'arrivo non era completo.
+			const reachable = target && (machine === LOCAL_MACHINE || linkStore.machineFor(machine)?.online);
+			const arrivedLane = target && laneOf(target, redirect.targetPath === redirect.projectPath
+				? MAIN_LANE_ID
+				: laneStore.lanesFor(target.id as ProjectId).find((item) => item.workspacePath === redirect.targetPath)?.laneId ?? '');
+			if (target && reachable && arrivedLane && canAutomate(target.id)) {
+				const session = agentSessionFor(target, arrivedLane);
+				projectStore.setActive(target.id);
+				await laneOrchestrator.switchLane(target.id as ProjectId, arrivedLane.laneId);
+				try {
+					await session.reopen(sessionId);
+					if (await session.waitUntilResumed(sessionId, 180_000)) return;
+				} catch (error) {
+					studioLog.warn('session', `chat spostata non riaperta: ${String(error)}`);
+				}
+			}
 			const title = m.session_move_title({ machine: name });
 			try {
 				const transcript = await invoke<string>('session_move_recover', { projectPath: redirect.sourcePath, session: sessionId }, { machine: project.machineId });
@@ -5290,7 +5389,7 @@
 				noteMoveOutcome(registeredSessionFor(project, lane.laneId)?.sessionKey ?? laneSessionKey(project.id, project.lane.laneId), {
 					key: 'move-recover-failed',
 					tone: 'error',
-					title: m.move_outcome_failed_title(),
+					title: m.move_card_block_chat_title(),
 					body: moveErrorText(error)
 				});
 			}
@@ -8042,7 +8141,7 @@
 				id={projectStore.activeProject?.lane.kind !== 'lab' ? `surface-panel-${activeSurface}` : undefined}
 				aria-labelledby={projectStore.activeProject?.lane.kind !== 'lab' ? `surface-tab-${activeSurface}` : undefined}
 			>
-				<div class="conversation-layer" inert={!!activeTaskEditor} class:suspended={!!activeTaskEditor}>
+				<div class="conversation-layer" inert={!!activeTaskEditor || stageMove !== null} class:suspended={!!activeTaskEditor}>
 				{#each projectStore.projects as p (p.id)}
 					<ProjectScope machine={p.machineId}>
 					{@const mountedLanes = laneOrchestrator.getMountedLanes(p)}
@@ -8159,7 +8258,7 @@
 				{#if comparison}
 					<TaskComparison task={comparison.task} proposal={comparison.proposal} launch={comparison.launch} onChoose={answerProposal} />
 				{/if}
-				<MachineTransitVeil />
+				<MachineTransitVeil move={stageMove} />
 			</div>
 		</section>
 	</main>
@@ -8504,8 +8603,8 @@
 	.conversation-layer.suspended { filter:blur(4px); opacity:.38; pointer-events:none }
 	/* Velo del passaggio dentro la GUI: la superficie sotto resta visibile ma
 	   sfocata. La regola non tocca il velo stesso, che e' fratello. */
-	.col-content.fill:has(> :global(.machine-transit:not(.held))) > .conversation-layer,
-	.col-content.fill:has(> :global(.machine-transit:not(.held))) > .task-overlay {
+	.col-content.fill:has(> :global(.machine-transit)) > .conversation-layer,
+	.col-content.fill:has(> :global(.machine-transit)) > .task-overlay {
 		filter: blur(6px) saturate(1.05);
 	}
 	.task-overlay { transition: filter var(--dur-base) var(--ease-out); }

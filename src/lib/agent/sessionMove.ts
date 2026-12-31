@@ -49,7 +49,7 @@ import {
 } from '#lib/stores/copyMove.ts';
 import { laneStore, type LaneRecord } from '#lib/stores/lanes.svelte.ts';
 import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
-import { machineName } from '#lib/stores/projectMachines.svelte.ts';
+import { machineName as peerName } from '#lib/stores/projectMachines.svelte.ts';
 import { projectStore, type Project } from '#lib/stores/projects.svelte.ts';
 import { samePathLoose } from '#lib/stores/remoteQueue.ts';
 import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
@@ -66,6 +66,20 @@ import {
 } from './machineSwitch.ts';
 import { beginTransit, endTransit, updateTransit, type TransitPhase, type TransitTicket } from './machineTransit.ts';
 import type { AgentSession } from './session.svelte';
+
+/** Nome vero anche per questa macchina: lo stato si legge pure dalle altre (R-MI-102). */
+function machineName(machineId: string | undefined): string {
+	const local = !machineId || machineId === LOCAL_MACHINE;
+	return (local && linkStore.status.name) || peerName(machineId);
+}
+
+/** Le due estremita' di uno spostamento: dicono in quali corsie si vede. */
+export interface MovePair {
+	from: Project;
+	to: Project;
+	toLane: string;
+	sessionId: string;
+}
 
 export interface SessionMoveResume {
 	sessionId: string;
@@ -131,12 +145,16 @@ const noticeTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const listeners = new Set<() => void>();
 let noticeSeq = 0;
 
-/** Il composer di una corsia si iscrive e rilegge `machineSwitchNotice`. */
-export function subscribeMachineSwitch(listener: () => void): () => void {
+/** Chi mostra o condivide gli spostamenti si iscrive e rilegge lo stato. */
+export function subscribeMoves(listener: () => void): () => void {
 	listeners.add(listener);
 	return () => {
 		listeners.delete(listener);
 	};
+}
+
+function emit(): void {
+	for (const listener of listeners) listener();
 }
 
 export function machineSwitchNotice(sessionKey: string): MachineSwitchNotice | null {
@@ -173,7 +191,7 @@ function setNotice(sessionKey: string, notice: MachineSwitchNotice): void {
 			clearNotice(sessionKey, notice.id);
 		}, notice.kind === 'moved-back' ? 5_000 : NOTICE_TTL_MS));
 	}
-	for (const listener of listeners) listener();
+	emit();
 }
 
 function clearNotice(sessionKey: string, id?: number): void {
@@ -188,7 +206,7 @@ function clearNotice(sessionKey: string, id?: number): void {
 		clearTimeout(timer);
 		noticeTimers.delete(sessionKey);
 	}
-	for (const listener of listeners) listener();
+	emit();
 }
 
 /** «Annulla» sullo spostamento prenotato (R-MI-62): non parte piu'. */
@@ -267,6 +285,8 @@ export interface MoveDecisionRequest {
 	steps: MoveDecisionStep[];
 	/** `ask` = si decide o si aspetta; `running` = i passi girano. */
 	phase: 'ask' | 'running';
+	/** Da quando girano i passi (ms epoch). */
+	startedAt?: number;
 }
 
 /** Risposta della scheda: continuare col modello scelto, o annullare. */
@@ -289,16 +309,7 @@ interface MoveDecisionEntry {
 
 const decisions = new Map<string, MoveDecisionEntry>();
 const decisionById = new Map<number, MoveDecisionEntry>();
-const decisionListeners = new Set<() => void>();
 let decisionSeq = 0;
-
-/** La chat di una corsia si iscrive e rilegge `moveDecisionFor`. */
-export function subscribeMoveDecision(listener: () => void): () => void {
-	decisionListeners.add(listener);
-	return () => {
-		decisionListeners.delete(listener);
-	};
-}
 
 /**
  * La richiesta viva per una corsia. Come per la prenotazione, la scheda vale
@@ -321,7 +332,7 @@ function openDecision(
 	};
 	decisions.set(request.sessionKey, entry);
 	decisionById.set(request.id, entry);
-	for (const listener of decisionListeners) listener();
+	emit();
 	syncTransit(entry);
 	return entry;
 }
@@ -330,12 +341,12 @@ function closeDecision(entry: MoveDecisionEntry): void {
 	if (decisionById.get(entry.request.id) !== entry) return;
 	decisionById.delete(entry.request.id);
 	if (decisions.get(entry.request.sessionKey) === entry) decisions.delete(entry.request.sessionKey);
-	for (const listener of decisionListeners) listener();
+	emit();
 }
 
 function updateDecision(entry: MoveDecisionEntry, patch: Partial<MoveDecisionRequest>): void {
 	entry.request = { ...entry.request, ...patch };
-	for (const listener of decisionListeners) listener();
+	emit();
 	syncTransit(entry);
 }
 
@@ -466,14 +477,6 @@ export async function saveFilesAndContinue(id: number): Promise<void> {
 	answerMoveDecision(id, { kind: 'continue', model: entry.request.model?.fallback ?? null });
 }
 
-/** «Apri in Git» di un blocco: attiva la copia e apre la colonna Git. */
-export function openMoveBlockGit(id: number): void {
-	const entry = decisionById.get(id);
-	const block = entry?.request.block;
-	if (!entry || !block || block.reason !== 'conflict') return;
-	openGitOn(block.projectId);
-}
-
 // Esiti dello spostamento che chiedono un intervento dopo (COM-008).
 //
 // Una finestra «OK» si chiude e il compito sparisce: qui l'esito resta nella
@@ -483,7 +486,10 @@ export type MoveOutcomeTone = 'info' | 'warn' | 'error';
 
 export interface MoveOutcomeAction {
 	label: string;
-	run: () => void | Promise<unknown>;
+	/** Eseguita dalla finestra che guida lo spostamento, anche se il clic e' altrove. */
+	run?: () => void | Promise<unknown>;
+	/** Eseguita dalla finestra in cui si preme: apre Git su una delle due copie. */
+	local?: 'git-from' | 'git-to';
 	primary?: boolean;
 }
 
@@ -494,20 +500,26 @@ export interface MoveOutcome {
 	tone: MoveOutcomeTone;
 	title: string;
 	body?: string;
+	/** Errore tecnico, dietro «Mostra dettagli». */
+	detail?: string;
 	actions: MoveOutcomeAction[];
+	/** Etichetta di chi archivia l'esito; assente: si esce solo con un'azione. */
+	dismiss?: string;
+	/** Copre la chat (`stage`) o sta in una fascia sopra (`strip`, predefinita). */
+	surface?: 'stage' | 'strip';
+	/** Lo spostamento a cui appartiene: si vede da entrambe le parti. */
+	pair?: MovePair;
+	/** Solo dalla parte di partenza: l'altra non risponde. */
+	fromOnly?: boolean;
+	/** La chat resta bloccata finche' l'esito non e' certo. */
+	locks?: boolean;
+	/** Cosa sta aspettando Studio. */
+	waiting?: string;
 }
 
 const moveOutcomes = new Map<string, MoveOutcome[]>();
-const outcomeListeners = new Set<() => void>();
 let outcomeSeq = 0;
 
-/** Il transcript della chat si iscrive e rilegge `moveOutcomesFor`. */
-export function subscribeMoveOutcome(listener: () => void): () => void {
-	outcomeListeners.add(listener);
-	return () => {
-		outcomeListeners.delete(listener);
-	};
-}
 
 export function moveOutcomesFor(sessionKey: string): MoveOutcome[] {
 	return moveOutcomes.get(sessionKey) ?? [];
@@ -518,16 +530,10 @@ export function dismissMoveOutcome(sessionKey: string, id: number): void {
 	const list = moveOutcomes.get(sessionKey);
 	if (!list) return;
 	moveOutcomes.set(sessionKey, list.filter((row) => row.id !== id));
-	for (const listener of outcomeListeners) listener();
+	emit();
 }
 
-export interface MoveOutcomeInput {
-	key: string;
-	tone: MoveOutcomeTone;
-	title: string;
-	body?: string;
-	actions?: MoveOutcomeAction[];
-}
+export type MoveOutcomeInput = Omit<MoveOutcome, 'id' | 'actions'> & { actions?: MoveOutcomeAction[] };
 
 /** Scrive (o sostituisce) una riga d'esito nella chat indicata. */
 export function noteMoveOutcome(sessionKey: string, outcome: MoveOutcomeInput): void {
@@ -537,9 +543,9 @@ export function noteMoveOutcome(sessionKey: string, outcome: MoveOutcomeInput): 
 	moveOutcomes.set(sessionKey, existing ? list.map((item) => (item.key === outcome.key ? row : item)) : [...list, row]);
 	// La riga vive in memoria: dopo un riavvio il motivo resta solo qui.
 	studioLog[outcome.tone === 'info' ? 'info' : 'warn'](
-		'session', `spostamento ${outcome.key} (${sessionKey}): ${outcome.title}${outcome.body ? ` — ${outcome.body}` : ''}`
+		'session', `spostamento ${outcome.key} (${sessionKey}): ${[outcome.title, outcome.body, outcome.detail].filter(Boolean).join(' — ')}`
 	);
-	for (const listener of outcomeListeners) listener();
+	emit();
 }
 
 /** Il problema e' sparito da solo (un nuovo tentativo riuscito): la riga va via. */
@@ -547,21 +553,41 @@ function clearMoveOutcome(sessionKey: string, ...keys: string[]): void {
 	const list = moveOutcomes.get(sessionKey);
 	if (!list?.some((row) => keys.includes(row.key))) return;
 	moveOutcomes.set(sessionKey, list.filter((row) => !keys.includes(row.key)));
-	for (const listener of outcomeListeners) listener();
+	emit();
 }
 
-/** «Apri Git su {machine}»: la copia indicata diventa attiva e si apre Git. */
-function openGitOn(projectId: ProjectId): void {
-	const copy = projectStore.projects.find((candidate) => candidate.id === projectId);
-	if (!copy) return;
-	projectStore.setActive(copy.id);
-	window.dispatchEvent(new CustomEvent('studio-show-git'));
+/** Uno spostamento come lo vedono le finestre: richiesta, esito o arrivo. */
+export interface LiveMove extends MovePair {
+	id: string;
+	/** Corsia locale a cui e' agganciato. */
+	key: string;
+	request?: MoveDecisionRequest;
+	outcome?: MoveOutcome;
+	arrived?: { count: number; undo: number | null };
 }
 
-/** «Vai su {machine}» / «Apri su {machine}»: si attiva quella copia. */
-function goToCopy(projectId: ProjectId): void {
-	const copy = projectStore.projects.find((candidate) => candidate.id === projectId);
-	if (copy) projectStore.setActive(copy.id);
+export function liveMoves(): LiveMove[] {
+	const list: LiveMove[] = [];
+	for (const [key, entry] of decisions) {
+		const request = moveDecisionFor(key);
+		if (request) {
+			list.push({
+				id: `d${request.id}`, key, from: entry.from, to: entry.to,
+				toLane: MAIN_LANE_ID, sessionId: entry.sessionId, request
+			});
+		}
+	}
+	for (const [key, rows] of moveOutcomes) {
+		for (const outcome of rows) if (outcome.pair) list.push({ id: `o${outcome.id}`, key, ...outcome.pair, outcome });
+	}
+	for (const [key, arrival] of arrivals) {
+		const notice = machineSwitchNotice(key);
+		list.push({
+			id: `a${arrival.id}`, key, ...arrival.pair,
+			arrived: { count: arrival.count, undo: notice?.kind === 'moved' ? notice.id : null }
+		});
+	}
+	return list;
 }
 
 
@@ -862,6 +888,20 @@ function notifyMoved(sessionKey: string, count: number, payload: MovedPayload): 
 	setNotice(sessionKey, { id, kind: 'moved', machine: machineName(payload.fromMachine), count });
 }
 
+/** Chat appena arrivate: la riga in chat dura quanto «Riporta indietro i file». */
+const arrivals = new Map<string, { id: number; pair: MovePair; count: number }>();
+
+function noteArrival(key: string, pair: MovePair, count: number): void {
+	const id = ++noticeSeq;
+	arrivals.set(key, { id, pair, count });
+	setTimeout(() => {
+		if (arrivals.get(key)?.id !== id) return;
+		arrivals.delete(key);
+		emit();
+	}, NOTICE_TTL_MS);
+	emit();
+}
+
 /**
  * La copia di `machine` che contiene `path`: la radice del progetto oppure il
  * worktree di una sua corsia (F11-S4). Il solo percorso non basta: due
@@ -1076,22 +1116,28 @@ const arrivedMoves = new Map<string, { to: ProjectId; result: SessionMoveResume 
  * non ha ripreso (COM-008).
  */
 async function openArrived(
-	to: Project, result: SessionMoveResume, resume: (result: SessionMoveResume) => Promise<void>
+	pair: MovePair,
+	result: SessionMoveResume,
+	resume: (result: SessionMoveResume) => Promise<void>,
+	/** Riporta chat e modifiche alla partenza. */
+	back?: () => Promise<void>
 ): Promise<boolean> {
-	const key = arrivalLaneKey(to, result.lane);
-	const machine = machineName(to.machineId);
+	const key = arrivalLaneKey(pair.to, result.lane);
+	const machine = machineName(pair.to.machineId);
 	try {
 		await resume(result);
 	} catch (error) {
-		studioLog.warn('session', `chat arrivata ma non riaperta: ${moveErrorText(error)}`);
 		noteMoveOutcome(key, {
 			key: 'move-resume-failed',
 			tone: 'error',
-			title: m.move_outcome_resume_title({ machine }),
-			body: m.session_move_resume_failed(),
+			surface: 'stage',
+			pair,
+			title: m.move_outcome_resume_title(),
+			body: m.move_outcome_resume_body({ machine }),
+			detail: moveErrorText(error),
 			actions: [
-				{ label: m.move_outcome_retry(), run: () => openArrived(to, result, resume), primary: true },
-				{ label: m.move_outcome_open_machine({ machine }), run: () => goToCopy(to.id) }
+				{ label: m.move_outcome_reopen(), run: () => openArrived(pair, result, resume, back), primary: true },
+				...(back ? [{ label: m.move_outcome_bring_back({ machine: machineName(pair.from.machineId) }), run: back }] : [])
 			]
 		});
 		return false;
@@ -1187,6 +1233,20 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 	// Gli esiti senza spostamento restano nella chat di partenza: e' li' che
 	// l'utente e' rimasto (COM-008).
 	const originKey = entry.request.sessionKey;
+	const pair: MovePair = { from, to, toLane: MAIN_LANE_ID, sessionId };
+	const retry = () => retryMoveAction(from, to, session, resume, entry.continueWork);
+	/** Lo spostamento non e' avvenuto: chat e file sono dove erano. */
+	const noteFailed = (error: unknown): void => noteMoveOutcome(originKey, {
+		key: 'move-failed',
+		tone: 'error',
+		surface: 'stage',
+		pair,
+		title: m.move_outcome_failed_title({ machine: machineName(from.machineId) }),
+		body: m.move_outcome_failed_body(),
+		detail: moveErrorText(error),
+		dismiss: m.move_outcome_stay(),
+		actions: [retry()]
+	});
 	try {
 		const source = from.machineId ?? LOCAL_MACHINE;
 		const destination = to.machineId ?? LOCAL_MACHINE;
@@ -1202,6 +1262,7 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 			block: null,
 			waitingSince: null,
 			phase: 'running',
+			startedAt: Date.now(),
 			steps: laneMove
 				? [{ key: 'transfer', state: 'pending' }, { key: 'resume', state: 'pending' }]
 				: [{ key: 'align', state: 'active' }, { key: 'transfer', state: 'pending' }, { key: 'resume', state: 'pending' }]
@@ -1241,6 +1302,7 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 			if (!lane.workspacePath) throw new Error(m.session_move_commit());
 			targetLane = lane.laneId;
 			targetPath = lane.workspacePath;
+			pair.toLane = targetLane;
 		}
 		const target = { machine: machineTrueId(destination), projectPath: to.canonicalProjectPath ?? '', sourcePath, targetPath, model };
 		// R-MI-62: l'export si prevalidationa prima di toccare le modifiche. Un
@@ -1265,13 +1327,7 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 			// sull'arrivo, quindi si passa li' e si dice cosa resta da fare.
 			if (!(error instanceof MoveNotFinishedError)) {
 				setMoveStep(entry, 'transfer', 'failed');
-				noteMoveOutcome(originKey, {
-					key: 'move-failed',
-					tone: 'error',
-					title: m.move_outcome_failed_title(),
-					body: m.copies_move_failed({ from: machineName(source), error: String(error) }),
-					actions: [retryMoveAction(from, to, session, resume, entry.continueWork)]
-				});
+				noteFailed(error);
 				return 'blocked';
 			}
 			setMoveStep(entry, 'transfer', 'done');
@@ -1280,13 +1336,12 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 			noteMoveOutcome(arrivalLaneKey(to, targetLane), {
 				key: 'move-unfinished',
 				tone: 'warn',
+				pair,
 				title: m.move_outcome_unfinished_title(),
-				body: m.copies_move_unfinished({ from: machineName(source), to: machineName(destination), error: error.message }),
-				actions: [{
-					label: m.move_outcome_open_git({ machine: machineName(source) }),
-					run: () => openGitOn(from.id),
-					primary: true
-				}]
+				body: m.copies_move_unfinished({ from: machineName(source), to: machineName(destination) }),
+				detail: error.message,
+				dismiss: m.move_outcome_leave(),
+				actions: [{ label: m.move_outcome_open_git({ machine: machineName(source) }), local: 'git-from', primary: true }]
 			});
 		}
 		// La chat resta qui se lo spostamento non e' avvenuto: il marker
@@ -1304,14 +1359,12 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 				// Un marker rimasto si vede come «di sola lettura qui»: la riga
 				// del fallimento resta la cosa importante.
 			}
+			// L'export aveva chiuso omp: la chat rimasta qui si riapre da sola.
+			if (session.client.id === null) {
+				void session.reopen(sessionId).catch((failure) => studioLog.warn('session', `riapertura dopo lo spostamento non riuscita: ${String(failure)}`));
+			}
 			if (carried === 0) {
-				noteMoveOutcome(originKey, {
-					key: 'move-failed',
-					tone: 'error',
-					title: m.move_outcome_failed_title(),
-					body: moveErrorText(error),
-					actions: [retryMoveAction(from, to, session, resume, entry.continueWork)]
-				});
+				noteFailed(error);
 				return;
 			}
 			let rolledBack = false;
@@ -1328,23 +1381,27 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 			noteMoveOutcome(originKey, rolledBack
 				? {
 					key: 'move-rolled-back',
-					tone: 'info',
-					title: m.move_outcome_rolled_title(),
-					body: m.copies_move_rolled_back({ machine: machineName(source), error: moveErrorText(error) }),
-					actions: [retryMoveAction(from, to, session, resume, entry.continueWork)]
+					tone: 'error',
+					surface: 'stage',
+					pair,
+					title: m.move_outcome_failed_title({ machine: machineName(source) }),
+					body: m.copies_move_rolled_back({ machine: machineName(source) }),
+					detail: moveErrorText(error),
+					dismiss: m.move_outcome_stay(),
+					actions: [retry()]
 				}
 				: {
 					key: 'move-stranded',
 					tone: 'error',
-					title: m.move_outcome_stranded_title(),
-					body: m.copies_move_stranded({ machine: machineName(destination), error: moveErrorText(error) }),
+					surface: 'stage',
+					pair,
+					title: m.move_outcome_failed_title({ machine: machineName(source) }),
+					body: m.copies_move_stranded({ machine: machineName(destination) }),
+					detail: moveErrorText(error),
+					dismiss: m.move_outcome_stay(),
 					actions: [
-						{
-							label: m.move_outcome_open_git({ machine: machineName(destination) }),
-							run: () => openGitOn(to.id),
-							primary: true
-						},
-						retryMoveAction(from, to, session, resume, entry.continueWork)
+						{ label: m.move_outcome_open_git({ machine: machineName(destination) }), local: 'git-to', primary: true },
+						{ ...retry(), primary: false }
 					]
 				});
 		};
@@ -1360,6 +1417,52 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 		// L'origine e l'identità del trasferimento le verifica la destinazione
 		// (S3); il manifest è locale, quindi c'è solo se la partenza è qui.
 		const manifest = await sessionMoveManifest(source, sourcePath, sessionId);
+		const arrived: SessionMoveResume = { sessionId, lane: targetLane, model, continueWork: entry.continueWork };
+		const arrivalKey = arrivalLaneKey(to, targetLane);
+		// «Riportala qui»: la chat arrivata e mai riaperta fa il viaggio inverso.
+		const back = async (): Promise<void> => {
+			try {
+				const returned = await invoke<string>('session_move_export', {
+					projectPath: targetPath, session: sessionId, rpcId: null,
+					target: {
+						machine: machineTrueId(source), projectPath: from.canonicalProjectPath ?? '',
+						sourcePath: targetPath, targetPath: sourcePath, model: null
+					}
+				}, { machine: destination });
+				await importTranscript(source, sourcePath, targetPath, sessionId, returned, '', '');
+			} catch (error) {
+				noteMoveOutcome(arrivalKey, {
+					...moveOutcomesFor(arrivalKey).find((row) => row.key === 'move-resume-failed')!,
+					detail: moveErrorText(error)
+				});
+				return;
+			}
+			arrivedMoves.delete(sessionId);
+			clearMoveOutcome(arrivalKey, 'move-resume-failed');
+			if (carried > 0) {
+				await bringChangesBack(originKey, ++noticeSeq, {
+					fromMachine: from.machineId, fromPath: sourcePath, toMachine: to.machineId, toPath: targetPath
+				});
+			}
+			if (projectStore.activeId === to.id) projectStore.setActive(from.id);
+			await session.reopen(sessionId);
+		};
+		const complete = async (): Promise<SwitchResult> => {
+			arrivedMoves.set(sessionId, { to: to.id, result: arrived });
+			if (!await openArrived(pair, arrived, resume, back)) return 'blocked';
+			// L'avviso si aggancia alla corsia che la copia di arrivo mostra davvero:
+			// con una corsia diversa da quella di partenza la chiave di `to.lane`
+			// non e' montata e l'avviso non si vedeva (S3-19).
+			notifyMoved(arrivalKey, carried, {
+				fromMachine: from.machineId, fromPath: sourcePath,
+				toMachine: to.machineId, toPath: targetPath
+			});
+			noteArrival(arrivalKey, pair, carried);
+			// Lo spostamento e' riuscito: le righe dei tentativi falliti precedenti
+			// non sono piu' un problema da sistemare.
+			clearMoveOutcome(originKey, 'move-failed', 'move-rolled-back', 'move-stranded', 'move-readonly');
+			return 'moved';
+		};
 		// L'import si ripete con lo *stesso* transcript: un nuovo tentativo non
 		// cambia versione, e il backend lo riusa solo se coincide (S11-S2).
 		try {
@@ -1373,17 +1476,46 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 				// partenza resta protetta e le modifiche restano dove sono; si
 				// riprende dallo stesso trasferimento, senza aprire due
 				// scrittori (S11-S2).
+				let settling = false;
+				const settle = async (): Promise<void> => {
+					if (settling) return;
+					settling = true;
+					try {
+						await importTranscript(
+							destination, targetPath, sourcePath, sessionId,
+							transcript, manifest.originPath, manifest.transferId
+						);
+					} catch (failure) {
+						settling = false;
+						if (!(failure instanceof RefusedTransfer)) return;
+						clearMoveOutcome(originKey, 'move-readonly');
+						await unwind(failure);
+						return;
+					}
+					clearMoveOutcome(originKey, 'move-readonly');
+					await complete();
+				};
 				noteMoveOutcome(originKey, {
 					key: 'move-readonly',
 					tone: 'warn',
+					pair,
+					fromOnly: true,
+					locks: true,
 					title: m.move_outcome_readonly_title(),
-					body: m.session_move_readonly({ machine: machineName(destination) }),
-					actions: [{
-						label: m.move_outcome_go_machine({ machine: machineName(destination) }),
-						run: () => goToCopy(to.id),
-						primary: true
-					}]
+					body: m.move_outcome_readonly_body({ machine: machineName(destination) }),
+					detail: moveErrorText(error),
+					waiting: to.machineId ? m.move_outcome_readonly_wait() : undefined,
+					actions: [{ label: m.move_outcome_check(), run: settle, primary: true }]
 				});
+				// Torna in linea: si riprova senza aspettare un clic.
+				if (to.machineId) {
+					void (async () => {
+						while (moveOutcomesFor(originKey).some((row) => row.key === 'move-readonly')) {
+							await sleep(5_000);
+							if (linkStore.machineFor(to.machineId)?.online) await settle();
+						}
+					})();
+				}
 				return 'blocked';
 			}
 			// Rifiuto certo: la destinazione non ha ricevuto nulla.
@@ -1391,32 +1523,9 @@ async function runMove(run: MoveRun): Promise<SwitchResult> {
 			return 'blocked';
 		}
 		setMoveStep(entry, 'resume', 'active');
-		const arrived: SessionMoveResume = { sessionId, lane: targetLane, model, continueWork: entry.continueWork };
-		arrivedMoves.set(sessionId, { to: to.id, result: arrived });
-		if (!await openArrived(to, arrived, resume)) {
-			setMoveStep(entry, 'resume', 'failed');
-			return 'blocked';
-		}
-		setMoveStep(entry, 'resume', 'done');
-		// L'avviso si aggancia alla corsia che la copia di arrivo mostra davvero:
-		// con una corsia diversa da quella di partenza la chiave di `to.lane`
-		// non e' montata e l'avviso non si vedeva (S3-19).
-		notifyMoved(arrivalLaneKey(to, targetLane), carried, {
-			fromMachine: from.machineId, fromPath: sourcePath,
-			toMachine: to.machineId, toPath: targetPath
-		});
-		// Lo spostamento e' riuscito: le righe dei tentativi falliti precedenti
-		// non sono piu' un problema da sistemare.
-		clearMoveOutcome(originKey, 'move-failed', 'move-rolled-back', 'move-stranded', 'move-readonly');
-		return 'moved';
+		return await complete();
 	} catch (error) {
-		noteMoveOutcome(originKey, {
-			key: 'move-failed',
-			tone: 'error',
-			title: m.move_outcome_failed_title(),
-			body: moveErrorText(error),
-			actions: [retryMoveAction(from, to, session, resume, entry.continueWork)]
-		});
+		noteFailed(error);
 		return 'blocked';
 	} finally {
 		closeDecision(entry);
@@ -1433,7 +1542,7 @@ function retryMoveAction(
 	resume: (result: SessionMoveResume) => Promise<void>,
 	continueWork: boolean
 ): MoveOutcomeAction {
-	return { label: m.move_outcome_retry(), run: () => continueSessionOn(from, to, session, resume, continueWork) };
+	return { label: m.move_outcome_retry(), run: () => continueSessionOn(from, to, session, resume, continueWork), primary: true };
 }
 
 /** Lo spostamento si prenota e parte da solo a turno finito (R-MI-62). */
@@ -1640,8 +1749,7 @@ async function instantSwitch(from: Project, to: Project, session: AgentSession |
 			noteMoveOutcome(arrivalKey, {
 				key: 'instant-failed',
 				tone: 'error',
-				title: m.move_outcome_failed_title(),
-				body: m.copies_move_failed({ from: machineName(source), error: String(error) })
+				title: m.copies_move_failed({ from: machineName(source), error: moveErrorText(error) })
 			});
 		}
 	}
@@ -1675,6 +1783,7 @@ export async function continueSessionOn(
 	// Da qui in poi la sessione c'e' e ha una conversazione: la scheda e il
 	// flusso la ricevono sempre come parametro.
 	const active = session!;
+	clearMoveOutcome(sessionKey, 'move-failed', 'move-rolled-back');
 	// Senza processo non c'e' nulla da esportare: o la chat e' gia' arrivata e
 	// va solo riaperta, o qui non e' aperta.
 	if (active.client.id === null) {
@@ -1683,8 +1792,10 @@ export async function continueSessionOn(
 			noteMoveOutcome(sessionKey, {
 				key: 'move-failed',
 				tone: 'error',
-				title: m.move_outcome_failed_title(),
-				body: m.session_move_not_open()
+				surface: 'stage',
+				title: m.move_outcome_failed_title({ machine: machineName(from.machineId) }),
+				body: m.session_move_not_open(),
+				dismiss: m.move_outcome_stay()
 			});
 			return 'blocked';
 		}
@@ -1693,7 +1804,9 @@ export async function continueSessionOn(
 		const transit = beginTransit(sessionKey, machineName(from.machineId), machineName(to.machineId));
 		updateTransit(sessionKey, { phase: 'resume' });
 		try {
-			if (!await openArrived(to, arrived.result, resume)) return 'blocked';
+			const pair: MovePair = { from, to, toLane: arrived.result.lane, sessionId: arrived.result.sessionId };
+			if (!await openArrived(pair, arrived.result, resume)) return 'blocked';
+			noteArrival(arrivalLaneKey(to, arrived.result.lane), pair, 0);
 			clearMoveOutcome(sessionKey, 'move-failed');
 			return 'moved';
 		} finally {

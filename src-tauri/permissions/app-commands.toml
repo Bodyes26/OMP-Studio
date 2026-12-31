@@ -25,6 +25,7 @@ commands.allow = [
     "rpc_open",
     "rpc_open_lab",
     "rpc_send",
+    "rpc_remote_chats",
     "rpc_close",
     "rpc_set_prewalk",
     "rpc_diagnostics",

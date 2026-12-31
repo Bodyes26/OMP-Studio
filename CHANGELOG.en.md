@@ -28,7 +28,9 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Chat: Queued messages** — Above the composer, see when each message will be sent. Edit, remove or move it to the current turn directly from its bubble (CMP-092).
 - **Design: Approve in chat** — When you approve a design or ask to implement it, the agent marks the chosen version and its spec as approved without asking for another click (SD-048).
 - **Composer: Images work the same everywhere** — Companion, tasks and Remote handle images like the chat: a badge in the text, no thumbnails above. With several attachments you get the collection (CMP-091).
-- **Machines: Move a chat even while the agent works** — Choose "Stop and continue": agent and subagents stop, the chat and its changes move to the other machine and the work resumes there by itself. Or wait for it to finish, as before (R-MI-101).
+- **Machines: Move a chat even while the agent works** — Choose “Stop and move”: agent and subagents stop, the chat and its changes move to the other computer and the work resumes there by itself. Or wait for it to finish, as before (R-MI-101).
+- **Machines: Moves visible on both computers** — Confirmation, progress and errors share a single panel, the same on both. Answer, retry or cancel from the one in front of you (R-MI-102).
+- **Machines: Keep driving a chat after moving it** — The computer it left stays on the chat with full control while it works on the other one. If it doesn't open, you can bring it back with its files (R-MI-102).
 
 ### Fixed
 
@@ -37,9 +39,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Updates: No computer goes back** — When you open updates, Studio first checks the computer you are using. Another computer on a newer version is no longer taken back to the old one (AGG-015).
 - **Updates: No more 403 error** — Studio checks for and downloads updates with your GitHub account when connected. Without it, when GitHub limits requests from your network, you see what time to try again (AGG-016).
 - **Machines: Chats move again** — Moving a chat no longer stops with “Invalid session transcript”, even after its title changes. If a chat cannot be moved, Studio says so before stopping the agent (R-MI-14, R-MI-101).
-- **Chat: Move result** — The message for a failed move now looks like the other requests in the chat (COM-008).
-- **Machines: Reopening after a move** — Studio waits until the chat has really opened on the other computer, even a slow one, then resumes the work. If it doesn't open, “Try again” reopens it without moving it again (R-MI-101).
-- **Machines: Chat closed for a move** — The computer it left now says where the chat continues, instead of showing an omp error (R-MI-101).
+- **Machines: Reopening after a move** — Studio waits until the chat has really opened on the other computer, even a slow one, then resumes the work. If it doesn't open, “Reopen” tries again without moving it twice (R-MI-101).
+- **Machines: The window follows the running chat** — When another computer opens a chat on this one, a window sitting on an empty chat shows it by itself. If you were using another chat, a notice offers to open it (R-MI-103).
 - **General: Readable shortcuts** — The key shown inside coloured buttons is now legible.
 
 
