@@ -214,3 +214,5 @@ Impostazioni, Assistente V4 (2027-01-01): proposto di spostare la scelta di Inte
 Risolta la domanda su LOC-001: approvata la collocazione in Assistente V4, con rimando da Processi in background. [sessione 01a2d127]
 
 Impostazioni 19 · GitHub V3 (2027-01-01): Maurizio dubita che serva l’elenco dei progetti locali. Proposta: tenerlo richiuso in fondo alla variante A, con utente/repository in primo piano e senza scorrimento interno. Da confermare variante ed elenco. [sessione 01a2d127]
+
+Impostazioni 20 · Processi in background V2 (2027-01-01): da scegliere A vista unica, B con esempio, C solo prestazioni con i titoli spostati in Assistente. Proposto il nome Titoli e prestazioni (Prestazioni in C) e lo spostamento della voce dal gruppo Progetti ad Attività e diagnosi. [sessione 01a2d127]
