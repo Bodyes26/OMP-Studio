@@ -303,3 +303,5 @@ Impostazioni Task: richiesta «l’argomento principale è i Task». Priorità a
 Task, «ok fai questi ritocchi ci stanno»: unica sede per la riscrittura dei task, rimando da Assistente, pulsante Gestisci progetti per auto-avvio, badge direttive attive, ruolo e ragionamento in un selettore con ripristino separato. Per le preferenze di progetto, ripristino del singolo valore oltre a quello complessivo. [sessione 01a2d127]
 
 Confermate Task V4 e Assistente V5 («perfetto procediamo pure prossimo step»). Riscrittura dei task in Task, rimando da Assistente. Specifiche congelate nelle lavagne 16 e 13. [sessione 01a2d127]
+
+Editor e terminale, scelta A («io preferisco A […] elenco dei font disponibili cercabile […] poi nel codice deve funzionare così»). Nell’app il selettore Studio deve enumerare a runtime le famiglie installate sul computer in uso, ricercabili per nome, non un elenco fisso né un campo libero. Scelte indipendenti per editor e terminale, anteprima e ripristino del predefinito. [sessione 01a2d127]
