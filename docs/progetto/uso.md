@@ -71,3 +71,5 @@ CMP-089 — Le immagini inserite nel testo dal composer mantengono il badge anch
 RAM-042: dopo Unisci, leggi lo stato nella chat del ramo. Non serve premere di nuovo: Studio aspetta che main sia libera. Fuori dalla chat del ramo l’avviso di attesa usa la lingua del tuo Studio. [sessione 01a2c6c6]
 
 Tabelle in chat (GRA-026/027): nei tre punti trovi la griglia, il ritorno alla vista automatica, ricerca, copia Markdown o CSV e download CSV. Per confronti stretti vantaggi e limiti rimangono insieme. Per riconoscere una tabella dubbia Studio può inviare le intestazioni e un estratto delle prime tre righe al modello del ruolo @smol, mai ad Apple Intelligence. In Solo locale usa solo le regole. [sessione 01a2c6a6]
+
+In Studio Remote, per cercare in una tabella della chat apri i tre punti della tabella e scegli Cerca. L’interfaccia del telefono viene distribuita con il relay, non con l’installer desktop (GRA-026, R-REM-05). [sessione 01a2d119]
