@@ -73,3 +73,5 @@ RAM-042: dopo Unisci, leggi lo stato nella chat del ramo. Non serve premere di n
 Tabelle in chat (GRA-026/027): nei tre punti trovi la griglia, il ritorno alla vista automatica, ricerca, copia Markdown o CSV e download CSV. Per confronti stretti vantaggi e limiti rimangono insieme. Per riconoscere una tabella dubbia Studio può inviare le intestazioni e un estratto delle prime tre righe al modello del ruolo @smol, mai ad Apple Intelligence. In Solo locale usa solo le regole. [sessione 01a2c6a6]
 
 In Studio Remote, per cercare in una tabella della chat apri i tre punti della tabella e scegli Cerca. L’interfaccia del telefono viene distribuita con il relay, non con l’installer desktop (GRA-026, R-REM-05). [sessione 01a2d119]
+
+BRW-013, SD-052 — In Impostazioni → Generale attiva «Mostra il percorso nel browser anche in Studio Design». Dalla scheda in chat usa l’icona Design, poi «Affianca» per confrontare la tavola. Selezionare un passo ferma lo scorrimento automatico; «Segui gli ultimi passi» lo riprende. [sessione 01a2d11f]
