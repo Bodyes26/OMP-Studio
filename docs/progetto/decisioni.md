@@ -307,3 +307,5 @@ Confermate Task V4 e Assistente V5 («perfetto procediamo pure prossimo step»).
 Editor e terminale, scelta A («io preferisco A […] elenco dei font disponibili cercabile […] poi nel codice deve funzionare così»). Nell’app il selettore Studio deve enumerare a runtime le famiglie installate sul computer in uso, ricercabili per nome, non un elenco fisso né un campo libero. Scelte indipendenti per editor e terminale, anteprima e ripristino del predefinito. [sessione 01a2d127]
 
 Confermata Editor e terminale V3 («ok sì confermato così»), specifica congelata nella lavagna 17. Obbligatorio il catalogo dinamico dei caratteri della macchina. [sessione 01a2d127]
+
+Barra progetti V2: approvata A («sì mi piace A ottima»), barra interattiva in alto e opzioni visibili. Al passaggio la preferenza controlla i titoli dei task, non il totale. [sessione 01a2d127]
