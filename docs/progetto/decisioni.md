@@ -313,3 +313,5 @@ Barra progetti V2: approvata A («sì mi piace A ottima»), barra interattiva in
 Confermata GitHub V3, variante A con elenco richiuso («ok sì va bene A con elenco richiuso»): repository come utente/repository, un solo scorrimento, elenco disponibile anche senza account. [sessione 01a2d127]
 
 Impostazioni, Processi in background diviso in due («farei così C, dividere le due sezioni»): la voce diventa Prestazioni, in Attività e diagnosi; i titoli automatici passano in Assistente (V6). Nessun rimando ai titoli da Prestazioni. L elenco dei comandi è un esempio e va indicato come tale. [sessione 01a2d127]
+
+Impostazioni, 21 Dispositivi: approvata la variante A. Panoramica e Mappa diventano una schermata sola, la mappa fa da elenco, abbinamento guidato e guida al server con file Docker generati. Il collegamento senza server si esplora in un task separato: vale solo sulla stessa rete; da lontano servirebbe Tailscale facoltativo (escluso sul PC aziendale da R44) oppure il server. Fonte: risposta di Maurizio in chat. [sessione 01a2d127]
