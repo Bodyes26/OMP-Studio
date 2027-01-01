@@ -212,3 +212,5 @@ Impostazioni (IMP-001), Studio Design V1 «Impostazioni · Revisione delle 24 vo
 Impostazioni, Assistente V4 (2027-01-01): proposto di spostare la scelta di Intelligenza locale (LOC-001) da Processi in background ad Assistente, accanto ai modelli dei messaggi, con nomi Solo omp, Automatica, Solo Mac. Da confermare. In Processi in background resterebbe un collegamento. [sessione 01a2d127]
 
 Risolta la domanda su LOC-001: approvata la collocazione in Assistente V4, con rimando da Processi in background. [sessione 01a2d127]
+
+Impostazioni 19 · GitHub V3 (2027-01-01): Maurizio dubita che serva l’elenco dei progetti locali. Proposta: tenerlo richiuso in fondo alla variante A, con utente/repository in primo piano e senza scorrimento interno. Da confermare variante ed elenco. [sessione 01a2d127]
