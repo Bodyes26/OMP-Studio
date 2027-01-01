@@ -289,3 +289,5 @@ Design e prototipi del Laboratorio in una WebView separata solo su macOS (PERF-0
 Approvata Assistente V4: Apple Intelligence accanto ai modelli dei messaggi sui Mac compatibili (LOC-001). In Processi in background resta il rimando. La preparazione dei task resta in Assistente e usa omp. Modello, ragionamento e riserva su una riga per funzione. [sessione 01a2d127]
 
 Comandi: scelta A con descrizione e opzioni per comando. Vincolo per l’implementazione: riusare la resa del composer reale 1:1, non mantenere una copia grafica separata. Il trascinamento apre lo spazio di inserimento senza bordo colorato. Allineamento a sinistra o vicino a Invio. La riga macchina come destinazione aggiuntiva resta da valutare. [sessione 01a2d127]
+
+Confermata Comandi V3: inclusa la terza destinazione per i comandi accanto al selettore macchina, visibile solo se serve. Resta il vincolo di usare il composer reale 1:1 nell’app. [sessione 01a2d127]
