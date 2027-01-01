@@ -263,3 +263,5 @@ Nightly senza picchi (NLC-014…018), 2026-12-31. Fonte utente: «Sicuramente fa
 Impostazioni, IMP-001: confermata A esclusivamente per la colonna sinistra. Tutte le voci in elenco, gruppi sempre espansi per non dover indovinare la categoria. «Vedi anche» appartiene al contenuto destro selezionato, non al piede del modal. Nessuna approvazione dei contenuti delle schede: si procede una alla volta, partendo da Generale. [applies to: Navigazione del modal Impostazioni] [sessione 01a2d127]
 
 Preferenza confermata P-03: per i menu a discesa usare sempre componenti Studio e non i dropdown del sistema. Per la revisione delle Impostazioni usare una lavagna per voce, perché la lavagna unica con 70 tavole rallenta. [sessione 01a2d127]
+
+Impostazioni 01 · Generale V1 approvata dall’utente: sei preferenze (lingua, avvio, cartella, chiusura con task, barra laterale, percorso browser in Design). Specifica Studio Design S-01…07. Approvazione limitata a Generale, non alla distribuzione delle altre schede. [sessione 01a2d127]
