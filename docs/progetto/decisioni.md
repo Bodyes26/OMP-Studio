@@ -321,3 +321,5 @@ Impostazioni, 22 Accesso agenti: approvata la variante A. Un agente su un altro 
 Impostazioni, 23 Aggiornamenti: approvata la variante B. Motivo di Maurizio: le Impostazioni sono già un modal, quindi la pagina mostra la stessa grafica della finestra Aggiornamenti senza aprirne una seconda, con in più canale e controllo automatico. La finestra dalla barra in basso resta invariata. Fonte: risposta in chat. [sessione 01a2d127]
 
 Impostazioni, 24 Statistiche e 25 Uso di Studio: approvata la variante A (Un anno). Maurizio conferma la rimozione della voce Uso di Studio dal menu: togliamo la voce dal menu e teniamo tutto dentro statistiche. Nessuna funzione tolta: USO-001…009 e IMP-010 si spostano in Statistiche. La lavagna 25 non serve più. Il registro dei requisiti si aggiorna con la realizzazione. Fonte: risposta in chat. [sessione 01a2d127]
+
+Impostazioni, 26 Studio Doctor: approvata la variante A con area e guida Permessi di macOS, chiesta da Maurizio perché i permessi sono uno dei problemi maggiori su Mac. Una cattura fallita per il permesso porta alla stessa guida. Fonte: risposta in chat. [sessione 01a2d127]
