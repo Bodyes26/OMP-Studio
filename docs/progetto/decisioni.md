@@ -309,3 +309,5 @@ Editor e terminale, scelta A («io preferisco A […] elenco dei font disponibil
 Confermata Editor e terminale V3 («ok sì confermato così»), specifica congelata nella lavagna 17. Obbligatorio il catalogo dinamico dei caratteri della macchina. [sessione 01a2d127]
 
 Barra progetti V2: approvata A («sì mi piace A ottima»), barra interattiva in alto e opzioni visibili. Al passaggio la preferenza controlla i titoli dei task, non il totale. [sessione 01a2d127]
+
+Confermata GitHub V3, variante A con elenco richiuso («ok sì va bene A con elenco richiuso»): repository come utente/repository, un solo scorrimento, elenco disponibile anche senza account. [sessione 01a2d127]
