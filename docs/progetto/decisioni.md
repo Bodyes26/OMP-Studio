@@ -293,3 +293,5 @@ Comandi: scelta A con descrizione e opzioni per comando. Vincolo per l’impleme
 Confermata Comandi V3: inclusa la terza destinazione per i comandi accanto al selettore macchina, visibile solo se serve. Resta il vincolo di usare il composer reale 1:1 nell’app. [sessione 01a2d127]
 
 Suggerimenti: preferita A «per l’elenco completo». Richiesto «uno switch globale per attivare o disattivare completamente i suggerimenti»: comprende testi fissi, scorciatoie e generazione delle proposte, senza perdere la configurazione. [sessione 01a2d127]
+
+Suggerimenti, richiesta «anche i testi fissi devono essere eliminabili, completamente gestibili»: ammettere elenco vuoto persistente, compresi i tre iniziali; switch globale a fianco del titolo. Richiesta generazione dei testi fissi analizzando le chat dell’utente. V4 propone revisione esplicita, distinta dalle proposte dinamiche. [sessione 01a2d127]
