@@ -295,3 +295,5 @@ Confermata Comandi V3: inclusa la terza destinazione per i comandi accanto al se
 Suggerimenti: preferita A «per l’elenco completo». Richiesto «uno switch globale per attivare o disattivare completamente i suggerimenti»: comprende testi fissi, scorciatoie e generazione delle proposte, senza perdere la configurazione. [sessione 01a2d127]
 
 Suggerimenti, richiesta «anche i testi fissi devono essere eliminabili, completamente gestibili»: ammettere elenco vuoto persistente, compresi i tre iniziali; switch globale a fianco del titolo. Richiesta generazione dei testi fissi analizzando le chat dell’utente. V4 propone revisione esplicita, distinta dalle proposte dinamiche. [sessione 01a2d127]
+
+Suggerimenti V4 confermata («ok perfetto»): generazione AI di testi fissi solo su richiesta, sui messaggi dell’utente e non sulle risposte dell’agente, con revisione prima di aggiungere i testi selezionati. [sessione 01a2d127]
