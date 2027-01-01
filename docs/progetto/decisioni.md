@@ -275,3 +275,5 @@ Confermata Impostazioni 04 · Aspetto V3, B affiancata. La scelta non muove il t
 Confermata Notifiche V2, C · Confronto: anteprime selezionabili Solo progetto e Con domanda, avviso sull’icona indipendente dal banner, test e gestione permessi nativi (COM-018). [sessione 01a2d127]
 
 Companion nelle Impostazioni (2027-01-01, CPN-012…014): niente voce di menu, la sezione sta in Generale. Rimossa su richiesta di Maurizio la scelta su come nasconderla: se non è fissata si chiude sempre con Esc o clic fuori. Al suo posto scorciatoia globale configurabile e spiegazione della finestra. Niente prova interattiva. [sessione 01a2d127]
+
+Approvata Impostazioni 01 · Generale V3 (2027-01-01): lingua resta un menu perché potranno aggiungersene altre; prima apertura e chiusura del progetto diventano selettori visibili con icone; sezione Companion inclusa. Companion fissata: Esc non la chiude più, solo scorciatoia o puntina (CPN-012). [sessione 01a2d127]
