@@ -283,3 +283,5 @@ Confermata Impostazioni 08 · Cattura V2, variante A: tre schede illustrate Area
 Impostazioni 13 · Assistente (2027-01-01): Maurizio preferisce A (con esempio). Per i modelli dei messaggi usare il selettore di Remote (chip con logo, nome e ThinkingMeter; pannello ModelPickerList + ReasoningSlider): modello e riserva sulla stessa riga, quindi due righe con due modelli. Servono spiegazioni come per Companion. V3 da approvare. [sessione 01a2d127]
 
 Prestazioni: gix per le sole letture Git (stato, differenze, ignorati); scritture e rete restano a git. Motivo: su Windows ogni avvio di git.exe viene ispezionato dall'antivirus. Dell'elenco degli ignorati resta solo la cartella più alta, che è ciò che usa l'albero. Ritorno: perfLegacy.gix. [sessione 01a2d1ab]
+
+Design e prototipi del Laboratorio in una WebView separata solo su macOS (PERF-030), con una copia di wry 0.55.1 in vendor perché una WebView figlia portava Studio davanti al programma in uso. Motivi e condizione di uscita in docs/DECISIONS.md sul ramo studio-performance. Ritorno: perfLegacy.stage. [applies to: macOS] [review: wry attiva l'app solo per le finestre nuove] [sessione 01a2d1ab]
