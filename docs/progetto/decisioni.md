@@ -269,3 +269,5 @@ Impostazioni 01 · Generale V1 approvata dall’utente: sei preferenze (lingua, 
 Impostazioni Chat: Maurizio preferisce B, con anteprima e opzioni avanzate. Per la larghezza mostrare direttamente entrambe le alternative con icone; per le altre scelte brevi valutare selettori visibili quando le etichette entrano. La proposta V4 resta da valutare. [sessione 01a2d127]
 
 Approvata Chat V5: Invio e coda confluisce in Chat, struttura B con anteprima reattiva e opzioni avanzate. Nei sette selettori la scelta attiva si distingue dal fondo, senza sottolineatura. [sessione 01a2d127]
+
+Confermata Impostazioni 04 · Aspetto V3, B affiancata. La scelta non muove il tema né la lista, la miniatura di Studio cambia palette in 420 ms salvo movimento ridotto. Animazioni integrate in Aspetto; colonne e vista coda raggiungibili dai collegamenti contestuali. Conferma del design, non rimozione di funzionalità. [sessione 01a2d127]
