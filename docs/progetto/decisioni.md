@@ -267,3 +267,5 @@ Preferenza confermata P-03: per i menu a discesa usare sempre componenti Studio 
 Impostazioni 01 · Generale V1 approvata dall’utente: sei preferenze (lingua, avvio, cartella, chiusura con task, barra laterale, percorso browser in Design). Specifica Studio Design S-01…07. Approvazione limitata a Generale, non alla distribuzione delle altre schede. [sessione 01a2d127]
 
 Impostazioni Chat: Maurizio preferisce B, con anteprima e opzioni avanzate. Per la larghezza mostrare direttamente entrambe le alternative con icone; per le altre scelte brevi valutare selettori visibili quando le etichette entrano. La proposta V4 resta da valutare. [sessione 01a2d127]
+
+Approvata Chat V5: Invio e coda confluisce in Chat, struttura B con anteprima reattiva e opzioni avanzate. Nei sette selettori la scelta attiva si distingue dal fondo, senza sottolineatura. [sessione 01a2d127]
