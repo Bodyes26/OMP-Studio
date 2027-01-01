@@ -281,3 +281,5 @@ Approvata Impostazioni 01 · Generale V3 (2027-01-01): lingua resta un menu perc
 Confermata Impostazioni 08 · Cattura V2, variante A: tre schede illustrate Area, Finestra, Studio e una riga per la scorciatoia, con lo stesso registratore di Companion. Cattura resta una voce del menu. [sessione 01a2d127]
 
 Impostazioni 13 · Assistente (2027-01-01): Maurizio preferisce A (con esempio). Per i modelli dei messaggi usare il selettore di Remote (chip con logo, nome e ThinkingMeter; pannello ModelPickerList + ReasoningSlider): modello e riserva sulla stessa riga, quindi due righe con due modelli. Servono spiegazioni come per Companion. V3 da approvare. [sessione 01a2d127]
+
+Prestazioni: gix per le sole letture Git (stato, differenze, ignorati); scritture e rete restano a git. Motivo: su Windows ogni avvio di git.exe viene ispezionato dall'antivirus. Dell'elenco degli ignorati resta solo la cartella più alta, che è ciò che usa l'albero. Ritorno: perfLegacy.gix. [sessione 01a2d1ab]
