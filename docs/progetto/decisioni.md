@@ -273,3 +273,5 @@ Approvata Chat V5: Invio e coda confluisce in Chat, struttura B con anteprima re
 Confermata Impostazioni 04 · Aspetto V3, B affiancata. La scelta non muove il tema né la lista, la miniatura di Studio cambia palette in 420 ms salvo movimento ridotto. Animazioni integrate in Aspetto; colonne e vista coda raggiungibili dai collegamenti contestuali. Conferma del design, non rimozione di funzionalità. [sessione 01a2d127]
 
 Confermata Notifiche V2, C · Confronto: anteprime selezionabili Solo progetto e Con domanda, avviso sull’icona indipendente dal banner, test e gestione permessi nativi (COM-018). [sessione 01a2d127]
+
+Companion nelle Impostazioni (2027-01-01, CPN-012…014): niente voce di menu, la sezione sta in Generale. Rimossa su richiesta di Maurizio la scelta su come nasconderla: se non è fissata si chiude sempre con Esc o clic fuori. Al suo posto scorciatoia globale configurabile e spiegazione della finestra. Niente prova interattiva. [sessione 01a2d127]
