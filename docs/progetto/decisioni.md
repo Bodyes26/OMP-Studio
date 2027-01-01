@@ -301,3 +301,5 @@ Suggerimenti V4 confermata («ok perfetto»): generazione AI di testi fissi solo
 Impostazioni Task: richiesta «l’argomento principale è i Task». Priorità a vista coda, avvio automatico e riscrittura condivisa con Assistente. Selezione a badge come in topbar con Globale per primo, progetti scorrevoli. Richiesta gestione completa, inclusa eliminazione delle direttive iniziali. Proposta Studio Design 16 V3. [sessione 01a2d127]
 
 Task, «ok fai questi ritocchi ci stanno»: unica sede per la riscrittura dei task, rimando da Assistente, pulsante Gestisci progetti per auto-avvio, badge direttive attive, ruolo e ragionamento in un selettore con ripristino separato. Per le preferenze di progetto, ripristino del singolo valore oltre a quello complessivo. [sessione 01a2d127]
+
+Confermate Task V4 e Assistente V5 («perfetto procediamo pure prossimo step»). Riscrittura dei task in Task, rimando da Assistente. Specifiche congelate nelle lavagne 16 e 13. [sessione 01a2d127]
