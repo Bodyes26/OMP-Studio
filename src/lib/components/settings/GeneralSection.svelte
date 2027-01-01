@@ -190,6 +190,22 @@
 
 		<div class="form-row">
 			<div class="form-row-copy">
+				<span id="settings-browser-path-label" class="form-row-label">{m.bpath_design_setting()}</span>
+				<span id="settings-browser-path-desc" class="form-row-desc">{m.bpath_design_desc()}</span>
+			</div>
+			<div class="form-row-control">
+				<Switch
+					id="settings-browser-path"
+					checked={settingsStore.general.browserPathInDesign}
+					ariaLabelledBy="settings-browser-path-label"
+					ariaDescribedBy="settings-browser-path-desc"
+					onChange={(browserPathInDesign) => settingsStore.patchGeneral({ browserPathInDesign })}
+				/>
+			</div>
+		</div>
+
+		<div class="form-row">
+			<div class="form-row-copy">
 				<span id="settings-internal-messages-label" class="form-row-label">{m.settings_general_internal_messages_title()}</span>
 				<span id="settings-internal-messages-desc" class="form-row-desc">{m.settings_general_internal_messages_desc()}</span>
 			</div>

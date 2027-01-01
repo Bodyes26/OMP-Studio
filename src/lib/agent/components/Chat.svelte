@@ -14,6 +14,7 @@
 	import { setAgentUiHooks, setChatOnScreen, type BrowserPathRequest } from '../ui-context';
 	import BrowserPathView from './BrowserPathView.svelte';
 	import { repeatRequest, reportRequest, type BrowserStep } from '../tools/browserPath';
+	import { BrowserWorkspace, browserWorkspaces } from '#lib/design/browserWorkspace.svelte.ts';
 	import { IconArrowDown, IconArrowUp, IconAt, IconClose, IconListTodo, IconUndo } from '#lib/icons.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { motionReduced } from '../motionState.svelte';
@@ -120,6 +121,7 @@
 		onOpenDiff,
 		onOpenImage,
 		onOpenDiagram,
+		onOpenDesign,
 		onSwitchToTerminal,
 		onSlashCommand,
 		onNewChat,
@@ -142,6 +144,7 @@
 		onOpenImage?: (data: string, mimeType: string) => void;
 		onSwitchToTerminal?: () => void;
 		onOpenDiagram?: (diagram: { title?: string; mermaid: string }) => void;
+		onOpenDesign?: () => void;
 		onSlashCommand?: (raw: string) => boolean;
 		onNewChat?: () => void;
 		onBeforeFirstPrompt?: (report: OriginProgress) => Promise<boolean>;
@@ -224,6 +227,15 @@
 	});
 	// Ganci condivisi passati via contesto: i componenti annidati non hanno
 	// bisogno di callback inoltrate a mano.
+	$effect(() => {
+		if (!onOpenDesign || readOnly || !settingsStore.general.browserPathInDesign) return;
+		const owner = session;
+		// Un nuovo transcript puo' riusare la stessa istanza di AgentSession.
+		void owner.sessionId;
+		browserWorkspaces.set(owner, new BrowserWorkspace(owner, reportBrowserShot, repeatBrowserPath));
+		return () => { browserWorkspaces.delete(owner); };
+	});
+
 	setAgentUiHooks({
 		openFile: (path, line, mentionedBy) => onOpenFile?.(path, line, mentionedBy),
 		openDiff: (path) => (onOpenDiff ? onOpenDiff(path) : onOpenFile?.(path, null)),
@@ -233,6 +245,14 @@
 			{ projectPath: session.cwd, file },
 			{ machine: session.machineId }
 		),
+		get openBrowserDesign() {
+			const workspace = onOpenDesign && browserWorkspaces.get(session);
+			if (!workspace) return undefined;
+			return (id: string) => {
+				workspace.open(id);
+				onOpenDesign?.();
+			};
+		},
 		openBrowserPath: (request) => {
 			browserPathRequest = request;
 		},

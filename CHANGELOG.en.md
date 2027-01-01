@@ -13,6 +13,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Added
 
+- **Design: Browser path** — In Settings → General, you can also follow new screenshots in Studio Design and view them alongside the prototype. The card stays in chat (BRW-013, SD-052). <!-- mostra: settings/general -->
+
 - **Performance: Multi-agent diagnostics** — The local report shows response times for keystrokes and clicks, frame delays and session load without recording what you type (PERF-021).
 
 - **Design: Real components on boards** — Try Svelte 5 and React components with data, styles and variants without changing the project. Each version keeps its compiled page (SD-049…SD-051).

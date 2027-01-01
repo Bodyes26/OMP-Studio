@@ -116,6 +116,10 @@ Fonte: richiesta «se l'agente ha già il codice di un componente in svelte lo p
 
 Verifica 31/12/2026 — SD-049…051 implementati. In Bun, `publish_boards` del bundle distribuito ha pubblicato quattro tavole in un archivio isolato. In WebKit, `frameSource` in iframe `sandbox="allow-scripts"`: `BrandMark` e `StatusMark` reali con `studio.css`, clic da «In corso» a «Finito» con spunta Lucide da 16 px; seconda variante indipendente, contatore React TSX da 3 a 4 e sostituzione in memoria visibile. `test/design-versions.test.ts` verifica il ripristino senza il file figlio e la pubblicazione atomica; `test/design-component-{files,svelte}.test.ts` coprono risoluzione, confini ed errori. Non verificato il caricamento in una nuova sessione desktop.
 
+- SD-052 — Attivo, 2027-01-01, richiesta e scenario BRW-013 in [browser-studio.md](browser-studio.md). Nella colonna centrale si può passare dalla tavola al percorso della chat o affiancarli senza ricaricare il prototipo.
+
+Verifica 2027-01-01 — SD-052: confronto e aggiornamento degli scatti superati in WebKit con transcript simulato. Prova e limiti in BRW-013.
+
 ## Cutover
 
 Approvato il 2026-12-21 (F8). Nessuna rimozione; la sostituzione parziale di ANT-008 ha avuto conferma dedicata.

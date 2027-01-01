@@ -29,6 +29,7 @@ Fonte: modulo unico del 2026-12-23 (sessione `01a2a3ad`), scelte `chat_e_vista`,
 | BRW-010 | «Ripeti la prova» prepara nel composer i passi da rifare, con gli ultimi screenshot per il confronto e la richiesta di fermarsi prima di effetti reali. È un'istruzione all'agente, non un blocco garantito. La invia l'utente. | Il composer contiene i passi e fino a quattro screenshot; la bozza già presente resta. | attivo |
 | BRW-011 | I valori scritti si vedono, tranne quelli in campi che sembrano password, token o codici. Nel dubbio (elemento preso per numero) il valore è coperto. Vale per percorso, errori, indirizzi e richiesta di ripetizione; il codice grezzo resta com'è. | Un campo `#password` mostra «valore nascosto», anche se il passo fallisce. | attivo |
 | BRW-012 | Uno screenshot che non si può abbinare con certezza a un passo è mostrato a parte e dichiarato tale. | Una cella produce due immagini ma registra uno scatto: nessuna finisce sul passo sbagliato. | attivo |
+| BRW-013 | 2027-01-01, utente: «uno switch nelle impostazioni che fa scegliere all'utente se tenerlo solo il chat o metterlo anche in design». Solo chat di default; la scelta persiste. | Attivando lo switch la scheda resta in chat e il percorso si apre anche in Studio Design nella stessa corsia, aggiornato con i nuovi scatti e affiancabile alla tavola. Disattivandolo resta solo in chat. | attivo |
 
 ### Proposte scartate
 
@@ -59,4 +60,5 @@ Rimozione confermata con una domanda dedicata nel modulo («Rimuovilo adesso»).
 | 2026-12-23 | BRW-006…012, logica | Superato | `test/browser-path.test.ts`. |
 | 2026-12-23 | BRW-006, 012 sui dati delle ultime 250 sessioni | 1.458 celle, 6.676 passi, 908 screenshot: 30 senza passo certo e dichiarati tali; un evento non riconosciuto; al massimo 1 ms per cella | Lettura diretta dei transcript. |
 | 2026-12-23 | BRW-007…011, `Chat` vera in Chromium con sessione simulata | Superato: scheda, vista grande, frecce, valore coperto, segnalazione con editor foto, ripetizione accanto a una bozza; nessun invio | Prova nel browser della sessione corrente. |
+| 2027-01-01 | BRW-013, SD-052: switch spento, acceso e di nuovo spento, apertura dalla scheda, affiancamento, pausa e ripresa su tre turni | Superato in WebKit con Chat, Generale e superficie Design reali, transcript simulato. Salvataggio su disco e cambio corsia nell'app installata da provare. | Prova Vite di questa sessione, lettura tramite `parseSettings`; 14 test `browser-path.test.ts` superati. |
 | — | BRW-006…010 nell'app installata, con un lavoro vero e una sessione passata | Da provare | — |

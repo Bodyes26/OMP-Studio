@@ -3,7 +3,7 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { agentUiHooks, browserTurnContext } from '../ui-context';
 	import { browserStepsCount, type BrowserPath, type BrowserStep } from '../tools/browserPath.ts';
-	import { IconGlobe } from '#lib/icons.ts';
+	import { IconDesign, IconGlobe } from '#lib/icons.ts';
 	import ContentCard from './ContentCard.svelte';
 
 	let { path, step, toolCallId }: { path: BrowserPath; step: BrowserStep; toolCallId: string } = $props();
@@ -30,6 +30,11 @@
 				{/if}
 			{/snippet}
 			{#snippet actions()}
+				{#if hooks.openBrowserDesign}
+					<button type="button" class="cc-act" aria-label={m.bpath_design_open()} title={m.bpath_design_open()} onclick={() => hooks.openBrowserDesign?.(toolCallId)}>
+						<IconDesign aria-hidden="true" />
+					</button>
+				{/if}
 				<button type="button" class="cc-act" onclick={open}>{m.bpath_open()}</button>
 			{/snippet}
 			<button type="button" class="shot" onclick={open} title={m.bpath_open()}>

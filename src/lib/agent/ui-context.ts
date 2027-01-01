@@ -39,6 +39,7 @@ export interface AgentUiHooks {
 	readMedia?(path: string): Promise<ArrayBuffer>;
 	/** Apre la vista grande del percorso nel browser (BRW-008). */
 	openBrowserPath?(request: BrowserPathRequest): void;
+	openBrowserDesign?: (toolCallId: string) => void;
 	/** Apre un subagente nel riquadro del composer. */
 	openSubagent(subagentId: string): void;
 	/** Come `openSubagent` per piu' subagenti: apre l'elenco dei soli richiesti. */

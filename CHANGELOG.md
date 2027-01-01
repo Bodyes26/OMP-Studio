@@ -13,6 +13,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Added
 
+- **Design: Percorso nel browser** — In Impostazioni → Generale puoi scegliere di seguire i nuovi screenshot anche in Studio Design e affiancarli al prototipo. La scheda resta in chat (BRW-013, SD-052). <!-- mostra: settings/general -->
+
 - **Prestazioni: Diagnostica con più agenti** — Il rapporto locale mostra i tempi di risposta a tasti e clic, i rallentamenti dei fotogrammi e il carico delle sessioni senza registrare il testo digitato (PERF-021).
 
 - **Design: Componenti reali nelle tavole** — Prova componenti Svelte 5 e React con dati, stili e varianti senza modificare il progetto. Ogni versione conserva la pagina compilata (SD-049…SD-051).

@@ -16,12 +16,20 @@
 	let {
 		path,
 		stepId,
+		embedded = false,
+		following = false,
+		onFollow,
+		onPause,
 		onClose,
 		onReport,
 		onRepeat
 	}: {
 		path: BrowserPath;
 		stepId?: string;
+		embedded?: boolean;
+		following?: boolean;
+		onFollow?: () => void;
+		onPause?: (id: string) => void;
 		onClose: () => void;
 		/** Assenti dove non c'e' un composer (chat di sola lettura). */
 		onReport?: (steps: readonly BrowserStep[], index: number) => void;
@@ -31,14 +39,25 @@
 	const steps = $derived(path.steps);
 	// Senza un passo richiesto si parte dal primo errore, che di solito e' il
 	// motivo per cui si apre la vista; altrimenti dall'inizio.
-	let selectedId = $state(
+	let selectedId = $state<string | undefined>(
 		untrack(() => stepId ?? path.steps.find((step) => step.error)?.id ?? path.steps[0]?.id)
 	);
-	const selected = $derived(Math.max(0, steps.findIndex((step) => step.id === selectedId)));
+	const selected = $derived.by(() => {
+		if (!following) {
+			const index = steps.findIndex((step) => step.id === (embedded ? stepId : selectedId));
+			if (index >= 0) return index;
+		}
+		const lastShot = steps.findLastIndex((step) => step.shot);
+		return lastShot >= 0 ? lastShot : steps.length - 1;
+	});
 	const step = $derived(steps[selected]);
 	const shown = $derived(shotForStep(steps, selected));
 	const shot = $derived(shown ? steps[shown.index].shot : undefined);
 	let listEl = $state<HTMLElement | null>(null);
+
+	$effect(() => {
+		if (embedded && step) listEl?.querySelector('[aria-current="step"]')?.scrollIntoView({ block: 'nearest' });
+	});
 
 	const caption = $derived.by(() => {
 		if (!shown) return m.bpath_no_shot();
@@ -51,6 +70,7 @@
 	function select(index: number) {
 		const next = steps[index];
 		if (!next) return;
+		onPause?.(next.id);
 		selectedId = next.id;
 		void tick().then(() => {
 			const row = listEl?.querySelector<HTMLElement>('[aria-current="step"]');
@@ -76,18 +96,19 @@
 	}
 </script>
 
-<Dialog open title={m.bpath_title()} {onClose} size="full" flush initialFocus='[aria-current="step"]'>
-	{#snippet actions()}
+{#snippet actions()}
 		{#if onRepeat}
 			<button type="button" class="ui-button ui-button-secondary" onclick={() => onRepeat(steps)}>
 				<IconRefresh aria-hidden="true" />
 				<span>{m.bpath_repeat()}</span>
 			</button>
 		{/if}
-	{/snippet}
+{/snippet}
+
+{#snippet content()}
 	<!-- Le frecce valgono in tutta la vista, qualunque comando abbia il fuoco. -->
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<div class="layout" {onkeydown}>
+	<div class="layout" class:embedded {onkeydown}>
 		<div class="steps" bind:this={listEl}>
 			<p class="summary tabular-nums">
 				{browserStepsCount(steps.length)}
@@ -134,9 +155,44 @@
 			</footer>
 		</div>
 	</div>
-</Dialog>
+{/snippet}
+
+{#if embedded}
+	<div class="inline">
+		<div class="tools">
+			<button type="button" class="ui-button ui-button-ghost" aria-pressed={following}
+				onclick={onFollow}>{m.bpath_follow()}</button>
+			{@render actions()}
+		</div>
+		{@render content()}
+	</div>
+{:else}
+	<Dialog open title={m.bpath_title()} {onClose} size="full" flush initialFocus='[aria-current="step"]' {actions}>
+		{@render content()}
+	</Dialog>
+{/if}
 
 <style>
+	.inline {
+		display: flex;
+		flex-direction: column;
+		height: 100%;
+	}
+	.tools {
+		display: flex;
+		justify-content: space-between;
+		flex-wrap: wrap;
+		padding: var(--space-1);
+		border-bottom: 1px solid var(--line);
+	}
+	.tools [aria-pressed='true'] { background: var(--bg-active); }
+	.embedded.layout { flex: 1; grid-template-columns: minmax(210px, 30%) minmax(0, 1fr); }
+	@container (max-width: 650px) {
+		.embedded.layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 2fr); }
+		.embedded .steps { border-right: none; border-bottom: 1px solid var(--line); }
+		.embedded footer { flex-wrap: wrap; gap: var(--space-1); }
+	}
+
 	.layout {
 		display: grid;
 		grid-template-columns: minmax(240px, 360px) minmax(0, 1fr);

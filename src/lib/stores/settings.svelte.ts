@@ -198,6 +198,7 @@ export interface GeneralSettings {
 	chatWidth: ChatWidth;
 	/** Come compare il testo dell'agente durante lo streaming. */
 	chatReveal: ChatReveal;
+	browserPathInDesign: boolean;
 	/**
 	 * Mostra nella timeline e nei cassetti i messaggi interni che omp marca
 	 * come non destinati all'utente (display: false). Di default restano nascosti
@@ -325,6 +326,7 @@ export const DEFAULT_SETTINGS: StudioSettings = {
 		closeWithQueuedTasks: 'ask',
 		chatWidth: 'readable',
 		chatReveal: 'blur',
+		browserPathInDesign: false,
 		showInternalAgentMessages: false,
 		layoutMode: 'auto',
 		columnOrder: ['files', 'agent', 'editor'],
@@ -509,6 +511,7 @@ export function parseSettings(value: unknown): StudioSettings {
 			closeWithQueuedTasks: pick(general.closeWithQueuedTasks, ['ask', 'keep', 'discard'] as const, d.general.closeWithQueuedTasks),
 			chatWidth: pick(general.chatWidth, ['readable', 'full'] as const, d.general.chatWidth),
 			chatReveal: pick(general.chatReveal, ['blur', 'stream', 'final'] as const, d.general.chatReveal),
+			browserPathInDesign: bool(general.browserPathInDesign, d.general.browserPathInDesign),
 			showInternalAgentMessages: bool(general.showInternalAgentMessages, d.general.showInternalAgentMessages),
 			layoutMode: pick(general.layoutMode, ['auto', 'horizontal', 'vertical'] as const, d.general.layoutMode),
 			columnOrder: readColumnOrder(general.columnOrder) ?? [...d.general.columnOrder],

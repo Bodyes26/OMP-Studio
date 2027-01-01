@@ -26,6 +26,8 @@
 	import type EditorSurface from '#lib/editor/Editor.svelte';
 	import type DesignSurfaceComponent from '#lib/design/DesignSurface.svelte';
 	import DesignDeck from '#lib/design/DesignDeck.svelte';
+	import BrowserWorkspace from '#lib/design/BrowserWorkspace.svelte';
+	import { browserWorkspaces } from '#lib/design/browserWorkspace.svelte.ts';
 	import AgentPanel from '#lib/components/AgentPanel.svelte';
 	import SidebarHeader, { type SidebarSection } from '#lib/components/SidebarHeader.svelte';
 	import WorkHistory from '#lib/components/WorkHistory.svelte';
@@ -7987,6 +7989,9 @@
 						{#snippet children({ project, lane, tab, tabs }, shown)}
 							<ProjectScope machine={project.machineId}>
 								<SurfaceBoundary name="design">
+									{@const owner = registeredSessionFor(project, lane.laneId)}
+									<BrowserWorkspace workspace={shown && owner ? browserWorkspaces.get(owner) : undefined}>
+									{#snippet children(boardVisible)}
 									<Design
 										projectPath={lane.workspacePath ?? ''}
 										projectId={project.id}
@@ -7996,7 +8001,7 @@
 										onOpenChat={(id: string, prompt: string | null) => void openDesignChat(project.id, lane.laneId, id, prompt)}
 										designId={tab.designId}
 										revision={tab.revision}
-										active={shown}
+										active={shown && boardVisible}
 										onDetached={() => laneSurfaceStore.closeSurface(project.id, lane.laneId, tab.key)}
 										onAbandoned={() => laneSurfaceStore.closeSurface(project.id, lane.laneId, tab.key)}
 										onDesignChange={(id: string, name: string) =>
@@ -8005,6 +8010,8 @@
 										onOpenDesign={(id: string, name: string) =>
 											laneSurfaceStore.setLaneDesign(project.id, lane.laneId, id, name)}
 									/>
+									{/snippet}
+									</BrowserWorkspace>
 								</SurfaceBoundary>
 							</ProjectScope>
 						{/snippet}
@@ -8161,6 +8168,12 @@
 									onNewChat={lane.kind === 'lab' ? undefined : () => void handleNewChat(p.id, lane.laneId)}
 									onBeforeFirstPrompt={lane.kind === 'lab' ? undefined : (report: OriginProgress) => confirmOrigin(p.id, {}, report)}
 									onOpenDiagram={(diagram) => handleChatOpenDiagram(p.id, lane.laneId, diagram)}
+									onOpenDesign={() => {
+										const { tabs, active } = laneSurfaceStore.getLaneSurface(p.id, lane.laneId);
+										const design = tabs.find(t => t.kind === 'design' && t.key === active) ?? tabs.find(t => t.kind === 'design');
+										if (design) laneSurfaceStore.activateSurface(p.id, lane.laneId, design.key);
+										else laneSurfaceStore.setLaneDesign(p.id, lane.laneId, null);
+									}}
 									taskHome={lane.kind !== 'lab' && !p.external && p.canonicalProjectPath ? {
 										path: p.canonicalProjectPath,
 										newTask: () => openNewTask(p.canonicalProjectPath!),
