@@ -20,6 +20,14 @@ pub(crate) const CAPABILITY_GIT_STATE: &str = "git-state/1";
 /// sicurezza dei progetti di questa macchina non costa richieste (RV11-03,
 /// PERF-004).
 pub(crate) const CAPABILITY_GIT_STATE_BEAT: &str = "git-state-beat/1";
+/// Capacita' annunciata all'hello: lo stato desktop condiviso viaggia per
+/// differenze dopo il primo stato pieno (PERF-029). Una macchina che non la
+/// annuncia riceve sempre lo stato intero (R-MI-10).
+pub(crate) const CAPABILITY_STATE_DELTA: &str = "state-delta/1";
+/// Capacita' annunciata all'hello: l'host sa rispondere a `git_panel_read`, la
+/// lettura unica del pannello Git (PERF-029). A una macchina vecchia si resta
+/// sulle letture singole.
+pub(crate) const CAPABILITY_GIT_PANEL: &str = "git-panel-read/1";
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,6 +95,13 @@ pub(crate) enum Reply {
     /// l'host non legge niente per rispondere, e ogni lato copre il proprio
     /// verso al proprio giro.
     PongHeads,
+    /// Stato pieno con sequenza e impronta (PERF-029): viaggia solo verso un
+    /// peer che ha annunciato `state-delta/1`, cosi' il delta successivo ha
+    /// una base certa. Un peer vecchio continua a ricevere `Json`.
+    StateFull { len: usize, seq: u64, hash: String },
+    /// Solo le parti cambiate dello stato desktop (PERF-029). Stessa
+    /// negoziazione di `StateFull`: un peer vecchio non lo riceve mai.
+    StateDelta { len: usize },
     Event { event: std::borrow::Cow<'static, str>, len: usize },
     Resync,
     /// `instance` e' l'identita' dell'host, stabile per processo: se cambia,

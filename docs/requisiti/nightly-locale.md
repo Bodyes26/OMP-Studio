@@ -15,6 +15,7 @@ Fonti utente, 2026-11-05, sessione corrente:
 - **F8:** 2026-12-28, sessione 01a2be68: «voglio che da quando scrivo di fare una build a quando posso scaricare l'aggiornamento in studio passino 5 minuti, 7 al massimo»; «sicuramente fai i punti da 1 a 4 come consigliato» (cloud in parallelo alla build locale, Windows nel cloud con il PC di riserva, cache della stabile su `main`, test macOS della stabile sul Mac); «non voglio regressioni».
 - **F9:** 2026-12-28, stessa sessione: «di linux ce ne frega relativamente […] se va la build in cloud bene ma se va in errore o non parte non è un problema, si recupererà al prossimo giro».
 - **F10:** 2026-12-31, sessione 01a2ccc2: «non è consistente come tempistica […] sono quei picchi che mi danno poi problemi»; «Sicuramente facciamo questi accorgimenti che... hai consigliato il 4 assolutamente tanto il Mac è sempre acceso quindi la build la può fare sempre lui»; «non bloccare la Nightly per gli avvisi di sicurezza […] le Nightly servono per testare veloce il codice appena fatto».
+- **F11:** utente, 2027-01-01, in chat: «io direi comunque di implementare da 1 a 8 allora».
 
 F4 approva la direzione; F5 richiede il piano; F6 ne approva l'esecuzione. L'approvazione non prova implementazione o verifica e non autorizza a pubblicare.
 
@@ -40,6 +41,8 @@ F4 approva la direzione; F5 richiede il piano; F6 ne approva l'esecuzione. L'app
 | NLC-016 | F10 | attivo; implementato, lettura verificata su run reali | Un commit già bocciato per un errore nel codice non si rilancia: contano solo i passi del codice e l'esito più recente di ogni job. `--ignore-red` lo ripete per un test instabile. | Rilancio la Nightly sullo stesso commit rosso: si ferma subito con il passo fallito e il link. Un errore di rete o un runner mancante non blocca. |
 | NLC-017 | F10 | attivo; implementato, **non verificato fra i due computer** | Il DMG lo compila il Mac. Dal PC l'intera Nightly passa al Mac collegato, che usa il percorso di NLC-012; `nightly.yml` di base compila solo Windows e Linux. Senza Mac il PC pubblica Windows e il cloud tenta macOS e Linux in run separati. | Chiedo una Nightly dal PC con il Mac acceso: il log del Mac scorre sul PC e nessun runner macOS viene usato. |
 | NLC-018 | F10 | attivo; implementato, non verificato su un run | Gli avvisi di sicurezza sulle dipendenze si segnalano nella Nightly e nei controlli su `main`, ma bloccano soltanto la stabile. | Esce un avviso su una dipendenza: la Nightly esce lo stesso, la stabile si ferma. |
+| NLC-019 | F11 | attivo; implementato, non verificato | Se una Nightly gia' pubblicata contiene il commit corrente e gli installer attesi (macOS e Windows; Linux non blocca), `npm run nightly` non ricompila e non pubblica: esce con successo dicendolo. Se manca un installer si ripubblica per recuperarlo; `--republish` salta il raggruppamento. | `npm run nightly` due volte sullo stesso commit con installer completi: la seconda termina subito con 0 e spiega che la Nightly esiste gia'. Se manca il `.exe` o il `.dmg`, riparte e lo recupera. |
+| NLC-020 | F11 | attivo; implementato, non verificato | Due pubblicazioni Nightly non si accavallano: la seconda attende il lock, poi rivaluta e pubblica solo se il proprio commit non e' contenuto in quella pubblicata o se quella e' incompleta; altrimenti esce con successo dicendolo. | Due `npm run nightly` insieme: la seconda aspetta la fine della prima e non pubblica un commit gia' compreso; se il proprio commit e' nuovo o manca un installer, pubblica dopo. |
 
 NLC-017 aggiorna R-MI-37 per la Nightly lanciata dal PC: prima il PC compilava Windows e il Mac solo il DMG.
 
@@ -70,3 +73,5 @@ Fallimento noto da correggere prima del confronto verde: `test/studio-docs.test.
 ## Implementazione e verifica dei requisiti
 
 Tutti NLC-001…010: implementazione **non eseguita**; accettazione end-to-end **non eseguita**. Aggiornare questa sezione con data, scenario, esito e riferimento alla prova dopo l'esecuzione delle fasi del piano; non dedurre la verifica da una spunta.
+
+NLC-019 e NLC-020: implementati il 2027-01-01 in `scripts/publish-nightly.mjs` (decisione esportata e lock con attesa); verifica end-to-end non eseguita, tabella di decisione coperta da `test/nightly-grouping.test.ts`.

@@ -37,6 +37,16 @@ Ogni push su `main` esegue gli stessi controlli (`controlli-main.yml`, NLC-014):
 pubblicare guarda se l'ultimo è rosso. Gli avvisi di sicurezza sulle dipendenze fermano
 soltanto la stabile (NLC-018).
 
+**Niente doppioni** (NLC-019, NLC-020): se una Nightly già pubblicata contiene il commit
+corrente (lo stesso commit o un suo discendente) e il suo manifest elenca gli installer
+attesi (macOS `.dmg` e Windows `.exe`; Linux non blocca, NLC-013), `npm run nightly` esce
+con successo dicendolo, senza ricompilare. Se manca uno degli installer attesi si
+ripubblica per recuperarlo; `npm run nightly -- --republish` salta comunque il
+raggruppamento. Se un'altra pubblicazione tiene il lock, il secondo comando attende e poi
+rivaluta: pubblica solo se il proprio commit non è contenuto in quella pubblicata o se
+quella è incompleta. Quando una Nightly è uscita da meno di due ore, valuta di raggruppare
+i lavori successivi nella prossima invece di pubblicarne subito un'altra.
+
 **La build contiene tutto il lavoro in attesa.** I lavori chiusi con l'opzione C («Commit e
 push senza build») sono già su `main`, ciascuno con il suo commit. Le modifiche ancora nel
 working tree, anche di altre chat, entrano nel commit di pubblicazione insieme al lavoro

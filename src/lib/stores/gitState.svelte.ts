@@ -215,6 +215,31 @@ class GitStateStore {
 		return this.targets.has(this.keyOf(projectPath, machine));
 	}
 
+	/**
+	 * Adotta uno snapshot letto per altra via (per esempio `git_panel_read`,
+	 * PERF-029), cosi' il pannello non deve chiedere di nuovo lo stato e barra
+	 * e albero vedono subito lo stesso dato. Non riporta indietro la vista:
+	 * rifiuta una generazione piu' vecchia di quella gia' nota o una lettura
+	 * forzata in corso, che sta per produrre uno stato piu' nuovo.
+	 */
+	adoptSnapshot(projectPath: string, machine: MachineId, snapshot: GitStateSnapshot, startedAt: number): boolean {
+		if (!pathKey(projectPath) || !snapshot) return false;
+		const key = this.keyOf(projectPath, machine);
+		const current = this.snapshots[key];
+		const updatedAt = this.updatedAt.get(key);
+		// La generazione e' un contatore del processo che legge e riparte da
+		// zero dopo un riavvio: ordina solo due letture sovrapposte. Si scarta
+		// se, mentre questa richiesta era in volo, e' arrivato un altro stato
+		// con generazione maggiore.
+		if (current && updatedAt !== undefined && updatedAt > startedAt && snapshot.generation < current.generation) return false;
+		if (this.pendingForce.has(key)) return false;
+		this.snapshots[key] = snapshot;
+		this.updatedAt.set(key, Date.now());
+		this.targets.set(key, { path: projectPath, machine });
+		void this.watch(projectPath, machine);
+		return true;
+	}
+
 	/** Vero quando il percorso ha uno stato fresco (la barra evita il spawn). */
 	wasReadRecently(projectPath: string, thresholdMs = COALESCE_MS, machine: MachineId = LOCAL_MACHINE): boolean {
 		if (!pathKey(projectPath)) return false;
@@ -340,7 +365,8 @@ class GitStateStore {
 			return queued.promise;
 		}
 
-		this.startedAt.set(key, Date.now());
+		const startedAt = Date.now();
+		this.startedAt.set(key, startedAt);
 		if (force) this.pendingForce.add(key);
 		else this.pendingForce.delete(key);
 		// `force` va fino al backend: `git_state_refresh` alza la generazione
@@ -355,6 +381,11 @@ class GitStateStore {
 				// Risposta tardiva di un percorso rilasciato: non si conserva e
 				// non si riaccende il watcher.
 				if (!this.targets.has(key)) return snapshot;
+				// Uno snapshot arrivato nel frattempo (PERF-029) con generazione
+				// maggiore non deve essere sovrascritto da questa lettura lenta.
+				const known = this.snapshots[key];
+				const updatedAt = this.updatedAt.get(key);
+				if (known && updatedAt !== undefined && updatedAt > startedAt && snapshot.generation < known.generation) return known;
 				this.snapshots[key] = snapshot;
 				this.updatedAt.set(key, Date.now());
 				void this.watch(projectPath, machine);

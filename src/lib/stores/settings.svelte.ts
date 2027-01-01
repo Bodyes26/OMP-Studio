@@ -242,6 +242,16 @@ export interface SuggestionSettings {
 	timeoutMs: number;
 }
 
+/** Minuti dopo i quali una chat ferma e nascosta chiude il suo omp (PERF-026); 0 = mai. */
+export const IDLE_CHAT_MINUTES = [0, 30, 60, 120] as const;
+/** Comandi pesanti degli agenti insieme sulla stessa macchina (PERF-023). */
+export const HEAVY_COMMAND_MODES = ['auto', 'one', 'two', 'off'] as const;
+
+export interface PerformanceSettings {
+	idleChatMinutes: (typeof IDLE_CHAT_MINUTES)[number];
+	heavyCommands: (typeof HEAVY_COMMAND_MODES)[number];
+}
+
 /** Cattura schermo (CMP-049): scorciatoia globale e modo scelto dalla scorciatoia. */
 export interface CaptureSettings {
 	/** Registra la scorciatoia globale a livello di sistema. */
@@ -264,6 +274,7 @@ export interface StudioSettings {
 	general: GeneralSettings;
 	notifications: NotificationSettings;
 	accessibility: AccessibilitySettings;
+	performance: PerformanceSettings;
 	appearance: AppearanceSettings;
 	capture: CaptureSettings;
 	github: GithubSettings;
@@ -348,6 +359,10 @@ export const DEFAULT_SETTINGS: StudioSettings = {
 	accessibility: {
 		animations: true
 	},
+	performance: {
+		idleChatMinutes: 30,
+		heavyCommands: 'auto'
+	},
 	appearance: {
 		meterStyle: 'characters',
 		quotaChip: {
@@ -388,7 +403,7 @@ function str(value: unknown, fallback: string): string {
 	return typeof value === 'string' ? value : fallback;
 }
 
-function pick<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
+function pick<T extends string | number>(value: unknown, allowed: readonly T[], fallback: T): T {
 	return allowed.includes(value as T) ? (value as T) : fallback;
 }
 const VALID_COMPOSER_ZONES: readonly ComposerZone[] = ['toolbar', 'statusLine'];
@@ -453,6 +468,7 @@ export function parseSettings(value: unknown): StudioSettings {
 	const general = (record.general && typeof record.general === 'object' ? record.general : {}) as Record<string, unknown>;
 	const notif = (record.notifications && typeof record.notifications === 'object' ? record.notifications : {}) as Record<string, unknown>;
 	const access = (record.accessibility && typeof record.accessibility === 'object' ? record.accessibility : {}) as Record<string, unknown>;
+	const performance = (record.performance && typeof record.performance === 'object' ? record.performance : {}) as Record<string, unknown>;
 	const appearance = (record.appearance && typeof record.appearance === 'object' ? record.appearance : {}) as Record<string, unknown>;
 	const capture = (record.capture && typeof record.capture === 'object' ? record.capture : {}) as Record<string, unknown>;
 	const quotaChip = (appearance.quotaChip && typeof appearance.quotaChip === 'object' ? appearance.quotaChip : {}) as Record<string, unknown>;
@@ -539,6 +555,10 @@ export function parseSettings(value: unknown): StudioSettings {
 		accessibility: {
 			animations: bool(access.animations, d.accessibility.animations)
 		},
+		performance: {
+			idleChatMinutes: pick(performance.idleChatMinutes, IDLE_CHAT_MINUTES, d.performance.idleChatMinutes),
+			heavyCommands: pick(performance.heavyCommands, HEAVY_COMMAND_MODES, d.performance.heavyCommands)
+		},
 		github: {
 			cloneProtocol: pick(github.cloneProtocol, ['https', 'ssh'] as const, d.github.cloneProtocol),
 			showUpstreamBadges: bool(github.showUpstreamBadges, d.github.showUpstreamBadges),
@@ -619,6 +639,7 @@ class SettingsStore {
 	general = $state<GeneralSettings>({ ...DEFAULT_SETTINGS.general });
 	notifications = $state<NotificationSettings>({ ...DEFAULT_SETTINGS.notifications });
 	accessibility = $state<AccessibilitySettings>({ ...DEFAULT_SETTINGS.accessibility });
+	performance = $state<PerformanceSettings>({ ...DEFAULT_SETTINGS.performance });
 	appearance = $state<AppearanceSettings>({
 		meterStyle: DEFAULT_SETTINGS.appearance.meterStyle,
 		quotaChip: { ...DEFAULT_SETTINGS.appearance.quotaChip },
@@ -734,6 +755,7 @@ class SettingsStore {
 		this.general = parsed.general;
 		this.notifications = parsed.notifications;
 		this.accessibility = parsed.accessibility;
+		this.performance = parsed.performance;
 		this.appearance = parsed.appearance;
 		this.capture = parsed.capture;
 		this.github = parsed.github;
@@ -756,6 +778,7 @@ class SettingsStore {
 			notifications: $state.snapshot(this.notifications),
 			general: $state.snapshot(this.general),
 			accessibility: $state.snapshot(this.accessibility),
+			performance: $state.snapshot(this.performance),
 			appearance: $state.snapshot(this.appearance),
 			capture: $state.snapshot(this.capture),
 			github: $state.snapshot(this.github),
@@ -1162,6 +1185,11 @@ class SettingsStore {
 		this.save();
 	}
 
+	patchPerformance(patch: Partial<PerformanceSettings>) {
+		Object.assign(this.performance, patch);
+		this.save();
+	}
+
 	/** Riporta ai default una sezione, o tutto se non se ne indica una. */
 	reset(section?: Exclude<SettingsSection, 'models' | 'doctor' | 'devices' | 'agentAccess' | 'stats' | 'usage'>) {
 		if (!section || section === 'projectBar') this.projectBar = { ...DEFAULT_SETTINGS.projectBar };
@@ -1183,6 +1211,7 @@ class SettingsStore {
 		}
 		if (!section || section === 'notifications') this.notifications = { ...DEFAULT_SETTINGS.notifications };
 		if (!section || section === 'accessibility') this.accessibility = { ...DEFAULT_SETTINGS.accessibility };
+		if (!section || section === 'backgroundJobs') this.performance = { ...DEFAULT_SETTINGS.performance };
 		if (!section || section === 'appearance') {
 			this.appearance = {
 				meterStyle: DEFAULT_SETTINGS.appearance.meterStyle,

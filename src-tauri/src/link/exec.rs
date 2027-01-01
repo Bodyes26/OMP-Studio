@@ -207,7 +207,7 @@ pub(crate) async fn exec_nightly_ready(app: tauri::AppHandle, request: tauri::ip
     let runtime = manager.runtime(&app).await?;
     let snapshot = runtime.snapshot.borrow().clone();
     tokio::task::spawn_blocking(move || {
-        resolve_project(snapshot.as_deref().map(String::as_str), repo_slug.as_deref(), root_commit.as_deref())?;
+        resolve_project(snapshot.as_deref().map(|state| state.full.as_str()), repo_slug.as_deref(), root_commit.as_deref())?;
         #[cfg(target_os = "macos")]
         {
             // Stessa identita' di `publish-nightly.mjs`: un certificato Apple con
@@ -246,7 +246,7 @@ pub(crate) async fn exec_start(app: tauri::AppHandle, request: tauri::ipc::Reque
     let snapshot = runtime.snapshot.borrow().clone();
     let (slug, root) = (job.repo_slug.clone(), job.root_commit.clone());
     let (project_path, project_name) = tokio::task::spawn_blocking(move || {
-        resolve_project(snapshot.as_deref().map(String::as_str), slug.as_deref(), root.as_deref())
+        resolve_project(snapshot.as_deref().map(|state| state.full.as_str()), slug.as_deref(), root.as_deref())
     }).await.map_err(|error| error.to_string())??;
     let id = uuid::Uuid::new_v4().to_string();
     let artifact_dir = exec_root(&app)?.join("jobs").join(&id);

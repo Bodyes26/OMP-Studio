@@ -10,6 +10,8 @@
  * (default 5 s), esegue un refresh immediato.
  */
 
+import { studioHasFocus } from '#lib/stage/bridge.ts';
+
 export type PollerReason = 'interval' | 'focus' | 'visible';
 
 export interface AdaptivePollerOptions {
@@ -70,7 +72,7 @@ export function createAdaptivePoller(options: AdaptivePollerOptions): AdaptivePo
 			return;
 		}
 
-		const hasFocus = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
+		const hasFocus = typeof document.hasFocus === 'function' ? studioHasFocus() : true;
 		const quiet = options.isQuiet?.() === true;
 		const delay =
 			delayMs ??

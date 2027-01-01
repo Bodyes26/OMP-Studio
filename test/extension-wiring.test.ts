@@ -61,6 +61,19 @@ describe('Estensioni incluse nel binario e avviate con -e', () => {
 		}
 	});
 
+	it("studio-pace e' caricata dal PTY e dalla GUI principale", () => {
+		assertIncluded('studio-pace.ts');
+		assertLaunched(PTY, 'studio-pace.ts', 'pty/mod.rs');
+		assert.ok(
+			RPC.includes('("studio-pace.ts", crate::pty::PACE_EXTENSION_TS)'),
+			'rpc/mod.rs: la GUI non carica studio-pace.ts'
+		);
+		assert.ok(
+			PTY.includes('OMP_STUDIO_HEAVY') && RPC.includes('OMP_STUDIO_HEAVY'),
+			'OMP_STUDIO_HEAVY non arriva alle sessioni'
+		);
+	});
+
 	it('la sessione del Laboratorio carica studio-lab e studio-plan, che condivide gli helper', () => {
 		assertIncluded('studio-lab.ts');
 		assertIncluded('studio-plan.ts');

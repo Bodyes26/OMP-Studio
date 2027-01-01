@@ -1,5 +1,6 @@
 import { Channel } from '@tauri-apps/api/core';
-import { invoke, isTauri, listen, updateLinkedMachines, LOCAL_MACHINE, type UnlistenFn } from './ipc.ts';
+import { invoke, isTauri, listen, supportsStateDelta, updateLinkedMachines, LOCAL_MACHINE, type UnlistenFn } from './ipc.ts';
+import { applyStateDelta, type StateDelta, type StateMeta } from './stateDelta.ts';
 import type { RemoteCommand } from '$remote-protocol';
 import { linkErrorText } from '#lib/remote/linkErrors.ts';
 import { machineAlertFeed } from '#lib/stores/machineAlertFeed.svelte.ts';
@@ -177,6 +178,11 @@ class LinkStore {
 	private initializing: Promise<void> | null = null;
 	private unlisten: UnlistenFn | null = null;
 	private unlistenHost: UnlistenFn | null = null;
+	private unlistenHostDelta: UnlistenFn | null = null;
+	/** Ultima sequenza e impronta dello stato di ogni macchina (PERF-029). */
+	private hostMeta = new Map<string, StateMeta>();
+	/** Macchine per cui e' gia' in corso la richiesta dello stato pieno. */
+	private resyncing = new Set<string>();
 	private unlistenActivity: UnlistenFn | null = null;
 	private unlistenDiscovered: UnlistenFn | null = null;
 	private unlistenPairRequest: UnlistenFn | null = null;
@@ -231,6 +237,8 @@ class LinkStore {
 			if (known.has(machine)) continue;
 			if (hosts === this.hosts) hosts = { ...hosts };
 			delete hosts[machine];
+			this.hostMeta.delete(machine);
+			this.resyncing.delete(machine);
 			projectStore.removeRemoteMachine(machine);
 		}
 		if (hosts !== this.hosts) this.hosts = hosts;
@@ -343,7 +351,7 @@ class LinkStore {
 		return laneBusyIn(this.activity, projectId, laneId);
 	}
 
-	private applyHost(machine: string, received: unknown): void {
+	private applyHost(machine: string, received: unknown, meta?: StateMeta): boolean {
 		const start = performance.now();
 		let state: DesktopHostSnapshot;
 		if (isReducedHostSnapshot(received)) {
@@ -352,7 +360,7 @@ class LinkStore {
 			// si tiene; altrimenti le tessere si costruiscono dall'elenco, invece
 			// di sparire dalla barra (M1).
 			const previous = this.hosts[machine];
-			if (previous && !previous.reduced) return;
+			if (previous && !previous.reduced) return false;
 			state = expandReducedSnapshot(received);
 		} else {
 			state = received as DesktopHostSnapshot;
@@ -360,8 +368,12 @@ class LinkStore {
 		if (!state || typeof state !== 'object' || state.version !== 1 || !Array.isArray(state.projects) || !Array.isArray(state.lanes) ||
 			!Array.isArray(state.tasks) || typeof state.projectRoot !== 'string') {
 			this.setError('invalid_host_snapshot', machine);
-			return;
+			return false;
 		}
+		// La sequenza vale solo per lo stato pieno: un ridotto o un host
+		// vecchio non mandano delta, quindi non hanno una base da ricordare.
+		if (state.reduced || !meta) this.hostMeta.delete(machine);
+		else this.hostMeta.set(machine, meta);
 		// Sostituzione immutabile: con $state.raw e' l'unico modo di avvisare i lettori.
 		this.hosts = { ...this.hosts, [machine]: state };
 		// Il primo riepilogo e' la risposta dell'host: da qui la macchina e'
@@ -379,6 +391,46 @@ class LinkStore {
 		perfSample('link.host_projects', state.projects.length);
 		perfSample('link.host_lanes', state.lanes.length);
 		perfSample('link.host_tasks', state.tasks.length);
+		return true;
+	}
+
+	/**
+	 * Delta dello stato desktop (PERF-029): si applica all'ultimo stato noto.
+	 * Se la base o la sequenza non combaciano, o lo stato ricostruito non ha
+	 * l'impronta attesa, si chiede lo stato pieno invece di mostrare altro.
+	 */
+	private applyHostDelta(machine: string, delta: StateDelta): void {
+		const previous = this.hosts[machine];
+		const meta = this.hostMeta.get(machine) ?? null;
+		const result = applyStateDelta(previous, meta, delta);
+		if (!result.ok) {
+			void this.resyncHostState(machine);
+			return;
+		}
+		this.hostMeta.set(machine, result.meta);
+		this.applyHost(machine, result.state, result.meta);
+	}
+
+	/** Chiede all'host lo stato pieno dopo un delta che non combacia (PERF-029). */
+	private async resyncHostState(machine: string): Promise<void> {
+		if (this.resyncing.has(machine)) return;
+		this.resyncing.add(machine);
+		try {
+			const result = await invoke<{ seq: number; hash: string; state: DesktopHostSnapshot }>(
+				'link_host_snapshot',
+				{},
+				{ machine }
+			);
+			if (!result || typeof result !== 'object' || !result.state) return;
+			const current = this.hostMeta.get(machine);
+			if (current && result.seq < current.seq && result.hash === current.hash) return;
+			this.applyHost(machine, result.state, { seq: result.seq, hash: result.hash });
+		} catch {
+			// Macchina spenta o host vecchio: resta l'ultimo stato valido; il
+			// prossimo delta o la prossima apertura ritentano.
+		} finally {
+			this.resyncing.delete(machine);
+		}
 	}
 
 	/** Toglie l'errore dalla sezione Dispositivi (e' una riga d'esito archiviabile). */
@@ -450,9 +502,15 @@ class LinkStore {
 		try {
 			this.unlisten ??= await listen<LinkStatus>('link:status', (event) => this.apply(event.payload));
 			const received = new Set<string>();
-			this.unlistenHost ??= await listen<{ machine: string; state: DesktopHostSnapshot }>('link:host_state', (event) => {
+			this.unlistenHost ??= await listen<{ machine: string; state: DesktopHostSnapshot; seq?: number; hash?: string }>('link:host_state', (event) => {
 				received.add(event.payload.machine);
-				this.applyHost(event.payload.machine, event.payload.state);
+				const meta = typeof event.payload.seq === 'number' && typeof event.payload.hash === 'string'
+					? { seq: event.payload.seq, hash: event.payload.hash }
+					: undefined;
+				this.applyHost(event.payload.machine, event.payload.state, meta);
+			});
+			this.unlistenHostDelta ??= await listen<{ machine: string; delta: StateDelta }>('link:host_state_delta', (event) => {
+				this.applyHostDelta(event.payload.machine, event.payload.delta);
 			});
 			this.unlistenActivity ??= await listen<LaneActivitySnapshot>('link:activity', (event) => {
 				this.applyActivity(event.payload);
@@ -470,6 +528,12 @@ class LinkStore {
 			const cached = await invoke<Record<string, DesktopHostSnapshot>>('link_host_states');
 			for (const [machine, state] of Object.entries(cached)) {
 				if (!received.has(machine)) this.applyHost(machine, state);
+			}
+			// PERF-029: la cache puo' essere ferma all'ultimo stato pieno. I peer
+			// che mandano delta si rileggono una volta, cosi' il primo delta
+			// successivo parte da una base nota invece di chiedere un pieno.
+			for (const peer of this.status.peers) {
+				if (peer.online && peer.compatible && supportsStateDelta(peer.id)) void this.resyncHostState(peer.id);
 			}
 		} catch (error) {
 			// Un rifiuto di instradamento o un codice del collegamento nomina

@@ -8,6 +8,8 @@
  */
 import type { BackendCommand } from '#lib/backend/commands.ts';
 import { invoke, type MachineId } from '#lib/backend/ipc.ts';
+import type { GitStateSnapshot } from '#lib/stores/gitState.svelte.ts';
+import type { CommitInfo } from '#lib/components/git/types.ts';
 
 export type GitOperation = 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'bisect';
 
@@ -363,3 +365,24 @@ export function gitApiFor(machine: MachineId) {
 }
 
 export type GitApi = ReturnType<typeof gitApiFor>;
+
+/** Una parte della lettura unica del pannello (PERF-029): il proprio esito. */
+export type GitPanelPart<T> = { ok: true; value: T } | { ok: false; error: unknown };
+
+export interface GitPanelReadResult {
+	overview: GitPanelPart<BranchOverview>;
+	operationState: GitPanelPart<OperationState>;
+	state: GitPanelPart<GitStateSnapshot>;
+	diff: GitPanelPart<BranchDiff | null>;
+	lastCommit: GitPanelPart<CommitInfo | null>;
+	recentCommits: GitPanelPart<CommitInfo[]>;
+}
+
+/**
+ * Tutto cio' che il pannello Git legge al montaggio in una richiesta sola
+ * (PERF-029): in locale e sull'host che sa rispondere; un guasto di una parte
+ * non nasconde le altre.
+ */
+export function readGitPanel(machine: MachineId, projectPath: string, limit = 10): Promise<GitPanelReadResult> {
+	return invoke<GitPanelReadResult>('git_panel_read', { projectPath, limit }, { machine });
+}

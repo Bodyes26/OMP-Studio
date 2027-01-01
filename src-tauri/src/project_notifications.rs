@@ -1,8 +1,6 @@
 //! Notifiche native per progetto su Windows e macOS, con ritiro (CPN-004).
 
 use tauri::AppHandle;
-#[cfg(target_os = "windows")]
-use tauri::Manager;
 
 #[cfg(target_os = "windows")]
 use parking_lot::Mutex;
@@ -80,7 +78,7 @@ pub fn escape_xml(input: &str) -> String {
 
 #[cfg(target_os = "windows")]
 pub fn is_main_window_focused(app: &AppHandle) -> bool {
-    let Some(window) = app.get_webview_window("main") else {
+    let Some(window) = crate::main_window::window(app) else {
         return false;
     };
     if window.is_minimized().unwrap_or(false) {
@@ -287,7 +285,7 @@ pub fn send_project_notification(
                     "studio-focus-project",
                     serde_json::json!({ "projectId": pid_activation }),
                 );
-                if let Some(win) = app_handle.get_webview_window("main") {
+                if let Some(win) = crate::main_window::window(&app_handle) {
                     let _ = win.unminimize();
                     let _ = win.show();
                     let _ = win.set_focus();

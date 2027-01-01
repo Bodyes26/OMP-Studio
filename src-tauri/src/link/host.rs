@@ -360,10 +360,51 @@ pub(crate) async fn link_command_alive(app: tauri::AppHandle, webview: tauri::We
     Ok(runtime.command_alive(&command_id))
 }
 
+/// Ultimo stato desktop pubblicato dalla finestra (PERF-029): lo stato pieno
+/// per i peer vecchi e, quando c'e', il delta rispetto al precedente con la
+/// sequenza e l'impronta che il follower usa per accorgersi di un buco.
+pub(super) struct PublishedState {
+    pub full: Arc<String>,
+    pub seq: u64,
+    pub hash: String,
+    pub base_hash: String,
+    pub delta: Option<Arc<String>>,
+}
+
+/// Il prossimo invio a un abbonato e' un delta (PERF-029)? Serve la
+/// capacita' negoziata, un delta pubblicato e la contiguita' con l'ultimo
+/// stato spedito su questa sottoscrizione: se il peer ha perso un passaggio
+/// (o si e' appena abbonato) si manda il pieno. Pura per provarla senza rete.
+fn state_reply_uses_delta(
+    wants_delta: bool,
+    last_sent: Option<(u64, &str)>,
+    seq: u64,
+    hash: &str,
+    base_hash: &str,
+    has_delta: bool,
+) -> bool {
+    wants_delta
+        && has_delta
+        && seq > 0
+        && !hash.is_empty()
+        && last_sent.is_some_and(|(prev_seq, prev_hash)| prev_seq + 1 == seq && prev_hash == base_hash)
+}
+
 #[tauri::command]
-pub(crate) async fn link_publish_state(app: tauri::AppHandle, webview: tauri::Webview, state: String, manager: tauri::State<'_, LinkManager>) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn link_publish_state(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    state: String,
+    delta: Option<String>,
+    seq: Option<u64>,
+    hash: Option<String>,
+    base_hash: Option<String>,
+    manager: tauri::State<'_, LinkManager>,
+) -> Result<(), String> {
     if webview.label() != "main" { return Err("Only the host window may publish its state".into()); }
     if state.len() > MAX_BODY { return Err("Host snapshot exceeds limit".into()); }
+    if delta.as_ref().is_some_and(|delta| delta.len() > MAX_BODY) { return Err("Host snapshot delta exceeds limit".into()); }
     let runtime = manager.runtime(&app).await?;
     // Le radici sono un aiuto al confinamento, non una condizione per
     // pubblicare: un errore qui non deve impedire allo snapshot di arrivare
@@ -371,7 +412,14 @@ pub(crate) async fn link_publish_state(app: tauri::AppHandle, webview: tauri::We
     if let Err(error) = runtime.roots.write().update(&state) {
         crate::studio_log::info("link", format!("Radici dello snapshot non aggiornate: {error}"));
     }
-    runtime.snapshot.send_replace(Some(Arc::new(state)));
+    let published = PublishedState {
+        full: Arc::new(state),
+        seq: seq.unwrap_or(0),
+        hash: hash.unwrap_or_default(),
+        base_hash: base_hash.unwrap_or_default(),
+        delta: delta.map(Arc::new),
+    };
+    runtime.snapshot.send_replace(Some(Arc::new(published)));
     Ok(())
 }
 
@@ -428,6 +476,9 @@ impl Runtime {
         let mut state = self.snapshot.subscribe();
         let mut events = self.events.subscribe();
         let mut send_state = true;
+        // Ultimo stato spedito su questa sottoscrizione (PERF-029): un delta
+        // vale solo se parte proprio da qui.
+        let mut last_sent: Option<(u64, String)> = None;
         loop {
             // Controllo di vita e di abbinamento (senza versione: lo snapshot
             // ridotto deve arrivare anche a una macchina da aggiornare, R-MI-10).
@@ -439,19 +490,54 @@ impl Runtime {
             // (PF-L1, PF-L3): a una macchina vecchia `git://state` non si manda
             // nemmeno, perche' risponderebbe «Unknown host event» e perderebbe
             // l'intera sottoscrizione, file e anteprime comprese (R-MI-10).
-            let (now_reduced, git_events) = self.connections.lock().get(&peer).map_or((true, false), |entry| {
-                (!versions_compatible(&entry.version, VERSION), self.announces(entry))
+            let (now_reduced, git_events, wants_delta) = self.connections.lock().get(&peer).map_or((true, false, false), |entry| {
+                (
+                    !versions_compatible(&entry.version, VERSION),
+                    self.announces(entry),
+                    // `Legacy::LinkDelta` riporta al percorso di prima: stato
+                    // intero anche verso un peer che sa leggere i delta.
+                    super::subscriber_wants_delta(
+                        &entry.capabilities,
+                        &entry.version,
+                        crate::perf_flags::legacy(crate::perf_flags::Legacy::LinkDelta),
+                    ),
+                )
             });
             if send_state {
                 let current = state.borrow_and_update().clone();
                 if let Some(current) = current {
-                    let payload: Arc<String> = if now_reduced {
-                        Arc::new(self.reduced_snapshot(&current)?)
+                    if now_reduced {
+                        let payload = self.reduced_snapshot(current.full.as_str())?;
+                        send_json(send, &Reply::Json { len: payload.len() }).await?;
+                        send.write_all(payload.as_bytes()).await.map_err(|error| error.to_string())?;
+                        last_sent = None;
                     } else {
-                        current
-                    };
-                    send_json(send, &Reply::Json { len: payload.len() }).await?;
-                    send.write_all(payload.as_bytes()).await.map_err(|error| error.to_string())?;
+                        let use_delta = state_reply_uses_delta(
+                            wants_delta,
+                            last_sent.as_ref().map(|(seq, hash)| (*seq, hash.as_str())),
+                            current.seq,
+                            &current.hash,
+                            &current.base_hash,
+                            current.delta.is_some(),
+                        );
+                        let payload: Arc<String> = if use_delta {
+                            current.delta.clone().unwrap_or_else(|| current.full.clone())
+                        } else {
+                            current.full.clone()
+                        };
+                        let reply = if use_delta {
+                            Reply::StateDelta { len: payload.len() }
+                        } else if wants_delta && current.seq > 0 && !current.hash.is_empty() {
+                            Reply::StateFull { len: payload.len(), seq: current.seq, hash: current.hash.clone() }
+                        } else {
+                            Reply::Json { len: payload.len() }
+                        };
+                        send_json(send, &reply).await?;
+                        send.write_all(payload.as_bytes()).await.map_err(|error| error.to_string())?;
+                        last_sent = if current.seq > 0 && !current.hash.is_empty() {
+                            Some((current.seq, current.hash.clone()))
+                        } else { None };
+                    }
                 }
             }
             send_state = false;
@@ -484,6 +570,8 @@ impl Runtime {
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                             send_json(send, &Reply::Resync).await?;
                             send_state = true;
+                            // Dopo un buco la base del delta non e' piu' certa.
+                            last_sent = None;
                         },
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
@@ -522,11 +610,11 @@ impl Runtime {
         let (mut send, mut recv) = connection.open_bi().await.map_err(|error| error.to_string())?;
         send_json(&mut send, &Operation::WatchState).await?;
         send.finish().map_err(|error| error.to_string())?;
-        let prefix = format!("{{\"machine\":{},\"state\":", serde_json::to_string(&peer).map_err(|error| error.to_string())?);
+        let machine_json = serde_json::to_string(&peer).map_err(|error| error.to_string())?;
         let mut first_state = true;
         loop {
             let reply: Reply = read_json(&mut recv).await?;
-            let len = match reply {
+            let (len, meta) = match reply {
                 Reply::Event { event, len } => {
                     if !HOST_EVENTS.contains(&event.as_ref()) { return Err("Unknown host event".into()); }
                     let bytes = read_body(&mut recv, len).await?;
@@ -567,7 +655,30 @@ impl Runtime {
                     }
                     continue;
                 },
-                Reply::Json { len } => len,
+                Reply::StateDelta { len } => {
+                    // PERF-029: solo le parti cambiate. Il corpo e' JSON
+                    // generato dall'host e validato prima di entrare nel
+                    // trasporto WebView; lo stato pieno lo ricostruisce la
+                    // finestra, che chiede un pieno se la base non combacia.
+                    let bytes = read_body(&mut recv, len).await?;
+                    let delta = String::from_utf8(bytes).map_err(|error| error.to_string())?;
+                    validate_json(&delta)?;
+                    let connections = self.connections.lock();
+                    if !connections.get(&peer).is_some_and(|entry| entry.connection.stable_id() == connection.stable_id()) {
+                        return Ok(());
+                    }
+                    drop(connections);
+                    let mut payload = String::with_capacity(machine_json.len() + delta.len() + 16);
+                    payload.push_str("{\"machine\":");
+                    payload.push_str(&machine_json);
+                    payload.push_str(",\"delta\":");
+                    payload.push_str(&delta);
+                    payload.push('}');
+                    self.app.emit_str_to("main", "link:host_state_delta", payload).map_err(|error| error.to_string())?;
+                    continue;
+                },
+                Reply::Json { len } => (len, None),
+                Reply::StateFull { len, seq, hash } => (len, Some((seq, hash))),
                 _ => return Err("Host state subscription was refused".into()),
             };
             let bytes = read_body(&mut recv, len).await?;
@@ -575,8 +686,13 @@ impl Runtime {
             // emit_str_to inserisce JSON nel trasporto WebView: dati del peer
             // non validati diventerebbero codice anziche' una semplice notifica.
             validate_json(&state)?;
-            let mut payload = String::with_capacity(prefix.len() + state.len() + 1);
-            payload.push_str(&prefix);
+            let mut payload = String::with_capacity(machine_json.len() + state.len() + 80);
+            payload.push_str("{\"machine\":");
+            payload.push_str(&machine_json);
+            if let Some((seq, hash)) = &meta {
+                payload.push_str(&format!(",\"seq\":{seq},\"hash\":{}", serde_json::to_string(hash).map_err(|error| error.to_string())?));
+            }
+            payload.push_str(",\"state\":");
             payload.push_str(&state);
             payload.push('}');
             // Una connessione sostituita puo' avere gia' letto l'ultimo frame.
@@ -616,6 +732,20 @@ pub(crate) async fn link_host_states(app: tauri::AppHandle, manager: tauri::Stat
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// PERF-029: un peer vecchio riceve sempre lo stato pieno; uno capace
+    /// riceve il delta solo se parte dall'ultimo stato che ha ricevuto. Un
+    /// passaggio perso (sequenza o impronta diverse) torna al pieno.
+    #[test]
+    fn state_delta_only_for_capable_peers_on_a_contiguous_base() {
+        assert!(!state_reply_uses_delta(false, Some((1, "aaaa")), 2, "bbbb", "aaaa", true), "peer vecchio: sempre pieno");
+        assert!(state_reply_uses_delta(true, Some((1, "aaaa")), 2, "bbbb", "aaaa", true), "delta contiguo");
+        assert!(!state_reply_uses_delta(true, None, 2, "bbbb", "aaaa", true), "prima sottoscrizione: pieno");
+        assert!(!state_reply_uses_delta(true, Some((1, "aaaa")), 3, "cccc", "bbbb", true), "sequenza saltata: pieno");
+        assert!(!state_reply_uses_delta(true, Some((1, "aaaa")), 2, "bbbb", "cccc", true), "base diversa: pieno");
+        assert!(!state_reply_uses_delta(true, Some((1, "aaaa")), 2, "bbbb", "aaaa", false), "senza delta pubblicato: pieno");
+        assert!(!state_reply_uses_delta(true, Some((1, "aaaa")), 0, "", "", true), "senza sequenza: pieno");
+    }
+
     #[test]
     fn timed_out_action_no_longer_accepts_a_late_confirmation() {
         let actions = Mutex::new(HashMap::new());

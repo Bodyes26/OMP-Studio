@@ -6,6 +6,7 @@
 //! su terminale (RAM-004, RAM-016).
 
 pub mod commands;
+pub mod panel;
 pub(crate) mod diff;
 pub(crate) mod error;
 pub(crate) mod ops;

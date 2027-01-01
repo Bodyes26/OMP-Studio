@@ -44,6 +44,10 @@ export const UPDATE_COMMANDS: readonly string[] = [
 export const GIT_STATE_CAPABILITY = 'git-state/1';
 /** Stessa stringa di `CAPABILITY_GIT_STATE_BEAT` (RV11-03). */
 export const GIT_STATE_BEAT_CAPABILITY = 'git-state-beat/1';
+/** Stessa stringa di `CAPABILITY_STATE_DELTA` (PERF-029). */
+export const STATE_DELTA_CAPABILITY = 'state-delta/1';
+/** Stessa stringa di `CAPABILITY_GIT_PANEL` (PERF-029). */
+export const GIT_PANEL_CAPABILITY = 'git-panel-read/1';
 
 const linkedMachines = new Map<
 	MachineId,
@@ -87,6 +91,24 @@ export function supportsGitState(machine: MachineId): boolean {
 export function supportsGitStateBeat(machine: MachineId): boolean {
 	if (machine === LOCAL_MACHINE) return false;
 	return linkedMachines.get(machine)?.capabilities.includes(GIT_STATE_BEAT_CAPABILITY) === true;
+}
+
+/**
+ * La gemella manda lo stato desktop per differenze (PERF-029)? Una macchina
+ * vecchia, spenta o con `Legacy::LinkDelta` riceve e manda lo stato intero.
+ */
+export function supportsStateDelta(machine: MachineId): boolean {
+	if (machine === LOCAL_MACHINE) return false;
+	return linkedMachines.get(machine)?.capabilities.includes(STATE_DELTA_CAPABILITY) === true;
+}
+
+/**
+ * La macchina sa rispondere a `git_panel_read` (PERF-029)? In locale si', a
+ * una gemella vecchia si resta sulle letture singole (PERF-001).
+ */
+export function supportsGitPanelRead(machine: MachineId): boolean {
+	if (machine === LOCAL_MACHINE) return true;
+	return linkedMachines.get(machine)?.capabilities.includes(GIT_PANEL_CAPABILITY) === true;
 }
 
 export interface BackendCallOptions extends Partial<InvokeOptions> {

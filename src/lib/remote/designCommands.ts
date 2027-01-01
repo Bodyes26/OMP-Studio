@@ -110,6 +110,13 @@ export const remoteDesign: RemoteCommandExecutor['design'] = async (path, comman
 		note.trim()
 	].filter(Boolean).join('\n');
 	if (message.length > 20000) throw new RemoteCommandFailure('rejected', m.l10n_lab_remote_prompt_text_too_long());
+	// La chat del design puo' essere sospesa (PERF-026): la scelta la riapre.
+	const asleep = projectSessions(projectId).find(s => round.sessionId && s.sessionId === round.sessionId && s.sleeping);
+	if (asleep) {
+		await asleep.wake().catch(() => undefined);
+		await asleep.waitUntilReady(10_000);
+		await asleep.waitUntilAttached(10_000);
+	}
 	const origin = () => projectSessions(projectId).find(s => round.sessionId && s.sessionId === round.sessionId && s.isOpen && s.isReady);
 	await check();
 	const session = origin();

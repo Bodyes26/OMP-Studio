@@ -2492,3 +2492,14 @@ S39 — Protezione adattiva di tutte le quote misurabili, correggibile nelle imp
 Il velo del cambio macchina vive nel corpo della colonna destra, sotto le schede Terminale · GUI, sopra conversazione, composer e indicatore macchina; barra progetti, corsie, colonne File ed Editor, testata delle schede e barra di stato restano scoperte. È un vetro leggero: fondo `--bg-base` al 32%, alone ocra all'8%, luce interna di 1 px in alto, sfocatura 6 px del contenuto sotto con transizione 180 ms. Scartati dither, grana e bordi ASCII: provati nell'anteprima e giudicati illeggibili dall'utente. Scena ASCII del π, rotta, fasi, tempi, stato in attesa, movimento ridotto e accessibilità restano quelli approvati il 2026-12-03; intensità unica Leggero, senza nuova impostazione. Specifica in Studio Design `passaggio-di-macchina@V4`, 23 righe (`S-01…S-23`), approvata e implementata il 2026-12-30 in `MachineTransitVeil.svelte` e `+page.svelte`.
 
 **Documenti:** `docs/DESIGN.md` («Passaggio fra macchine», regola Sfocatura); `docs/requisiti/multi-istanza.md` R-MI-81; `docs/PRODUCT.md` invariato. **Implementazione 2026-12-30:** `MachineTransitVeil.svelte` e `+page.svelte`, smoke Vite/WebKit superato; resta la prova tra due macchine reali. [sessione 01a2c6f0]
+
+## Design e prototipi in una WebView separata, con wry in vendor (PERF-030)
+
+**Data:** 2027-01-01
+**Esito:** opzione 8 approvata dall'utente («io direi comunque di implementare da 1 a 8»).
+
+1. **Solo su macOS.** Una WebView figlia ha un suo processo WebKit: 70 tavole vere portavano il ritardo dei tasti in chat a 125 ms (p95), nella vista separata a 18 ms (mini-app Tauri di prova). Su Windows WebView2 dovrebbe isolare già gli iframe sandbox in un altro processo (da verificare): lì resta la vista attuale.
+2. **Una figlia nella stessa finestra, non una seconda finestra.** Segue colonne, schede e schermo intero senza inseguirli. Costo: sta sopra alla pagina, quindi quando un menu o un dialogo la copre si mostra un fermo immagine. La tastiera passa al palco solo con un clic o un invito di Studio (`src/lib/stage/keyboard.ts`).
+3. **`get_webview_window("main")` non vale più.** Con una figlia aperta Tauri restituisce `None`: si usa `main_window::window` o `main_window::webview`.
+4. **Copia di wry 0.55.1 in `src-tauri/vendor/wry`, con una sola modifica.** Creare una WebView figlia chiamava `NSApplication.activate`: un agente che apriva un design portava Studio davanti al programma in uso. Uscita: togliere la copia e la riga in `[patch.crates-io]` quando wry attiva l'app solo per le finestre nuove.
+5. **Ritorno.** `perfLegacy.stage` in `settings.json` riporta alla vista nella pagina. I design nascosti restano vivi (SD-042).

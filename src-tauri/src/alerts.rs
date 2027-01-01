@@ -1,10 +1,10 @@
 #[cfg(target_os = "windows")]
-use tauri::WebviewWindow;
-use tauri::{AppHandle, Manager, UserAttentionType};
+use tauri::Window;
+use tauri::{AppHandle, UserAttentionType};
 
 #[tauri::command]
 pub fn set_app_attention(app: AppHandle, count: u32, alert: bool) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = crate::main_window::window(&app) {
         if count > 0 {
             #[cfg(target_os = "windows")]
             {
@@ -27,7 +27,7 @@ pub fn set_app_attention(app: AppHandle, count: u32, alert: bool) -> Result<(), 
 
 #[tauri::command]
 pub fn clear_app_attention(app: AppHandle) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = crate::main_window::window(&app) {
         #[cfg(target_os = "windows")]
         {
             win_clear_overlay_icon(&window);
@@ -206,7 +206,7 @@ static RED_DOT_ICON: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
 });
 
 #[cfg(target_os = "windows")]
-fn win_set_overlay_icon(window: &WebviewWindow, _count: u32) {
+fn win_set_overlay_icon(window: &Window, _count: u32) {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
@@ -244,7 +244,7 @@ fn win_set_overlay_icon(window: &WebviewWindow, _count: u32) {
 }
 
 #[cfg(target_os = "windows")]
-fn win_clear_overlay_icon(window: &WebviewWindow) {
+fn win_clear_overlay_icon(window: &Window) {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,

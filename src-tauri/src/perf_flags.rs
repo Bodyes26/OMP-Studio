@@ -24,6 +24,10 @@ pub enum Legacy {
     LinkDirect = 1 << 3,
     /// PF-A2: apertura delle sessioni all'avvio senza priorita'.
     SessionPriority = 1 << 4,
+    /// PERF-029: stato condiviso intero invece delle sole parti cambiate.
+    LinkDelta = 1 << 5,
+    /// PERF-030: tavole nella WebView principale invece che in una separata.
+    Stage = 1 << 6,
 }
 
 static FLAGS: OnceLock<u32> = OnceLock::new();
@@ -40,6 +44,8 @@ fn bits(value: &Value) -> u32 {
         ("linkPush", Legacy::LinkPush),
         ("linkDirect", Legacy::LinkDirect),
         ("sessionPriority", Legacy::SessionPriority),
+        ("linkDelta", Legacy::LinkDelta),
+        ("stage", Legacy::Stage),
     ]
     .into_iter()
     .filter(|&(key, _)| value.get(key).and_then(Value::as_bool) == Some(true))

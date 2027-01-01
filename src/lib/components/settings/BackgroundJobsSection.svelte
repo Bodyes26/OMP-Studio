@@ -8,7 +8,7 @@
 	 *   distinte per finestra (breve e settimanale, default 30%), finestra di quiete task (default 2s)
 	 *   e backfill manuale con anteprima numeri per la cronologia delle sessioni.
 	 */
-	import { settingsStore } from '#lib/stores/settings.svelte.ts';
+	import { IDLE_CHAT_MINUTES, settingsStore, type PerformanceSettings } from '#lib/stores/settings.svelte.ts';
 	import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
 	import {
 		type BackgroundJobId,
@@ -16,6 +16,7 @@
 		startSessionTitlesBackfill
 	} from '#lib/stores/backgroundJobs.svelte.ts';
 	import { m } from '#lib/paraglide/messages.js';
+	import Segmented from '#lib/ui/Segmented.svelte';
 	import Switch from '#lib/ui/Switch.svelte';
 	import Slider from '#lib/ui/Slider.svelte';
 	import ModelField from '#lib/components/models/ModelField.svelte';
@@ -99,6 +100,25 @@
 		settingsStore.reset('backgroundJobs');
 		void refreshMissingCount();
 	}
+
+	// Prestazioni: etichette brevi nei segmenti, spiegazione nella descrizione (PERF-023 / PERF-026).
+	const IDLE_LABELS: Record<PerformanceSettings['idleChatMinutes'], () => string> = {
+		0: m.settings_performance_idle_never,
+		30: m.settings_performance_idle_30,
+		60: m.settings_performance_idle_60,
+		120: m.settings_performance_idle_120
+	};
+	const IDLE_OPTIONS = $derived(IDLE_CHAT_MINUTES.map((minutes) => ({ value: String(minutes), label: IDLE_LABELS[minutes]() })));
+
+	const HEAVY_OPTIONS = $derived.by((): { value: PerformanceSettings['heavyCommands']; label: string }[] => [
+		{ value: 'auto', label: m.settings_performance_heavy_auto() },
+		{ value: 'one', label: m.settings_performance_heavy_one() },
+		{ value: 'two', label: m.settings_performance_heavy_two() },
+		{ value: 'off', label: m.settings_performance_heavy_off() }
+	]);
+
+	const idleChatMinutes = $derived(settingsStore.performance.idleChatMinutes);
+	const heavyCommands = $derived(settingsStore.performance.heavyCommands);
 </script>
 
 <div class="settings-section">
@@ -292,6 +312,52 @@
 				>
 					{isBackfilling ? m.l10n_cmp_bg_backfill_running() : m.l10n_cmp_bg_backfill_start()}
 				</button>
+			</div>
+		</div>
+	</div>
+
+	<!-- Prestazioni: chat ferme e comandi pesanti degli agenti (PERF-026 / PERF-023) -->
+	<div class="section-group">
+		<div class="form-row">
+			<div class="form-row-copy">
+				<span id="perf-idle-chat-label" class="form-row-label">
+					{m.settings_performance_idle_chat_label()}
+				</span>
+				<span id="perf-idle-chat-desc" class="form-row-desc">
+					{m.settings_performance_idle_chat_desc()}
+				</span>
+			</div>
+			<div class="form-row-control">
+				<Segmented
+					options={IDLE_OPTIONS}
+					value={String(idleChatMinutes)}
+					ariaLabelledBy="perf-idle-chat-label"
+					ariaDescribedBy="perf-idle-chat-desc"
+					onChange={(value) => {
+						const idleChatMinutes = IDLE_CHAT_MINUTES.find((minutes) => String(minutes) === value);
+						if (idleChatMinutes !== undefined) settingsStore.patchPerformance({ idleChatMinutes });
+					}}
+				/>
+			</div>
+		</div>
+
+		<div class="form-row">
+			<div class="form-row-copy">
+				<span id="perf-heavy-commands-label" class="form-row-label">
+					{m.settings_performance_heavy_label()}
+				</span>
+				<span id="perf-heavy-commands-desc" class="form-row-desc">
+					{m.settings_performance_heavy_desc()}
+				</span>
+			</div>
+			<div class="form-row-control">
+				<Segmented
+					options={HEAVY_OPTIONS}
+					value={heavyCommands}
+					ariaLabelledBy="perf-heavy-commands-label"
+					ariaDescribedBy="perf-heavy-commands-desc"
+					onChange={(value) => settingsStore.patchPerformance({ heavyCommands: value })}
+				/>
 			</div>
 		</div>
 	</div>

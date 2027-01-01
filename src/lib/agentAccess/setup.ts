@@ -142,7 +142,12 @@ function lanesOf(projectId: string): AgentLaneInfo[] {
 			status: lane.status ?? null,
 			agentState: mapAgentState(
 				session
-					? { isOpen: session.isOpen, exited: session.exited, backgroundPending: session.backgroundPending, agentState: session.agentState }
+					? {
+							isOpen: session.isOpen || session.sleeping === true,
+							exited: session.exited,
+							backgroundPending: session.backgroundPending,
+							agentState: session.sleeping ? 'idle' : session.agentState
+						}
 					: null
 			),
 			branch: lane.branch ?? null,
@@ -301,9 +306,9 @@ export async function setupAgentAccess(setup: AgentAccessSetup): Promise<Unliste
 			if (!session) return undefined;
 			return {
 				sessionId: session.sessionId,
-				isOpen: session.isOpen,
+				isOpen: session.isOpen || session.sleeping === true,
 				exited: session.exited,
-				agentState: session.agentState,
+				agentState: session.sleeping ? 'idle' : session.agentState,
 				isStreaming: session.isStreaming,
 				backgroundPending: session.backgroundPending,
 				blockedQuota: Boolean(session.blockedQuotaState),

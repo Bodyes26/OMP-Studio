@@ -30,7 +30,8 @@ test = false
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["image-png", "tray-icon"] }
+# `unstable`: seconda WebView nella finestra principale per tavole e prototipi (PERF-030).
+tauri = { version = "2", features = ["image-png", "tray-icon", "unstable"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -46,8 +47,9 @@ parking_lot = "0.12.5"
 notify = "8.2.0"
 # Letture Git in processo (D-P1, PF-G4): rif, cime, identita', rami, HEAD.
 # Solo la parte di lettura, senza trasporto di rete ne' comandi esterni: la
-# CLI resta per ogni scrittura e come ripiego (interruttore `Gix`).
-gix = { version = "0.91", default-features = false, features = ["revision", "sha1"] }
+# CLI resta per ogni scrittura e come ripiego (interruttore `Gix`). Stato,
+# differenze e file ignorati sono PERF-028.
+gix = { version = "0.91", default-features = false, features = ["revision", "sha1", "status", "dirwalk", "excludes", "blob-diff", "parallel"] }
 rusqlite = { version = "0.40.1", features = ["bundled"] }
 chrono = { version = "0.4", features = ["clock", "serde"] }
 chrono-tz = "0.10"
@@ -113,6 +115,12 @@ windows = { version = "0.61.3", features = [
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { version = "0.3", features = ["NSUserNotification", "NSArray", "NSString"] }
+# Fermo immagine della seconda WebView (`stage.rs`, PERF-030): stesse versioni
+# gia' in uso da wry.
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage", "NSImageRep", "NSBitmapImageRep"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration"] }
 keyring = { version = "3", features = ["apple-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -179,3 +187,8 @@ glob = "0.3"
 # release di tauri-runtime-wry include tauri-apps/tauri#15411.
 [patch.crates-io]
 tao = { path = "vendor/tao" }
+# wry 0.55.1 con una sola modifica (macOS, `wkwebview/mod.rs`): creare una
+# WebView figlia chiamava `NSApplication.activate`, e Studio passava davanti al
+# programma in cui l'utente stava scrivendo quando un agente apriva un design
+# (PERF-030). Da togliere quando wry attiva l'app solo per le finestre nuove.
+wry = { path = "vendor/wry" }

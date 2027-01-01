@@ -131,6 +131,8 @@ mod project_notifications;
 use project_notifications::{dismiss_project_notifications, send_project_notification};
 mod system_idle;
 use system_idle::system_idle_seconds;
+mod main_window;
+mod stage;
 mod window_icon;
 mod perf_trace;
 use perf_trace::perf_trace_append;
@@ -281,6 +283,9 @@ pub fn run() {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
                 use tauri::Manager;
                 let label = webview.label().to_owned();
+                if label == main_window::LABEL {
+                    stage::close_all(webview.app_handle());
+                }
                 if let Some(manager) = webview.try_state::<RpcManager>() {
                     manager.detach_window(&label);
                 }
@@ -309,7 +314,7 @@ pub fn run() {
                 external_open::enqueue(app, paths);
                 return;
             }
-            if let Some(window) = app.get_webview_window("main") {
+            if let Some(window) = main_window::window(app) {
                 // Nascosta nell'area di notifica: un nuovo avvio (icona fissata nella
                 // taskbar, menu Start) e' l'utente che vuole riaprire Studio, e senza
                 // finestra non ci sarebbe nemmeno un pulsante da far lampeggiare.
@@ -457,6 +462,7 @@ pub fn run() {
             git_state_fingerprints,
             file_git_rev,
             git_branches::commands::git_branches_overview,
+            git_branches::panel::git_panel_read,
             git_branches::commands::git_branch_switch,
             git_branches::commands::git_branch_create_v2,
             git_branches::commands::git_branch_rename,
@@ -696,6 +702,13 @@ pub fn run() {
             design::design_storage_set,
             design::design_window_open,
             design::design_window_args,
+            stage::stage_open,
+            stage::stage_args,
+            stage::stage_bounds,
+            stage::stage_visible,
+            stage::stage_focus,
+            stage::stage_snapshot,
+            stage::stage_close,
             stage_chat_attachment,
             cleanup_chat_attachments,
             chat_attachment_read_image,
@@ -872,8 +885,8 @@ pub fn run() {
             }
             {
                 let _span = perf_trace::span("startup", "window_icon");
-                if let Some(main) = app.get_webview_window("main") {
-                    window_icon::sync(&main.as_ref().window());
+                if let Some(main) = main_window::window(app.handle()) {
+                    window_icon::sync(&main);
                 }
             }
             {

@@ -1,5 +1,5 @@
 import { emit, listen, type UnlistenFn } from '#lib/backend/ipc.ts';
-import { getCurrentWindow } from '@tauri-apps/api/window';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
 
 /**
  * Ponte fra le webview di Studio (finestra principale e Companion).
@@ -16,11 +16,16 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 
 type Envelope<T> = { source: string; payload: T };
 
-/** Etichetta della finestra corrente; `null` fuori da Tauri (test, SSR). */
+/**
+ * Etichetta di questa WebView; `null` fuori da Tauri (test, SSR). Coincide con
+ * quella della finestra tranne nei palchi (PERF-030), che vivono dentro la
+ * principale: con l'etichetta della finestra si crederebbero la principale e
+ * ne ripeterebbero i lavori di fondo.
+ */
 const selfLabel: string | null = (() => {
 	if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return null;
 	try {
-		return getCurrentWindow().label;
+		return getCurrentWebview().label;
 	} catch {
 		return null;
 	}

@@ -19,6 +19,7 @@
 
 import { isRecord } from '../utils/records.ts';
 import type { TranscriptEntry, ToolEntry } from './session.svelte';
+import { originalCommand } from './tools/pace.ts';
 
 /** Nome del tool registrato dall'estensione `studio-headsup.ts`. */
 export const HEADS_UP_TOOL = 'studio_headsup';
@@ -79,9 +80,9 @@ function canonical(toolName: string): string {
 	return (toolName || '').toLowerCase().trim();
 }
 
-/** Comando shell di una chiamata `bash`, se c'e'. */
+/** Comando shell di una chiamata `bash`, senza l'involucro dei comandi pesanti (PERF-023). */
 export function commandOf(entry: ToolEntry): string | undefined {
-	return str(entry.args?.command) ?? str(entry.args?.cmd);
+	return originalCommand(str(entry.args?.command) ?? str(entry.args?.cmd));
 }
 
 /**

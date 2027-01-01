@@ -48,6 +48,10 @@ export interface AgentSessionLike {
 	pendingUi?: { kind: string; requestId?: string; message?: string } | null;
 	isStreaming?: boolean;
 	agentState?: string;
+	/** PERF-026: chat sospesa (processo chiuso, stato e sessione conservati in memoria). */
+	sleeping?: boolean;
+	sleepIfIdle?(now?: number): Promise<boolean>;
+	wake?(resume?: string | null): Promise<void>;
 	inferredAttention?: { question: string; suggestions: string[] } | null;
 	subagents?: Array<{ status?: string; resolvedModel?: string }>;
 	model?: { provider?: string; id?: string; name?: string } | null;

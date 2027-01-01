@@ -353,6 +353,97 @@ describe('Rilettura changed e lettura in volo (PERF-020)', () => {
 			projectStore.remoteLanes = previousRemoteLanes;
 		}
 	});
+
+	function adoptWindow(read: () => Promise<unknown>) {
+		const internals = {
+			transformCallback: () => 1,
+			invoke: (cmd: string) => {
+				if (cmd === 'git_state_snapshot' || cmd === 'git_state_refresh') return read();
+				if (cmd === 'git_state_watch') return Promise.resolve('live');
+				return Promise.resolve(1);
+			}
+		};
+		globals.window = {
+			addEventListener() {},
+			removeEventListener() {},
+			dispatchEvent() {},
+			setTimeout,
+			clearTimeout,
+			__TAURI_INTERNALS__: internals
+		};
+	}
+
+	it('dopo un riavvio la generazione piu bassa viene accettata', async () => {
+		const root = `/dev/riavvio-${Math.random().toString(36).slice(2, 6)}`;
+		const realNow = Date.now;
+		let now = 1_000_000;
+		Date.now = () => now;
+		try {
+			let reply = snapshot(root, 5, { branch: 'prima', refsFingerprint: 'refs-5' });
+			adoptWindow(() => Promise.resolve(reply));
+			await gitStateStore.load(root, { force: true });
+			assert.equal(gitStateStore.snapshotFor(root)?.generation, 5);
+
+			// L'altra macchina si e' riavviata: il contatore riparte da 1.
+			now += 5;
+			reply = snapshot(root, 1, { branch: 'dopo-riavvio', refsFingerprint: 'refs-1' });
+			await gitStateStore.load(root, { force: true });
+			assert.equal(gitStateStore.snapshotFor(root)?.generation, 1);
+			assert.equal(gitStateStore.snapshotFor(root)?.branch, 'dopo-riavvio');
+		} finally {
+			Date.now = realNow;
+		}
+	});
+
+	it('una lettura lenta non copre uno snapshot adottato nel frattempo', async () => {
+		const root = `/dev/lenta-${Math.random().toString(36).slice(2, 6)}`;
+		const realNow = Date.now;
+		let now = 1_000_000;
+		Date.now = () => now;
+		try {
+			const slow = Promise.withResolvers<GitStateSnapshot>();
+			adoptWindow(() => slow.promise);
+			const startedAt = now;
+			const pending = gitStateStore.load(root);
+			now += 5;
+			const adopted = snapshot(root, 6, { branch: 'adottato', refsFingerprint: 'refs-6' });
+			assert.equal(gitStateStore.adoptSnapshot(root, 'local', adopted, startedAt), true);
+			slow.resolve(snapshot(root, 5, { branch: 'lento', refsFingerprint: 'refs-5' }));
+			await pending;
+			assert.equal(gitStateStore.snapshotFor(root)?.generation, 6);
+			assert.equal(gitStateStore.snapshotFor(root)?.branch, 'adottato');
+		} finally {
+			Date.now = realNow;
+		}
+	});
+
+	it('adoptSnapshot ignora uno snapshot piu vecchio arrivato dopo uno nuovo', async () => {
+		const root = `/dev/vecchio-${Math.random().toString(36).slice(2, 6)}`;
+		const realNow = Date.now;
+		let now = 1_000_000;
+		Date.now = () => now;
+		try {
+			let reply = snapshot(root, 5, { branch: 'main', refsFingerprint: 'refs-5' });
+			adoptWindow(() => Promise.resolve(reply));
+			await gitStateStore.load(root, { force: true });
+			const older = snapshot(root, 4, { branch: 'vecchio', refsFingerprint: 'refs-4' });
+			assert.equal(gitStateStore.adoptSnapshot(root, 'local', older, now - 10), false);
+			assert.equal(gitStateStore.snapshotFor(root)?.generation, 5);
+			assert.equal(gitStateStore.snapshotFor(root)?.branch, 'main');
+
+			now += 5;
+			reply = snapshot(root, 6, { branch: 'nuovo', refsFingerprint: 'refs-6' });
+			await gitStateStore.load(root, { force: true });
+			assert.equal(gitStateStore.snapshotFor(root)?.generation, 6);
+			now += 5;
+			const newer = snapshot(root, 7, { branch: 'adottato', refsFingerprint: 'refs-7' });
+			assert.equal(gitStateStore.adoptSnapshot(root, 'local', newer, now), true);
+			assert.equal(gitStateStore.snapshotFor(root)?.generation, 7);
+			assert.equal(gitStateStore.snapshotFor(root)?.branch, 'adottato');
+		} finally {
+			Date.now = realNow;
+		}
+	});
 });
 
 describe('Rilascio dei percorsi e avvisi dell agente (PERF-022)', () => {

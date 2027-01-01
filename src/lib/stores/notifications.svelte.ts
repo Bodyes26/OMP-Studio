@@ -13,6 +13,7 @@ import { settingsStore } from './settings.svelte';
 import { m } from '#lib/paraglide/messages.js';
 import { IS_MAC, IS_WINDOWS } from '#lib/utils/platform.ts';
 import { linkStore } from '#lib/backend/link.svelte.ts';
+import { studioHasFocus } from '#lib/stage/bridge.ts';
 import { usedLast } from './notificationPresence.ts';
 import { projectOrder } from './projectOrder.svelte';
 import { copyNeedsAttention, groupAgentState, notificationGroupKey } from './projectActivity.ts';
@@ -191,7 +192,7 @@ class NotificationManager {
 		}
 
 		// Transizione a 'attention': conta la copia in primo piano della tessera.
-		const isAppFocused = typeof document !== 'undefined' && document.hasFocus();
+		const isAppFocused = studioHasFocus();
 		const isViewingGroup = group.some((project) => project.id === projectStore.activeId);
 
 		if (isAppFocused && isViewingGroup) {
@@ -244,7 +245,7 @@ class NotificationManager {
 	 * l'aggregazione dei risultati non letti e rischedula gli effetti senza fine.
 	 */
 	checkFocusAcknowledgement() {
-		const isAppFocused = typeof document !== 'undefined' && document.hasFocus();
+		const isAppFocused = studioHasFocus();
 		if (!isAppFocused) return;
 
 		const activeId = projectStore.activeId;
@@ -431,7 +432,7 @@ class NotificationManager {
 	}
 
 	private isAppFocused(): boolean {
-		return typeof document !== 'undefined' && document.hasFocus();
+		return studioHasFocus();
 	}
 
 	private async sendProjectNotification(

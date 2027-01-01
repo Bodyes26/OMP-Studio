@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use tauri::{Emitter, Manager};
 use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponse, InvokeResponseBody, Request, Response};
 use config::{Address, Config, Peer};
-use protocol::{Hello, HeadsAnnounce, Operation, Reply, ALPN, CAPABILITY_GIT_STATE, CAPABILITY_GIT_STATE_BEAT, PROTOCOL, MAX_BODY, read_body, read_json, send_json};
+use protocol::{Hello, HeadsAnnounce, Operation, Reply, ALPN, CAPABILITY_GIT_STATE, CAPABILITY_GIT_STATE_BEAT, CAPABILITY_GIT_PANEL, CAPABILITY_STATE_DELTA, PROTOCOL, MAX_BODY, read_body, read_json, send_json};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -397,6 +397,29 @@ fn subscriber_wants_git_events(capabilities: &[String], version: &str) -> bool {
         && versions_compatible(version, VERSION)
 }
 
+/// L'host manda lo stato desktop per differenze a questa connessione
+/// (PERF-029)? Serve la capacita' negoziata, una versione compatibile e
+/// nessun ritorno al percorso vecchio: a una macchina vecchia o con
+/// `Legacy::LinkDelta` resta lo snapshot intero (R-MI-10).
+fn subscriber_wants_delta(capabilities: &[String], version: &str, legacy: bool) -> bool {
+    !legacy
+        && versions_compatible(version, VERSION)
+        && capabilities.iter().any(|capability| capability == CAPABILITY_STATE_DELTA)
+}
+
+/// Capacita' annunciate all'hello (PF-L1, PERF-029). Separate dal `Runtime`
+/// per provare gli interruttori legacy senza avviare il collegamento.
+fn hello_capabilities(legacy_push: bool, legacy_delta: bool) -> Vec<String> {
+    // D-P5: con `linkPush` acceso non si annuncia nulla di nuovo, ne' in
+    // uscita ne' in entrata (R-MI-10).
+    if legacy_push { return vec!["lane-visibility/1".to_owned()]; }
+    let mut capabilities = vec![CAPABILITY_GIT_STATE.to_owned(), CAPABILITY_GIT_STATE_BEAT.to_owned()];
+    if !legacy_delta { capabilities.push(CAPABILITY_STATE_DELTA.to_owned()); }
+    capabilities.push(CAPABILITY_GIT_PANEL.to_owned());
+    capabilities.push("lane-visibility/1".to_owned());
+    capabilities
+}
+
 /// Impronte annunciate da un peer (PF-L3): aggiorna lo specchio per macchina e
 /// restituisce le radici la cui impronta e' cambiata. Separata dal `Runtime`
 /// per provare «annuncio perso -> una sola rilettura» senza rete.
@@ -618,7 +641,7 @@ struct Runtime {
     /// piano (R-MI-90).
     heartbeats: Mutex<HashMap<String, Instant>>,
     actions: Mutex<HashMap<String, host::PendingAction>>,
-    snapshot: tokio::sync::watch::Sender<Option<Arc<String>>>,
+    snapshot: tokio::sync::watch::Sender<Option<Arc<host::PublishedState>>>,
     events: tokio::sync::broadcast::Sender<Arc<host::HostEvent>>,
     peer_states: Mutex<HashMap<String, Arc<String>>>,
     /// Ultima impronta delle cime annunciata da ogni peer per radice
@@ -1168,11 +1191,10 @@ impl Runtime {
             // percorso vecchio non si deve vedere nessun traffico nuovo, ne'
             // in uscita ne' in entrata. Senza annunci non c'e' battito con le
             // impronte, quindi niente `git-state-beat/1` (RV11-03).
-            capabilities: if crate::perf_flags::legacy(crate::perf_flags::Legacy::LinkPush) {
-                vec!["lane-visibility/1".to_owned()]
-            } else {
-                vec![CAPABILITY_GIT_STATE.to_owned(), CAPABILITY_GIT_STATE_BEAT.to_owned(), "lane-visibility/1".to_owned()]
-            } })
+            capabilities: hello_capabilities(
+                crate::perf_flags::legacy(crate::perf_flags::Legacy::LinkPush),
+                crate::perf_flags::legacy(crate::perf_flags::Legacy::LinkDelta),
+            ) })
     }
 
     fn authorize_hello(&self, connection: &Connection, hello: &Hello, generation: u64, initiated_pairing: bool) -> Result<(), String> {
@@ -1798,7 +1820,7 @@ impl Runtime {
         let Some(snapshot) = self.snapshot.borrow().clone() else {
             return Err("Host window has not published its projects yet".into());
         };
-        let parsed: Value = serde_json::from_str(&snapshot).map_err(|error| error.to_string())?;
+        let parsed: Value = serde_json::from_str(snapshot.full.as_str()).map_err(|error| error.to_string())?;
         let known = parsed.get("projects").and_then(Value::as_array).is_some_and(|projects| {
             projects.iter().any(|project| project.get("id").and_then(Value::as_str) == Some(id))
         });
@@ -1834,7 +1856,7 @@ impl Runtime {
         if action == "rpc_send" && !audit::rpc_send_is_action(args) { return; }
         let Some(machine_name) = self.config.lock().peers.get(machine).map(|peer| peer.name.clone()) else { return };
         let snapshot = self.snapshot.borrow().clone()
-            .and_then(|snapshot| serde_json::from_str::<Value>(&snapshot).ok());
+            .and_then(|snapshot| serde_json::from_str::<Value>(snapshot.full.as_str()).ok());
         let (project_id, project_name) = audit::resolve_project(snapshot.as_ref(), args);
         audit::record(&self.app, audit::Entry {
             at: epoch_ms(), machine_id: machine.to_owned(), machine_name, action: action.to_owned(), project_id, project_name,
@@ -2017,7 +2039,7 @@ impl Runtime {
                             };
                             let result = match tokio::time::timeout(exec_timeout, handler(self.app.clone(), args)).await {
                                 Ok(result) => result,
-                                Err(_) => Err(deadline_error(short_deadline).to_string()),
+                                Err(_) => Err(Value::String(deadline_error(short_deadline).to_string())),
                             };
                             InvokeResponse::from(result)
                         }
@@ -2262,9 +2284,7 @@ async fn dispatch(app: &tauri::AppHandle, command: String, body: InvokeBody, hea
     // comando (che e' l'attesa di `rx`): una lettura lenta dell'host e una
     // consegna lenta alla finestra sono due problemi diversi.
     let phase = Instant::now();
-    let window = app.get_webview_window("main").ok_or("Host Studio window is unavailable")?;
-    let webview: &tauri::Webview = window.as_ref();
-    let webview = webview.clone();
+    let webview = crate::main_window::webview(app).ok_or("Host Studio window is unavailable")?;
     let url = webview.url().map_err(|error| error.to_string())?;
     let mut request_headers = tauri::http::HeaderMap::new();
     for (name, value) in headers {
@@ -3625,6 +3645,23 @@ mod tests {
             let _ = announced_changes(&mut bounded, "pc", &heads, u32::MAX);
         }
         assert!(bounded.entries.len() <= MAX_ANNOUNCE_ROTATION as usize + 1);
+    }
+
+    /// PERF-029: il delta dello stato desktop si annuncia nell'hello e vale
+    /// solo fra pari compatibili; un peer vecchio o `Legacy::LinkDelta`
+    /// restano sullo stato intero.
+    #[test]
+    fn state_delta_is_negotiated_and_legacy_or_old_peers_keep_full_snapshots() {
+        assert_eq!(CAPABILITY_STATE_DELTA, "state-delta/1");
+        assert!(hello_capabilities(false, false).iter().any(|capability| capability == CAPABILITY_STATE_DELTA));
+        assert!(!hello_capabilities(false, true).iter().any(|capability| capability == CAPABILITY_STATE_DELTA));
+        assert!(!hello_capabilities(true, false).iter().any(|capability| capability == CAPABILITY_STATE_DELTA));
+        let capable = vec![CAPABILITY_STATE_DELTA.to_string()];
+        assert!(!subscriber_wants_delta(&[], VERSION, false), "peer vecchio: stato intero");
+        assert!(subscriber_wants_delta(&capable, VERSION, false));
+        assert!(!subscriber_wants_delta(&capable, "0.0.1", false), "versione incompatibile: snapshot ridotto");
+        assert!(!subscriber_wants_delta(&capable, VERSION, true), "interruttore legacy: stato intero");
+        assert!(!subscriber_wants_delta(&["altra/1".to_string()], VERSION, false));
     }
 
     /// L'host non manda `git://state` a una macchina che non ha negoziato gli

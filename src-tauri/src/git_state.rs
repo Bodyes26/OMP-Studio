@@ -666,6 +666,14 @@ fn read_snapshot(root: &Path, generation: u64) -> Result<GitStateSnapshot, Strin
         ));
     }
 
+    // PERF-028: la lettura in processo copre branch, stato, ignorati, diff e
+    // commit con una sola passeggiata; se il repository usa meccanismi che
+    // lasciamo alla CLI (sottomoduli, autocrlf, ...) si segue il percorso qui
+    // sotto, comando per comando.
+    if let Some(facts) = crate::git_read::snapshot_facts(root) {
+        return Ok(snapshot_from_facts(root, &root_text, generation, facts));
+    }
+
     // Letture indipendenti fra loro, lanciate insieme (PERF-020): in fila
     // costavano la somma dei processi, cosi' costano il piu' lento.
     // Lo stato v2 porta branch, upstream, ahead/behind, HEAD e modifiche;
@@ -766,6 +774,108 @@ fn read_snapshot(root: &Path, generation: u64) -> Result<GitStateSnapshot, Strin
     }
     snapshot.ignored = ignored.as_deref().map(crate::projects::parse_ignored).unwrap_or_default();
 
+    finish_snapshot(&mut snapshot, root);
+    Ok(snapshot)
+}
+
+/// Costruisce lo snapshot dalle letture in processo (PERF-028). Ogni
+/// sotto-lettura che gix non sa replicare identica ripiega sul proprio
+/// comando CLI: mai un valore diverso da quello di prima.
+fn snapshot_from_facts(
+    root: &Path,
+    root_text: &str,
+    generation: u64,
+    facts: crate::git_read::SnapshotFacts,
+) -> GitStateSnapshot {
+    let root_is_work_tree = is_work_tree_root(root);
+    let mut snapshot = GitStateSnapshot {
+        root: root_text.to_string(),
+        generation,
+        is_git: true,
+        branch: facts.branch,
+        upstream: facts.upstream,
+        upstream_gone: facts.upstream_gone,
+        ahead: facts.ahead,
+        behind: facts.behind,
+        incoming_commits: Vec::new(),
+        outgoing_commits: Vec::new(),
+        has_uncommitted: facts.has_uncommitted,
+        repo_slug: None,
+        root_commit: None,
+        head_commit: facts.head_commit,
+        changed_files: facts.changed_files,
+        heads: Vec::new(),
+        heads_fingerprint: None,
+        refs_fingerprint: None,
+        diff_stats: GitDiffStats { is_repo: true, ..GitDiffStats::default() },
+        statuses: facts.statuses,
+        ignored: facts.ignored,
+        numstat: HashMap::new(),
+    };
+
+    // Commit in arrivo e in partenza: solo quando ce ne sono, come oggi.
+    if snapshot.upstream.is_some() {
+        let format_arg = "--pretty=format:%H\u{1f}%h\u{1f}%s\u{1f}%an\u{1f}%ar";
+        if snapshot.behind > 0 {
+            match facts.incoming {
+                Some(list) => snapshot.incoming_commits = list,
+                None => {
+                    if let Some(raw) =
+                        crate::projects::run_git(root_text, &["log", format_arg, "HEAD..@{u}", "-n", "10"])
+                    {
+                        snapshot.incoming_commits =
+                            crate::github::sync::parse_commit_log(&String::from_utf8_lossy(&raw));
+                    }
+                }
+            }
+        }
+        if snapshot.ahead > 0 {
+            match facts.outgoing {
+                Some(list) => snapshot.outgoing_commits = list,
+                None => {
+                    if let Some(raw) =
+                        crate::projects::run_git(root_text, &["log", format_arg, "@{u}..HEAD", "-n", "10"])
+                    {
+                        snapshot.outgoing_commits =
+                            crate::github::sync::parse_commit_log(&String::from_utf8_lossy(&raw));
+                    }
+                }
+            }
+        }
+    }
+
+    // Differenze rispetto a HEAD: alla radice dell'albero i non tracciati
+    // vengono da `status -u`; da una sottocartella da `ls-files`, che resta
+    // dentro la cartella. Se gix non sa dare il diff identico si lancia solo
+    // `diff HEAD`, non anche gli altri comandi.
+    let untracked_list = if root_is_work_tree { facts.untracked_repo } else { facts.untracked_cwd };
+    let untracked = crate::projects::nul_separated(&untracked_list);
+    match facts.diff {
+        Some(diff) => {
+            snapshot.diff_stats = diff.stats;
+            snapshot.numstat = diff.numstat;
+        }
+        None => match crate::projects::run_git(root_text, &["diff", "HEAD", "--numstat", "-M"]) {
+            Some(raw) => {
+                snapshot.diff_stats = crate::projects::parse_git_diff_stats(&raw);
+                snapshot.numstat = crate::projects::parse_numstat_map(&raw);
+            }
+            None => {
+                // `diff HEAD` fallisce su un repository senza commit: e' comunque
+                // un repository, come diceva `rev-parse --is-inside-work-tree`.
+                let inside = crate::git_read::is_inside_work_tree(root).unwrap_or(true);
+                snapshot.diff_stats = GitDiffStats { is_repo: inside, ..GitDiffStats::default() };
+            }
+        },
+    }
+    crate::projects::add_untracked_diff_stats(&mut snapshot.diff_stats, root_text, &untracked);
+
+    finish_snapshot(&mut snapshot, root);
+    snapshot
+}
+
+/// Coda comune dello snapshot: cime dei branch, impronte e identita'.
+fn finish_snapshot(snapshot: &mut GitStateSnapshot, root: &Path) {
     let heads = local_heads(root).unwrap_or_default();
     let mut fingerprint_text = String::new();
     for (name, commit) in &heads {
@@ -790,8 +900,6 @@ fn read_snapshot(root: &Path, generation: u64) -> Result<GitStateSnapshot, Strin
     snapshot.repo_slug = repo_slug;
     snapshot.root_commit = root_commit;
     snapshot.refs_fingerprint = paths.as_ref().and_then(refs_fingerprint_with);
-
-    Ok(snapshot)
 }
 
 /// Invalida lo stato dopo una scrittura Git (fetch, pull, push, commit,
@@ -1871,6 +1979,437 @@ mod tests {
         let _ = std::fs::remove_dir_all(&empty);
     }
 
+    fn write_bytes(root: &Path, rel: &str, bytes: &[u8]) {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn commit_at(root: &Path, date: &str, message: &str) {
+        let mut cmd = Command::new("git");
+        cmd.current_dir(root)
+            .args(["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-q", "-m", message])
+            .env("GIT_AUTHOR_DATE", date)
+            .env("GIT_COMMITTER_DATE", date);
+        crate::git_env::sanitize(&mut cmd);
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "commit '{message}': {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn assert_commit_summaries(
+        actual: &[crate::github::sync::CommitSummary],
+        expected: &[crate::github::sync::CommitSummary],
+    ) {
+        assert_eq!(actual.len(), expected.len(), "numero di commit");
+        for (got, want) in actual.iter().zip(expected) {
+            assert_eq!(
+                (&got.hash, &got.short_hash, &got.subject, &got.author, &got.date),
+                (&want.hash, &want.short_hash, &want.subject, &want.author, &want.date),
+            );
+        }
+    }
+
+    /// PERF-028: ogni campo dello snapshot deve coincidere con quello che
+    /// danno i comandi CLI di prima; per i casi comuni la lettura in processo
+    /// non deve lanciare nessun processo `git`.
+    fn assert_snapshot_matches_cli(root: &Path, zero_spawns: bool) -> GitStateSnapshot {
+        let root_text = root.to_string_lossy().to_string();
+        // Riferimenti CLI, calcolati prima della misura dei processi.
+        let raw_v2 = crate::projects::run_git(&root_text, &["status", "--porcelain=v2", "--branch", "-z"])
+            .unwrap_or_default();
+        let cli_v2 = parse_status_v2(&raw_v2);
+        let raw_v1 = crate::projects::run_git(&root_text, &["status", "--porcelain", "-u", "-z"]).unwrap_or_default();
+        let cli_statuses = crate::projects::parse_status_v1_map(&raw_v1);
+        let raw_ignored =
+            crate::projects::run_git(&root_text, crate::projects::IGNORED_ARGS).unwrap_or_default();
+        let cli_ignored = crate::projects::parse_ignored(&raw_ignored);
+        let raw_diff = crate::projects::run_git(&root_text, &["diff", "HEAD", "--numstat", "-M"]);
+        let cli_numstat = raw_diff
+            .as_deref()
+            .map(crate::projects::parse_numstat_map)
+            .unwrap_or_default();
+        let mut cli_diff = match raw_diff.as_deref() {
+            Some(raw) => crate::projects::parse_git_diff_stats(raw),
+            None => {
+                let inside = crate::projects::run_git(&root_text, &["rev-parse", "--is-inside-work-tree"])
+                    .is_some_and(|out| out.trim_ascii() == b"true");
+                if !inside {
+                    GitDiffStats::default()
+                } else {
+                    GitDiffStats { is_repo: true, ..GitDiffStats::default() }
+                }
+            }
+        };
+        if raw_diff.is_some() || cli_diff.is_repo {
+            if let Some(raw) = crate::projects::run_git(
+                &root_text,
+                &["ls-files", "--others", "--exclude-standard", "-z"],
+            ) {
+                crate::projects::add_untracked_diff_stats(&mut cli_diff, &root_text, &raw);
+            }
+        }
+        let format_arg = "--pretty=format:%H\u{1f}%h\u{1f}%s\u{1f}%an\u{1f}%ar";
+        let cli_incoming = if cli_v2.upstream.is_some() && cli_v2.behind > 0 {
+            crate::projects::run_git(&root_text, &["log", format_arg, "HEAD..@{u}", "-n", "10"])
+                .map(|raw| crate::github::sync::parse_commit_log(&String::from_utf8_lossy(&raw)))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let cli_outgoing = if cli_v2.upstream.is_some() && cli_v2.ahead > 0 {
+            crate::projects::run_git(&root_text, &["log", format_arg, "@{u}..HEAD", "-n", "10"])
+                .map(|raw| crate::github::sync::parse_commit_log(&String::from_utf8_lossy(&raw)))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        // L'identita' del repository ha una cache sua, di dieci minuti, e senza
+        // commit passa da `rev-list`: non fa parte della lettura di stato.
+        let _ = identity(root);
+        let baseline = spawn_count();
+        let snapshot = snapshot_blocking(root, true).unwrap();
+        if zero_spawns {
+            assert_eq!(spawn_count(), baseline, "lettura in processo senza processi git");
+        }
+        assert!(snapshot.is_git);
+        assert_eq!(snapshot.branch, cli_v2.branch);
+        assert_eq!(snapshot.upstream, cli_v2.upstream);
+        assert_eq!(snapshot.upstream_gone, cli_v2.upstream_gone);
+        assert_eq!((snapshot.ahead, snapshot.behind), (cli_v2.ahead, cli_v2.behind));
+        assert_eq!(snapshot.head_commit, cli_v2.head_commit);
+        assert_eq!(snapshot.has_uncommitted, cli_v2.has_uncommitted);
+        assert_eq!(snapshot.changed_files, cli_v2.changed_files);
+        assert_commit_summaries(&snapshot.incoming_commits, &cli_incoming);
+        assert_commit_summaries(&snapshot.outgoing_commits, &cli_outgoing);
+        assert_eq!(snapshot.statuses, cli_statuses);
+        assert_eq!(snapshot.ignored, cli_ignored);
+        assert_eq!(snapshot.diff_stats, cli_diff);
+        assert_eq!(snapshot.numstat.len(), cli_numstat.len());
+        for (path, expected) in cli_numstat {
+            let actual = snapshot.numstat.get(&path).unwrap_or_else(|| panic!("numstat mancante: {path}"));
+            assert_eq!(
+                (actual.insertions, actual.deletions),
+                (expected.insertions, expected.deletions),
+                "numstat {path}"
+            );
+        }
+        snapshot
+    }
+
+    /// PERF-028: stato, diff e file ignorati coincidono con la CLI su tutti i
+    /// casi comuni, senza lanciare processi.
+    #[test]
+    fn gix_e_cli_coincidono_su_stato_diff_e_ignorati() {
+        // Pulito.
+        let clean = temp("perf-028-clean");
+        init(&clean);
+        assert_snapshot_matches_cli(&clean, true);
+        let _ = std::fs::remove_dir_all(&clean);
+
+        // Modificato in parte in stage e in parte no.
+        let modified = temp("perf-028-modified");
+        init(&modified);
+        write_bytes(&modified, "a.txt", b"uno\ndue\n");
+        git(&modified, &["add", "a.txt"]);
+        write_bytes(&modified, "a.txt", b"uno\ndue\ntre\n");
+        assert_snapshot_matches_cli(&modified, true);
+        let _ = std::fs::remove_dir_all(&modified);
+
+        // Aggiunto in stage.
+        let added = temp("perf-028-added");
+        init(&added);
+        write_bytes(&added, "nuovo.txt", b"nuovo\n");
+        git(&added, &["add", "nuovo.txt"]);
+        assert_snapshot_matches_cli(&added, true);
+        let _ = std::fs::remove_dir_all(&added);
+
+        // Cancellato.
+        let deleted = temp("perf-028-deleted");
+        init(&deleted);
+        std::fs::remove_file(deleted.join("a.txt")).unwrap();
+        assert_snapshot_matches_cli(&deleted, true);
+        let _ = std::fs::remove_dir_all(&deleted);
+
+        // Rinomina in stage con modifica.
+        let renamed = temp("perf-028-rename");
+        init(&renamed);
+        git(&renamed, &["mv", "a.txt", "rinominato.txt"]);
+        write_bytes(&renamed, "rinominato.txt", b"uno\ndue\n");
+        assert_snapshot_matches_cli(&renamed, true);
+        let _ = std::fs::remove_dir_all(&renamed);
+
+        // Cartelle non tracciate annidate con spazi e accenti.
+        let untracked = temp("perf-028-untracked");
+        init(&untracked);
+        write_bytes(&untracked, "nuova cartella/sotto è/con spazio è.txt", b"x\n");
+        write_bytes(&untracked, "nuova cartella/altro.txt", b"y\n");
+        write_bytes(&untracked, "nuovo.txt", b"z\n");
+        assert_snapshot_matches_cli(&untracked, true);
+        let _ = std::fs::remove_dir_all(&untracked);
+
+        // Cartella ignorata e file ignorato.
+        let ignored = temp("perf-028-ignored");
+        init(&ignored);
+        write_bytes(&ignored, ".gitignore", b"ignorata/\n*.log\n");
+        write_bytes(&ignored, "ignorata/a/b.txt", b"i\n");
+        write_bytes(&ignored, "x.log", b"l\n");
+        assert_snapshot_matches_cli(&ignored, true);
+        let _ = std::fs::remove_dir_all(&ignored);
+
+        // File binario modificato.
+        let binary = temp("perf-028-binary");
+        init(&binary);
+        write_bytes(&binary, "bin.dat", b"\x00\x01\x02");
+        git(&binary, &["add", "bin.dat"]);
+        git(
+            &binary,
+            &["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-q", "-m", "bin"],
+        );
+        write_bytes(&binary, "bin.dat", b"\x00\x01\x03\x04");
+        assert_snapshot_matches_cli(&binary, true);
+        let _ = std::fs::remove_dir_all(&binary);
+    }
+
+    /// PERF-028: branch, upstream, commit in arrivo/partenza, worktree
+    /// collegato, sottocartella, conflitto e repository senza commit
+    /// coincidono con la CLI, senza processi.
+    #[test]
+    fn gix_e_cli_coincidono_su_branch_commit_worktree_e_conflitti() {
+        // HEAD staccato.
+        let detached = temp("perf-028-detached");
+        init(&detached);
+        git(&detached, &["checkout", "-q", "--detach", "HEAD"]);
+        write_bytes(&detached, "a.txt", b"uno\ndue\n");
+        assert_snapshot_matches_cli(&detached, true);
+        let _ = std::fs::remove_dir_all(&detached);
+
+        // Nessun commit.
+        let unborn = temp("perf-028-unborn");
+        git(&unborn, &["init", "-q", "--initial-branch=main"]);
+        write_bytes(&unborn, "nuovo.txt", b"nuovo\n");
+        git(&unborn, &["add", "nuovo.txt"]);
+        write_bytes(&unborn, "non.txt", b"non\n");
+        assert_snapshot_matches_cli(&unborn, true);
+        let _ = std::fs::remove_dir_all(&unborn);
+
+        // Upstream avanti e indietro, con date fisse per il testo relativo.
+        let upstream = temp("perf-028-upstream");
+        init(&upstream);
+        git(&upstream, &["checkout", "-q", "-b", "remoto"]);
+        write_bytes(&upstream, "r.txt", b"remoto\n");
+        git(&upstream, &["add", "r.txt"]);
+        commit_at(&upstream, "2020-01-02T12:00:00Z", "commit remoto");
+        let remote_commit = git(&upstream, &["rev-parse", "HEAD"]);
+        git(&upstream, &["checkout", "-q", "main"]);
+        write_bytes(&upstream, "l.txt", b"locale\n");
+        git(&upstream, &["add", "l.txt"]);
+        commit_at(&upstream, "2020-06-02T12:00:00Z", "commit locale");
+        git(&upstream, &["remote", "add", "origin", "https://example.invalid/repo.git"]);
+        git(&upstream, &["config", "branch.main.remote", "origin"]);
+        git(&upstream, &["config", "branch.main.merge", "refs/heads/main"]);
+        git(&upstream, &["update-ref", "refs/remotes/origin/main", &remote_commit]);
+        git(&upstream, &["branch", "-q", "-D", "remoto"]);
+        assert_snapshot_matches_cli(&upstream, true);
+        let _ = std::fs::remove_dir_all(&upstream);
+
+        // Upstream configurato ma rif remoto assente.
+        let gone = temp("perf-028-gone");
+        init(&gone);
+        git(&gone, &["remote", "add", "origin", "https://example.invalid/repo.git"]);
+        git(&gone, &["config", "branch.main.remote", "origin"]);
+        git(&gone, &["config", "branch.main.merge", "refs/heads/main"]);
+        assert_snapshot_matches_cli(&gone, true);
+        let _ = std::fs::remove_dir_all(&gone);
+
+        // Worktree collegato con una modifica locale.
+        let worktree = temp("perf-028-worktree");
+        init(&worktree);
+        let lane = std::env::temp_dir().join(format!("git-state-perf-028-lane-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&lane);
+        git(&worktree, &["worktree", "add", "-q", lane.to_str().unwrap(), "-b", "lane"]);
+        write_bytes(&lane, "a.txt", b"uno\nlane\n");
+        assert_snapshot_matches_cli(&lane, true);
+        let _ = std::fs::remove_dir_all(&worktree);
+        let _ = std::fs::remove_dir_all(&lane);
+
+        // Cartella del progetto dentro una sottocartella del repository.
+        let subroot = temp("perf-028-subroot");
+        init(&subroot);
+        write_bytes(&subroot, "sub/c.txt", b"c\n");
+        write_bytes(&subroot, "sub/.gitignore", b"ign/\n");
+        git(&subroot, &["add", "sub/c.txt", "sub/.gitignore"]);
+        git(
+            &subroot,
+            &["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-q", "-m", "sub"],
+        );
+        write_bytes(&subroot, "sub/c.txt", b"c\nmod\n");
+        write_bytes(&subroot, "sub/u.txt", b"u\n");
+        write_bytes(&subroot, "sub/ign/i.txt", b"i\n");
+        assert_snapshot_matches_cli(&subroot.join("sub"), true);
+        let _ = std::fs::remove_dir_all(&subroot);
+
+        // Merge in conflitto.
+        let conflict = temp("perf-028-conflict");
+        init(&conflict);
+        git(&conflict, &["checkout", "-q", "-b", "ramo"]);
+        write_bytes(&conflict, "a.txt", b"ramo\n");
+        git(&conflict, &["add", "a.txt"]);
+        git(
+            &conflict,
+            &["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-q", "-m", "ramo"],
+        );
+        git(&conflict, &["checkout", "-q", "main"]);
+        write_bytes(&conflict, "a.txt", b"principale\n");
+        git(&conflict, &["add", "a.txt"]);
+        git(
+            &conflict,
+            &["-c", "user.name=Prova", "-c", "user.email=prova@example.com", "commit", "-q", "-m", "principale"],
+        );
+        merge_conflict(&conflict, "ramo");
+        assert_snapshot_matches_cli(&conflict, true);
+        let _ = std::fs::remove_dir_all(&conflict);
+    }
+
+    /// PERF-028: con `core.autocrlf` la lettura resta in processo; un file
+    /// CRLF su disco con blob LF e nessuna modifica e' pulito, e una modifica
+    /// CRLF da gli stessi conteggi della CLI.
+    #[test]
+    fn con_autocrlf_la_lettura_resta_in_processo() {
+        let root = temp("perf-028-autocrlf");
+        git(&root, &["init", "-q", "--initial-branch=main"]);
+        git(&root, &["config", "core.autocrlf", "true"]);
+        write_bytes(&root, "a.txt", b"uno\r\ndue\r\n");
+        git(&root, &["add", "a.txt"]);
+        commit_at(&root, "2025-01-01T12:00:00Z", "base");
+        let clean = assert_snapshot_matches_cli(&root, true);
+        assert!(clean.statuses.is_empty(), "CRLF con blob LF e' pulito: {:?}", clean.statuses);
+        assert!(clean.numstat.is_empty());
+
+        write_bytes(&root, "a.txt", b"uno\r\ndue\r\ntre\r\n");
+        assert_snapshot_matches_cli(&root, true);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// PERF-028: profilo predefinito di Git for Windows (`autocrlf`,
+    /// `symlinks=false`, `filemode=false`, `ignorecase`, `fscache`,
+    /// `longpaths`) con CRLF, accenti, rinomina, non tracciati, ignorata e
+    /// upstream avanti/indietro: uguaglianza campo per campo e zero processi.
+    #[test]
+    fn profilo_windows_coincide_con_la_cli_senza_processi() {
+        let root = temp("perf-028-windows");
+        git(&root, &["init", "-q", "--initial-branch=main"]);
+        for (key, value) in [
+            ("core.autocrlf", "true"),
+            ("core.symlinks", "false"),
+            ("core.filemode", "false"),
+            ("core.ignorecase", "true"),
+            ("core.fscache", "true"),
+            ("core.longpaths", "true"),
+        ] {
+            git(&root, &["config", key, value]);
+        }
+        write_bytes(&root, "pagina è.txt", b"uno\r\ndue\r\n");
+        write_bytes(&root, "altro è.txt", b"alfa\r\nbeta\r\n");
+        write_bytes(&root, "vecchio.txt", b"base\n");
+        write_bytes(&root, ".gitignore", b"ignorata/\n");
+        git(&root, &["add", "."]);
+        commit_at(&root, "2025-01-01T12:00:00Z", "base");
+
+        // Commit remoto e locale con date fisse: upstream avanti e indietro.
+        git(&root, &["checkout", "-q", "-b", "remoto"]);
+        write_bytes(&root, "remoto.txt", b"r\n");
+        git(&root, &["add", "remoto.txt"]);
+        commit_at(&root, "2025-01-02T12:00:00Z", "remoto");
+        let remote_commit = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["checkout", "-q", "main"]);
+        write_bytes(&root, "locale.txt", b"l\n");
+        git(&root, &["add", "locale.txt"]);
+        commit_at(&root, "2025-03-02T12:00:00Z", "locale");
+        git(&root, &["remote", "add", "origin", "https://example.invalid/repo.git"]);
+        git(&root, &["config", "branch.main.remote", "origin"]);
+        git(&root, &["config", "branch.main.merge", "refs/heads/main"]);
+        git(&root, &["update-ref", "refs/remotes/origin/main", &remote_commit]);
+        git(&root, &["branch", "-q", "-D", "remoto"]);
+
+        // Modifiche: rinomina in stage con accento, CRLF modificato,
+        // cartella annidata non tracciata e cartella ignorata.
+        git(&root, &["mv", "vecchio.txt", "nuovo è.txt"]);
+        write_bytes(&root, "altro è.txt", b"alfa\r\nbeta\r\ngamma\r\n");
+        write_bytes(&root, "cartella/sub/non tracciato.txt", b"x\n");
+        write_bytes(&root, "ignorata/i.txt", b"i\n");
+
+        let snapshot = assert_snapshot_matches_cli(&root, true);
+        assert_eq!(snapshot.statuses.get("nuovo è.txt").map(String::as_str), Some("R"));
+        assert_eq!(snapshot.statuses.get("altro è.txt").map(String::as_str), Some("M"));
+        assert!(!snapshot.statuses.contains_key("pagina è.txt"), "CRLF invariato resta pulito");
+        assert!(snapshot.ignored.iter().any(|path| path == "ignorata"));
+        assert_eq!(snapshot.upstream.as_deref(), Some("origin/main"));
+        assert_eq!((snapshot.ahead, snapshot.behind), (1, 1));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Una cartella con solo file ignorati: git elenca anche il contenuto, gix
+    /// la riassume. L'albero deve ricevere lo stesso elenco da entrambi.
+    #[test]
+    fn cartelle_con_soli_file_ignorati_coincidono_con_la_cli() {
+        let root = temp("perf-028-ignorati");
+        init(&root);
+        write_bytes(&root, ".gitignore", b"*.log\n/gen/schemas\nbuild/\n");
+        for path in [
+            "x/1.log", "x/2.log", "a/b/c/z.log", "misti/1.log", "misti/n.txt",
+            "gen/schemas/sub/f", "gen2/build/o/f", "tra/solo/q.log",
+        ] {
+            write_bytes(&root, path, b"1\n");
+        }
+        write_bytes(&root, "tra/tracciato.txt", b"1\n");
+        git(&root, &["add", "tra/tracciato.txt", ".gitignore"]);
+        let snapshot = assert_snapshot_matches_cli(&root, true);
+        assert_eq!(snapshot.ignored, ["a", "gen", "gen2", "misti/1.log", "tra/solo", "x"]);
+        // Dalla cartella tutta ignorata risponde la CLI, con gli stessi dati.
+        assert_snapshot_matches_cli(&root.join("x"), false);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Misura su un repository vero (questo), da lanciare a mano o nel cloud:
+    /// PERF-028 esiste per Windows, dove ogni avvio di `git.exe` viene
+    /// ispezionato, e il guadagno si vede solo li'. I tempi valgono con le
+    /// ottimizzazioni (`CARGO_PROFILE_DEV_OPT_LEVEL=2`): senza, gix e' circa
+    /// dieci volte piu' lento.
+    #[test]
+    #[ignore = "misura: cargo test tempi_delle_letture -- --ignored --nocapture"]
+    fn tempi_delle_letture_su_questo_repository() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let root_text = root.to_string_lossy().to_string();
+        assert_snapshot_matches_cli(root, true);
+        let median = |mut samples: Vec<Duration>| {
+            samples.sort();
+            samples[samples.len() / 2]
+        };
+        let mut in_process = Vec::new();
+        let mut cli = Vec::new();
+        for _ in 0..7 {
+            let start = Instant::now();
+            let facts = crate::git_read::snapshot_facts(root).expect("lettura in processo");
+            in_process.push(start.elapsed());
+            drop(facts);
+            let start = Instant::now();
+            run_git_together(
+                &root_text,
+                [
+                    Some(&["status", "--porcelain=v2", "--branch", "-z"][..]),
+                    Some(&["status", "--porcelain", "-u", "-z"][..]),
+                    Some(&["diff", "HEAD", "--numstat", "-M"][..]),
+                    Some(crate::projects::IGNORED_ARGS),
+                ],
+            );
+            cli.push(start.elapsed());
+        }
+        println!("PERF-028 in processo {:?}, quattro processi git insieme {:?}", median(in_process), median(cli));
+    }
+
     /// PF-Q1: l'identita' si aggiorna quando cambia origin o arriva un primo
     /// commit, e nei worktree (dove `.git` e' un file) non resta vuota.
     #[test]
@@ -2030,7 +2569,7 @@ mod tests {
             "il file nuovo compare senza riavvii"
         );
         let after_change = spawn_count();
-        assert!(after_change > baseline, "un cambiamento vero si rilegge");
+        assert_eq!(after_change, baseline, "un cambiamento vero si rilegge in processo (PERF-028)");
         for _ in 0..60 {
             let _ = snapshot_blocking(&root, false).unwrap();
         }

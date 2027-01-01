@@ -407,6 +407,9 @@ export class LaneOrchestrator {
 			// macchina il ramo sembrerebbe fermo mentre l'agente lavora.
 			if (hosted && !session?.isAttached) return hosted.agentState;
 			if (!session) return 'unknown';
+			// Una chat sospesa (PERF-026) non ha processo vivo: per la corsia e'
+			// ferma, non in errore ne' con un esito da leggere.
+			if (session.sleeping) return 'idle';
 			// Il run vivo (fra un giro di tool e l'altro `isStreaming` e' spento)
 			// e il prompt appena ammesso contano come lavoro: senza, la coda
 			// vedeva `Principale` libera nelle pause del run.
@@ -539,7 +542,7 @@ export class LaneOrchestrator {
 				status: lane.status,
 				busy: reserved || (mode === 'manual' ? this.laneHasActiveWork(project, lane.laneId) : this.laneBusy(project, lane)),
 				blockedBy: reserved ? null : this.laneBlockedBy(project, lane.laneId),
-				liveProcess: Boolean(session?.sessionId) || this.terminalSessions.has(key),
+				liveProcess: (Boolean(session?.sessionId) && session?.sleeping !== true) || this.terminalSessions.has(key),
 				model: session?.model ? { provider: session.model.provider, id: session.model.id } : null
 			};
 		});

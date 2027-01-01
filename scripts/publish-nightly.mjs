@@ -55,6 +55,7 @@ import {
 	nextNightlyNumber,
 	nightlyPublishConflict,
 	normalizeBuildId,
+	publishedNightlyDetails,
 	publishedNightlyManifest,
 	read,
 	remoteNightlyTagCommit,
@@ -63,6 +64,61 @@ import {
 
 // Chiavi accettate dall'input `platforms` di .github/workflows/nightly.yml.
 const ALL_PLATFORMS = ['windows', 'macos', 'linux'];
+
+// Attesa massima di una pubblicazione gia' in corso sullo stesso checkout: la
+// seconda aspetta che finisca e poi rivaluta (NLC-020).
+export const PUBLISH_LOCK_WAIT_MS = 45 * 60_000;
+
+const REQUIRED_INSTALLERS = [
+	{ label: 'macOS', extensions: ['.dmg'] },
+	{ label: 'Windows', extensions: ['.exe'] }
+];
+
+/** Installer attesi mancanti nel manifest pubblicato (Linux non blocca, NLC-013). */
+export function missingNightlyInstallers(published) {
+	const names = Object.keys(published?.checksums ?? {}).map((name) => name.toLowerCase());
+	return REQUIRED_INSTALLERS
+		.filter((group) => !names.some((name) => group.extensions.some((extension) => name.endsWith(extension))))
+		.map((group) => group.label);
+}
+
+/**
+ * Raggruppamento Nightly (NLC-019/NLC-020): una Nightly gia' pubblicata che
+ * contiene questo commit e gli installer attesi rende inutile ricompilare e
+ * pubblicare di nuovo; se manca un installer si ripubblica, e --republish
+ * salta comunque il raggruppamento.
+ */
+export function nightlyPublicationDecision({ commit, published, isAncestor, republish = false }) {
+	if (republish) return { action: 'publish', reason: 'republish' };
+	if (!commit || !published?.commit) return { action: 'publish', reason: 'no-published' };
+	const short = commit.slice(0, 8);
+	const publishedShort = published.commit.slice(0, 8);
+	const label = published.version ? `Nightly ${published.version}` : 'La Nightly pubblicata';
+	const sameCommit = published.commit === commit;
+	if (!sameCommit && !isAncestor(commit, published.commit)) {
+		return { action: 'publish', reason: 'not-contained' };
+	}
+	const missing = missingNightlyInstallers(published);
+	if (missing.length > 0) {
+		return {
+			action: 'publish',
+			reason: 'missing-installers',
+			message: `${label} per il commit ${short} e' incompleta (mancano ${missing.join(', ')}): si ripubblica.`
+		};
+	}
+	if (sameCommit) {
+		return {
+			action: 'skip',
+			reason: 'same-commit',
+			message: `${label} e' gia' pubblicata per il commit ${short}: nessuna nuova pubblicazione.`
+		};
+	}
+	return {
+		action: 'skip',
+		reason: 'contained',
+		message: `${label} (${publishedShort}) contiene gia' il commit ${short}: nessuna nuova pubblicazione.`
+	};
+}
 
 function parseArgs() {
 	const args = process.argv.slice(2);
@@ -75,6 +131,7 @@ function parseArgs() {
 		skipCommandCheck: false,
 		skipSetupFlowCheck: false,
 		full: false,
+		republish: false,
 		worker: false,
 		noRemote: false,
 		remote: false,
@@ -100,6 +157,8 @@ function parseArgs() {
 			opts.skipSetupFlowCheck = true;
 		} else if (arg === '--full') {
 			opts.full = true;
+		} else if (arg === '--republish') {
+			opts.republish = true;
 		} else if (arg === '--worker') {
 			opts.worker = true;
 		} else if (arg === '--no-remote') {
@@ -137,6 +196,8 @@ Opzioni:
   --skip-setup-flow-check
                      Salta la verifica dell'impronta del setup di omp (emergenza)
   --full             Riesegue tutti i gate, senza riusare verifiche precedenti
+  --republish        Salta il raggruppamento e ripubblica anche se la Nightly
+                      contiene gia' questo commit
   --remote           Dal Mac: compila Windows sul PC collegato invece che su GitHub
   --no-remote        Dentro Studio non usa mai l'altra macchina collegata
   --ignore-red       Ripete un commit gia' bocciato dai controlli (test instabile)
@@ -625,7 +686,11 @@ async function main() {
 		return;
 	}
 	installSignalHandlers();
-	await withNightlyLock(ROOT, () => publish(opts), { signal: abortController.signal });
+	await withNightlyLock(ROOT, () => publish(opts), {
+		signal: abortController.signal,
+		timeoutMs: PUBLISH_LOCK_WAIT_MS,
+		retryIntervalMs: 1000
+	});
 }
 
 /** Un commit bocciato per il codice fallirebbe di nuovo, dopo minuti (NLC-016). */
@@ -679,8 +744,23 @@ async function publish(opts) {
 	// nel cloud, e la pubblicazione li aspetta tutti (NLC-012).
 	const parallel = platform.key === 'macos' && !opts.worker && !opts.skipBuild;
 	let remote = null;
+	let earlyPublished;
 	if (!opts.worker && !opts.dryRun) {
 		verifyGhAuth();
+		// Sotto il lock si rilegge lo stato pubblicato: una Nightly appena
+		// conclusa da un'altra richiesta non viene ripetuta su questo commit.
+		earlyPublished = publishedNightlyDetails();
+		const grouping = nightlyPublicationDecision({
+			commit: commitSha,
+			published: earlyPublished,
+			isAncestor: isGitAncestor,
+			republish: opts.republish
+		});
+		if (grouping.action === 'skip') {
+			console.log(grouping.message);
+			return;
+		}
+		if (grouping.reason === 'missing-installers') console.log(grouping.message);
 		if (!opts.ignoreRed) await assertCommitNotRed(commitSha);
 		if (platform.key === 'windows' && !opts.noRemote && !opts.skipBuild && !opts.buildId) {
 			assertCommitOnMain(commitSha);
@@ -726,10 +806,12 @@ async function publish(opts) {
 		// locale per compilare e generare il manifest di prova.
 		buildId = normalizeBuildId();
 	} else {
-		initialPublished = publishedNightlyManifest();
+		initialPublished = earlyPublished !== undefined ? earlyPublished : publishedNightlyManifest();
 		buildId = nextNightlyNumber(initialPublished?.version ?? null);
 	}
-	if (!opts.worker && !opts.dryRun && opts.buildId) initialPublished = publishedNightlyManifest();
+	if (!opts.worker && !opts.dryRun && opts.buildId) {
+		initialPublished = earlyPublished !== undefined ? earlyPublished : publishedNightlyManifest();
+	}
 	const version = getNightlyVersion(buildId);
 
 	console.log(`\n========================================`);

@@ -30,6 +30,7 @@ import {
 import { labApi } from '#lib/lab/api.ts';
 import type { LabIndexEntry } from '#lib/lab/types.ts';
 import { noteProjectSwitch, studioLog } from '#lib/diagnostics/studioLog.ts';
+import { studioHasFocus } from '#lib/stage/bridge.ts';
 import { trackUsage } from '#lib/usage/track.ts';
 import { readPanelGeometries } from '#lib/panelGeometry.ts';
 import type { LaneRecord } from './lanePersistence.ts';
@@ -1273,7 +1274,7 @@ class ProjectStore {
 			// in un'altra applicazione risultava identico a un progetto inerte
 			// da ore.
 			const watching =
-				this.activeId === id && typeof document !== 'undefined' && document.hasFocus();
+				this.activeId === id && studioHasFocus();
 			p.lane.agentState = watching ? 'idle' : 'finished';
 			return;
 		}

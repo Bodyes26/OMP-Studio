@@ -483,7 +483,7 @@ fn rebuild_watcher_locked(
 #[command]
 pub async fn file_watch_set(
     app: AppHandle,
-    window: tauri::WebviewWindow,
+    window: tauri::Webview,
     request: tauri::ipc::Request<'_>,
     owner: String,
     paths: Vec<String>,

@@ -13,7 +13,7 @@
 
 import { spawn } from 'node:child_process';
 import { readdirSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { prepareFrontend } from './prepare-frontend.mjs';
 
@@ -23,7 +23,7 @@ const TEST_DIR = join(ROOT, 'test');
 // Shim delle rune Svelte 5 e hook di risoluzione ($remote-protocol e import relativi TypeScript) prima dei test.
 const ALIAS_REGISTER = pathToFileURL(join(ROOT, 'test', 'register-alias.mjs')).href;
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
 	let prepared = false;
 	let concurrency = 4;
 	const targetFiles = [];
@@ -123,7 +123,10 @@ async function main() {
 	});
 }
 
-main().catch((err) => {
-	console.error('Errore fatale nel runner smoke test:', err);
-	process.exit(1);
-});
+const isDirectExecution = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectExecution) {
+	main().catch((err) => {
+		console.error('Errore fatale nel runner smoke test:', err);
+		process.exit(1);
+	});
+}

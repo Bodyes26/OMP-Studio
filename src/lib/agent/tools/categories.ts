@@ -13,6 +13,7 @@
 import type { AgentToolResult } from '../wire';
 import { m as msg } from '#lib/paraglide/messages.js';
 import { browserCellPath, browserStepsCount } from './browserPath';
+import { originalCommand } from './pace';
 import { describeWait, type WaitContext } from './wait';
 import {
 	asRecord,
@@ -321,7 +322,7 @@ export function categorizeTool(input: CategorizeToolInput): ToolSummary {
 
 		case 'bash': {
 			label = msg.chat_v2_tool_label_bash();
-			detail = str(args.command) ?? str(args.cmd);
+			detail = originalCommand(str(args.command) ?? str(args.cmd));
 			const exitCode = num(details?.exitCode) ?? num(details?.code);
 			const wallTimeMs = num(details?.wallTimeMs);
 			if (exitCode !== undefined && exitCode !== 0) {

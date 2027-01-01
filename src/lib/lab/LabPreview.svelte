@@ -45,6 +45,10 @@
 	import AlertBanner from '#lib/components/AlertBanner.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
 	import PreviewFrameStatus from '#lib/components/PreviewFrameStatus.svelte';
+	import StageHost from '#lib/stage/StageHost.svelte';
+	import { onStage, stagesAvailable } from '#lib/stage/bridge.ts';
+	import type { StageFrameProps } from '#lib/stage/frame.ts';
+	import { nextStageLabel } from '#lib/design/stage.ts';
 	import MenuButton from '#lib/ui/MenuButton.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import { Lingering, ROW_EXIT_MS } from '#lib/agent/motionState.svelte.ts';
@@ -138,6 +142,23 @@
 		});
 	});
 	const frameSrc = $derived(frame ? labFrameSrc(frame.url, frame.seq) : '');
+
+	// Dove si puo', il prototipo gira in una WebView sua (PERF-030): un ciclo
+	// pesante li' dentro non ferma chat ed editor. Codice, note ed errori
+	// restano qui; cambia solo la strada dei messaggi.
+	const SANDBOX = 'allow-scripts allow-forms allow-modals allow-popups';
+	const stageLabel = nextStageLabel('lab');
+	let staged = $state(stagesAvailable());
+	let stageHost = $state<ReturnType<typeof StageHost> | null>(null);
+	let stageReady = $state(false);
+	$effect(() => {
+		if (!staged) return;
+		const stops = [
+			onStage<number>(stageLabel, 'load', (seq) => handleFrameLoad(seq)),
+			onStage<unknown>(stageLabel, 'message', (data) => handlePreviewMessage(data))
+		];
+		return () => stops.forEach((stop) => stop());
+	});
 
 	// «Indica e disegna»
 	type InspectMode = 'off' | 'point' | 'area';
@@ -387,15 +408,7 @@
 		function handleIframeMessage(event: MessageEvent) {
 			// Invariante di sicurezza: ignora messaggi non provenienti dal nostro iframe
 			if (!iframeEl || event.source !== iframeEl.contentWindow) return;
-			const data = event.data;
-			if (!data || data.source !== 'lab-preview') return;
-
-			if (data.type === 'runtime_error' && data.error) {
-				// Il documento rimasto indietro parla del codice vecchio.
-				if (frame?.seq === runtime.publishSeq) runtime.reportRuntimeError(data.error);
-			} else if (typeof data.type === 'string' && data.type.startsWith('inspect_')) {
-				handleInspectorMessage(data);
-			}
+			handlePreviewMessage(event.data);
 		}
 
 		window.addEventListener('message', handleIframeMessage);
@@ -409,10 +422,39 @@
 	});
 
 
+	const stageProps = $derived<StageFrameProps>({
+		url: runtime.url ?? '',
+		src: frameSrc,
+		seq: frame?.seq ?? 0,
+		sandbox: SANDBOX,
+		title: m.lab_preview_frame_title(),
+		width: iframeWrapperWidth,
+		loading: frameRendering,
+		busyLabel: runtime.isCompiling && !runtime.isInitialLoading ? m.lab_view_compiling() : null,
+		updatedSeq: frameUpdatedSeq,
+		hint: inspectMode === 'off' ? null : inspectMode === 'point' ? m.lab_view_hint_point() : m.lab_view_hint_area()
+	});
+	$effect(() => {
+		if (stageReady) stageHost?.send('props', stageProps);
+	});
+
+	/** Il mittente e' gia' verificato: dall'iframe qui sopra o dalla pagina del palco. */
+	function handlePreviewMessage(data: any): void {
+		if (!data || data.source !== 'lab-preview') return;
+		if (data.type === 'runtime_error' && data.error) {
+			// Il documento rimasto indietro parla del codice vecchio.
+			if (frame?.seq === runtime.publishSeq) runtime.reportRuntimeError(data.error);
+		} else if (typeof data.type === 'string' && data.type.startsWith('inspect_')) {
+			handleInspectorMessage(data);
+		}
+	}
+
 	// ---- «Indica e disegna» ------------------------------------------------
 
 	function postToPreview(msg: Record<string, unknown>): void {
-		iframeEl?.contentWindow?.postMessage({ source: 'lab-parent', ...msg }, '*');
+		const message = { source: 'lab-parent', ...msg };
+		if (staged) stageHost?.send('post', message);
+		else iframeEl?.contentWindow?.postMessage(message, '*');
 	}
 
 	function setInspectMode(next: InspectMode): void {
@@ -426,15 +468,18 @@
 	}
 
 	function currentViewportLabel(vp?: { width: number; height: number }): string {
-		const w = vp?.width ?? iframeEl?.clientWidth ?? 0;
-		const h = vp?.height ?? iframeEl?.clientHeight ?? 0;
+		const view = iframeEl ?? frameWrapperEl;
+		const w = vp?.width ?? view?.clientWidth ?? 0;
+		const h = vp?.height ?? view?.clientHeight ?? 0;
 		return viewportLabel(viewportMode, w, h);
 	}
 
 	/** Popover della nota vicino all'elemento (coordinate del viewport dell'iframe). */
 	function openPopover(id: string, client?: LabRect): void {
 		notes.activeId = id;
-		const wrapW = frameWrapperEl?.clientWidth ?? 600;
+		// Nel palco scorre la pagina del prototipo, non questa: la nota resta
+		// nella parte visibile.
+		const wrapW = Math.min(frameWrapperEl?.clientWidth ?? 600, frameWrapperEl?.parentElement?.clientWidth ?? 600);
 		const wrapH = frameWrapperEl?.clientHeight ?? 400;
 		const width = 280;
 		const height = 170;
@@ -550,7 +595,7 @@
 			window.clearTimeout(captureTimer);
 			captureTimer = null;
 		}
-		if (!inspectorReady || !iframeEl || !visible || runtime.isViewingHistorical || notes.notes.length === 0) return;
+		if (!inspectorReady || !(staged || iframeEl) || !visible || runtime.isViewingHistorical || notes.notes.length === 0) return;
 		const revision = notes.revision;
 		const reqId = `cap-${++captureSeq}`;
 		const generation = ++captureGeneration;
@@ -1035,7 +1080,22 @@
 	{/if}
 
 	<!-- Area visualizzazione anteprima -->
-	<div class="preview-stage">
+	<div class="preview-stage" class:staged>
+		{#if staged}
+			<div class="stage-layer">
+				<StageHost
+					bind:this={stageHost}
+					label={stageLabel}
+					name={m.lab_preview_frame_title()}
+					kind="frame"
+					active={visible && Boolean(frame) && !runtime.isInitialLoading}
+					hold={popover !== null}
+					args={{ props: stageProps }}
+					onReady={() => (stageReady = true)}
+					onUnavailable={() => (staged = false)}
+				/>
+			</div>
+		{/if}
 		<div class="preview-frame-wrapper" style:width={iframeWrapperWidth} bind:this={frameWrapperEl}>
 			{#if runtime.isInitialLoading}
 				<div class="state-overlay">
@@ -1048,7 +1108,7 @@
 				</div>
 			{/if}
 
-			{#if runtime.url}
+			{#if runtime.url && !staged}
 				<!-- L'URL resta lo stesso a ogni pubblicazione: senza ricaricare il
 				     documento il riquadro mostrerebbe per sempre la prima build.
 				     L'elemento iframe non viene ricreato quando cambia solo il
@@ -1059,7 +1119,7 @@
 					<iframe
 						use:previewShortcuts
 						bind:this={iframeEl}
-						sandbox="allow-scripts allow-forms allow-modals allow-popups"
+						sandbox={SANDBOX}
 						src={frameSrc}
 						title={m.lab_preview_frame_title()}
 						class="preview-iframe"
@@ -1069,7 +1129,7 @@
 				{/key}
 			{/if}
 
-			{#if inspectMode !== 'off' && runtime.url}
+			{#if inspectMode !== 'off' && runtime.url && !staged}
 				<div class="mode-hint" role="status" transition:rvLift={{ duration: 150 }}>
 					{inspectMode === 'point' ? m.lab_view_hint_point() : m.lab_view_hint_area()}
 				</div>
@@ -1128,11 +1188,13 @@
 				</div>
 			{/if}
 
-			<PreviewFrameStatus
-				rendering={frameRendering}
-				busyLabel={runtime.isCompiling && !runtime.isInitialLoading ? m.lab_view_compiling() : null}
-				updatedSeq={frameUpdatedSeq}
-			/>
+			{#if !staged}
+				<PreviewFrameStatus
+					rendering={frameRendering}
+					busyLabel={runtime.isCompiling && !runtime.isInitialLoading ? m.lab_view_compiling() : null}
+					updatedSeq={frameUpdatedSeq}
+				/>
+			{/if}
 		</div>
 	</div>
 
@@ -1567,6 +1629,28 @@
 		   stretta la tela scorre invece di tagliare il prototipo. */
 		overflow: auto;
 		position: relative;
+	}
+
+	.staged {
+		overflow: hidden;
+	}
+
+	.stage-layer {
+		position: absolute;
+		inset: 0;
+	}
+
+	/* Sopra il palco restano solo le finestrelle di Studio: il riquadro del
+	   dispositivo lo disegna la pagina del prototipo. */
+	.staged .preview-frame-wrapper {
+		max-width: 100%;
+		background-color: transparent;
+		pointer-events: none;
+	}
+
+	.staged .state-overlay,
+	.staged .note-pop {
+		pointer-events: auto;
 	}
 
 	.preview-frame-wrapper {

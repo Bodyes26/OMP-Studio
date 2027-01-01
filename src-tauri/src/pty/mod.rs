@@ -345,10 +345,70 @@ pub const ASK_EXTENSION_TS: &str = include_str!("../../../extensions/studio-ask.
 /// delle altre e' un bundle: importa il nucleo di OpenPaper e src/lib/design,
 /// e `npm run build:design` lo rigenera in extensions/dist/. Solo chat GUI.
 pub const DESIGN_EXTENSION_JS: &str = include_str!("../../../extensions/dist/studio-design.js");
+/// Passo dei comandi pesanti e promemoria di raggruppamento (PERF-023, PERF-025).
+pub const PACE_EXTENSION_TS: &str = include_str!("../../../extensions/studio-pace.ts");
 
 /// Unica direttiva aggiunta all'avvio: tenerla qui evita divergenze tra GUI,
 /// Laboratorio e TUI senza salvarla nei messaggi o nel transcript.
-pub const STUDIO_SYSTEM_PROMPT: &str = "Round-trip economy. Batch every already-identifiable independent read, grep, glob, and LSP call in one assistant response. For UI labels, visible text, quoted strings, and screenshot text, search the entire workspace for the most distinctive exact literal before opening files, then read only matching files and targeted line ranges. For screenshots, first extract the most distinctive visible text and run one literal workspace search. Handle a single-file or single-concern task directly; never delegate mere reading or file localization. Delegate only when there are at least two substantial independent workstreams; dispatch them together and continue useful direct work instead of polling. Perform one targeted verification after the final edit; repeat it only if it fails or you edit the code again, and check more deeply only for risky changes such as migrations or possible data loss. Never promise provider parallelism; use correct serial execution when parallel tool calls are unavailable.";
+pub const STUDIO_SYSTEM_PROMPT: &str = "Round-trip economy. Batch every already-identifiable independent read, grep, glob, and LSP call in one assistant response. For UI labels, visible text, quoted strings, and screenshot text, search the entire workspace for the most distinctive exact literal before opening files, then read only matching files and targeted line ranges. For screenshots, first extract the most distinctive visible text and run one literal workspace search. Handle a single-file or single-concern task directly; never delegate mere reading or file localization. Delegate only when there are at least two substantial independent workstreams; dispatch them together and continue useful direct work instead of polling. Perform one targeted verification after the final edit; repeat it only if it fails or you edit the code again, and check more deeply only for risky changes such as migrations or possible data loss. Never promise provider parallelism; use correct serial execution when parallel tool calls are unavailable. Delegate long mechanical work (renames, translations, repetitive edits, data collection) to the fastest available subagent type; never change the user's model. Do not repeat a check that is already green on files unchanged since it ran.";
+
+/// Modalita' dei comandi pesanti scelta nelle impostazioni (PERF-023):
+/// `auto`, `one`, `two` o `off`. Lo store del frontend scrive `settings.json`
+/// nella cartella dati dell'app: si legge a ogni avvio di sessione, cosi' un
+/// cambio in Impostazioni vale per le sessioni successive. Qualunque lettura
+/// fallita riporta ad `auto`, il default sicuro.
+pub fn heavy_command_mode() -> String {
+    const MODES: [&str; 4] = ["auto", "one", "two", "off"];
+    let Some(dir) = settings_app_data_dir() else {
+        return "auto".to_string();
+    };
+    let Ok(text) = std::fs::read_to_string(dir.join("settings.json")) else {
+        return "auto".to_string();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return "auto".to_string();
+    };
+    let mode = value
+        .pointer("/studioSettings/performance/heavyCommands")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("auto");
+    if MODES.contains(&mode) {
+        mode.to_string()
+    } else {
+        "auto".to_string()
+    }
+}
+
+/// Cartella dati dell'app dove `tauri-plugin-store` scrive `settings.json`.
+#[cfg(target_os = "windows")]
+fn settings_app_data_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("APPDATA").map(|base| std::path::PathBuf::from(base).join("sh.omp.studio"))
+}
+
+/// `~/Library/Application Support/sh.omp.studio` su macOS.
+#[cfg(target_os = "macos")]
+fn settings_app_data_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME").map(|home| {
+        std::path::PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("sh.omp.studio")
+    })
+}
+
+/// `$XDG_DATA_HOME/sh.omp.studio`, altrimenti `~/.local/share/sh.omp.studio`.
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+fn settings_app_data_dir() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| {
+                std::path::PathBuf::from(home).join(".local").join("share")
+            })
+        })?;
+    Some(base.join("sh.omp.studio"))
+}
 
 /// Costruisce il prompt di sistema completo per l'agente principale (RPC e PTY).
 ///
@@ -725,6 +785,7 @@ pub(crate) fn open_session(
     let docs_extension_arg = write_extension("studio-docs.ts", DOCS_EXTENSION_TS);
     let automations_extension_arg =
         write_extension("studio-automations.ts", AUTOMATIONS_EXTENSION_TS);
+    let pace_extension_arg = write_extension("studio-pace.ts", PACE_EXTENSION_TS);
 
     // Il `--resume` arriva dal frontend con l'id della sessione da cui si sta
     // passando: se quella sessione non ha ancora un transcript, omp esce con
@@ -777,6 +838,10 @@ pub(crate) fn open_session(
             launch_args.push(ext.clone());
         }
         if let Some(ext) = &automations_extension_arg {
+            launch_args.push("-e".to_string());
+            launch_args.push(ext.clone());
+        }
+        if let Some(ext) = &pace_extension_arg {
             launch_args.push("-e".to_string());
             launch_args.push(ext.clone());
         }
@@ -847,6 +912,7 @@ pub(crate) fn open_session(
                 &quota_extension_arg,
                 &docs_extension_arg,
                 &automations_extension_arg,
+                &pace_extension_arg,
             ]
             .into_iter()
             .flatten()
@@ -869,6 +935,9 @@ pub(crate) fn open_session(
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("OMP_STUDIO", "1");
+    // Posti per i comandi pesanti degli agenti (PERF-023): letti a ogni
+    // avvio di sessione, quindi un cambio in Impostazioni vale subito.
+    cmd.env("OMP_STUDIO_HEAVY", heavy_command_mode());
     // Identifica il terminale per `omp`: senza, niente breadcrumb e nessun
     // modo di sapere quale sessione appartiene a questa scheda.
     cmd.env("WT_SESSION", terminal_id(pty_id));

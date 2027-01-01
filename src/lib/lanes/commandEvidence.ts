@@ -6,6 +6,7 @@
 // 3. Vietato inventare o sintetizzare stati "passed" o test fittizi.
 
 import type { TranscriptEntry, ToolEntry } from '#lib/agent/session.svelte.ts';
+import { originalCommand } from '#lib/agent/tools/pace.ts';
 import { asRecord, num, str, resultText } from '#lib/agent/tools/types.ts';
 
 export interface CommandEvidence {
@@ -26,9 +27,10 @@ export function extractCommandEvidence(entries: TranscriptEntry[]): CommandEvide
 		const tool = entry as ToolEntry;
 		if (tool.toolName !== 'bash' && tool.toolName !== 'eval') continue;
 
+		// I comandi pesanti sono salvati con l'involucro `flock` (PERF-023):
+		// l'evidenza mostra il comando realmente chiesto dall'agente.
 		const command =
-			str(tool.args?.command) ??
-			str(tool.args?.cmd) ??
+			originalCommand(str(tool.args?.command) ?? str(tool.args?.cmd)) ??
 			str(tool.args?.code) ??
 			tool.intent ??
 			'';

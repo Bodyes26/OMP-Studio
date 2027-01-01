@@ -374,7 +374,7 @@ fn focus_main(app: &AppHandle) {
     if crate::desktop_presence::show_main_window(app).is_ok() {
         return;
     }
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = crate::main_window::window(app) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -566,7 +566,7 @@ fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Stri
 /// Riporta visibile una finestra minimizzata o nascosta: senza superficie non
 /// c'e' nulla da catturare.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-fn reveal_window(window: &tauri::WebviewWindow) {
+fn reveal_window(window: &tauri::Window) {
     if window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(true) {
         let _ = window.unminimize();
         let _ = window.show();
@@ -612,7 +612,7 @@ mod mac_capture {
         let _cleanup = TempCleanup(path.clone());
 
         if mode == CaptureMode::Studio {
-            if let Some(window) = app.get_webview_window("main") {
+            if let Some(window) = crate::main_window::window(app) {
                 reveal_window(&window);
             }
         }
@@ -723,7 +723,7 @@ mod mac_capture {
     /// Numero della NSWindow di Studio per `screencapture -l`: si chiede
     /// `windowNumber` all'oggetto AppKit senza aggiungere dipendenze Objective-C.
     fn window_number(app: &AppHandle) -> Result<isize, String> {
-        let window = app.get_webview_window("main").ok_or_else(|| {
+        let window = crate::main_window::window(app).ok_or_else(|| {
             crate::tr!("Finestra principale non trovata", "Main window not found").to_string()
         })?;
         let ns_window = window.ns_window().map_err(|error| {
@@ -821,7 +821,7 @@ mod win_capture {
     /// R-REM-39: usa solo `PrintWindow` sulla finestra principale. Se non
     /// riesce rifiuta la cattura: nessun `BitBlt` dallo schermo o dall'area.
     pub(super) fn capture_main_window_only(app: &AppHandle) -> Result<image::DynamicImage, String> {
-        let window = app.get_webview_window("main").ok_or_else(|| {
+        let window = crate::main_window::window(app).ok_or_else(|| {
             crate::tr!("Finestra principale non trovata", "Main window not found").to_string()
         })?;
         let hwnd = window.hwnd().map_err(|error| {
@@ -839,7 +839,7 @@ mod win_capture {
     pub(super) fn start(app: &AppHandle, mode: CaptureMode) -> Result<CaptureStart, String> {
         match mode {
             CaptureMode::Studio => {
-                let window = app.get_webview_window("main").ok_or_else(|| {
+                let window = crate::main_window::window(app).ok_or_else(|| {
                     crate::tr!("Finestra principale non trovata", "Main window not found")
                         .to_string()
                 })?;

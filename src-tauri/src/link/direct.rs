@@ -12,6 +12,11 @@
 //! dell'ACL). Tutto il resto continua a passare da `dispatch`, perche' vive
 //! nella finestra dell'host (coda, corsie, eventi) e non in Rust.
 //!
+//! PERF-029: qui entrano anche le letture Git e dell'albero che il pannello,
+//! l'editor e FileTree fanno a ogni apertura, piu' `git_panel_read` (la
+//! lettura unica del pannello) e `link_host_snapshot` (lo stato pieno che il
+//! follower chiede quando un delta non combacia).
+//!
 //! L'interruttore `perfLegacy.linkDirect` riporta ogni comando sul percorso
 //! di prima (D-P5).
 
@@ -24,7 +29,10 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 
-type Boxed = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
+/// L'errore e' un `Value`: le letture Git conservano il `GitOpError`
+/// strutturato (`code`, `message`) anche dall'altra macchina, le altre
+/// restano una stringa come prima.
+type Boxed = Pin<Box<dyn Future<Output = Result<Value, Value>> + Send>>;
 type Handler = fn(tauri::AppHandle, Value) -> Boxed;
 
 /// Gli argomenti devono essere **per nome**, come li riceve la WebView.
@@ -44,6 +52,10 @@ fn encode<T: Serialize>(value: T) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|error| error.to_string())
 }
 
+fn git_decode_error(message: String) -> crate::git_branches::GitOpError {
+    crate::git_branches::GitOpError::new(crate::git_branches::GitOpErrorCode::Git, message)
+}
+
 /// Registra una lettura la cui funzione Rust prende solo argomenti
 /// deserializzabili (gli stessi che Tauri leggerebbe dal corpo JSON).
 macro_rules! read_only {
@@ -51,7 +63,25 @@ macro_rules! read_only {
         (
             $name,
             (|_app: tauri::AppHandle, args: Value| -> Boxed {
-                Box::pin(async move { $call(args).await.and_then(encode) })
+                Box::pin(async move { $call(args).await.and_then(encode).map_err(Value::String) })
+            }) as Handler,
+        )
+    };
+}
+
+/// Come `read_only!`, per i comandi Git per ramo: l'errore strutturato arriva
+/// al chiamante com'era quando li eseguiva la WebView dell'host.
+macro_rules! read_only_git {
+    ($name:literal => $call:expr) => {
+        (
+            $name,
+            (|_app: tauri::AppHandle, args: Value| -> Boxed {
+                Box::pin(async move {
+                    match $call(args).await {
+                        Ok(value) => encode(value).map_err(Value::String),
+                        Err(error) => Err(serde_json::to_value(&error).unwrap_or_else(|_| Value::String(error.to_string()))),
+                    }
+                })
             }) as Handler,
         )
     };
@@ -60,6 +90,42 @@ macro_rules! read_only {
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectArgs { project_path: String }
+
+/// I comandi Git per ramo ricevono tutti gli argomenti dentro `args`: la
+/// stessa forma che manda `gitApiFor` (`{ args: { projectPath, ... } }`).
+#[derive(serde::Deserialize)]
+struct Wrapped<T> { args: T }
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TreeArgs { project_path: String, rel: String }
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FilesListArgs { project_path: String, #[serde(default)] limit: Option<usize> }
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FilesSearchArgs { project_path: String, query: String, #[serde(default)] limit: Option<usize> }
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecentArgs { project_path: String, #[serde(default)] limit: Option<u32>, #[serde(default)] hash: Option<String> }
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PanelReadArgs { project_path: String, #[serde(default)] limit: Option<u32> }
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoricalArgs {
+    project_path: String,
+    session_id: String,
+    #[serde(default)]
+    known_worktree_paths: Vec<String>,
+    #[serde(default)]
+    tail: Option<usize>,
+}
 
 fn table() -> &'static HashMap<&'static str, Handler> {
     static TABLE: LazyLock<HashMap<&'static str, Handler>> = LazyLock::new(|| {
@@ -105,7 +171,94 @@ fn table() -> &'static HashMap<&'static str, Handler> {
                         #[serde(rename_all = "camelCase")]
                         struct Args { project_path: String, #[serde(default)] fresh: bool }
                         let args = decode::<Args>(args)?;
-                        crate::omp_ops::sessions_list(app, args.project_path, Some(args.fresh)).await.and_then(encode)
+                        crate::omp_ops::sessions_list(app, args.project_path, Some(args.fresh)).await.and_then(encode).map_err(Value::String)
+                    })
+                }) as Handler,
+            ),
+            // PERF-029: le letture di albero, file e Git che l'albero, l'editor
+            // e il pannello fanno a ogni apertura. Prima tornavano nella
+            // WebView dell'host, che ne pagava due IPC e il giro degli eventi.
+            read_only!("tree_read" => |args: Value| async move {
+                let args = decode::<TreeArgs>(args)?;
+                crate::projects::tree_read(args.project_path, args.rel).await
+            }),
+            read_only!("file_read" => |args: Value| async move {
+                let args = decode::<TreeArgs>(args)?;
+                crate::projects::file_read(args.project_path, args.rel).await
+            }),
+            read_only!("project_files_list" => |args: Value| async move {
+                let args = decode::<FilesListArgs>(args)?;
+                crate::projects::project_files_list(args.project_path, args.limit).await
+            }),
+            read_only!("project_files_search" => |args: Value| async move {
+                let args = decode::<FilesSearchArgs>(args)?;
+                crate::projects::project_files_search(args.project_path, args.query, args.limit).await
+            }),
+            read_only!("project_tasks_read" => |args: Value| async move {
+                crate::projects::tasks::project_tasks_read(decode::<ProjectArgs>(args)?.project_path).await
+            }),
+            read_only!("git_last_commit" => |args: Value| async move {
+                crate::projects::git_last_commit(decode::<ProjectArgs>(args)?.project_path).await
+            }),
+            read_only!("git_recent_commits" => |args: Value| async move {
+                let args = decode::<RecentArgs>(args)?;
+                crate::projects::git_recent_commits(args.project_path, args.limit, args.hash).await
+            }),
+            read_only!("git_current_branch" => |args: Value| async move {
+                crate::projects::git_current_branch(decode::<ProjectArgs>(args)?.project_path).await
+            }),
+            read_only!("git_working_numstat" => |args: Value| async move {
+                crate::projects::git_working_numstat(decode::<ProjectArgs>(args)?.project_path).await
+            }),
+            read_only_git!("git_branches_overview" => |args: Value| async move {
+                let args = decode::<Wrapped<crate::git_branches::commands::OverviewArgs>>(args).map_err(git_decode_error)?.args;
+                crate::git_branches::commands::git_branches_overview(args).await
+            }),
+            read_only_git!("git_operation_state" => |args: Value| async move {
+                let args = decode::<Wrapped<crate::git_branches::commands::OperationArgs>>(args).map_err(git_decode_error)?.args;
+                crate::git_branches::commands::git_operation_state(args).await
+            }),
+            read_only_git!("git_branch_diff" => |args: Value| async move {
+                let args = decode::<Wrapped<crate::git_branches::commands::DiffArgs>>(args).map_err(git_decode_error)?.args;
+                crate::git_branches::commands::git_branch_diff(args).await
+            }),
+            // PERF-029: la lettura unica del pannello Git. Ogni parte ha il
+            // suo esito: un guasto (es. cartella non Git) non nasconde le altre.
+            read_only!("git_panel_read" => |args: Value| async move {
+                let args = decode::<PanelReadArgs>(args)?;
+                crate::git_branches::panel::git_panel_read(args.project_path, args.limit).await
+            }),
+            // PERF-029: il follower chiede lo stato pieno quando un delta non
+            // combacia (base o sequenza). Stessa lettura che serve `WatchState`.
+            (
+                "link_host_snapshot",
+                (|app: tauri::AppHandle, _args: Value| -> Boxed {
+                    Box::pin(async move {
+                        use tauri::Manager;
+                        let manager = app.state::<super::LinkManager>();
+                        let runtime = manager.runtime(&app).await.map_err(Value::String)?;
+                        let published = runtime.snapshot.borrow().clone()
+                            .ok_or_else(|| Value::String("Host window has not published its state yet".into()))?;
+                        let state: Value = serde_json::from_str(published.full.as_str())
+                            .map_err(|error| Value::String(error.to_string()))?;
+                        Ok(serde_json::json!({ "seq": published.seq, "hash": published.hash.clone(), "state": state }))
+                    })
+                }) as Handler,
+            ),
+            // Lo storico di una sessione remota vive sull'host: anche qui
+            // serve l'`AppHandle`, non la WebView.
+            (
+                "read_historical_session_messages",
+                (|app: tauri::AppHandle, args: Value| -> Boxed {
+                    Box::pin(async move {
+                        let args = decode::<HistoricalArgs>(args).map_err(Value::String)?;
+                        crate::omp_ops::read_historical_session_messages(
+                            app,
+                            args.project_path,
+                            args.session_id,
+                            args.known_worktree_paths,
+                            args.tail,
+                        ).await.and_then(encode).map_err(Value::String)
                     })
                 }) as Handler,
             ),
@@ -147,6 +300,22 @@ mod tests {
         assert!(!table().is_empty(), "la tabella diretta non deve essere vuota");
     }
 
+    /// PERF-029: le letture calde dell'albero, dell'editor e del pannello
+    /// stanno nella tabella diretta (non tornano nella WebView dell'host).
+    #[test]
+    fn hot_reads_take_the_direct_path() {
+        let args = serde_json::json!({ "projectPath": "/progetti/uno" });
+        for command in [
+            "tree_read", "file_read", "project_files_list", "project_files_search",
+            "git_branches_overview", "git_operation_state", "git_last_commit",
+            "git_recent_commits", "git_branch_diff", "git_panel_read", "project_tasks_read",
+            "git_current_branch", "git_working_numstat", "read_historical_session_messages",
+            "link_host_snapshot",
+        ] {
+            assert!(handler(command, &args).is_some(), "{command} deve stare nella tabella diretta");
+        }
+    }
+
     /// Un comando che scrive, apre una superficie o appartiene alla macchina
     /// di chi guarda non deve mai entrare nella tabella, nemmeno per errore.
     #[test]
@@ -170,6 +339,7 @@ mod tests {
         assert!(handler("git_upstream_status", &serde_json::json!({})).is_some(), "un oggetto vuoto arriva al decodificatore, che lo rifiuta per campo mancante");
         assert!(handler("git_upstream_status", &serde_json::json!([])).is_none());
         assert!(handler("sessions_list", &serde_json::json!("/progetti/uno")).is_none());
+        assert!(handler("tree_read", &serde_json::json!(["/progetti/uno", "src"])).is_none());
     }
 
     /// Stesso esito dei due percorsi sul confinamento: la WebView rifiuta una
@@ -193,6 +363,10 @@ mod tests {
         // confinamento: il corpo posizionale non arriva a un gestore.
         assert!(handler("git_upstream_status", &serde_json::json!({ "projectPath": inside })).is_some());
         assert!(handler("git_upstream_status", &serde_json::json!([outside.to_string_lossy()])).is_none());
+        // Anche la lettura del pannello e le letture Git per ramo restano
+        // confinate allo stesso modo.
+        assert!(roots.authorize("git_panel_read", &serde_json::json!({ "projectPath": outside })).is_err());
+        assert!(roots.authorize("git_branches_overview", &serde_json::json!({ "args": { "projectPath": outside } })).is_err());
         std::fs::remove_dir_all(temp).unwrap();
     }
 
@@ -204,5 +378,14 @@ mod tests {
         let decoded = decode::<ProjectArgs>(serde_json::json!({ "projectPath": "/progetti/uno" })).unwrap();
         assert_eq!(decoded.project_path, "/progetti/uno");
         assert!(decode::<ProjectArgs>(serde_json::json!({ "project_path": "/progetti/uno" })).is_err());
+        // I comandi Git per ramo portano gli argomenti dentro `args`, come li
+        // manda `gitApiFor`.
+        let wrapped = decode::<Wrapped<crate::git_branches::commands::OverviewArgs>>(
+            serde_json::json!({ "args": { "projectPath": "/progetti/uno" } }),
+        ).unwrap();
+        assert_eq!(wrapped.args.project_path, "/progetti/uno");
+        assert!(decode::<Wrapped<crate::git_branches::commands::OverviewArgs>>(
+            serde_json::json!({ "projectPath": "/progetti/uno" }),
+        ).is_err());
     }
 }

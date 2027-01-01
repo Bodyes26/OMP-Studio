@@ -24,6 +24,12 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Changed
 
+- **Performance: Heavy commands take turns** — Builds, type checks and tests started by agents no longer overlap: the others wait their turn and still start after a maximum time. Choose how many run together in Settings → Background jobs (PERF-023). <!-- mostra: settings/backgroundJobs -->
+- **Performance: Idle chats** — A hidden chat with no work for 30 minutes closes its process and frees memory. It reopens on its own when you return or write to it. Change the time, or turn this off, in Settings → Background jobs (PERF-026). <!-- mostra: settings/backgroundJobs -->
+- **Performance: Git inside Studio** — Status, diffs and ignored files are read without starting the `git` program each time. Commits, pushes and merges still use Git (PERF-028).
+- **Performance: Projects on another machine** — The Git panel opens with a single request, and only changed parts travel between computers (PERF-029).
+- **Performance: Designs and prototypes apart from chat** — On macOS, boards and Lab prototypes run in a separate view and no longer slow down typing in chat (PERF-030).
+- **Agents: Grouped reads** — After three single reads in a row, the agent gets a reminder to group the next ones (PERF-025).
 - **Performance: Concurrent chats** — Studio batches subagent updates and defers syntax highlighting and diagram rendering outside the visible area (PERF-022).
 - **Performance: Background work** — Git, the editor, history and linked copies avoid repeated reads. Visible Lab previews and composer requests take priority (PERF-022).
 - **Performance: Linked windows and machines** — Ask drafts reuse images already sent, and Remote rebuilds only the parts of projects that changed (PERF-022).

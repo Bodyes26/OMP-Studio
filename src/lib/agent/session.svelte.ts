@@ -37,6 +37,8 @@ import { entryToRemoteMessage, remoteMessageId } from '#lib/remote/chatProjectio
 import { remoteStore } from '#lib/remote/remoteStore.svelte.ts';
 import { sessionCompletions } from './completion.svelte';
 import { observeSessionJobs, finishSessionJobs, type SessionJob } from './jobActivity';
+import { bashLeavesBackgroundJob, isVolatileTool, sleepBlockReason, type SleepSnapshot } from './idleChats';
+import { scheduledMessages } from './scheduledMessages.svelte';
 import { machineFeedback } from '#lib/stores/machineFeedback.svelte.ts';
 import { guardSessionStart } from '#lib/stores/executionGuardRuntime.ts';
 import { createDeliveryId, isUnknownDeliveryError, type ChatDraft, type ChatReceiptsService } from './chatReceipts.ts';
@@ -848,6 +850,12 @@ export class AgentSession {
 
 	subscribeRemoteChat(listener: (event: RemoteChatEvent) => void): () => void {
 		this.remoteChatListeners.add(listener);
+		// Chi guarda da un altro dispositivo e' un osservatore: la chat non dorme
+		// e, se dormiva, torna subito (PERF-026).
+		this.lastActivityAt = Date.now();
+		if (this.sleeping) {
+			void this.wake().catch((error) => studioLog.warn('session', `risveglio non riuscito: ${this.reason(error)}`));
+		}
 		// Una superficie remota legge anche i parziali dei tool: si applicano subito.
 		this.flushPendingToolUpdates();
 		// Una superficie remota chiede i progressi di questa chat: la
@@ -923,6 +931,7 @@ export class AgentSession {
 
 	/** Avvia la cattura RPC locale; ignora doppi avvii e macchine remote. */
 	async startDictation(): Promise<void> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		if (this.dictationCaptureId !== null || !this.canDictate) return;
 		const captureId = randomUUID() ?? `dictation-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 		this.dictationCaptureId = captureId;
@@ -1089,6 +1098,7 @@ export class AgentSession {
 
 	private openReadySpanEnd: ((outcome?: string) => void) | null = null;
 	private readyWaiters: Array<(ready: boolean) => void> = [];
+	private attachWaiters: Array<(attached: boolean) => void> = [];
 
 	get isOpen(): boolean {
 		return this.client.isOpen;
@@ -1107,7 +1117,7 @@ export class AgentSession {
 	 */
 	async waitUntilReady(timeoutMs = 7000): Promise<boolean> {
 		if (this.isReady) return true;
-		if (this.exited) return false;
+		if (this.exited || this.sleeping) return false;
 		return new Promise<boolean>((resolve) => {
 			let timer: number | null = null;
 			const done = (ready: boolean) => {
@@ -1122,6 +1132,33 @@ export class AgentSession {
 			timer = window.setTimeout(() => done(this.isReady), timeoutMs);
 			this.readyWaiters.push(done);
 		});
+	}
+
+	/** Attende l'insediamento (storico e stato) dopo `ready`: serve a chi riprende una chat sospesa. */
+	async waitUntilAttached(timeoutMs = 7000): Promise<boolean> {
+		if (this.isAttached) return true;
+		if (this.exited) return false;
+		const { promise, resolve } = Promise.withResolvers<boolean>();
+		let timer: number | null = null;
+		const done = (attached: boolean) => {
+			if (timer !== null) {
+				window.clearTimeout(timer);
+				timer = null;
+			}
+			const idx = this.attachWaiters.indexOf(done);
+			if (idx !== -1) this.attachWaiters.splice(idx, 1);
+			resolve(attached);
+		};
+		timer = window.setTimeout(() => done(this.isAttached), timeoutMs);
+		this.attachWaiters.push(done);
+		return promise;
+	}
+
+	/** Risveglia chi attende l'insediamento: `true` a sessione pronta, `false` se chiusa o uscita. */
+	private settleAttachWaiters(attached: boolean): void {
+		const waiters = this.attachWaiters;
+		this.attachWaiters = [];
+		for (const waiter of waiters) waiter(attached);
 	}
 
 	/**
@@ -1481,6 +1518,40 @@ export class AgentSession {
 	private lastRecoveryTarget: { rpcId: number | null } | undefined;
 	/** Processo chiuso perche' la chat e' passata a un'altra macchina: non si riaggancia. */
 	private movedRpcId: number | null = null;
+	/**
+	 * PERF-026: la chat dorme. Il processo omp e' chiuso, ma sessione, transcript,
+	 * titolo, modello, livello di pensiero e posizione restano in memoria; il
+	 * primo bisogno la risveglia con `wake()`.
+	 */
+	sleeping = $state(false);
+	/** Chiusura del processo per la sospensione in corso: `wake()` la attende prima di riaprire. */
+	private sleepClosing: Promise<void> | null = null;
+	/** Apertura in volo di un risveglio: una sola, condivisa da chi arriva insieme. */
+	private waking: Promise<void> | null = null;
+	/** Un risveglio deve ancora insediarsi: i comandi che seguono aspettano `ready` e storico. */
+	private wakeAwaitingReady = false;
+	/**
+	 * Scelte dell'utente in una chat ancora vuota (nessun messaggio
+	 * dell'assistente): il file della sessione puo' non esistere, quindi al
+	 * risveglio si apre una sessione nuova e queste scelte vanno riapplicate.
+	 */
+	private emptyChatChoices: {
+		model: ModelInfo | null;
+		thinkingLevel: ThinkingLevel | null;
+		fastModeEnabled: boolean;
+		slowModeEnabled: boolean;
+	} | null = null;
+	private emptyWakePending = false;
+	private restoreEmptyOnAttach = false;
+	private emptyRestoreFailed = false;
+	/** Ultimo segnale di vita: l'orologio di inattivita' di PERF-026 parte da qui. */
+	private lastActivityAt = Date.now();
+	/**
+	 * La sessione ha eseguito `eval` o avviato un servizio con nome in questo
+	 * processo: variabili di shell e kernel vivono solo qui e morirebbero con
+	 * il processo. Si tiene sveglia almeno 4x la soglia (vedi `idleChats.ts`).
+	 */
+	private volatileProcess = false;
 
 	private get remoteTarget() {
 		if (this.machineId === LOCAL_MACHINE || this.labConfig || this.automationConfig ||
@@ -1641,7 +1712,9 @@ export class AgentSession {
 
 	/** Vero quando la sessione e' in fase di apertura, collegamento o caricamento dello storico. */
 	get isLoading(): boolean {
-		return !this.exited && (!this.isAttached || this.isAttaching || this.isRebuildingTranscript);
+		// Una chat sospesa non sta caricando: e' ferma, e le altre corsie non
+		// devono considerarla occupata mentre dorme (PERF-026).
+		return !this.exited && !this.sleeping && (!this.isAttached || this.isAttaching || this.isRebuildingTranscript);
 	}
 
 	/** Vero se la sessione corrente sta effettuando la ripresa da uno storico di sessione. */
@@ -1702,6 +1775,7 @@ export class AgentSession {
 	 * un task spedito sopra un run.
 	 */
 	async verifyQuietForDispatch(): Promise<QuietVerdict> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		if (!this.isReady || !this.isAttached || this.exited) return { quiet: false, reason: 'streaming' };
 		try {
 			const generation = this.attachGeneration;
@@ -1862,6 +1936,14 @@ export class AgentSession {
 	 * dall'ultima sessione conosciuta.
 	 */
 	async ensureOpen(resume?: string | null, opts?: { tail?: boolean }) {
+		if (this.sleeping) {
+			// Il preriscaldamento delle chat nascoste (`tail: false`) non e' un
+			// bisogno della chat: non deve riaprire un processo appena sospeso
+			// (PERF-026). Ogni altro chiamante sta chiedendo la chat e la sveglia.
+			if (opts?.tail === false) return;
+			await this.wake(resume);
+			return;
+		}
 		if (this.reopening) {
 			await this.reopening;
 			return;
@@ -1889,6 +1971,20 @@ export class AgentSession {
 		resume: string | null,
 		options?: { modelOverride?: string | null; restart?: boolean; fresh?: boolean }
 	): Promise<boolean> {
+		// PERF-026: una chat sospesa non ha un processo da chiudere. La
+		// riapertura e' lo stesso risveglio, verso la sessione chiesta (o nuova
+		// quando `fresh` lo impone); se un risveglio era gia' in volo lo si attende.
+		if (this.sleeping) {
+			if (this.waking) await this.waking.catch(() => undefined);
+			if (this.sleeping) {
+				await this.open(resume, {
+					modelOverride: options?.modelOverride ?? null,
+					fresh: options?.fresh,
+					followHost: 'auto'
+				});
+				return true;
+			}
+		}
 		// PF-S3: la stessa conversazione gia' viva non si chiude e rilancia.
 		//
 		// Il confronto e' con la sessione **confermata** del processo
@@ -1934,9 +2030,30 @@ export class AgentSession {
 	}
 
 	async open(resume?: string | null, opts?: { modelOverride?: string | null; tail?: boolean; followHost?: 'auto' | 'recover'; fresh?: boolean }) {
-		if (this.client.isOpen) return;
-		const requestedResume = resume ?? null;
-		const modelOverride = opts?.modelOverride ?? null;
+		// PERF-026: chi apre una chat sospesa la riprende sulla stessa sessione,
+		// anche se il chiamante ha passato `null` (es. un comando remoto); solo
+		// `fresh` vuole davvero una conversazione nuova. La chiusura in corso
+		// della sospensione si attende: due processi sovrapposti non si aprono.
+		const sleptAtEntry = this.sleeping;
+		const sleptSessionId = this.sessionId;
+		if (sleptAtEntry && this.sleepClosing) await this.sleepClosing.catch(() => undefined);
+		if (this.client.isOpen) {
+			this.sleeping = false;
+			return;
+		}
+		// Una chat vuota non ha un file di sessione scritto: il resume
+		// fallirebbe a ogni risveglio. Si apre una sessione nuova e si
+		// riapplicano modello, pensiero e modalita' scelti dall'utente.
+		const targetsSaved = resume == null || resume === sleptSessionId;
+		const emptyRestart =
+			(sleptAtEntry || this.emptyWakePending) && targetsSaved && !this.hasAssistantEntry();
+		const requestedResume = emptyRestart
+			? null
+			: resume ?? (sleptAtEntry && !opts?.fresh ? sleptSessionId : null);
+		const emptyModel = emptyRestart ? this.emptyChatChoices?.model ?? null : null;
+		const modelOverride =
+			opts?.modelOverride ??
+			(emptyModel?.provider && emptyModel.id ? `${emptyModel.provider}/${emptyModel.id}` : null);
 
 		if (this.openTarget !== requestedResume) {
 			this.resumeFallbackAttempted = false;
@@ -1964,6 +2081,16 @@ export class AgentSession {
 			// Sessione diversa o override richiesto: vince la richiesta piu' recente.
 			await this.close();
 		}
+		if (sleptAtEntry || emptyRestart) this.wakeAwaitingReady = true;
+		this.restoreEmptyOnAttach = emptyRestart && this.emptyChatChoices !== null;
+		if (this.sleeping) {
+			this.sleeping = false;
+			perfMark('session', `wake ${projectName} ${lane}`);
+			studioLog.info('session', `risveglio ${projectName} ${lane} ripresa=${requestedResume ?? 'nuova'}`);
+		}
+		// Un processo appena aperto (anche solo dal preriscaldamento) e' vita
+		// della chat: la soglia di sospensione riparte da qui.
+		this.lastActivityAt = Date.now();
 
 		// `close()` stacca il riduttore dal canale: senza riagganciarlo qui il
 		// frame `ready` del nuovo processo cadrebbe nel vuoto, `attach()` non
@@ -2040,6 +2167,8 @@ export class AgentSession {
 				if (this.requestedResume === requestedResume) this.requestedResume = null;
 				// Apertura fallita: niente coda provvisoria a fingersi la chat.
 				this.dropProvisional();
+				this.restoreEmptyOnAttach = false;
+				this.wakeAwaitingReady = false;
 				throw error;
 			}
 			// `attach` parte dal frame `ready`: prima di quello `get_state`
@@ -2049,6 +2178,7 @@ export class AgentSession {
 		this.openTarget = requestedResume;
 		try {
 			await opening;
+			if (emptyRestart) this.emptyWakePending = false;
 		} finally {
 			if (this.opening === opening) this.opening = null;
 		}
@@ -2056,6 +2186,15 @@ export class AgentSession {
 
 	async close(replacing = false) {
 		studioLog.info('session', `chiusura ${projectStore.projects.find((p) => p.id === this.projectKey)?.name ?? this.projectKey} ${this.laneId ?? 'main'}`);
+		this.sleeping = false;
+		this.sleepClosing = null;
+		this.waking = null;
+		this.wakeAwaitingReady = false;
+		this.restoreEmptyOnAttach = false;
+		this.emptyChatChoices = null;
+		this.emptyWakePending = false;
+		this.emptyRestoreFailed = false;
+		this.volatileProcess = false;
 		this.clearPrewalkState();
 		for (const unsubscribe of this.receiptWatchers.values()) unsubscribe();
 		this.receiptWatchers.clear();
@@ -2088,6 +2227,7 @@ export class AgentSession {
 		this.isStreaming = false;
 		this.setLocalCompacting(false);
 		this.agentState = 'unknown';
+		this.settleAttachWaiters(false);
 		this.attachGeneration++;
 		this.viewSeq++;
 		this.abortedRun = false;
@@ -2121,6 +2261,364 @@ export class AgentSession {
 		this.suggestions.invalidate();
 		this.resetProcessScopedState();
 		await this.client.close(replacing);
+	}
+
+	/**
+	 * Risveglio di una chat sospesa (PERF-026): riapre lo stesso processo sulla
+	 * stessa sessione. Una sola apertura in volo, condivisa da chi arriva
+	 * insieme (visibilita', prompt, comando remoto): non nascono due omp.
+	 */
+	wake(resume?: string | null): Promise<void> {
+		if (this.waking) return this.waking;
+		if (!this.sleeping) {
+			return this.opening ? this.opening.then(() => undefined) : Promise.resolve();
+		}
+		const target = resume ?? this.sessionId;
+		// `open()` esegue la parte sincrona prima del primo await: azzera
+		// `sleeping` e installa `opening`, cosi' un secondo chiamante lo vede.
+		const opening = this.open(target, { followHost: 'auto' });
+		const waking = opening.then(
+			() => undefined,
+			(error) => {
+				this.wakeAwaitingReady = false;
+				studioLog.warn('session', `risveglio non riuscito: ${this.reason(error)}`);
+				throw error;
+			}
+		);
+		this.waking = waking;
+		const clear = () => {
+			if (this.waking === waking) this.waking = null;
+		};
+		void waking.then(clear, clear);
+		return waking;
+	}
+
+	/**
+	 * Prima di un comando che ha bisogno del processo: una chat sospesa si
+	 * risveglia e si insedia (PERF-026). Se il risveglio fallisce si prosegue,
+	 * cosi' il comando fallisce come faceva con un processo chiuso.
+	 */
+	private async wakeIfSleeping(): Promise<void> {
+		if (this.sleeping) {
+			try {
+				await this.wake();
+			} catch {
+				return;
+			}
+		} else if (this.waking) {
+			try {
+				await this.waking;
+			} catch {
+				return;
+			}
+		}
+		if (!this.wakeAwaitingReady) return;
+		if (!await this.waitUntilReady(10_000)) return;
+		await this.waitUntilAttached(10_000);
+	}
+
+	/**
+	 * Chiude il processo omp se la chat e' ferma e nascosta oltre la soglia
+	 * scelta (PERF-026). Non passa da `close()`: quella azzera sessione, file,
+	 * domande e transcript. Qui si chiude solo il processo, tenendo tutto cio'
+	 * che serve a riprendere la stessa conversazione.
+	 */
+	async sleepIfIdle(now = Date.now()): Promise<boolean> {
+		if (this.sleeping || !this.client.isOpen) return false;
+		if (this.opening || this.reopening || this.waking || this.sleepClosing) return false;
+		if (sleepBlockReason(this.sleepSnapshot(), now) !== null) return false;
+		const projectName = projectStore.projects.find((p) => p.id === this.projectKey)?.name ?? this.projectKey;
+		const lane = this.laneId ?? 'main';
+		this.emptyRestoreFailed = false;
+		this.captureEmptyChatChoices();
+		this.sleeping = true;
+		this.volatileProcess = false;
+		perfMark('session', `sleep ${projectName} ${lane}`);
+		studioLog.info('session', `sospensione ${projectName} ${lane} sessione=${this.sessionId ?? 'nessuna'}`);
+		const closing = this.closeProcessForSleep();
+		this.sleepClosing = closing;
+		try {
+			await closing;
+			return true;
+		} catch (error) {
+			this.sleeping = false;
+			this.emptyWakePending = false;
+			this.emptyChatChoices = null;
+			studioLog.warn('session', `sospensione non riuscita: ${this.reason(error)}`);
+			return false;
+		} finally {
+			if (this.sleepClosing === closing) this.sleepClosing = null;
+		}
+	}
+
+	/** Fotografia dei motivi per cui la chat deve restare sveglia (vedi `idleChats.ts`). */
+	private sleepSnapshot(): SleepSnapshot {
+		const activeSubagents = this.subagents.some(
+			(sub) => sub.status === 'running' || sub.status === 'pending'
+		);
+		const activeJobs = this.hasActiveBackgroundJob();
+		return {
+			visible: this.viewVisible || this.onScreen,
+			remoteObserving: this.remoteChatListeners.size > 0,
+			opening: this.opening !== null || this.waking !== null,
+			ready: this.isReady,
+			attached: this.isAttached,
+			exited: this.exited,
+			// Lo stato e' noto quando omp dichiara la quiete: agentState resta
+			// com'e' (niente effetti su tessere, coda e notifiche all'apertura).
+			stateKnown: this.settle.aware && this.settle.settled,
+			streaming: this.isStreaming,
+			compacting: this.isCompacting,
+			retrying: this.isRetrying,
+			awaitingRun: this.awaitingRun,
+			runActive: this.settle.running,
+			backgroundPending: this.backgroundPending,
+			pendingUi: this.pendingUi !== null,
+			streamAsk: this.streamAsk !== null,
+			inferredAttention: this.inferredAttention !== null,
+			quotaBlock: Boolean(this.blockedQuotaState && !this.blockedQuotaState.dismissed),
+			planReview: this.plan.review !== null,
+			planHandoff: this.plan.handingOff,
+			queuedMessages:
+				this.queuedMessageCount > 0 ||
+				this.queuedMessages.steering.length > 0 ||
+				this.queuedMessages.followUp.length > 0,
+			startupPrompts: this.pendingStartupPrompts.length > 0,
+			heldPrompts: this.heldPrompts.length > 0,
+			seededPrompt: this.seededPrompt !== null,
+			scheduledMessages: Boolean(
+				this.sessionId && scheduledMessages.forSession(this.sessionId).length > 0
+			),
+			subagentsActive: activeSubagents,
+			backgroundJobs: activeJobs,
+			loopActive: this.loopActive,
+			goalActive: this.goalHoldsSession,
+			automation: Boolean(this.automationConfig),
+			btwActive: this.btw.open || this.btw.busy || this.btw.draft.trim().length > 0,
+			branchBusy: this.branchBusy || this.branchPanelOpen,
+			dictationActive: this.dictationActive || this.dictationCaptureId !== null,
+			terminalSurface: this.terminalSurfaceOwner(),
+			remoteOwner: this.remoteOwnerBlocksSleep(),
+			// Il Laboratorio ha una sola chat continua legata al prototipo:
+			// finche' ha una sessione o un transcript non si sospende.
+			labWithWork: Boolean(this.labConfig) && (this.sessionId !== null || this.entries.length > 0),
+			persistedSession: Boolean(this.sessionFile) && Boolean(this.sessionId),
+			emptyChatBlocked: this.emptyChatUnsupported(),
+			volatile: this.volatileProcess,
+			lastActivityAt: this.lastActivityAt,
+			idleMinutes: settingsStore.performance.idleChatMinutes
+		};
+	}
+
+	/** La corsia e' passata al terminale: il processo lo possiede il PTY, non la GUI. */
+	private terminalSurfaceOwner(): boolean {
+		const laneId = this.laneId ?? 'main';
+		const project = projectStore.projects.find((p) => p.id === this.projectKey);
+		if (!project) return false;
+		if ((project.lane.laneId ?? 'main') === laneId) return project.lane.surface !== 'gui';
+		const lane = laneStore.lanesFor(this.projectKey as ProjectId).find((record) => record.laneId === laneId);
+		return lane ? lane.surface !== 'gui' : false;
+	}
+
+	/**
+	 * Un'altra macchina o un'altra finestra possiede o sta usando la corsia:
+	 * chiudere qui il processo toglierebbe il lavoro a qualcun altro.
+	 */
+	private remoteOwnerBlocksSleep(): boolean {
+		const lane = this.laneId ?? 'main';
+		if (linkStore.laneBusyRemotely(this.projectKey, lane)) return true;
+		if (this.machineId === LOCAL_MACHINE) return false;
+		if (!linkStore.hasResponded(this.machineId)) return true;
+		const target = this.remoteTarget;
+		if (!target) return true;
+		if (this.client.id !== null && target.rpcId !== this.client.id) return true;
+		// Due finestre attaccate allo stesso processo: chiuderlo qui toglierebbe
+		// la sessione anche all'altra.
+		const owners = (linkStore.hosts[this.machineId]?.sessions ?? []).filter(
+			(session) =>
+				session.projectId === this.hostProjectId &&
+				session.laneId === this.laneId &&
+				session.rpcId != null
+		);
+		return owners.length > 1;
+	}
+
+	/** `eval` e i servizi con nome vivono nel processo: vedi `idleChats.ts`. */
+	private noteVolatileTool(toolName: string | undefined, args?: Record<string, unknown> | null): void {
+		if (toolName && isVolatileTool(toolName, args)) this.volatileProcess = true;
+	}
+
+	/** C'e' un job ancora vivo osservato da omp? */
+	private hasActiveBackgroundJob(): boolean {
+		const finishedStatuses: Record<string, true> = {
+			completed: true,
+			failed: true,
+			cancelled: true,
+			aborted: true,
+			done: true,
+			error: true,
+			stopped: true
+		};
+		return this.backgroundJobs.some((job) => finishedStatuses[job.status.toLowerCase()] !== true);
+	}
+
+	/** Il transcript contiene gia' una risposta dell'assistente? */
+	private hasAssistantEntry(): boolean {
+		return this.entries.some((entry) => entry.kind === 'assistant');
+	}
+
+	/**
+	 * Una chat senza risposte dell'assistente non ha un file di sessione da
+	 * riprendere. Le scelte fatte prima di dormire (modello, pensiero, Fast e
+	 * Slow) viaggiano con noi e si riapplicano alla sessione nuova.
+	 */
+	private captureEmptyChatChoices(): void {
+		this.emptyRestoreFailed = false;
+		if (this.hasAssistantEntry()) {
+			this.emptyChatChoices = null;
+			this.emptyWakePending = false;
+			return;
+		}
+		this.emptyChatChoices = {
+			model: this.model ? { ...this.model } : null,
+			thinkingLevel: this.thinkingLevel,
+			fastModeEnabled: this.fastModeEnabled,
+			slowModeEnabled: this.slowModeEnabled
+		};
+		this.emptyWakePending = true;
+	}
+
+	/**
+	 * Una chat vuota che ha scelte non riapplicabili (Piano, prewalk o un
+	 * ripristino fallito) resta sveglia: al risveglio resterebbe con valori
+	 * diversi da quelli scelti.
+	 */
+	private emptyChatUnsupported(): boolean {
+		if (this.hasAssistantEntry()) return false;
+		return (
+			this.emptyRestoreFailed ||
+			this.plan.active ||
+			this.plan.nativeOnly ||
+			this.prewalk.state !== 'off' ||
+			this.overlayEnabled
+		);
+	}
+
+	/** Riapplica alla sessione nuova le scelte della chat vuota andata a dormire. */
+	private async restoreEmptyChatChoices(generation: number): Promise<void> {
+		const choices = this.emptyChatChoices;
+		this.emptyChatChoices = null;
+		if (!choices) return;
+		let failed = false;
+		const apply = async (command: RpcCommand): Promise<boolean> => {
+			try {
+				await this.client.send(command);
+				return true;
+			} catch (error) {
+				failed = true;
+				studioLog.warn('session', `scelta della chat vuota non riapplicata: ${this.reason(error)}`);
+				return false;
+			}
+		};
+		if (choices.model && (choices.model.provider || choices.model.id)) {
+			if (
+				await apply({
+					type: 'set_model',
+					provider: choices.model.provider ?? '',
+					modelId: choices.model.id ?? ''
+				})
+			) {
+				this.model = choices.model;
+			}
+		}
+		if (choices.thinkingLevel) {
+			if (await apply({ type: 'set_thinking_level', level: choices.thinkingLevel })) {
+				this.thinkingLevel = choices.thinkingLevel;
+			}
+		}
+		if (choices.fastModeEnabled) {
+			if (await apply({ type: 'set_fast_mode', enabled: true })) {
+				this.fastModeEnabled = true;
+			}
+		}
+		if (choices.slowModeEnabled) {
+			if (await apply({ type: 'set_slow_mode', enabled: true })) {
+				this.slowModeEnabled = true;
+			}
+		}
+		if (generation !== this.attachGeneration) return;
+		this.emptyRestoreFailed = failed;
+	}
+
+	/**
+	 * Chiusura del solo processo per la sospensione: conserva sessione, file,
+	 * nome, modello, livello di pensiero e transcript; azzera solo lo stato che
+	 * apparteneva al processo (quiete, code, estensioni, subagenti, timer).
+	 */
+	private async closeProcessForSleep(): Promise<void> {
+		this.clearPrewalkState();
+		for (const unsubscribe of this.receiptWatchers.values()) unsubscribe();
+		this.receiptWatchers.clear();
+		this.unsubscribeEvent?.();
+		this.unsubscribeEvent = null;
+		this.opening = null;
+		this.openTarget = null;
+		this.deltaBatcher.flush();
+		this.flushPendingToolUpdates();
+		this.flushRefreshWaitContexts();
+		this.liveBuild.clear();
+		if (this.openReadySpanEnd) {
+			this.openReadySpanEnd('sospeso');
+			this.openReadySpanEnd = null;
+		}
+		const waiters = this.readyWaiters;
+		this.readyWaiters = [];
+		for (const w of waiters) w(false);
+		this.isReady = false;
+		this.isAttached = false;
+		this.isAttaching = false;
+		this.isStreaming = false;
+		this.setLocalCompacting(false);
+		// La chat sospesa non e' un processo morto: per la UI e' ferma.
+		this.agentState = 'idle';
+		this.wakeAwaitingReady = false;
+		this.restoreEmptyOnAttach = false;
+		this.settleAttachWaiters(false);
+		this.attachGeneration++;
+		this.viewSeq++;
+		this.abortedRun = false;
+		this.rebuildAfterRun = false;
+		this.isRebuildingTranscript = false;
+		this.transcriptLoad = null;
+		this.requestedResume = null;
+		this.relocationNotified = false;
+		this.endAborting();
+		this.failIdleWaiters();
+		this.closeTurn('exit');
+		for (const timer of this.accessoryRetryTimers) window.clearTimeout(timer);
+		this.accessoryRetryTimers = [];
+		this.accessoryRetried.clear();
+		if (this.gitStatusRefreshTimer !== null) {
+			window.clearTimeout(this.gitStatusRefreshTimer);
+			this.gitStatusRefreshTimer = null;
+		}
+		this.pendingCompletion = null;
+		this.btw.resetForProcess();
+		this.suggestions.invalidate();
+		this.resetProcessScopedState();
+		// Un esito non letto di una chat che dorme non deve suonare o segnare «da leggere».
+		const sessionId = this.sessionId;
+		if (sessionId) {
+			const completion = sessionCompletions.get(sessionId);
+			if (completion && !completion.seen) sessionCompletions.markSeen(sessionId, completion.id);
+		}
+		try {
+			await this.client.close();
+		} catch (error) {
+			// Il client ha gia' chiuso il canale prima dell'invoke: il processo non
+			// e' piu' raggiungibile da qui. La chat resta sospesa e si riapre dopo.
+			studioLog.warn('session', `chiusura per sospensione non riuscita: ${this.reason(error)}`);
+		}
 	}
 
 	/**
@@ -2177,6 +2675,13 @@ export class AgentSession {
 		}
 		if (notice === null) {
 			try {
+				// Una chat vuota riaperta come sessione nuova riceve qui le scelte
+				// che l'utente aveva fatto prima di dormire (PERF-026).
+				if (this.restoreEmptyOnAttach) {
+					this.restoreEmptyOnAttach = false;
+					await this.restoreEmptyChatChoices(generation);
+					if (generation !== this.attachGeneration) return;
+				}
 				// Accessori: nessuno condiziona la ricostruzione (D1).
 				this.syncOnAttach();
 				await this.rebuildTranscript({ progressive: true });
@@ -2199,6 +2704,8 @@ export class AgentSession {
 			endAttachSpan('errore');
 		}
 		if (notice !== null) {
+			if (this.restoreEmptyOnAttach) this.emptyRestoreFailed = true;
+			this.restoreEmptyOnAttach = false;
 			// Un insediamento fallito non tiene la coda ferma: si scarica quella
 			// arrivata finora e la sessione smette di accodare. Resta «insediata»
 			// perche' i prompt devono poter partire lo stesso: e' lo storico a
@@ -2210,6 +2717,8 @@ export class AgentSession {
 				this.isAttaching = false;
 				this.attachEventQueue = [];
 				this.isAttached = true;
+				this.wakeAwaitingReady = false;
+				this.settleAttachWaiters(true);
 				for (const request of requests) this.reduce(request);
 			}
 			this.pushNotice('error', notice);
@@ -2236,6 +2745,8 @@ export class AgentSession {
 		if (generation !== this.attachGeneration) return;
 
 		this.isAttached = true;
+		this.wakeAwaitingReady = false;
+		this.settleAttachWaiters(true);
 		// Dopo il replay degli eventi accodati lo snapshot e' l'unica fonte per
 		// i subagenti gia' in corso all'insediamento (reload, riaggancio, rebind):
 		// omp non rimanda lifecycle gia' emessi cambiando sottoscrizione.
@@ -2301,9 +2812,12 @@ export class AgentSession {
 
 
 	async refreshState() {
+		// Lettura di stato: su una chat sospesa non deve svegliare il processo.
+		if (this.sleeping) return;
 		const generation = this.attachGeneration;
 		const revision = ++this.stateRevision;
 		const state = await this.client.send<RpcSessionState>({ type: 'get_state' });
+		this.lastActivityAt = Date.now();
 		if (generation === this.attachGeneration) this.applyState(state, revision);
 	}
 
@@ -2572,7 +3086,15 @@ export class AgentSession {
 	setOnScreen(onScreen: boolean): void {
 		if (this.onScreen === onScreen) return;
 		this.onScreen = onScreen;
-		if (onScreen) this.flushPendingToolUpdates();
+		// Nascondere la chat fa partire l'orologio da adesso: non deve dormire
+		// un istante dopo essere stata guardata. Tornare a schermo la sveglia.
+		this.lastActivityAt = Date.now();
+		if (onScreen) {
+			this.flushPendingToolUpdates();
+			if (this.sleeping) {
+				void this.wake().catch((error) => studioLog.warn('session', `risveglio non riuscito: ${this.reason(error)}`));
+			}
+		}
 		this.paceStream();
 	}
 
@@ -2643,6 +3165,11 @@ export class AgentSession {
 	setViewVisible(visible: boolean): void {
 		if (this.viewVisible === visible) return;
 		this.viewVisible = visible;
+		this.lastActivityAt = Date.now();
+		if (visible && this.sleeping) {
+			void this.wake().catch((error) => studioLog.warn('session', `risveglio non riuscito: ${this.reason(error)}`));
+			return;
+		}
 		if (!this.isReady) return;
 		this.applySubagentSubscription('vista della chat');
 		if (visible) void this.refreshSubagents();
@@ -2847,6 +3374,7 @@ export class AgentSession {
 	 * Rimuove una credenziale memorizzata per un provider tramite il comando RPC nativo logout.
 	 */
 	async logout(providerId: string, credentialId: number): Promise<{ remainingSource?: string }> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		return this.client.send<{ remainingSource?: string }>({
 			type: 'logout',
 			providerId,
@@ -2854,6 +3382,7 @@ export class AgentSession {
 		});
 	}
 	async refreshCommands() {
+		if (this.sleeping) return;
 		try {
 			const res = await this.client.send<{ commands?: AvailableCommand[] }>({ type: 'get_available_commands' });
 			if (res && Array.isArray(res.commands)) {
@@ -3067,6 +3596,7 @@ export class AgentSession {
 	}
 
 	private async refreshCost() {
+		if (this.sleeping || !this.client.isOpen) return;
 		try {
 			const stats = await this.client.send<SessionStats>({ type: 'get_session_stats' });
 			if (!stats) return;
@@ -3783,6 +4313,9 @@ export class AgentSession {
 	private reduce(event: AgentSessionEvent) {
 		// Protezione da eventi per sessioni/prototipi diversi o revisioni superate
 		// ("un evento in ritardo non aggiorna l'oggetto sbagliato")
+		// Qualunque frame del processo e' vita della chat: l'orologio di
+		// inattivita' di PERF-026 riparte da qui.
+		this.lastActivityAt = Date.now();
 
 		if (event.type === 'studio_rebind') {
 			this.attachGeneration++;
@@ -4040,6 +4573,7 @@ export class AgentSession {
 
 			case 'tool_execution_start': {
 				if (typeof event.toolCallId !== 'string' || typeof event.toolName !== 'string') return;
+				this.noteVolatileTool(event.toolName, event.args);
 				if (!this.isStreaming || this.isAborting) return;
 				// Se un'entry assistant era ancora aperta, chiudila: l'esecuzione
 				// del tool appartiene al passo successivo del flusso di esecuzione.
@@ -4141,6 +4675,16 @@ export class AgentSession {
 				// mentre il task girava: si riafferma e si rilegge lo snapshot.
 				const endedToolName =
 					entry?.toolName ?? (typeof event.toolName === 'string' ? event.toolName : undefined);
+				this.noteVolatileTool(endedToolName, entry?.args);
+				// Una bash con `nohup`/`&` che non finisce in `backgroundJobs`
+				// lascia un servizio vivo: il processo non va sostituito per 4x.
+				if (
+					endedToolName === 'bash' &&
+					bashLeavesBackgroundJob(entry?.args) &&
+					!this.hasActiveBackgroundJob()
+				) {
+					this.volatileProcess = true;
+				}
 				if (endedToolName === 'task') this.ensureSubagentSubscription('task concluso');
 				if (!this.isStreaming) {
 					const hasRunning = Array.from(this.toolEntries.values()).some((t) => t.running);
@@ -4792,6 +5336,8 @@ export class AgentSession {
 				for (const w of exitWaiters) w(false);
 				this.isAttached = false;
 				this.isAttaching = false;
+				this.wakeAwaitingReady = false;
+				this.settleAttachWaiters(false);
 				this.attachGeneration++;
 				this.attachEventQueue = [];
 				// Il processo che aspettava la risposta non c'e' piu': la voce sul
@@ -6500,6 +7046,8 @@ export class AgentSession {
 	 */
 	async setSessionName(name: string): Promise<void> {
 		this.sessionName = name;
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
+		this.lastActivityAt = Date.now();
 		if (this.client.isOpen) {
 			try {
 				await this.client.send({ type: 'set_session_name', name });
@@ -6528,6 +7076,7 @@ export class AgentSession {
 	 * nell'editor, o `null` se omp non ha trovato il messaggio.
 	 */
 	async removeQueuedMessage(text: string, queue: QueuedMessageQueue): Promise<RestoredQueuedMessage | null> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		if (!this.isReady) return null;
 		try {
 			const result = await this.client.send<RemoveQueuedMessageResult>({
@@ -6550,6 +7099,7 @@ export class AgentSession {
 
 	/** Sposta un follow-up in testa alla coda degli steer. */
 	async promoteQueuedMessage(text: string): Promise<boolean> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		if (!this.isReady) return false;
 		try {
 			const result = await this.client.send<{ promoted?: boolean }>({
@@ -6683,6 +7233,7 @@ export class AgentSession {
 
 	/** Chiede all'estensione di ripubblicare lo stato (dopo l'insediamento). */
 	async requestLoopStatus(): Promise<void> {
+		if (this.sleeping) return;
 		if (!this.loopAvailable) return;
 		await this.sendLoopLine(controlLine('status'), true);
 	}
@@ -6748,6 +7299,7 @@ export class AgentSession {
 
 	/** `/loop …` gia' composto (scritto nel composer o dalle pillole). */
 	async startLoopCommand(line: string): Promise<boolean> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		if (this.loopActive) {
 			this.flashNotice('info', messages.loop_already_active());
 			return false;
@@ -6781,7 +7333,8 @@ export class AgentSession {
 		}
 	}
 
-	pauseLoop(): Promise<boolean> {
+	async pauseLoop(): Promise<boolean> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		if (this.loopOrigin === 'native') {
 			if (this.exited || !this.client.isOpen) {
 				this.flashNotice('warning', messages.loop_unavailable());
@@ -6804,7 +7357,8 @@ export class AgentSession {
 		return this.sendLoopLine(controlLine('pause'));
 	}
 
-	resumeLoop(input = ''): Promise<boolean> {
+	async resumeLoop(input = ''): Promise<boolean> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		if (this.loopOrigin === 'native') {
 			const prompt = input.trim();
 			// Il motore in pausa aspetta un nuovo prompt. L'ultimo messaggio
@@ -6817,13 +7371,15 @@ export class AgentSession {
 		return this.sendLoopLine(controlLine('resume'));
 	}
 
-	stopLoop(): Promise<boolean> {
+	async stopLoop(): Promise<boolean> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		if (this.loopOrigin === 'native') return this.sendNativeLoopPrompt('/loop off');
 		return this.sendLoopLine(controlLine('stop'));
 	}
 
 	/** «Prova ora»: esegue il comando della condizione una volta. */
 	async probeLoopCondition(command: string): Promise<boolean> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		const cmd = command.trim();
 		if (!cmd) return false;
 		this.loopProbe = { command: cmd, running: true, at: Date.now() };
@@ -6834,6 +7390,7 @@ export class AgentSession {
 
 	/** «Chiudi»: toglie il pannello di un loop finito. */
 	async dismissLoop(): Promise<void> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		if (this.loopActive) return;
 		if (this.loopOrigin === 'native') {
 			this.loop = null;
@@ -6912,6 +7469,12 @@ export class AgentSession {
 	): Promise<'sent' | 'deferred' | 'failed' | 'empty'> {
 		const trimmed = message.trim();
 		if (!trimmed && images.length === 0) return 'empty';
+		// PERF-026: una chat sospesa si risveglia subito; la bolla si vede e il
+		// messaggio entra in coda, poi parte una volta sola all'insediamento.
+		this.lastActivityAt = Date.now();
+		if (this.sleeping) {
+			void this.wake().catch((error) => studioLog.warn('session', `risveglio non riuscito: ${this.reason(error)}`));
+		}
 		if (this.isCompacting && !this.isStreaming && this.isReady) {
 			this.holdPrompt(message, images, behavior, options);
 			options.onShown?.();
@@ -7414,6 +7977,7 @@ export class AgentSession {
 	}
 
 	async applyQuotaRecovery(targetSelector?: string, thinkingLevel?: string): Promise<boolean> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		const target = targetSelector || this.blockedQuotaState?.suggestedModel?.selector;
 		if (!target) return false;
 		const slashIdx = target.indexOf('/');
@@ -7479,6 +8043,7 @@ export class AgentSession {
 	}
 
 	async abort() {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		if (this.isCompacting && !this.isStreaming) return this.stopCompaction();
 		// PERF-020: il testo accorpato di una chat nascosta e i parziali dei tool
 		// vanno applicati prima di spegnere lo streaming o alzare l'abort.
@@ -7604,6 +8169,7 @@ export class AgentSession {
 	 * Fase 2 dell'escalation: forza l'arresto immediato del processo e dell'albero dei figli (SIGKILL).
 	 */
 	async forceKill() {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		// PERF-020: come per abort(), si applica prima il testo accorpato.
 		this.deltaBatcher.flush();
 		this.flushPendingToolUpdates();
@@ -7754,6 +8320,7 @@ export class AgentSession {
 	async runPrewalkAction(action: () => Promise<unknown>): Promise<boolean> {
 		this.prewalkError = null;
 		try {
+			if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 			await action();
 			return true;
 		} catch (error) {
@@ -7836,6 +8403,7 @@ export class AgentSession {
 
 	/** `into`: destinazione solo per questa chat (`/prewalk <modello>`), senza toccare `config.yml`. */
 	async armPrewalk(into?: string): Promise<void> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		await this.runPrewalk(async (generation) => {
 			const targets = await this.ensurePrewalkTargets();
 			if (generation !== this.prewalkGeneration) throw new Error(messages.prewalk_session_changed());
@@ -7847,6 +8415,7 @@ export class AgentSession {
 	}
 
 	async disarmPrewalk(): Promise<void> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		await this.runPrewalk(async (generation) => {
 			const wasArmed = this.prewalk.state === 'armed';
 			await this.turnOffPrewalkOverlay(generation, true);
@@ -7856,6 +8425,7 @@ export class AgentSession {
 
 	/** `from`/`into` come in `/prewalk restart [from] [into]`: valgono solo per questa chat. */
 	async restartPrewalk(from?: string, into?: string): Promise<void> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		await this.runPrewalk(async (generation) => {
 			const targets = await this.ensurePrewalkTargets();
 			if (generation !== this.prewalkGeneration) throw new Error(messages.prewalk_session_changed());
@@ -7905,6 +8475,10 @@ export class AgentSession {
 		// Un cambio di sessione/processo non manda i testi trattenuti nella
 		// conversazione nuova: tornano al composer di chi li ha scritti.
 		this.returnHeldPrompts();
+		this.emptyChatChoices = null;
+		this.emptyWakePending = false;
+		this.restoreEmptyOnAttach = false;
+		this.emptyRestoreFailed = false;
 		this.plan.onSessionReset();
 		this.clearNativeLoop();
 		// PERF-020: svuota l'accumulo prima di spegnere lo streaming o azzerare le voci.
@@ -8027,6 +8601,7 @@ export class AgentSession {
 	}
 
 	async newSession(): Promise<string | null> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		await this.resetPrewalkForNewChat();
 		// Il task che aspettava l'insediamento torna in coda (D2): la chat nuova
 		// non lo ricevera'.
@@ -8089,6 +8664,7 @@ export class AgentSession {
 
 	/** Albero grezzo della sessione per il pannello Rami. */
 	async loadBranchTree(): Promise<OmpTreeSnapshot> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		const snapshot = await this.client.send<OmpTreeSnapshot>({ type: 'get_tree' });
 		return { tree: Array.isArray(snapshot?.tree) ? snapshot.tree : [], leafId: snapshot?.leafId ?? null };
 	}
@@ -8147,6 +8723,7 @@ export class AgentSession {
 	 * che apriva una chat vuota.
 	 */
 	async forkSession(): Promise<BranchOutcome> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		return this.runBranchTransition(
 			() => requestFork((command) => this.client.send(command)),
 			messages.branch_fork_done()
@@ -8155,6 +8732,7 @@ export class AgentSession {
 
 	/** Diramazione su un'entry precisa di `get_entries` (pannello Rami, menu). */
 	async forkAtEntry(entryId: string, success = messages.branch_fork_point_done()): Promise<BranchOutcome> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		return this.runBranchTransition(
 			() => requestFork((command) => this.client.send(command), entryId),
 			success
@@ -8172,6 +8750,7 @@ export class AgentSession {
 		entryId: string,
 		restore: { text: string; images: { data: string; mimeType: string }[] } | null
 	): Promise<BranchOutcome> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		try {
 			await this.syncOmpEntries();
 		} catch (error) {
@@ -8205,6 +8784,7 @@ export class AgentSession {
 
 	/** «Dirama da qui» / «Modifica e riprova» dal menu di un messaggio utente. */
 	async branchFromUserMessage(transcriptId: number, mode: 'fork' | 'edit'): Promise<BranchOutcome> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		const blocked = this.branchBlockedReason();
 		if (blocked) {
 			this.flashNotice('warning', blocked);
@@ -8228,6 +8808,7 @@ export class AgentSession {
 
 	/** «Dirama da qui» sotto una risposta: nuova sessione che finisce con questo turno. */
 	async forkAfterTurn(turn: { userTranscriptId: number | null; assistantTs: number | null }): Promise<BranchOutcome> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		const blocked = this.branchBlockedReason();
 		if (blocked) {
 			this.flashNotice('warning', blocked);
@@ -8254,6 +8835,7 @@ export class AgentSession {
 	 * soft, remote): apre la scheda invece di decidere al posto dell'utente.
 	 */
 	async requestCompact(args = ''): Promise<boolean> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		if (this.isCompacting) return false;
 		const parsed = parseCompactArgs(args);
 		if ('error' in parsed) {
@@ -8309,6 +8891,7 @@ export class AgentSession {
 
 	/** Compatta la cronologia e il contesto della sessione attiva. */
 	async compact(customInstructions?: string, mode?: CompactMode): Promise<boolean> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		this.compactChoiceOpen = false;
 		if (this.isCompacting) return false;
 		this.setLocalCompacting(true);
@@ -8399,6 +8982,7 @@ export class AgentSession {
 	 * il modello. Non ripiega mai sull'handoff ordinario.
 	 */
 	async handoffLocal(): Promise<boolean> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		if (!this.handoffLocalSupported) {
 			this.flashNotice('warning', messages.l10n_agent_handoff_local_unsupported());
 			return false;
@@ -8468,6 +9052,7 @@ export class AgentSession {
 	 * 18.x apriva una nuova sessione e rispondeva `{ savedPath }` o `null`.
 	 */
 	async handoff(customInstructions?: string): Promise<boolean> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		if (this.isCompacting) return false;
 		this.setLocalCompacting(true);
 		this.ownCompaction = true;
@@ -8608,6 +9193,7 @@ export class AgentSession {
 
 	/** Imposta la modalita veloce (fast mode) su omp. */
 	async setFastMode(enabled: boolean): Promise<boolean> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		const control = resolveFastModeControl(this.model, {
 			enabled: this.fastModeEnabled,
 			active: this.fastModeActive,
@@ -8643,6 +9229,7 @@ export class AgentSession {
 
 	/** Imposta la modalita lenta (slow mode) su omp. */
 	async setSlowMode(enabled: boolean): Promise<boolean> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		try {
 			const res = await this.client.send<{ enabled: boolean }>({ type: 'set_slow_mode', enabled });
 			if (res && typeof res.enabled === 'boolean') {
@@ -8658,6 +9245,7 @@ export class AgentSession {
 
 	/** Esegue un'operazione sul goal corrente (pause, resume, drop). */
 	async setGoalOp(op: 'pause' | 'resume' | 'drop'): Promise<boolean> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		if (op === 'resume' && this.loopActive) {
 			// Riprendere il goal durante un loop farebbe girare due prosecuzioni.
 			this.flashNotice('warning', messages.l10n_agent_loop_already_active());
@@ -8715,6 +9303,7 @@ export class AgentSession {
 
 	/** Le modifiche a un obiettivo attivo non esistono nell'RPC strutturato. */
 	async changeGoal(action: 'budget' | 'set', argument: string): Promise<boolean> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		if (!this.isAttached || !this.availableCommands.some(c => c.name === 'goal' && c.source === 'builtin')) {
 			this.flashNotice('info', action === 'budget' ? messages.goal_slash_budget_unavailable() : messages.guided_goal_already_active());
 			return false;
@@ -8987,6 +9576,7 @@ export class AgentSession {
 	 * perche' l'overlay di Studio abilita `goal.continuationModes: rpc`.
 	 */
 	async createGoal(objective: string, tokenBudget?: number, attemptCap?: number | null): Promise<boolean> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		const text = objective.trim();
 		if (!text) return false;
 		if (this.goalCreateBusy) return false;
@@ -9055,6 +9645,7 @@ export class AgentSession {
 	 * Interrompe l'esecuzione di un singolo subagente senza abortire la sessione principale.
 	 */
 	async cancelSubagent(subagentId: string): Promise<boolean> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		try {
 			const res = await this.client.send<CancelSubagentResult>({
 				type: 'cancel_subagent',
@@ -9075,6 +9666,7 @@ export class AgentSession {
 	 * Invia un messaggio di steering a un subagente in esecuzione.
 	 */
 	async steerSubagent(subagentId: string, message: string): Promise<boolean> {
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		try {
 			await this.client.send({
 				type: 'steer_subagent',

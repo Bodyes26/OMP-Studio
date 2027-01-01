@@ -43,6 +43,7 @@ import { githubStore } from '#lib/stores/github.svelte.ts';
 import { copyKeyOf, projectLinks } from '#lib/stores/projectLinks.svelte.ts';
 import { publishedProjectIdentity, resolveGitIdentity } from '#lib/stores/projectCopyIdentity.ts';
 import { invoke } from '#lib/backend/ipc.ts';
+import { diffState, stateHash } from '#lib/backend/stateDelta.ts';
 import { laneSurfaceStore } from '#lib/stores/laneSurfaces.svelte.ts';
 import { collectLocalOpenItems } from '#lib/stores/openItemsSnapshot.ts';
 import { executionGuardStore } from '#lib/stores/executionGuardStore.svelte.ts';
@@ -115,7 +116,8 @@ function projectInput(p: Project): ProjectInput {
 /** La sessione di una corsia come la legge la proiezione. */
 function sessionProjection(s: AgentSession) {
 	return {
-		isOpen: s.isOpen,
+		// Una chat sospesa si riapre al primo messaggio (PERF-026): da fuori e' ferma, non spenta.
+		isOpen: s.isOpen || s.sleeping,
 		exited: s.exited,
 		backgroundPending: s.backgroundPending,
 		agentState: s.agentState,
@@ -162,6 +164,13 @@ function sessionProjection(s: AgentSession) {
  */
 export function startRemoteProjection(options: RemoteProjectionOptions = {}): () => void {
 	const publisher = snapshotPublisher();
+	// PERF-029: ultimo stato desktop pubblicato, per mandare solo le parti
+	// cambiate dopo il primo stato pieno. Vive qui: il telefono e il relay
+	// restano sul loro protocollo.
+	let published: { json: string; seq: number; hash: string; parsed: Record<string, unknown> } | null = null;
+	// Con nessun peer collegato non si calcola nulla; il primo invio dopo un
+	// collegamento torna pieno (delta null).
+	let hadPeer = false;
 	let themeAnchors = $state(getCurrentAnchors());
 	const unlistenTheme = onThemeChange(() => {
 		themeAnchors = getCurrentAnchors();
@@ -429,16 +438,56 @@ export function startRemoteProjection(options: RemoteProjectionOptions = {}): ()
 				return {
 					key,
 					send: async () => {
+						// PERF-029: parse, impronta e delta si calcolano solo qui,
+						// quando il publisher invia davvero e c'e' almeno un peer
+						// collegato. Un ritentativo con lo stesso stato rimanda il
+						// pieno, non un delta con una base gia' consumata.
+						const sendDesktop = async () => {
+							if (!json) return;
+							const hasPeer = linkStore.status.peers.some((peer) => peer.online);
+							if (!hasPeer) {
+								hadPeer = false;
+								published = null;
+								await invoke('link_publish_state', {
+									state: json,
+									delta: null,
+									seq: null,
+									hash: null,
+									baseHash: null
+								});
+								return;
+							}
+							const firstAfterConnect = !hadPeer;
+							hadPeer = true;
+							const parsed = JSON.parse(json) as Record<string, unknown>;
+							const hash = stateHash(parsed);
+							const same = !firstAfterConnect && published?.json === json;
+							const seq = same && published ? published.seq : (published?.seq ?? 0) + 1;
+							const baseHash = firstAfterConnect ? '' : (published?.hash ?? '');
+							const delta = !firstAfterConnect && published && !same
+								? diffState(published.parsed, parsed, { seq, baseHash, hash })
+								: null;
+							await invoke('link_publish_state', {
+								state: json,
+								delta: delta ? JSON.stringify(delta) : null,
+								seq,
+								hash,
+								baseHash
+							});
+							if (firstAfterConnect || !same) {
+								published = { json, seq, hash, parsed };
+							}
+						};
 						if (phoneState && json) {
 							const results = await Promise.allSettled([
 								remoteBridge.publishState(phoneState),
-								invoke('link_publish_state', { state: json })
+								sendDesktop()
 							]);
 							for (const result of results) if (result.status === 'rejected') throw result.reason;
 						} else if (phoneState) {
 							await remoteBridge.publishState(phoneState);
 						} else {
-							await invoke('link_publish_state', { state: json });
+							await sendDesktop();
 						}
 					}
 				};

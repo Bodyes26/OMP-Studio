@@ -95,6 +95,7 @@ commands.allow = [
     "git_state_fingerprints",
 
     "git_branches_overview",
+    "git_panel_read",
     "git_branch_switch",
     "git_branch_create_v2",
     "git_branch_rename",
@@ -649,6 +650,13 @@ commands.allow = [
     "design_shot",
     "design_window_open",
     "design_window_args",
+    "stage_open",
+    "stage_args",
+    "stage_bounds",
+    "stage_visible",
+    "stage_focus",
+    "stage_snapshot",
+    "stage_close",
 ]
 
 [[set]]

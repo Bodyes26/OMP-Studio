@@ -55,7 +55,8 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { i18n } from '#lib/i18n/i18n.svelte.ts';
 	import { useProjectBackend } from '#lib/backend/projectScope.ts';
-	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
+	import { LOCAL_MACHINE, supportsGitPanelRead } from '#lib/backend/ipc.ts';
+	import { perfLegacy } from '#lib/perfLegacy.ts';
 	import { pathKey } from '#lib/utils/paths.ts';
 	import { openExternalUrl } from '#lib/utils/openExternal.ts';
 	import { IconChevronDown, IconClose, IconMore, IconRefresh } from '#lib/icons.ts';
@@ -87,6 +88,7 @@
 	import {
 		gitApiFor,
 		isGitOpError,
+		readGitPanel,
 		type BranchDeleteResult,
 		type BranchDiff,
 		type BranchOverview,
@@ -105,6 +107,7 @@
 	import { githubStore } from '#lib/stores/github.svelte.ts';
 	import { gitStateStore, gitStateSignature, type GitStatusRefreshDetail } from '#lib/stores/gitState.svelte.ts';
 	import { branchStore } from '#lib/stores/branches.svelte.ts';
+	import { branchDiffStore } from '#lib/git/branchDiff.svelte.ts';
 	import { ActionsPollGate } from '#lib/stores/actionsPollGate.ts';
 	import { createGitSafetyPoller } from '#lib/stores/gitPoll.ts';
 	import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
@@ -528,68 +531,132 @@
 		const signatureBefore = beforeSnapshot ? gitStateSignature(beforeSnapshot) : null;
 		refreshing = true;
 		try {
-			const project = projectForPath(target);
-			// Con `force` (gesto, sicurezza, cambio reale) l'overview si rilegge
-			// sempre: solo un mount o un evento possono riusare quella condivisa.
-			const sharedOverview = !force && project ? branchStore.freshOverviewFor(project) : null;
-			const [ov, ops] = await Promise.all([
-				sharedOverview ? Promise.resolve(sharedOverview) : api.overview(target),
-				api.operationState(target).catch(() => null)
-			]);
-			if (!isCurrent()) return;
-			overview = ov;
-			operationState = ops;
-			notGit = false;
-			readError = null;
-			const state = await gitStateStore.load(target, { machine: backend.machine, force: force && !shared });
-			if (!isCurrent()) return;
-			const fullSignature = state ? gitStateSignature(state) : null;
-			if (state) {
-				fallbackStatuses = null;
-				fallbackNumstat = null;
+			// PERF-029: dove l'host sa rispondere, il montaggio e il refresh del
+			// pannello sono una richiesta sola (overview, operazione, stato,
+			// diff, ultimo commit e commit recenti insieme). Un host vecchio o
+			// l'interruttore `gitWatch` restano sul percorso di prima.
+			const useComposite = !perfLegacy('gitWatch') && supportsGitPanelRead(backend.machine);
+			if (useComposite) {
+				const panelStartedAt = Date.now();
+				const pendingPanel = readGitPanel(backend.machine, target, 10);
+				// FileTree chiede l'overview allo store condiviso: si aggancia a
+				// questa lettura invece di lanciarne una seconda.
+				void branchDiffStore.adoptOverview(target, backend.machine, pendingPanel.then((result) =>
+					result.overview.ok ? result.overview.value : null
+				));
+				const result = await pendingPanel;
+				if (!isCurrent()) return;
+				if (!result.overview.ok) throw result.overview.error;
+				overview = result.overview.value;
+				operationState = result.operationState.ok ? result.operationState.value : null;
+				notGit = false;
+				readError = null;
+				let state = result.state.ok ? result.state.value : null;
+				if (state) {
+					// Lo stato unico arriva nella stessa lettura: si adotta senza
+					// chiederlo di nuovo, se non e' piu' vecchio di quello noto.
+					if (!gitStateStore.adoptSnapshot(target, backend.machine, state, panelStartedAt)) {
+						state = gitStateStore.snapshotFor(target, backend.machine) ?? state;
+					}
+					fallbackStatuses = null;
+					fallbackNumstat = null;
+				} else {
+					// Stato unico non leggibile: come prima si ripiega sui comandi
+					// separati per i file di lavoro.
+					const [statusResult, numstatResult] = await Promise.all([
+						invoke<{ statuses: Record<string, string> }>('project_git_status', { projectPath: target }).catch(
+							() => null
+						),
+						invoke<Record<string, { insertions: number | null; deletions: number | null }>>(
+							'git_working_numstat',
+							{ projectPath: target }
+						).catch(() => null)
+					]);
+					if (!isCurrent()) return;
+					fallbackStatuses = statusResult?.statuses ?? {};
+					fallbackNumstat = numstatResult ?? {};
+				}
+				diff = result.diff.ok ? result.diff.value : null;
+				lastCommit = result.lastCommit.ok ? result.lastCommit.value : null;
+				commits = result.recentCommits.ok ? result.recentCommits.value : [];
+				// Un commit richiesto mentre i dati stavano arrivando si apre appena ci sono.
+				if (openCommitHash && /^[0-9a-f]{7,40}$/i.test(openCommitHash) && openCommitKey() !== openCommitApplied) {
+					scheduleOpenCommit();
+				}
+				const afterSnapshot = gitStateStore.snapshotFor(target, backend.machine);
+				const fullSignature = state ? gitStateSignature(state) : null;
+				const signatureAfter = afterSnapshot ? gitStateSignature(afterSnapshot) : null;
+				lastFullSignature = fullSignature !== null &&
+					signatureBefore === fullSignature &&
+					signatureAfter === fullSignature
+					? fullSignature
+					: null;
+				lastLocalAt = Date.now();
 			} else {
-				// Interruttore `gitWatch` o host senza stato unico: comandi di prima.
-				const [statusResult, numstatResult] = await Promise.all([
-					invoke<{ statuses: Record<string, string> }>('project_git_status', { projectPath: target }).catch(
-						() => null
-					),
-					invoke<Record<string, { insertions: number | null; deletions: number | null }>>(
-						'git_working_numstat',
-						{ projectPath: target }
-					).catch(() => null)
+				const project = projectForPath(target);
+				// Con `force` (gesto, sicurezza, cambio reale) l'overview si rilegge
+				// sempre: solo un mount o un evento possono riusare quella condivisa.
+				const sharedOverview = !force && project ? branchStore.freshOverviewFor(project) : null;
+				if (sharedOverview) void branchDiffStore.adoptOverview(target, backend.machine, Promise.resolve(sharedOverview));
+				const [ov, ops] = await Promise.all([
+					sharedOverview ? Promise.resolve(sharedOverview) : branchDiffStore.overviewForPanel(target, backend.machine),
+					api.operationState(target).catch(() => null)
 				]);
 				if (!isCurrent()) return;
-				fallbackStatuses = statusResult?.statuses ?? {};
-				fallbackNumstat = numstatResult ?? {};
+				overview = ov;
+				operationState = ops;
+				notGit = false;
+				readError = null;
+				const state = await gitStateStore.load(target, { machine: backend.machine, force: force && !shared });
+				if (!isCurrent()) return;
+				const fullSignature = state ? gitStateSignature(state) : null;
+				if (state) {
+					fallbackStatuses = null;
+					fallbackNumstat = null;
+				} else {
+					// Interruttore `gitWatch` o host senza stato unico: comandi di prima.
+					const [statusResult, numstatResult] = await Promise.all([
+						invoke<{ statuses: Record<string, string> }>('project_git_status', { projectPath: target }).catch(
+							() => null
+						),
+						invoke<Record<string, { insertions: number | null; deletions: number | null }>>(
+							'git_working_numstat',
+							{ projectPath: target }
+						).catch(() => null)
+					]);
+					if (!isCurrent()) return;
+					fallbackStatuses = statusResult?.statuses ?? {};
+					fallbackNumstat = numstatResult ?? {};
+				}
+				const name =
+					state?.branch ??
+					ov.branches.find((b) => b.worktreePath && pathKey(b.worktreePath) === pathKey(target))?.name ??
+					'';
+				const info = ov.branches.find((b) => b.name === name) ?? null;
+				const [diffResult, lastResult, recentResult] = await Promise.all([
+					hasBranchComparison(name, info?.baseRef)
+						? api.diff(target, name, info?.baseRef ?? null, false).catch(() => null)
+						: null,
+					invoke<CommitInfo | null>('git_last_commit', { projectPath: target }).catch(() => null),
+					invoke<CommitInfo[]>('git_recent_commits', { projectPath: target, limit: 10 }).catch(() => [])
+				]);
+				if (!isCurrent()) return;
+				diff = diffResult ?? null;
+				lastCommit = lastResult ?? null;
+				commits = recentResult ?? [];
+				// Un commit richiesto mentre i dati stavano arrivando si apre appena ci sono.
+				if (openCommitHash && /^[0-9a-f]{7,40}$/i.test(openCommitHash) && openCommitKey() !== openCommitApplied) {
+					scheduleOpenCommit();
+				}
+				const afterSnapshot = gitStateStore.snapshotFor(target, backend.machine);
+				const signatureAfter = afterSnapshot ? gitStateSignature(afterSnapshot) : null;
+				lastFullSignature = fullSignature !== null &&
+					signatureBefore === fullSignature &&
+					signatureAfter === fullSignature
+					? fullSignature
+					: null;
+				lastLocalAt = Date.now();
 			}
-			const name =
-				state?.branch ??
-				ov.branches.find((b) => b.worktreePath && pathKey(b.worktreePath) === pathKey(target))?.name ??
-				'';
-			const info = ov.branches.find((b) => b.name === name) ?? null;
-			const [diffResult, lastResult, recentResult] = await Promise.all([
-				hasBranchComparison(name, info?.baseRef)
-					? api.diff(target, name, info?.baseRef ?? null, false).catch(() => null)
-					: null,
-				invoke<CommitInfo | null>('git_last_commit', { projectPath: target }).catch(() => null),
-				invoke<CommitInfo[]>('git_recent_commits', { projectPath: target, limit: 10 }).catch(() => [])
-			]);
-			if (!isCurrent()) return;
-			diff = diffResult ?? null;
-			lastCommit = lastResult ?? null;
-			commits = recentResult ?? [];
-			// Un commit richiesto mentre i dati stavano arrivando si apre appena ci sono.
-			if (openCommitHash && /^[0-9a-f]{7,40}$/i.test(openCommitHash) && openCommitKey() !== openCommitApplied) {
-				scheduleOpenCommit();
-			}
-			const afterSnapshot = gitStateStore.snapshotFor(target, backend.machine);
-			const signatureAfter = afterSnapshot ? gitStateSignature(afterSnapshot) : null;
-			lastFullSignature = fullSignature !== null &&
-				signatureBefore === fullSignature &&
-				signatureAfter === fullSignature
-				? fullSignature
-				: null;
-			lastLocalAt = Date.now();
 		} catch (error) {
 			if (!isCurrent()) return;
 			const failure = uiError(error);

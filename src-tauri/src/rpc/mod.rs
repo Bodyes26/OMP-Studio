@@ -2345,6 +2345,7 @@ const NORMAL_GUI_EXTENSION_SOURCES: &[GuiExtensionSource] = &[
     ("studio-quota.ts", crate::pty::QUOTA_EXTENSION_TS),
     ("studio-docs.ts", crate::pty::DOCS_EXTENSION_TS),
     ("studio-automations.ts", crate::pty::AUTOMATIONS_EXTENSION_TS),
+    ("studio-pace.ts", crate::pty::PACE_EXTENSION_TS),
     ("studio-design.js", crate::pty::DESIGN_EXTENSION_JS),
     ASK_GUI_EXTENSION,
 ];
@@ -2674,7 +2675,9 @@ pub(crate) fn open_main_session(
         // Abilita ask HTML in RPC
         .env("OMP_STUDIO_ASK", "1")
         // Come per il PTY: nessun wizard dentro una sessione di lavoro.
-        .env("OMP_SKIP_SETUP", "1");
+        .env("OMP_SKIP_SETUP", "1")
+        // Posti per i comandi pesanti degli agenti (PERF-023).
+        .env("OMP_STUDIO_HEAVY", crate::pty::heavy_command_mode());
     if let Some(lane) = &lane_id {
         command.env("OMP_LANE_ID", lane);
     }
@@ -3161,6 +3164,7 @@ pub(crate) fn open_lab_session(
         .env("OMP_STUDIO_PLAN", "gui")
         .env("OMP_STUDIO_ASK", "1")
         .env("OMP_SKIP_SETUP", "1")
+        .env("OMP_STUDIO_HEAVY", crate::pty::heavy_command_mode())
         .env("OMP_LAB_SESSION", "1")
         .env("OMP_LAB_WORKSPACE", &resolved_ws_str)
         .env("OMP_LAB_PROJECT_PATH", effective_project_path)

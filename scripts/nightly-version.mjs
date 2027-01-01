@@ -89,12 +89,7 @@ export function nextNightlyNumber(publishedVersion, stableVersion = stableSource
 	return number && getNightlyVersion(number, stableVersion) === publishedVersion ? Number(number) + 1 : 1;
 }
 
-/**
- * Manifest dell'ultima Nightly pubblicata (`version` e `commit`), `null` se la
- * release non c'e'. Ogni altro errore si propaga: indovinare lo stato ne
- * pubblicherebbe due uguali o una versione su un commit sbagliato.
- */
-export function publishedNightlyManifest(gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) {
+function readNightlyManifest(gh) {
 	let releaseId;
 	try {
 		releaseId = gh(['api', 'repos/{owner}/{repo}/releases/tags/nightly', '--jq', '.id']).trim();
@@ -107,10 +102,30 @@ export function publishedNightlyManifest(gh = (args) => execFileSync('gh', args,
 		'--jq', '.[] | select(.name == "nightly.json") | .id'
 	]).trim();
 	if (!assetId) throw new Error('La release nightly non contiene nightly.json: numero della prossima Nightly sconosciuto');
-	const manifest = JSON.parse(
+	return JSON.parse(
 		gh(['api', '-H', 'Accept: application/octet-stream', `repos/{owner}/{repo}/releases/assets/${assetId}`])
 	);
+}
+
+/**
+ * Manifest dell'ultima Nightly pubblicata (`version` e `commit`), `null` se la
+ * release non c'e'. Ogni altro errore si propaga: indovinare lo stato ne
+ * pubblicherebbe due uguali o una versione su un commit sbagliato.
+ */
+export function publishedNightlyManifest(gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) {
+	const manifest = readNightlyManifest(gh);
+	if (!manifest) return null;
 	return { version: manifest.version ?? null, commit: manifest.commit ?? null };
+}
+
+/** Manifest pubblicato con i checksum degli asset, per sapere quali installer ci sono. */
+export function publishedNightlyDetails(gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) {
+	const manifest = readNightlyManifest(gh);
+	if (!manifest) return null;
+	const checksums = manifest.checksums && typeof manifest.checksums === 'object' && !Array.isArray(manifest.checksums)
+		? manifest.checksums
+		: {};
+	return { version: manifest.version ?? null, commit: manifest.commit ?? null, checksums };
 }
 
 /** Versione dell'ultima Nightly pubblicata, `null` se la release non c'e'. */

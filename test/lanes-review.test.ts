@@ -12,10 +12,14 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
 	extractCommandEvidence,
 	type CommandEvidence
 } from '../src/lib/lanes/commandEvidence.ts';
+import { wrapLocked } from '../extensions/studio-pace.ts';
 import {
 	evaluateIntegrationGate,
 	type IntegrationGateInput
@@ -88,6 +92,35 @@ describe('W12 — Evidenze di verifica dal transcript (commandEvidence)', () => 
 		assert.equal(evidence[1].durationMs, 3800);
 		assert.equal(evidence[1].isError, true);
 		assert.ok(evidence[1].outputSnippet?.includes('test failed'));
+	});
+
+	it('mostra il comando originale per un comando pesante avvolto (PERF-023)', () => {
+		const lockDir = mkdtempSync(join(tmpdir(), 'lanes-evidence-'));
+		try {
+			const wrapped = wrapLocked('npm test', { slots: 1, waitSeconds: 90, lockDir });
+			const entries: TranscriptEntry[] = [
+				{
+					id: 7,
+					kind: 'tool',
+					toolCallId: 'tc_7',
+					toolName: 'bash',
+					args: { command: wrapped },
+					result: {
+						content: [{ type: 'text', text: 'ok\n' }],
+						details: { exitCode: 0, wallTimeMs: 500 },
+						isError: false
+					},
+					running: false,
+					startedAt: 1000,
+					endedAt: 1500
+				}
+			];
+			const evidence = extractCommandEvidence(entries);
+			assert.equal(evidence.length, 1);
+			assert.equal(evidence[0]?.command, 'npm test');
+		} finally {
+			rmSync(lockDir, { recursive: true, force: true });
+		}
 	});
 
 	it('gestisce transcript vuoti o privi di esecuzioni shell senza fallire', () => {

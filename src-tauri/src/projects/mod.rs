@@ -1687,6 +1687,11 @@ pub async fn file_git_head(project_path: String, rel: String) -> Result<GitHeadC
 }
 
 fn project_git_status_sync(project_path: &str) -> Result<FileGitStatus, String> {
+    // PERF-028: prima la stessa mappa letta in processo; la CLI resta per i
+    // repository che lasciamo a lei e per l'interruttore `perfLegacy.gix`.
+    if let Some(statuses) = crate::git_read::status_v1_map(Path::new(project_path)) {
+        return Ok(FileGitStatus { statuses });
+    }
     // Lo stesso comando che legge lo stato unico (PF-G1): `-u` elenca ogni file
     // non tracciato e scavalca `status.showUntrackedFiles=no`, come faceva
     // questa lettura prima.
@@ -1780,15 +1785,32 @@ pub(crate) const IGNORED_ARGS: &[&str] = &[
 ];
 
 pub(crate) fn git_ignored_sync(project_path: &str) -> Vec<String> {
+    // PERF-028: stessa lista di IGNORED_ARGS letta in processo.
+    if let Some(ignored) = crate::git_read::ignored_list(Path::new(project_path)) {
+        return ignored;
+    }
     run_git(project_path, IGNORED_ARGS).as_deref().map(parse_ignored).unwrap_or_default()
 }
 
 pub(crate) fn parse_ignored(out: &[u8]) -> Vec<String> {
-    out.split(|&b| b == 0)
-        .filter_map(|raw| std::str::from_utf8(raw).ok())
-        .map(|path| path.replace('\\', "/").trim_end_matches('/').to_string())
-        .filter(|path| !path.is_empty())
-        .collect()
+    minimal_ignored(
+        out.split(|&b| b == 0)
+            .filter_map(|raw| std::str::from_utf8(raw).ok())
+            .map(|path| path.replace('\\', "/").trim_end_matches('/').to_string())
+            .filter(|path| !path.is_empty())
+            .collect(),
+    )
+}
+
+/// Toglie le voci gia' coperte da una cartella dell'elenco. Di una cartella
+/// tutta ignorata git elenca anche il contenuto, gix no; l'albero dei file
+/// risale comunque alle cartelle madri, quindi bastano queste.
+pub(crate) fn minimal_ignored(mut paths: Vec<String>) -> Vec<String> {
+    paths.sort();
+    paths.dedup();
+    let all: std::collections::HashSet<String> = paths.iter().cloned().collect();
+    paths.retain(|path| !path.match_indices('/').any(|(at, _)| all.contains(&path[..at])));
+    paths
 }
 
 // ---------- Storico git ----------
@@ -2006,6 +2028,13 @@ fn count_untracked_text_lines_uncached(path: &Path) -> Option<u64> {
 }
 
 fn git_diff_stats_sync(project_path: &str) -> GitDiffStats {
+    // PERF-028: diff tracciato e untracked letti in processo; se gix non sa
+    // rispondere identico si segue il percorso CLI qui sotto.
+    if let Some(facts) = crate::git_read::diff_facts(Path::new(project_path)) {
+        let mut stats = facts.stats;
+        add_untracked_diff_stats(&mut stats, project_path, &nul_separated(&facts.untracked_cwd));
+        return stats;
+    }
     // Prova prima `diff HEAD --numstat -M`: nella maggior parte dei casi (repo con commit)
     // ha successo ed evita la chiamata separata a `rev-parse --is-inside-work-tree`.
     // Solo se fallisce controlliamo `rev-parse` per distinguere un repo senza commit (unborn HEAD)
@@ -2039,6 +2068,17 @@ fn git_diff_stats_sync(project_path: &str) -> GitDiffStats {
     }
 
     stats
+}
+
+/// Percorsi separati da NUL, come l'output `-z` di git: permette di riusare
+/// `add_untracked_diff_stats` sulle liste lette in processo (PERF-028).
+pub(crate) fn nul_separated(paths: &[String]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for path in paths {
+        out.extend_from_slice(path.as_bytes());
+        out.push(0);
+    }
+    out
 }
 
 /// Somma al totale i file non tracciati letti da `ls-files --others -z`: la
@@ -2075,7 +2115,7 @@ pub async fn git_diff_stats(project_path: String) -> Result<GitDiffStats, String
 /// Le rinomine ("R100\tvecchio\tnuovo") vengono attribuite al nuovo nome.
 /// Percorso nuovo di una riga `--numstat`: una rinomina vi compare come
 /// `vecchio => nuovo` oppure `pref/{vecchio => nuovo}/suff`.
-fn numstat_path(raw: &str) -> String {
+pub(crate) fn numstat_path(raw: &str) -> String {
     let path = raw.replace('\\', "/");
     let Some((left, right)) = path.split_once(" => ") else {
         return path;

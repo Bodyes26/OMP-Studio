@@ -42,6 +42,7 @@ class BranchDiffStore {
 	private overviews = new Map<string, BranchOverview>();
 	private overviewPending = new Map<string, Promise<BranchOverview | null>>();
 	private overviewFailedAt = new Map<string, number>();
+	private overviewErrors = new Map<string, unknown>();
 	private pending = new Map<string, Promise<void>>();
 	private pendingBranch = new Map<string, string>();
 	private pendingBase = new Map<string, string>();
@@ -76,7 +77,7 @@ class BranchDiffStore {
 		const cached = this.overviews.get(key);
 		if (cached) return Promise.resolve(cached);
 		const running = this.overviewPending.get(key);
-		if (running) return running;
+		if (running) return running.catch(() => null);
 		const failedAt = this.overviewFailedAt.get(key) ?? 0;
 		if (Date.now() - failedAt < OVERVIEW_RETRY_MS) return Promise.resolve(null);
 		const request = this.apiFor(machine)
@@ -84,14 +85,84 @@ class BranchDiffStore {
 			.then((overview) => {
 				this.overviews.set(key, overview);
 				this.overviewFailedAt.delete(key);
+				this.overviewErrors.delete(key);
 				return overview;
 			})
-			.catch(() => {
+			.catch((error: unknown) => {
 				this.overviewFailedAt.set(key, Date.now());
+				this.overviewErrors.set(key, error);
 				return null;
 			})
 			.finally(() => {
-				this.overviewPending.delete(key);
+				if (this.overviewPending.get(key) === request) this.overviewPending.delete(key);
+			});
+		this.overviewPending.set(key, request);
+		return request;
+	}
+
+	/**
+	 * Condivide con l'albero un'overview letta per altra via (il pannello con
+	 * `git_panel_read`, PERF-029): la sua attesa si aggancia a questa lettura
+	 * invece di lanciarne una seconda, e la cache resta la stessa.
+	 */
+	adoptOverview(
+		projectPath: string,
+		machine: MachineId,
+		source: Promise<BranchOverview | null>
+	): Promise<BranchOverview | null> {
+		if (!projectPath) return Promise.resolve(null);
+		const key = gitStateKey(machine, projectPath);
+		const request = source
+			.then((overview) => {
+				if (overview) {
+					this.overviews.set(key, overview);
+					this.overviewFailedAt.delete(key);
+					this.overviewErrors.delete(key);
+				}
+				return overview;
+			})
+			.catch(() => null)
+			.finally(() => {
+				if (this.overviewPending.get(key) === request) this.overviewPending.delete(key);
+			});
+		this.overviewPending.set(key, request);
+		return request;
+	}
+
+	/**
+	 * Overview fresca per il pannello quando la lettura unica non e'
+	 * disponibile (host vecchio o interruttore legacy): si aggancia a una
+	 * lettura gia' in volo dell'albero e aggiorna la cache condivisa.
+	 */
+	overviewForPanel(projectPath: string, machine: MachineId): Promise<BranchOverview> {
+		const key = gitStateKey(machine, projectPath);
+		const running = this.overviewPending.get(key);
+		if (running) {
+			return running
+				.catch((error: unknown) => {
+					this.overviewErrors.set(key, error);
+					throw error;
+				})
+				.then((overview) => {
+					if (!overview) throw this.overviewErrors.get(key) ?? new Error('Git overview failed');
+					return overview;
+				});
+		}
+		const request = this.apiFor(machine)
+			.overview(projectPath)
+			.then((overview) => {
+				this.overviews.set(key, overview);
+				this.overviewFailedAt.delete(key);
+				this.overviewErrors.delete(key);
+				return overview;
+			})
+			.catch((error: unknown) => {
+				this.overviewFailedAt.set(key, Date.now());
+				this.overviewErrors.set(key, error);
+				throw error;
+			})
+			.finally(() => {
+				if (this.overviewPending.get(key) === request) this.overviewPending.delete(key);
 			});
 		this.overviewPending.set(key, request);
 		return request;

@@ -15,6 +15,7 @@
 	import { routeBtwSlash, routeGoalSlash, routePlanSlash, routeSessionSlash, type GoalSlashAction } from '#lib/agent/slashRouter.ts';
 	import { routeScheduleSlash } from '#lib/agent/scheduledMessage.ts';
 	import { emptyScheduleDraft, scheduledMessages, type ScheduleDraft } from '#lib/agent/scheduledMessages.svelte.ts';
+	import { idleChats } from '#lib/agent/idleChats.svelte.ts';
 	import { setPlanHost } from '#lib/agent/planController.svelte.ts';
 	import { goalTitle } from '#lib/agent/guidedGoal.ts';
 	import type { RpcCommand, ThinkingLevel } from '#lib/agent/wire.ts';
@@ -26,6 +27,7 @@
 	import type EditorSurface from '#lib/editor/Editor.svelte';
 	import type DesignSurfaceComponent from '#lib/design/DesignSurface.svelte';
 	import DesignDeck from '#lib/design/DesignDeck.svelte';
+	import DesignStage from '#lib/design/DesignStage.svelte';
 	import BrowserWorkspace from '#lib/design/BrowserWorkspace.svelte';
 	import { browserWorkspaces } from '#lib/design/browserWorkspace.svelte.ts';
 	import AgentPanel from '#lib/components/AgentPanel.svelte';
@@ -638,6 +640,7 @@
 		})());
 	});
 	$effect(() => copySyncStore.start());
+	$effect(() => idleChats.start());
 	// Istantanee rimaste da un'operazione git interrotta (RV-G4, S11-G2): una
 	// volta per worktree locale aperto, principale o corsia, anche se si apre
 	// dopo l'avvio. Ogni cartella recupera solo i propri riferimenti.
@@ -2559,6 +2562,7 @@
 			if (!live || live.lane.surface !== 'gui') return;
 			const session = registeredSessionFor(live);
 			if (session) {
+				if (session.sleeping) await session.wake().catch(() => undefined);
 				await session.waitUntilReady(Math.max(1, deadline - Date.now()));
 				return;
 			}
@@ -7992,7 +7996,8 @@
 									{@const owner = registeredSessionFor(project, lane.laneId)}
 									<BrowserWorkspace workspace={shown && owner ? browserWorkspaces.get(owner) : undefined}>
 									{#snippet children(boardVisible)}
-									<Design
+									<DesignStage
+										Inline={Design}
 										projectPath={lane.workspacePath ?? ''}
 										projectId={project.id}
 										laneId={lane.laneId}

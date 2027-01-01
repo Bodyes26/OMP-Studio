@@ -13,7 +13,7 @@
  *   sotto il puntatore, chi ha il fuoco e quali dialoghi sono aperti.
  */
 
-import { getCurrentWindow } from '@tauri-apps/api/window';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { BurstCounter, ClickBurstDetector, MessageThrottle, describeElement, describeError, formatConsoleArgs } from './logCore';
 import { collectSnapshot, setStudioLogOrigin, studioLog } from './studioLog';
 
@@ -200,7 +200,7 @@ function startReactivityWatchdog(): void {
 function windowLabel(): string {
 	if (!('__TAURI_INTERNALS__' in window)) return 'browser';
 	try {
-		return getCurrentWindow().label;
+		return getCurrentWebview().label;
 	} catch {
 		return 'sconosciuta';
 	}

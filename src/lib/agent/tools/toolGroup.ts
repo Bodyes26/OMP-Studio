@@ -12,6 +12,7 @@ import {
 	type ToolCategory,
 	type ToolSummary
 } from './categories';
+import { originalCommand } from './pace';
 import { asRecord, num, str } from './types';
 
 export type ToolGroupEntry = ToolEntry | AssistantEntry;
@@ -226,7 +227,7 @@ export function visibleGroupRows(
 export function commandCitation(entry: ToolEntry): string | undefined {
 	if (entry.kind !== 'tool') return undefined;
 	const args = entry.args ?? {};
-	const command = str(args.command) ?? str(args.cmd);
+	const command = originalCommand(str(args.command) ?? str(args.cmd));
 	if (!command) return undefined;
 	const details = asRecord(entry.result?.details);
 	const exitCode = num(details?.exitCode) ?? num(details?.code);

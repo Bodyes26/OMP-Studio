@@ -6,12 +6,25 @@
 import { invoke } from '#lib/backend/ipc.ts';
 import { laneOrchestrator } from '#lib/lanes/laneOrchestrator.svelte.ts';
 import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
+import type { AgentSession } from '#lib/agent/session.svelte.ts';
 import { stageAttachmentHeaders, type DroppedImage } from '#lib/agent/chatDrop.ts';
 import type { RemoteImageRef, RemotePromptImage } from '$remote-protocol';
 import type { ImageContent } from '#lib/agent/wire.ts';
 import { rememberImageRefs } from '#lib/agent/userImages.ts';
 import { RemoteCommandFailure, resolveRemoteLaneTarget, validateImageRefs } from './commands';
 import { m } from '#lib/paraglide/messages.js';
+/**
+ * Un comando remoto e' un bisogno della chat: una sospesa si risveglia e si
+ * insedia prima di essere usata (PERF-026). Se il risveglio fallisce, il
+ * comando prosegue e fallisce come con un processo chiuso.
+ */
+async function wakeSleeping(session: AgentSession): Promise<void> {
+	if (!session.sleeping) return;
+	await session.wake();
+	await session.waitUntilReady(10_000);
+	await session.waitUntilAttached(10_000);
+}
+
 /**
  * Interrompe il turno della corsia remota come farebbe il pulsante Stop di Studio.
  */
@@ -30,6 +43,7 @@ export async function abortRemoteLane(projectId: string, laneId: string | null):
 		: sessionRegistry.getLaneSession(projectId, effectiveLaneId);
 
 	if (session) {
+		await wakeSleeping(session);
 		await session.abort();
 	}
 }
@@ -94,6 +108,7 @@ export async function sendRemotePrompt(
 		session = laneOrchestrator.getOrCreateAgentSession(project, lane);
 	}
 
+	await wakeSleeping(session);
 	if (!session.isOpen) {
 		if (lane?.kind === 'lab') {
 			throw new RemoteCommandFailure(
@@ -340,6 +355,7 @@ export async function refreshRemoteContext(
 				m.l10n_lab_remote_session_not_found({ lane: effectiveLaneId })
 			);
 	}
+	await wakeSleeping(session);
 
 	if (!session.isOpen || !session.isReady || !session.isAttached) {
 		throw new RemoteCommandFailure('rejected', m.l10n_lab_remote_session_not_ready());
@@ -377,6 +393,7 @@ export async function compactRemoteContext(
 				m.l10n_lab_remote_session_not_found({ lane: effectiveLaneId })
 			);
 	}
+	await wakeSleeping(session);
 	if (!session.isOpen || !session.isReady || !session.isAttached) {
 		throw new RemoteCommandFailure('rejected', m.l10n_lab_remote_session_not_open_ready());
 	}

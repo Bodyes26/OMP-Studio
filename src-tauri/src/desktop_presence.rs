@@ -489,7 +489,7 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
 
     let start_hidden = std::env::args().any(|arg| arg == "--hidden" || arg == "--minimized");
     let initial_visible = if start_hidden && tray_available {
-        if let Some(main) = app.get_webview_window("main") {
+        if let Some(main) = crate::main_window::window(app) {
             let _ = main.hide();
             #[cfg(target_os = "macos")]
             {
@@ -639,13 +639,13 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) -> bool {
 /// l'utente che riapre Studio dal Dock vuole rivederla.
 #[cfg(target_os = "macos")]
 fn main_window_needs_restore(app: &AppHandle) -> bool {
-    app.get_webview_window("main")
+    crate::main_window::window(app)
         .map(|w| !w.is_visible().unwrap_or(true) || w.is_minimized().unwrap_or(false))
         .unwrap_or(false)
 }
 
 pub fn show_main_window(app: &AppHandle) -> Result<(), String> {
-    let window = app.get_webview_window("main").ok_or_else(|| {
+    let window = crate::main_window::window(app).ok_or_else(|| {
         crate::tr!("Finestra main non trovata", "Main window not found").to_string()
     })?;
 
@@ -680,7 +680,7 @@ pub fn hide_main_window(app: &AppHandle) -> Result<(), String> {
         .to_string());
     }
 
-    let window = app.get_webview_window("main").ok_or_else(|| {
+    let window = crate::main_window::window(app).ok_or_else(|| {
         crate::tr!("Finestra main non trovata", "Main window not found").to_string()
     })?;
 

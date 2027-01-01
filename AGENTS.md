@@ -102,7 +102,9 @@ e nei worktree, e anche per modifiche di sola documentazione o tooling.
 - **Qualunque ramo diverso da `main`: sempre commit e push sul ramo corrente, senza
   chiedere conferma.** Dopo le verifiche mirate e il changelog quando dovuto, committa
   solo le modifiche del lavoro svolto e inviale al ramo remoto omonimo (al primo push:
-  `git push -u origin <ramo>`). Non proporre le opzioni A–D del punto 3. Nessuna
+  `git push -u origin <ramo>`). Per la suite completa, clippy e tutti i test Rust sui
+  rami preferisci `npm run verify:cloud` (gira nel cloud a ogni push e riporta solo gli
+  errori) invece di eseguirli in locale. Non proporre le opzioni A–D del punto 3. Nessuna
   build, pubblicazione, modifica di versione o tag. Non fare merge e non inviare
   modifiche a `main`: a lavoro concluso sarà Studio a proporre all’utente il merge
   su `main`. Se il push fallisce, segnala il problema senza forzarlo.
@@ -123,7 +125,10 @@ delle due è vuota o se la versione esiste già in uno dei due file.
 
 ### Protocollo obbligatorio a fine di ogni modifica al codice
 
-1. Verifica che la modifica funzioni (smoke test / test mirato).
+1. A fine lavoro esegui `npm run verify:changed`: sceglie test, tipi, Cargo e controlli di
+   versione/changelog dai file cambiati (`--list` mostra il piano). Non ripetere controlli
+   già verdi sullo stesso contenuto (`npm run check` e `npm test` riusano l'ultimo esito
+   verde; `--force` li riesegue).
 2. Aggiungi la voce sotto `## [Unreleased]` nella categoria giusta
    (`Added`, `Changed`, `Fixed`, `Removed`) sia in `CHANGELOG.md` sia in `CHANGELOG.en.md`,
    nel formato `- **Area: Titolo breve** — testo (ID).` La finestra Novità filtra per area:
@@ -136,7 +141,9 @@ delle due è vuota o se la versione esiste già in uno dei due file.
      modifiche del working tree (lavoro corrente e lavori mai committati),
      esegue il push su `main`, esegue `npm run nightly` (build locale
      rapida per l'OS in uso) e verifica la prerelease `nightly` con installer e
-     `nightly.json`.
+     `nightly.json`. Se una Nightly è stata pubblicata da meno di due ore, proponi di
+     raggruppare i lavori nella prossima (per esempio opzione C) invece di pubblicarne
+     subito un'altra, salvo richiesta esplicita dell'utente.
    - **B — Rilascia stabile ora**: bump della versione indicata (per un fix:
      patch, es. `1.1.0 → 1.1.1`). L'agente esegue autonomamente bump, commit di
      tutte le modifiche rimaste nel working tree, tag annotato, push e verifica
@@ -210,7 +217,13 @@ Il progetto si sviluppa su macOS e Windows: controlla il sistema in uso prima di
 Comandi:
 
 - **Frontend — Controllo tipi**:
-  `npm run check`; solo errori: `npm run check -- --threshold error`. Non usare `npx svelte-check`: salta `svelte-kit sync`.
+  `npm run check`; solo errori: `npm run check -- --threshold error`; `--force` ignora la cache. Non usare `npx svelte-check`: salta `svelte-kit sync`.
+- **Verifica dai file cambiati**:
+  `npm run verify:changed` (con `--list` stampa il piano senza eseguirlo): confronta con il
+  merge-base di `origin/main` più il working tree e lancia una volta sola test, tipi, Cargo e
+  controlli di versione/changelog necessari. Sui rami, per suite completa, clippy e tutti i
+  test Rust preferisci `npm run verify:cloud` dopo il push invece di eseguirli in locale; non
+  ripetere controlli già verdi sullo stesso contenuto.
 - **Frontend — Compilazione produzione**:
   `npm run build`.
 - **Smoke test e unit test**:
@@ -227,8 +240,8 @@ Comandi:
 - **File locking Windows**:
   Non tentare di eliminare o sovrascrivere file `.exe` o artefatti di build mentre l'applicazione OMP Studio o altri processi correlati sono in esecuzione.
 - **Timeout, da impostare subito nel tool bash**: un comando interrotto si ripete da capo.
-  - `timeout: 3600` per `npm run nightly`, `npm run release:macos` e l'attesa di un run cloud
-    (`gh run watch <id> --exit-status --interval 30`, non un ciclo di `sleep`).
+  - `timeout: 3600` per `npm run nightly`, `npm run release:macos`, `npm run verify:cloud` e
+    l'attesa di un run cloud (`gh run watch <id> --exit-status --interval 30`, non un ciclo di `sleep`).
   - `timeout: 1200` per `npm run verify:nightly` e per `cargo test` senza filtro: su Windows
     l'antivirus (Sophos) rallenta centinaia di processi `git.exe`.
 - **Un solo comando pesante alla volta** (`npm run check`, `npm test` completo, `cargo …`, build):
