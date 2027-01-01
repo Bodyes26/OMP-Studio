@@ -297,3 +297,5 @@ Suggerimenti: preferita A «per l’elenco completo». Richiesto «uno switch gl
 Suggerimenti, richiesta «anche i testi fissi devono essere eliminabili, completamente gestibili»: ammettere elenco vuoto persistente, compresi i tre iniziali; switch globale a fianco del titolo. Richiesta generazione dei testi fissi analizzando le chat dell’utente. V4 propone revisione esplicita, distinta dalle proposte dinamiche. [sessione 01a2d127]
 
 Suggerimenti V4 confermata («ok perfetto»): generazione AI di testi fissi solo su richiesta, sui messaggi dell’utente e non sulle risposte dell’agente, con revisione prima di aggiungere i testi selezionati. [sessione 01a2d127]
+
+Impostazioni Task: richiesta «l’argomento principale è i Task». Priorità a vista coda, avvio automatico e riscrittura condivisa con Assistente. Selezione a badge come in topbar con Globale per primo, progetti scorrevoli. Richiesta gestione completa, inclusa eliminazione delle direttive iniziali. Proposta Studio Design 16 V3. [sessione 01a2d127]
