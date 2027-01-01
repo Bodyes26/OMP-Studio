@@ -279,3 +279,5 @@ Companion nelle Impostazioni (2027-01-01, CPN-012…014): niente voce di menu, l
 Approvata Impostazioni 01 · Generale V3 (2027-01-01): lingua resta un menu perché potranno aggiungersene altre; prima apertura e chiusura del progetto diventano selettori visibili con icone; sezione Companion inclusa. Companion fissata: Esc non la chiude più, solo scorciatoia o puntina (CPN-012). [sessione 01a2d127]
 
 Confermata Impostazioni 08 · Cattura V2, variante A: tre schede illustrate Area, Finestra, Studio e una riga per la scorciatoia, con lo stesso registratore di Companion. Cattura resta una voce del menu. [sessione 01a2d127]
+
+Impostazioni 13 · Assistente (2027-01-01): Maurizio preferisce A (con esempio). Per i modelli dei messaggi usare il selettore di Remote (chip con logo, nome e ThinkingMeter; pannello ModelPickerList + ReasoningSlider): modello e riserva sulla stessa riga, quindi due righe con due modelli. Servono spiegazioni come per Companion. V3 da approvare. [sessione 01a2d127]
