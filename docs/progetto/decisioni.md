@@ -287,3 +287,5 @@ Prestazioni: gix per le sole letture Git (stato, differenze, ignorati); scrittur
 Design e prototipi del Laboratorio in una WebView separata solo su macOS (PERF-030), con una copia di wry 0.55.1 in vendor perché una WebView figlia portava Studio davanti al programma in uso. Motivi e condizione di uscita in docs/DECISIONS.md sul ramo studio-performance. Ritorno: perfLegacy.stage. [applies to: macOS] [review: wry attiva l'app solo per le finestre nuove] [sessione 01a2d1ab]
 
 Approvata Assistente V4: Apple Intelligence accanto ai modelli dei messaggi sui Mac compatibili (LOC-001). In Processi in background resta il rimando. La preparazione dei task resta in Assistente e usa omp. Modello, ragionamento e riserva su una riga per funzione. [sessione 01a2d127]
+
+Comandi: scelta A con descrizione e opzioni per comando. Vincolo per l’implementazione: riusare la resa del composer reale 1:1, non mantenere una copia grafica separata. Il trascinamento apre lo spazio di inserimento senza bordo colorato. Allineamento a sinistra o vicino a Invio. La riga macchina come destinazione aggiuntiva resta da valutare. [sessione 01a2d127]
