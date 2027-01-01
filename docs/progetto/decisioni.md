@@ -311,3 +311,5 @@ Confermata Editor e terminale V3 («ok sì confermato così»), specifica congel
 Barra progetti V2: approvata A («sì mi piace A ottima»), barra interattiva in alto e opzioni visibili. Al passaggio la preferenza controlla i titoli dei task, non il totale. [sessione 01a2d127]
 
 Confermata GitHub V3, variante A con elenco richiuso («ok sì va bene A con elenco richiuso»): repository come utente/repository, un solo scorrimento, elenco disponibile anche senza account. [sessione 01a2d127]
+
+Impostazioni, Processi in background diviso in due («farei così C, dividere le due sezioni»): la voce diventa Prestazioni, in Attività e diagnosi; i titoli automatici passano in Assistente (V6). Nessun rimando ai titoli da Prestazioni. L elenco dei comandi è un esempio e va indicato come tale. [sessione 01a2d127]
