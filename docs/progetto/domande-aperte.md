@@ -218,3 +218,5 @@ Impostazioni 19 · GitHub V3 (2027-01-01): Maurizio dubita che serva l’elenco 
 Impostazioni 20 · Processi in background V2 (2027-01-01): da scegliere A vista unica, B con esempio, C solo prestazioni con i titoli spostati in Assistente. Proposto il nome Titoli e prestazioni (Prestazioni in C) e lo spostamento della voce dal gruppo Progetti ad Attività e diagnosi. [sessione 01a2d127]
 
 Risolta la scelta su Impostazioni 20: variante C, congelate Prestazioni V3 e Assistente V6. [sessione 01a2d127]
+
+Dispositivi, primo collegamento al server: remoteStore.pair (src/lib/remote/remoteStore.svelte.ts) non ha piu chiamanti nella UI dal ridisegno 1268a39c. Un computer mai abbinato puo salvare indirizzo del server ma non inserire il codice host: Studio Remote non si configura da zero. README, relay/README e PWA citano ancora Impostazioni, Controllo remoto. Difetto segnalato, non corretto. Seconda domanda: il collegamento fra computer chiede un relay iroh anche nella stessa rete (link_configure, link_discovery_start); valutare il collegamento locale senza server. [sessione 01a2d127]
