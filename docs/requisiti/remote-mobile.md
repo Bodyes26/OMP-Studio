@@ -459,6 +459,10 @@ Modulo della stessa sessione, proposte preselezionate tutte confermate. Prossimo
 
 **Verifica (2026-12-19):** PWA compilata, relay locale con `ricerca/remote-qa` e due macchine collegate di prova, WebKit con viewport visivo e inset superiore simulati. A 390 e 320 px il footer e gli strumenti restano dentro il bordo visibile durante scrittura, apertura e chiusura della tastiera; la bozza lunga scorre nel campo. Nel progetto condiviso macchina e ramo sono sulla stessa riga durante la scrittura, Quote rimane nel menu. A riposo il transcript misura 726 px a 390×844 e 549 px a 375×667. Raggio 27 px sul telefono (22 del pulsante più 5 di margine e bordo); desktop 16 px. Correzione non ancora verificata su iPhone fisico.
 
+**Precisazione attiva del 2027-01-01 (R-REM-04/05/29, GRA-026).** Utente: «Voglio che su remote sia uguale» e «il caret è posizionato fuori dalla textbox più in alto quando compare la tastiera». La tabella usa il menu di Studio senza ricerca permanente. Aprendo la tastiera su una bozza lunga deve restare visibile la riga del cursore, anche modificando il centro del messaggio.
+
+**Verifica parziale 2027-01-01.** WebKit con Vite, `AssistantText` e `Composer` di Remote: confronto senza barra, ricerca dal menu per «Memoria» con una riga risultante. A 320 e 390 px con tastiera simulata, cursore dentro il campo sia a metà sia a fine bozza, anche dopo la chiusura. Non verificati il relay installato e la tastiera fisica di un iPhone.
+
 ## Revisione della schermata principale (F15, 2026-12-29)
 
 **Fonte F15:** «questo elenco mi è inutile e da solo confusione quando voglio far partire una nuova chat sul progetto studio che è in multi-istanza». Fra tre alternative in Studio Design («Remote · schermata principale», V1) scelta la A, «Solo ciò che conta». Priorità dell'utente: «1. ho un qualcosa da far partire per cui faccio nuova chat sulla macchina; 2. voglio vedere i rami al lavoro a che punto sono». Chiede anche di «vedere studio design e le anteprime che prepara; vedere e gestire la coda di task di un progetto»; la struttura attuale non è un vincolo. Il resto della revisione è in discussione e non è registrato come requisito.

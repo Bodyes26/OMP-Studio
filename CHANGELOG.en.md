@@ -34,6 +34,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- **Remote: Chat cursor** — When the keyboard opens, the field scrolls to keep the line you're typing visible, even in long drafts (R-REM-04, R-REM-29).
 - **Git: New branch while main is working** — The “New branch” tab opens even while the agent on main is working. Before, you were sent straight back to main (RAM-029).
 - **Git: Delete a branch whose folder is gone** — The branch is deleted even if its folder was already removed by hand. If Git refuses, you see why and the branch doesn't show up among closed ones (RAM-043).
 - **Agents: Stop also stops subagents** — They used to look stopped but kept working and changing files (VSUB-024).

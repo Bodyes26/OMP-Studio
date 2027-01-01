@@ -116,6 +116,24 @@
 	let isStopping = $state(false);
 	let hasFocus = $state(false);
 	let editorRef = $state<ReturnType<typeof ComposerEditor> | null>(null);
+
+	// WebKit non segue sempre il cursore quando la tastiera riduce il campo
+	// senza un nuovo input. Scorri solo l'editor, mai la pagina o la chat.
+	function followCaret(wrapper: HTMLElement) {
+		const observer = new ResizeObserver(() => {
+			const editor = document.activeElement;
+			if (!(editor instanceof HTMLElement) || !wrapper.contains(editor) || !editor.isContentEditable) return;
+			const selection = window.getSelection();
+			if (!selection?.isCollapsed || !selection.rangeCount || !editor.contains(selection.focusNode)) return;
+			const caret = selection.getRangeAt(0).getBoundingClientRect();
+			if (!caret.height) return;
+			const field = editor.getBoundingClientRect();
+			if (caret.bottom > field.bottom) editor.scrollTop += Math.ceil(caret.bottom - field.bottom);
+			else if (caret.top < field.top) editor.scrollTop -= Math.ceil(field.top - caret.top);
+		});
+		observer.observe(wrapper);
+		return { destroy: () => observer.disconnect() };
+	}
 	let collection = $state<ComposerCollection>();
 	const submitWithModifier = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches;
 	let isDragOver = $state(false);
@@ -513,7 +531,7 @@
 				onSaveAsTask={canSaveTask ? saveAsTask : undefined}
 			/>
 
-			<div class="editor-wrap">
+			<div class="editor-wrap" use:followCaret>
 				<ComposerEditor
 					bind:this={editorRef}
 					disabled={disabled || !canSessionControl || isSending}
@@ -769,15 +787,18 @@
 		flex: 1;
 		min-width: 0;
 		align-self: center;
-		/* Il campo cresce con il testo fino a un tetto, poi scorre: la chat resta leggibile. */
-		max-height: max(var(--action-size), calc(var(--app-height, 100dvh) * 0.3));
-		overflow-y: auto;
-		overscroll-behavior: contain;
+		/* Un solo scorrimento, quello del contenteditable di ComposerEditor. */
+		--composer-gutter: 4px;
+		--editor-max-height: max(24px, calc(var(--app-height, 100dvh) * 0.3 - 20px));
 	}
 
-	.editor-wrap :global(.composer-editor) {
-		padding: 10px 4px;
-		min-height: 0;
+	.editor-wrap :global(.composer-editor-wrapper) {
+		--editor-pad-bottom: 10px;
+	}
+
+	.editor-wrap :global(.editor-placeholder) {
+		-webkit-line-clamp: 1;
+		line-clamp: 1;
 	}
 
 	/* Invio e Stop: i cerchi di Studio alla misura del dito. Invio e' neutro
