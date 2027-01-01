@@ -291,3 +291,5 @@ Approvata Assistente V4: Apple Intelligence accanto ai modelli dei messaggi sui 
 Comandi: scelta A con descrizione e opzioni per comando. Vincolo per l’implementazione: riusare la resa del composer reale 1:1, non mantenere una copia grafica separata. Il trascinamento apre lo spazio di inserimento senza bordo colorato. Allineamento a sinistra o vicino a Invio. La riga macchina come destinazione aggiuntiva resta da valutare. [sessione 01a2d127]
 
 Confermata Comandi V3: inclusa la terza destinazione per i comandi accanto al selettore macchina, visibile solo se serve. Resta il vincolo di usare il composer reale 1:1 nell’app. [sessione 01a2d127]
+
+Suggerimenti: preferita A «per l’elenco completo». Richiesto «uno switch globale per attivare o disattivare completamente i suggerimenti»: comprende testi fissi, scorciatoie e generazione delle proposte, senza perdere la configurazione. [sessione 01a2d127]
