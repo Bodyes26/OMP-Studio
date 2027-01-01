@@ -208,3 +208,5 @@ Instabox per le corsie (R-MI-13/41): il risparmio sulle verifiche si traduce in 
 Aggiornamento Instabox (R-MI-13/41): DeepSeek via OpenCode Go funziona con il proxy per opencode.ai. A parità di sorgenti e prompt, una diagnosi con tre test in parallelo al controllo Svelte ha richiesto 21,605 s sul Mac contro 21,658 s distribuendo il lavoro. Una misura per assetto, VM già pronta; resta aperto il caso di più rami pesanti con pressione sulla memoria, non simulato da questa prova. [Prova comparativa del 31/12/2026, sorgenti 6899769]
 
 Impostazioni (IMP-001), Studio Design V1 «Impostazioni · Revisione delle 24 voci»: scegliere per schermata tra A diretta, B per obiettivi e C con dettaglio, partendo da Generale. Da decidere la sede di invio, canale aggiornamenti e report. Nessuna rimozione autorizzata. [sessione 01a2d127]
+
+Impostazioni, Assistente V4 (2027-01-01): proposto di spostare la scelta di Intelligenza locale (LOC-001) da Processi in background ad Assistente, accanto ai modelli dei messaggi, con nomi Solo omp, Automatica, Solo Mac. Da confermare. In Processi in background resterebbe un collegamento. [sessione 01a2d127]
