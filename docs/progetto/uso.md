@@ -75,3 +75,5 @@ Tabelle in chat (GRA-026/027): nei tre punti trovi la griglia, il ritorno alla v
 In Studio Remote, per cercare in una tabella della chat apri i tre punti della tabella e scegli Cerca. L’interfaccia del telefono viene distribuita con il relay, non con l’installer desktop (GRA-026, R-REM-05). [sessione 01a2d119]
 
 BRW-013, SD-052 — In Impostazioni → Generale attiva «Mostra il percorso nel browser anche in Studio Design». Dalla scheda in chat usa l’icona Design, poi «Affianca» per confrontare la tavola. Selezionare un passo ferma lo scorrimento automatico; «Segui gli ultimi passi» lo riprende. [sessione 01a2d11f]
+
+Compilazioni e test (PERF-031…034): in Impostazioni → Prestazioni controlli RAM disponibile, posti e attese anche per le chat aperte. Durante una coda usa la barra di stato per raggiungere la chat interessata. Nel comando puoi scegliere Avvia comunque o Annulla comando: vale solo per quell’attesa. Controlli brevi e build partono comunque dopo 90 e 600 secondi rispettivamente. [sessione 01a2d64c]
