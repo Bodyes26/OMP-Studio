@@ -24,6 +24,9 @@ pub struct SubagentTrace {
     pub ran_commands: bool,
 }
 
+/// Voce con cui `/tan` chiude la conversazione ereditata: prima c'e' il lavoro della chat, non il suo.
+pub(crate) const TAN_BOUNDARY: &str = "tan-fork-boundary";
+
 /// Strumenti di servizio: non dicono a che punto era il lavoro.
 const SERVICE_TOOLS: [&str; 4] = ["yield", "todo", "wait", "report_issue"];
 
@@ -64,6 +67,13 @@ pub fn read_trace(session_file: &str, subagent_id: &str, until_ms: Option<f64>) 
     let mut calls: HashMap<String, Value> = HashMap::new();
 
     for line in reader.lines().map_while(Result::ok) {
+        if line.contains(TAN_BOUNDARY)
+            && serde_json::from_str::<Value>(&line).is_ok_and(|entry| entry["type"] == "custom" && entry["customType"] == TAN_BOUNDARY)
+        {
+            trace = SubagentTrace::default();
+            calls.clear();
+            continue;
+        }
         if !line.contains("\"toolCall\"") && !line.contains("\"toolResult\"") {
             continue;
         }

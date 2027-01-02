@@ -10,7 +10,7 @@ use std::io::{Read, Seek, SeekFrom};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::subagent_trace::{text, transcript_path};
+use crate::subagent_trace::{text, transcript_path, TAN_BOUNDARY};
 
 const MAX_TARGET_CHARS: usize = 160;
 /// Preambolo che omp mette davanti a ogni incarico.
@@ -147,6 +147,17 @@ fn read_entry(entry: &Value, first_user: &mut bool, out: &mut SubagentTranscript
             out.agent = text(entry, "agent");
             out.model = text(entry, "resolvedModel").or(out.model.take());
         }
+        Some("custom") if entry["customType"] == TAN_BOUNDARY => {
+            // `reset`: chi aveva gia' letto un pezzo della copia lo butta.
+            *out = SubagentTranscript {
+                next_byte: out.next_byte,
+                reset: true,
+                model: out.model.take(),
+                thinking_level: out.thinking_level.take(),
+                ..Default::default()
+            };
+            *first_user = true;
+        }
         Some("model_change") => out.model = text(entry, "model").or(out.model.take()),
         Some("thinking_level_change") => out.thinking_level = text(entry, "thinkingLevel"),
         Some("custom_message") => {
@@ -281,6 +292,34 @@ mod tests {
         assert!(read_transcript(&session, "Coda", next.next_byte).unwrap().items.is_empty());
         assert!(read_transcript(&session, "Coda", 1 << 30).unwrap().reset);
         assert_eq!(read_transcript(&session, "../s/Coda", 0), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn tan_hides_the_inherited_conversation() {
+        let dir = std::env::temp_dir().join(format!("studio-tan-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("s")).unwrap();
+        let session = dir.join("s.jsonl").to_string_lossy().into_owned();
+        let lines = [
+            r#"{"type":"model_change","model":"a/uno"}"#,
+            r#"{"type":"message","message":{"role":"user","timestamp":1,"attribution":"user","content":"della chat"}}"#,
+            r#"{"type":"message","message":{"role":"assistant","timestamp":2,"content":[{"type":"toolCall","id":"1","name":"write","arguments":{"path":"chat.rs"}}]}}"#,
+            r#"{"type":"message","message":{"role":"toolResult","toolName":"write","timestamp":3,"toolCallId":"1"}}"#,
+            r#"{"type":"message","message":{"role":"assistant","timestamp":4,"content":[{"type":"text","text":"risposta della chat"}]}}"#,
+            r#"{"type":"custom","customType":"tan-fork-boundary","data":"x"}"#,
+            r#"{"type":"session_init","task":"scrivi il test"}"#,
+            r#"{"type":"message","message":{"role":"user","timestamp":5,"attribution":"user","content":"scrivi il test"}}"#,
+            r#"{"type":"message","message":{"role":"assistant","timestamp":6,"content":[{"type":"text","text":"fatto"}]}}"#,
+            "",
+        ]
+        .join("\n");
+        std::fs::write(dir.join("s/Prova.jsonl"), lines).unwrap();
+        let read = read_transcript(&session, "Prova", 0).unwrap();
+        assert_eq!(read.items, [TranscriptItem::Answer { text: "fatto".into() }]);
+        assert_eq!(read.task.as_deref(), Some("scrivi il test"));
+        assert_eq!(read.model.as_deref(), Some("a/uno"));
+        let trace = crate::subagent_trace::read_trace(&session, "Prova", None).unwrap();
+        assert!(trace.files.is_empty() && trace.last_tool.is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

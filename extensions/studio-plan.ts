@@ -1132,6 +1132,21 @@ export default function studioPlanExtension(pi: StudioPlanApi): void {
 	pi.on("session_start", (_event, ctx) => restore(ctx));
 	pi.on("session_switch", (_event, ctx) => restore(ctx));
 
+	// `/tan` di omp controlla solo il proprio Piano: qui la copia partirebbe, si
+	// scontrerebbe con la guardia e, approvato il piano, scriverebbe senza averlo visto.
+	pi.on("input", (event, ctx) => {
+		if (!planState().enabled || ctx?.agent?.kind === "sub") return undefined;
+		if (typeof event.text !== "string" || !/^\s*\/tan(?:\s|$)/i.test(event.text)) return undefined;
+		ctx?.ui?.notify(
+			tr(
+				"/tan non parte durante la modalita' Piano: approva il piano o esci dal Piano, poi riprova.",
+				"/tan does not start in Plan mode: approve the plan or leave Plan mode, then try again."
+			),
+			"warning"
+		);
+		return { handled: true };
+	});
+
 	pi.on("before_agent_start", (event, ctx) => {
 		const state = planState();
 		const base = Array.isArray(event.systemPrompt) ? (event.systemPrompt as string[]) : [];

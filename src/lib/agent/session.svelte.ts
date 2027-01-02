@@ -709,6 +709,9 @@ const SUBAGENT_SUBSCRIPTION_HIDDEN: SubagentSubscription = 'off';
  * solo oggetto piatto; tenerli separati faceva sparire attivita' e modello al
  * ritorno sulla chat. Accetta anche una voce gia' piatta.
  */
+/** Tipo di agente che omp assegna ai lavori `/tan`. */
+const TAN_AGENT = 'tan';
+
 function normalizeSubagentSnapshot(raw: unknown): AgentProgress | null {
 	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
 	const entry = raw as Record<string, unknown>;
@@ -4916,6 +4919,11 @@ export class AgentSession {
 					}
 					return;
 				}
+				const tan = /^Dispatched background tan (\S+)$/.exec(output);
+				if (tan) {
+					this.flashNotice('info', messages.tan_started({ name: tan[1] }));
+					return;
+				}
 				// Come gli esiti dei comandi di Studio: etichetta sopra il composer,
 				// non voce del transcript.
 				if (output) this.flashNotice('info', output);
@@ -5589,7 +5597,10 @@ export class AgentSession {
 
 		switch (classified.kind) {
 			case 'subagent-result': {
-				if (live) this.reconcileSubagentsFromJobs(classified.jobs);
+				if (live) {
+					if (message.customType === 'tan-result') this.markStoppedTans(classified.jobs);
+					this.reconcileSubagentsFromJobs(classified.jobs);
+				}
 				this.backgroundJobs = finishSessionJobs(this.backgroundJobs, classified.jobs);
 				this.scheduleRefreshWaitContexts();
 				return {
@@ -5639,6 +5650,15 @@ export class AgentSession {
 				}
 				return null;
 			}
+		}
+	}
+
+	/** Un `/tan` fermato dall'utente arriva da omp come riuscito: lo stato vero e' quello gia' visto qui. */
+	private markStoppedTans(jobs: JobResult[]) {
+		for (const job of jobs) {
+			if (!this.subagents.some((sub) => sub.id === job.agentId && sub.status === 'aborted')) continue;
+			job.statusKind = 'aborted';
+			job.raw = 'interrupted by user';
 		}
 	}
 
@@ -8042,7 +8062,12 @@ export class AgentSession {
 		await this.refreshState().catch(() => {});
 	}
 
-	async abort() {
+	/**
+	 * `keepParallel`: lo Stop dell'utente lascia continuare i lavori `/tan`, che
+	 * ha avviato lui e si fermano dal loro riquadro (VSUB-025). Chi libera la
+	 * chat (chiusura, spostamento, nuova chat) ferma tutto.
+	 */
+	async abort({ keepParallel = false }: { keepParallel?: boolean } = {}) {
 		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
 		if (this.isCompacting && !this.isStreaming) return this.stopCompaction();
 		// PERF-020: il testo accorpato di una chat nascosta e i parziali dei tool
@@ -8083,7 +8108,7 @@ export class AgentSession {
 		const knownSubagents: string[] = [];
 		for (let i = 0; i < this.subagents.length; i++) {
 			const sub = this.subagents[i];
-			if (sub.status === 'running' || sub.status === 'pending') {
+			if ((sub.status === 'running' || sub.status === 'pending') && !(keepParallel && sub.agent === TAN_AGENT)) {
 				if (sub.id) knownSubagents.push(sub.id);
 				this.subagents[i] = { ...sub, status: 'aborted' };
 			}
@@ -8134,7 +8159,7 @@ export class AgentSession {
 		} finally {
 			// Dopo l'abort, non prima: un subagente annullato a turno vivo
 			// consegna il suo esito al principale e lo fa ripartire.
-			await this.cancelRunningSubagents(knownSubagents);
+			await this.cancelRunningSubagents(knownSubagents, keepParallel);
 		}
 	}
 
@@ -8144,9 +8169,9 @@ export class AgentSession {
 	 * omp, che conosce anche quelli mai visti da questa finestra; quello locale
 	 * serve solo se la lettura fallisce.
 	 */
-	private async cancelRunningSubagents(known: string[]): Promise<void> {
+	private async cancelRunningSubagents(known: string[], keepParallel: boolean): Promise<void> {
 		if (this.exited || !this.client.isOpen) return;
-		const ids = await this.runningSubagentIds().catch(() => known);
+		const ids = await this.runningSubagentIds(keepParallel).catch(() => known);
 		await Promise.all(ids.map(async (subagentId) => {
 			try {
 				await this.client.send<CancelSubagentResult>({ type: 'cancel_subagent', subagentId });
@@ -8157,11 +8182,12 @@ export class AgentSession {
 	}
 
 	/** Subagenti ancora al lavoro secondo omp, non secondo lo stato di questa finestra. */
-	async runningSubagentIds(): Promise<string[]> {
+	async runningSubagentIds(exceptParallel = false): Promise<string[]> {
 		const data = await this.client.send<{ subagents?: unknown[] }>({ type: 'get_subagents' });
 		return (data?.subagents ?? []).flatMap((raw) => {
 			const sub = normalizeSubagentSnapshot(raw);
-			return sub?.id && (sub.status === 'running' || sub.status === 'pending') ? [sub.id] : [];
+			if (!sub?.id || (sub.status !== 'running' && sub.status !== 'pending')) return [];
+			return exceptParallel && sub.agent === TAN_AGENT ? [] : [sub.id];
 		});
 	}
 

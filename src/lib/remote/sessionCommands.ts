@@ -44,7 +44,7 @@ export async function abortRemoteLane(projectId: string, laneId: string | null):
 
 	if (session) {
 		await wakeSleeping(session);
-		await session.abort();
+		await session.abort({ keepParallel: true });
 	}
 }
 

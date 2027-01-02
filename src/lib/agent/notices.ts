@@ -67,6 +67,9 @@ export interface ClassifyInput {
 }
 
 const SKILL_PROMPT_TYPE = 'skill-prompt';
+const TAN_RESULT_TYPE = 'tan-result';
+/** `report` di un `/tan` finito senza risposta. */
+const TAN_NO_OUTPUT = '(no output)';
 
 /**
  * Cio' che l'utente ha scritto invocando una skill, `null` se il messaggio non
@@ -102,6 +105,7 @@ const KNOWN_TITLES: Record<string, string> = {
 	get 'todo-error-reminder'() { return msg.ui_ts_notices_errore_sui_todo_6322(); },
 	get 'resolve-reminder'() { return msg.l10n_agent_notice_resolve_reminder(); },
 	get 'session-stop-continuation'() { return msg.ui_ts_notices_ripresa_della_sessione_8d48(); },
+	get 'background-tan-dispatch'() { return msg.tan_dispatched(); },
 	get 'plan-approved'() { return msg.l10n_agent_notice_plan_approved(); },
 	get 'developer-note'() { return msg.l10n_agent_notice_developer_note(); },
 	get 'developer-reminder'() { return msg.l10n_agent_notice_developer_reminder(); },
@@ -509,6 +513,26 @@ export function parseAsyncResult(content: string, details: unknown): JobResult[]
 }
 
 /**
+ * Esito di un `/tan` (VSUB-026). Omp marca `failed` solo gli errori: uno fermato
+ * prima di rispondere arriva come riuscito e si riconosce dal testo mancante.
+ */
+function parseTanResult(details: unknown): JobResult | null {
+	if (!details || typeof details !== 'object') return null;
+	const { jobId, agentId, work, failed, durationMs, report } = details as Record<string, unknown>;
+	if (typeof agentId !== 'string' || !agentId) return null;
+	const answer = typeof report === 'string' && report.trim() !== TAN_NO_OUTPUT ? report.trim() : '';
+	return {
+		jobId: typeof jobId === 'string' && jobId ? jobId : agentId,
+		jobType: 'task',
+		agentId,
+		statusKind: failed === true ? 'failed' : answer ? 'completed' : 'aborted',
+		label: typeof work === 'string' ? work : undefined,
+		durationMs: typeof durationMs === 'number' ? durationMs : undefined,
+		raw: answer
+	};
+}
+
+/**
  * Pulisce il corpo di un messaggio IRC rimuovendo wrapper e righe di boilerplate di omp.
  */
 function cleanIrcBody(text: string): string {
@@ -604,6 +628,13 @@ export function classifySystemMessage(input: ClassifyInput): ClassifiedNotice | 
 			title: systemNoticeTitle(customType),
 			body: cleaned
 		};
+	}
+
+	// 3b. Esito di `/tan`: `content` ripete la richiesta, la risposta sta nei
+	// dettagli. La copia con `display: false` e' la nota per il modello.
+	if (customType === TAN_RESULT_TYPE && display !== false) {
+		const job = parseTanResult(details);
+		if (job) return { kind: 'subagent-result', jobs: [job] };
 	}
 
 	// 4. Messaggi fra subagenti: omp ne copia uno alla sessione principale solo per

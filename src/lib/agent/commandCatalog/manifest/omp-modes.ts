@@ -1350,6 +1350,65 @@ export const OMP_ENTRIES_MODES: readonly CommandManifestEntry[] = [
 		}
 	},
 	{
+		id: 'tan',
+		origin: 'omp',
+		category: 'tools',
+		icon: 'IconSubagents',
+		control: 'action',
+		supported: [
+			{ zone: 'statusLine', form: 'chip' },
+			{ zone: 'statusLine', form: 'icon' }
+		],
+		defaultPlacement: null,
+		argsHint: '<lavoro>',
+		text: {
+			it: {
+				title: 'Lavoro parallelo',
+				summary:
+					'Avvia in background una copia dell’agente che conosce già la chat e può modificare i file, senza fermare il lavoro in corso.',
+				benefits: [
+					'Parte anche mentre l’agente lavora; la risposta arriva in chat quando ha finito.',
+					'Lo Stop della chat non lo ferma: si ferma dal riquadro dei subagenti.',
+					'Usa gli stessi file della chat e ne rilegge tutta la conversazione: per modifiche grandi conviene un nuovo ramo.'
+				],
+				examples: [
+					{
+						command: '/tan scrivi il test per questa funzione',
+						note: 'La copia scrive il test mentre la chat continua'
+					},
+					{
+						command: '/tan scopri perché il test delle date fallisce a volte',
+						note: 'Indaga a parte su un problema emerso durante il lavoro'
+					}
+				],
+				whenToUse:
+					'Quando ti viene in mente un lavoro collegato e non vuoi interrompere l’agente. Non parte in modalità Piano.'
+			},
+			en: {
+				title: 'Parallel work',
+				summary:
+					'Starts a background copy of the agent that already knows the chat and can edit files, without stopping the current work.',
+				benefits: [
+					'Starts even while the agent is working; the answer arrives in the chat when it is done.',
+					'The chat’s Stop does not stop it: stop it from the subagents panel.',
+					'It uses the same files as the chat and rereads the whole conversation: for large changes a new branch is better.'
+				],
+				examples: [
+					{
+						command: '/tan write the test for this function',
+						note: 'The copy writes the test while the chat goes on'
+					},
+					{
+						command: '/tan find out why the date test sometimes fails',
+						note: 'Looks separately into a problem found along the way'
+					}
+				],
+				whenToUse:
+					'When a related job comes to mind and you do not want to interrupt the agent. It does not start in Plan mode.'
+			}
+		}
+	},
+	{
 		id: 'jobs',
 		origin: 'omp',
 		category: 'tools',

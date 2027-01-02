@@ -355,6 +355,29 @@ Please continue working on these tasks or mark them complete if finished.
 		assert.equal(skillPromptText({ customType: 'advisor', details: { name: 'x' } }), null);
 	});
 
+	it('l’esito di /tan porta la risposta, non la richiesta (VSUB-026)', () => {
+		const result = (details: Record<string, unknown>, display = true) =>
+			classifySystemMessage({
+				role: 'custom',
+				customType: 'tan-result',
+				display,
+				text: 'scrivi il test',
+				details: { jobId: 'tan-test', agentId: 'Prova', work: 'scrivi il test', failed: false, durationMs: 9, ...details }
+			});
+		const done = result({ report: 'Test scritto' });
+		assert.ok(done?.kind === 'subagent-result');
+		assert.equal(done.jobs[0].raw, 'Test scritto');
+		assert.equal(done.jobs[0].agentId, 'Prova');
+		assert.equal(done.jobs[0].statusKind, 'completed');
+		const stopped = result({ report: '(no output)' });
+		assert.ok(stopped?.kind === 'subagent-result');
+		assert.equal(stopped.jobs[0].statusKind, 'aborted');
+		const failed = result({ report: 'quota', failed: true });
+		assert.ok(failed?.kind === 'subagent-result');
+		assert.equal(failed.jobs[0].statusKind, 'failed');
+		assert.equal(result({ report: 'x' }, false)?.kind, 'hidden');
+	});
+
 	// Caso 14: regressione su tutti i customType noti
 	it('14. regressione: tutti i customType noti vengono classificati correttamente', () => {
 		const displayTrueTypes = [

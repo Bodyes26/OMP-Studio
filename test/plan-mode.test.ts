@@ -515,6 +515,10 @@ describe('Estensione studio-plan: flusso con omp finto', () => {
 			true
 		);
 
+		// `/tan` nel Piano non parte (VSUB-027); gli altri testi passano.
+		assert.deepEqual(handlers.get('input')!({ text: '/tan scrivi il test', source: 'rpc' }, ctx), { handled: true });
+		assert.equal(handlers.get('input')!({ text: '/tango', source: 'rpc' }, ctx), undefined);
+
 		// Primo giro: l'utente chiede modifiche e cancella una sezione.
 		const edited = PLAN.replace(/## Assunzioni[\s\S]*$/, '');
 		answers.push(encodePlanDecision({ action: 'refine', feedback: 'Modifica il piano:\n· Approccio: x', content: edited }));
@@ -537,6 +541,7 @@ describe('Estensione studio-plan: flusso con omp finto', () => {
 		assert.ok(readdirSync(join(root, '.omp', 'plans')).length >= 1);
 		assert.equal(planState().enabled, false);
 		assert.ok(!active.includes(PLAN_SUBMIT_TOOL));
+		assert.equal(handlers.get('input')!({ text: '/tan scrivi il test', source: 'rpc' }, ctx), undefined);
 		assert.deepEqual(appended.at(-1), {
 			enabled: false,
 			planFilePath: 'local://export-csv-plan.md',

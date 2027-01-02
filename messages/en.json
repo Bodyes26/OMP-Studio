@@ -7241,6 +7241,8 @@
   "subagent_peek_held_one": "did not start",
   "subagent_peek_held_many": "did not start",
   "subagent_peek_starting": "Starting",
+  "tan_dispatched": "Parallel work started",
+  "tan_started": "{name} is working in parallel",
   "stg_roles_label": "Roles",
   "stg_roles_intro": "Which model to use for each kind of work.",
   "stg_roles_keywords": "model main fallback reasoning chat plan subagents commit custom cycle rotation assign health",

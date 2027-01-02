@@ -839,6 +839,35 @@ describe('Stop esplicito (S4-08, D2)', () => {
 		await session.close();
 	});
 
+	it('lo Stop dell’utente lascia continuare i lavori /tan, gli altri arresti no (VSUB-025)', async () => {
+		const { session, client } = openSession('/tmp/stop-tan');
+		client.isOpen = true;
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached, 'la sessione deve insediarsi');
+		client.subagentsResponder = async () => ({
+			subagents: [
+				{ id: 'Alfa', agent: 'task', status: 'running' },
+				{ id: 'Parallelo', agent: 'tan', status: 'running' }
+			]
+		});
+		client.emit({ type: 'subagent_lifecycle', payload: { id: 'Parallelo', agent: 'tan', status: 'started', index: 0 } } as never);
+		await flush();
+		const cancelled: string[] = [];
+		client.abortAndRestoreQueue = async () => null;
+		const answer = client.send.bind(client);
+		client.send = async <T,>(command: { type: string; subagentId?: string }) => {
+			if (command.type === 'cancel_subagent') cancelled.push(command.subagentId ?? '');
+			return answer<T>(command);
+		};
+		await session.abort({ keepParallel: true });
+		assert.deepEqual(cancelled, ['Alfa']);
+		assert.equal(session.subagents.find((sub) => sub.id === 'Parallelo')?.status, 'running');
+		cancelled.length = 0;
+		await session.abort();
+		assert.deepEqual(cancelled, ['Alfa', 'Parallelo']);
+		await session.close();
+	});
+
 	it('lo Stop scarta il prompt in attesa dell’insediamento senza rimetterlo in coda', async () => {
 		const { session } = openSession('/tmp/stop-startup');
 		let requeued = 0;

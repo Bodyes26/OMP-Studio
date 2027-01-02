@@ -7241,6 +7241,8 @@
   "subagent_peek_held_one": "non è partito",
   "subagent_peek_held_many": "non sono partiti",
   "subagent_peek_starting": "In partenza",
+  "tan_dispatched": "Lavoro parallelo avviato",
+  "tan_started": "{name} lavora in parallelo",
   "stg_roles_label": "Ruoli",
   "stg_roles_intro": "Quale modello usare per ogni tipo di lavoro.",
   "stg_roles_keywords": "modello principale riserva fallback ragionamento chat piano subagenti commit personalizzato ciclo rotazione assegna salute",

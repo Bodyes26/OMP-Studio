@@ -506,7 +506,7 @@
 	let stopArmed = $state(false);
 	const canStop = $derived(session.isStreaming || session.isCompacting || session.backgroundPending || stopArmed);
 	const stopControl = new TwoStepStop({
-		abort: () => session.abort(),
+		abort: () => session.abort({ keepParallel: true }),
 		forceKill: () => session.forceKill(),
 		onChange: (armed) => (stopArmed = armed),
 		setTimer: (callback, ms) => window.setTimeout(callback, ms),
