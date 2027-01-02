@@ -807,6 +807,8 @@ Strumento di scrittura e cruscotto della sessione in una sola superficie.
 
 - **A riposo:** cerchio da 28 px, fondo `--ink`, freccia `--bg-base`; disabilitato a opacità 0,35.
 - **Durante il turno:** Stop è un cerchio separato in `--danger` con glifo `--on-danger`. L'invio diventa uno split button a pillola: azione primaria nella modalità di default (steer o follow-up), caret per scegliere l'altra (menu da 240 px). Stop non disabilita mai l'invio.
+- **Modalità di invio:** a turno in corso il menu ha tre voci: steer, follow-up ed «Esegui in parallelo», che vale per un solo messaggio (CMP-094). Nel Piano la terza è disattivata e la sua riga di spiegazione dice perché.
+- **Pausa (CMP-096):** cerchio da 28 px senza fondo, bordo `--line-strong`, a sinistra di Stop. In pausa diventa la pillola piena «Riprendi» (`--brand-ink` su `--bg-sunken`); dove la barra è stretta resta la sola icona. Stop non sparisce mai. In chat una riga ferma con il glifo Pausa dice che è in pausa.
 - **Nel terminale (D6):** lo stesso cerchio da 28 px compare a destra nella testata della colonna mentre l'agente lavora, con `Tooltip`; il primo clic manda Ctrl+C. Per 2 s il cerchio diventa una pillola «Forza arresto» (didascalia 11/600, stessa campitura) e un secondo clic forza l'arresto; l'attesa si annuncia con `aria-live`. Nessun bagliore né animazione: il testo dice cosa farà il clic.
 
 ### Menu e popover del composer (MenuButton)
@@ -874,6 +876,7 @@ I messaggi in attesa stanno fuori dal vassoio, subito sopra il composer (CMP-092
 - **Posizione:** galleggia sopra vassoio e composer, ancorato al piede della chat (8 px sopra, sporge di 4 px per lato rispetto al composer); `--bg-overlay`, bordo `--line-strong`, `--radius-2xl`, `--shadow-overlay`, altezza massima `min(58vh, 520px)`, entrata `rv-lift` 220 ms.
 - **Testata:** glifo `--brand-ink`, titolo 600, badge «fuori contesto» (pillola con bordo `--line-strong`), «non ferma l'agente» in `--ink-faint`, a destra «Storico N» (scelto: `--bg-active`) e chiudi. Lo Storico e' una tendina sotto la testata: pallino di stato (in corso `--warn` pulsante, pronta `--success`, altro `--ink-faint`), domanda troncata, quando e numero di turni.
 - **Corpo:** domande in 12,5/500 `--ink-muted` (gli approfondimenti con la freccia d'angolo), risposte in markdown 14/22 `--ink` con caret durante lo streaming; vuoto: spiegazione e tre `.ui-chip` di suggerimento. Azioni sotto il corpo: in corso spinner neutro e «Annulla»; conclusa «Copia», «Usa nel messaggio», a destra «Nuova domanda».
+- **«Fallo fare» (CMP-095):** prima azione a risposta conclusa, l'unica piena (`--brand-ink` su `--bg-sunken`): avvia un lavoro parallelo e chiude il riquadro. Disattivata nel Piano, con il motivo nel `Tooltip`.
 - **Campo:** textarea mono 13 px su `--bg-sunken`, bordo `--line-strong`, a fuoco `--brand`; invio tondo `--ink` su `--bg-base` come quello del composer.
 - **Pulsante nel composer:** pillola «A margine» con bordo `--line-strong`; aperto, fondo `--brand` al 12% e bordo al 60% con glifo `--brand-ink` (stesso trattamento della modalita' attiva del prototipo); un pallino `--warn` pulsante se una risposta arriva a riquadro chiuso. Sotto i 270 px di composer resta solo il glifo.
 - **Riga nel vassoio** a riquadro chiuso: pallino di stato, glifo, «A margine», domanda in `--ink-muted` troncata, stato in `--ink-faint`, «Apri» secondario e X. **Citazione nel composer:** chip `--bg-hover` sopra l'editor con glifo virgolette, «A margine», domanda e anteprima della risposta, X per toglierla.
@@ -1146,6 +1149,7 @@ vocabolario del vassoio.
 
 - **Segni:** sempre `StatusMark`, mai glifi Unicode; l'elenco dei todo usa `IconQueue`. I passi già raccontati restano fermi (`active={false}`): lo stato vivo sta nel vassoio.
 - **Subagenti:** creazione, fine e arresto sono una riga ciascuno con `FleetSign`; il clic apre il riquadro dei subagenti, mai un elenco in chat. I messaggi fra agenti non compaiono.
+- **Lavoro parallelo (`ParallelWorkRow`, VSUB-029):** `FleetSign`, nome in 600, «lavora in parallelo» e richiesta su una riga; a destra «Ferma» secondario finché lavora, perché lo Stop della chat non lo tocca. La fine è la riga dei subagenti.
 - **Numero di fase:** testo meta mono `--ink-faint` tabulare prima dell'etichetta.
 - **Esito:** il completato non ha testo, lo dice il disco neutro (resta l'etichetta `sr-only`); fallito e bloccato in meta `--danger` senza fondo; annullato in meta `--ink-muted` con lo `StatusMark` `aborted` neutro, mai la croce rossa del fallito.
 - **Apertura:** elenchi e dettagli si piegano con `tray-in`/`tray-out`; chevron con `--dur-fast`/`--ease-out`.
