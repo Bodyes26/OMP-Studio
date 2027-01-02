@@ -107,7 +107,7 @@ fn recent_sessions(sessions_dir: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
     files
         .into_iter()
         .take(MAX_SESSIONS)
