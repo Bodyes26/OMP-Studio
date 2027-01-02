@@ -358,10 +358,10 @@ pub const STUDIO_SYSTEM_PROMPT: &str = "Round-trip economy. Batch every already-
 /// fallita riporta ad `auto`, il default sicuro.
 pub fn heavy_command_mode() -> String {
     const MODES: [&str; 4] = ["auto", "one", "two", "off"];
-    let Some(dir) = settings_app_data_dir() else {
+    let Some(path) = settings_file() else {
         return "auto".to_string();
     };
-    let Ok(text) = std::fs::read_to_string(dir.join("settings.json")) else {
+    let Ok(text) = std::fs::read_to_string(path) else {
         return "auto".to_string();
     };
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
@@ -376,6 +376,12 @@ pub fn heavy_command_mode() -> String {
     } else {
         "auto".to_string()
     }
+}
+
+/// File delle impostazioni di Studio. Le sessioni lo ricevono in
+/// `OMP_STUDIO_SETTINGS`: `studio-tasks.ts` vi legge le direttive dell'utente.
+pub fn settings_file() -> Option<std::path::PathBuf> {
+    settings_app_data_dir().map(|dir| dir.join("settings.json"))
 }
 
 /// Cartella dati dell'app dove `tauri-plugin-store` scrive `settings.json`.
@@ -936,6 +942,9 @@ pub(crate) fn open_session(
     cmd.env("OMP_STUDIO", "1");
     for (key, value) in crate::pace::environment("terminal", pty_id, project_id.as_deref()) {
         cmd.env(key, value);
+    }
+    if let Some(path) = settings_file() {
+        cmd.env("OMP_STUDIO_SETTINGS", path);
     }
     // Identifica il terminale per `omp`: senza, niente breadcrumb e nessun
     // modo di sapere quale sessione appartiene a questa scheda.

@@ -8,7 +8,10 @@ import {
 	type FactoryDirectiveKey,
 	FACTORY_DIRECTIVES,
 	sanitizeDirectivesCatalog,
-	getFactoryDirective
+	getFactoryDirective,
+	directiveDisplayDescription,
+	directiveDisplayName,
+	directivePrompt
 } from './taskDirectives';
 import {
 	type PromptSuggestion,
@@ -1005,10 +1008,11 @@ class SettingsStore {
 		if (index >= 0) {
 			const existing = list[index];
 			const changed =
-				existing.name !== directive.name ||
-				existing.description !== directive.description ||
+				// A parita' di testo cambiare lingua non e' una modifica.
+				directiveDisplayName(existing) !== directiveDisplayName(directive) ||
+				directiveDisplayDescription(existing) !== directiveDisplayDescription(directive) ||
 				existing.tag !== directive.tag ||
-				existing.prompt !== directive.prompt ||
+				directivePrompt(existing) !== directivePrompt(directive) ||
 				existing.placement !== directive.placement;
 			list[index] = {
 				...directive,

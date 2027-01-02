@@ -36,6 +36,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Changed
 
+- **Queue: Sharper built-in directives** — Plan Mode, Discussion & Requirements, Minimal Solution and Online Web Research follow the providers' latest guidance: they say what waits for your approval, ask only what the code can't answer and cite dated sources. Texts you edited stay yours; tasks already queued offer “Update”.
+- **Performance: Heavy commands take turns** — Builds, type checks and tests started by agents no longer overlap: the others wait their turn and still start after a maximum time. Choose how many run together in Settings → Background jobs (PERF-023). <!-- mostra: settings/backgroundJobs -->
 - **Performance: Queued builds and tests** — See why a command is waiting in chat, start it now or cancel it. Open the affected chats from the status bar. Settings → Performance shows current activity and lets you change the limit for open sessions. Automatic mode accounts for available RAM. Commands still start when their wait expires (PERF-023, PERF-031…034). <!-- mostra: settings/backgroundJobs -->
 - **Performance: Idle chats** — A hidden chat with no work for 30 minutes closes its process and frees memory. It reopens on its own when you return or write to it. Change the time, or turn this off, in Settings → Background jobs (PERF-026). <!-- mostra: settings/backgroundJobs -->
 - **Performance: Git inside Studio** — Status, diffs and ignored files are read without starting the `git` program each time. Commits, pushes and merges still use Git (PERF-028).
@@ -54,6 +56,9 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- **Queue: Directives in your language** — The built-in directive texts, names and descriptions follow the interface language. Those you edited stay as you wrote them.
+- **Queue: Your directives in tasks created by agents too** — When an agent adds a task with Plan, Discussion, Minimal or Research, the text you customized applies.
+- **Design: Readable history with several directives** — The version list shows your request without the built-in directive texts, even when there are several.
 - **Chat: Cleaner tables on hover** — In tables shown as text, the row under the pointer is no longer highlighted. Highlighting stays in the grid view (GRA-026).
 - **Remote: Chat cursor** — When the keyboard opens, the field scrolls to keep the line you're typing visible, even in long drafts (R-REM-04, R-REM-29).
 - **Git: New branch while main is working** — The “New branch” tab opens even while the agent on main is working. Before, you were sent straight back to main (RAM-029).

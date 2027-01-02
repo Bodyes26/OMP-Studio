@@ -2,7 +2,7 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
 	import { IconAttach, IconContextWindow } from '#lib/icons.ts';
-	import { directiveDisplayName, type TaskDirective } from '#lib/stores/taskDirectives.ts';
+	import { directiveDisplayName, directivePrompt, type TaskDirective } from '#lib/stores/taskDirectives.ts';
 
 	let { directives, subtitle, editorContext }: {
 		/** Solo quelle attive, nell'ordine del catalogo. */
@@ -15,7 +15,7 @@
 {#snippet part(placement: 'before' | 'after')}
 	{#each directives.filter((d) => d.placement === placement) as d (d.id)}
 		<div class="part">
-			<b>{placement === 'before' ? m.stg_tasks_dir_before() : m.stg_tasks_dir_after()} · {directiveDisplayName(d)}</b><br />{d.prompt}
+			<b>{placement === 'before' ? m.stg_tasks_dir_before() : m.stg_tasks_dir_after()} · {directiveDisplayName(d)}</b><br />{directivePrompt(d)}
 		</div>
 	{/each}
 {/snippet}

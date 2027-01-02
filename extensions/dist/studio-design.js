@@ -34776,7 +34776,7 @@ function parseEvent(text2) {
   }
 }
 function promptLine(text2, max = 80) {
-  const clean2 = text2.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, " ").replace(/\n\s*\[(?:Git Context|Source Hints|Merged Requests)\][\s\S]*$/, "").replace(/^\s*\[Modalit[aà] [^\]]*\]/, "").replace(/^\s*\[[A-Z][\w ]* mode:[^\]]*\]/, "").replace(/\s+/g, " ").trim();
+  const clean2 = text2.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, " ").replace(/\n\s*\[(?:Git Context|Source Hints|Merged Requests)\][\s\S]*$/, "").replace(/^(?:\s*\[(?:Modalit[aà] |[A-Z][\w ]* mode:|Direttiva Ricerca Online:|Online research directive:)[^\]]*\])+/, "").replace(/(?:\s*\[(?:Direttiva Ricerca Online|Online research directive):[^\]]*\])+\s*$/, "").replace(/\s+/g, " ").trim();
   return clean2.length > max ? `${clean2.slice(0, max - 1).trimEnd()}\u2026` : clean2;
 }
 function roundsOf(history) {

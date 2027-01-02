@@ -36,6 +36,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Changed
 
+- **Coda: Direttive iniziali più precise** — Modalità Piano, Discussione & Requisiti, Soluzione Minimale e Ricerca Web Online seguono le indicazioni più recenti dei provider: dicono cosa aspetta la tua approvazione, chiedono solo ciò che il codice non chiarisce e citano le fonti con data. I testi che hai modificato restano i tuoi; i task già in coda propongono «Aggiorna».
+- **Prestazioni: Comandi pesanti in fila** — Compilazioni, controlli dei tipi e test avviati dagli agenti non si accavallano più: gli altri aspettano il loro turno e partono comunque dopo un tempo massimo. Scegli quanti insieme in Impostazioni → Processi in background (PERF-023). <!-- mostra: settings/backgroundJobs -->
 - **Prestazioni: Compilazioni e test in coda** — In chat puoi vedere perché un comando aspetta, avviarlo subito o annullarlo. Dalla barra di stato raggiungi le chat coinvolte. In Impostazioni → Prestazioni vedi il carico e cambi il limite anche per le sessioni aperte. Automatico tiene conto della RAM disponibile. Alla scadenza il comando parte comunque (PERF-023, PERF-031…034). <!-- mostra: settings/backgroundJobs -->
 - **Prestazioni: Chat ferme** — Una chat nascosta e senza lavori da 30 minuti chiude il suo processo e libera memoria. Si riapre da sola quando ci torni o le scrivi. Il tempo si cambia, o si disattiva, in Impostazioni → Processi in background (PERF-026). <!-- mostra: settings/backgroundJobs -->
 - **Prestazioni: Git dentro Studio** — Stato, differenze e file ignorati si leggono senza avviare ogni volta il programma `git`. Commit, push e merge restano a Git (PERF-028).
@@ -54,6 +56,9 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- **Coda: Direttive nella tua lingua** — I testi iniziali delle direttive, con nome e descrizione, seguono la lingua dell'interfaccia. Quelli che hai modificato restano come li hai scritti.
+- **Coda: Direttive tue anche nei task creati dagli agenti** — Quando un agente aggiunge un task con Piano, Discussione, Minimale o Ricerca, vale il testo che hai personalizzato.
+- **Design: Cronologia leggibile con più direttive** — L'elenco delle versioni mostra la tua richiesta senza i testi delle direttive iniziali, anche quando sono più di una.
 - **Chat: Tabelle più pulite al passaggio del mouse** — Nelle tabelle mostrate come testo la riga sotto il puntatore non si colora più. L'evidenziazione resta nella vista a griglia (GRA-026).
 - **Remote: Cursore nella chat** — Quando si apre la tastiera, il campo scorre per mantenere visibile la riga che stai scrivendo, anche nelle bozze lunghe (R-REM-04, R-REM-29).
 - **Git: Nuovo ramo mentre main lavora** — La scheda «Nuovo ramo» si apre anche se l'agente di main sta lavorando. Prima tornavi subito su main (RAM-029).

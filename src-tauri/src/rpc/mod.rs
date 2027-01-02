@@ -2679,6 +2679,9 @@ pub(crate) fn open_main_session(
     if !is_read_only {
         command.envs(crate::pace::environment("agent", rpc_id, project_id.as_deref()));
     }
+    if let Some(path) = crate::pty::settings_file() {
+        command.env("OMP_STUDIO_SETTINGS", path);
+    }
     if let Some(lane) = &lane_id {
         command.env("OMP_LANE_ID", lane);
     }
@@ -3178,6 +3181,9 @@ pub(crate) fn open_lab_session(
         &mut command,
         crate::desktop_presence::get_current_locale().as_deref(),
     );
+    if let Some(path) = crate::pty::settings_file() {
+        command.env("OMP_STUDIO_SETTINGS", path);
+    }
 
     // Token del bridge solo per un prototipo di progetto: la bozza libera non
     // ha una corsia da segnare come finita. Il proprietario dentro una corsia

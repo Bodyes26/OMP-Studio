@@ -157,52 +157,138 @@ function initializeFields(task: ProjectTask, at: number): void {
 	task.updatedAt = Math.max(task.updatedAt, at);
 }
 
+type FactoryDirectiveKey = NonNullable<TaskDirectiveSnapshot["factoryKey"]>;
+
+// Copia dei testi di Studio (`messages/*.json` e `src/lib/stores/taskDirectives.ts`):
+// l'estensione gira dentro omp e non puo' importare l'app. Testi, testi superati e
+// revisioni devono coincidere (test/tasks-store.test.ts).
+const FACTORY_PROMPTS: Record<FactoryDirectiveKey, [it: string, en: string]> = {
+	plan: [
+		"[Modalità Piano: analizza la richiesta e il codice coinvolto, poi presenta un piano e attendi la mia approvazione prima di modificare file o eseguire comandi che cambiano lo stato. Nel piano indica risultato atteso, passi in ordine con i file interessati, rischi, decisioni che spettano a me e come verificherai il risultato. Dopo l'approvazione porta a termine il lavoro.]",
+		"[Plan mode: analyze the request and the code involved, then present a plan and wait for my approval before you edit files or run commands that change state. In the plan, state the expected outcome, the ordered steps with the files involved, the risks, the decisions that are mine to make and how you will verify the result. Once approved, carry the work through to completion.]"
+	],
+	discussion: [
+		"[Modalità Discussione: chiarisci con me la richiesta prima di realizzarla e non modificare file finché restano decisioni aperte. Leggi prima codice e documentazione collegati, poi chiedimi solo ciò che non puoi ricavarne e che cambierebbe il risultato: obiettivi, vincoli, scelte di architettura. Per ogni domanda indica le alternative e quella che consigli. Se è disponibile la skill grill-me, usala. Chiuse le decisioni, riassumile prima di procedere.]",
+		"[Discussion mode: clarify the request with me before you build it, and do not edit files while decisions are still open. Read the related code and documentation first, then ask me only what you cannot learn from them and what would change the result: goals, constraints, architecture choices. For each question, give the alternatives and the one you recommend. If the grill-me skill is available, use it. Once the decisions are settled, summarize them before you proceed.]"
+	],
+	minimal: [
+		"[Modalità Minimale: realizza tutto ciò che è richiesto con la modifica più piccola e semplice che funziona. Riusa codice, convenzioni e dipendenze già presenti; aggiungi astrazioni, opzioni, file o dipendenze solo se senza non puoi soddisfare la richiesta. Non includere refactoring o migliorie non richiesti: segnalali alla fine. La semplicità non riduce sicurezza, gestione degli errori reali e verifiche previste dal progetto. Se è disponibile la skill ponytail, usala.]",
+		"[Minimal mode: deliver everything that was asked with the smallest, simplest change that works. Reuse the code, conventions and dependencies already in place; add abstractions, options, files or dependencies only if the request cannot be met without them. Leave out refactoring and improvements nobody asked for: mention them at the end. Simplicity does not reduce security, handling of real errors or the checks the project requires. If the ponytail skill is available, use it.]"
+	],
+	research: [
+		"[Direttiva Ricerca Online: prima di proporre o realizzare una soluzione, leggi la richiesta e il codice collegato, individua cosa dipende da informazioni esterne o aggiornate e cercalo online. Parti da documentazione ufficiale e fonti primarie, riferite alle versioni usate nel progetto; confronta più fonti sui punti decisivi o controversi. Fermati quando ogni punto ha una fonte affidabile. Nella risposta cita i link con data o versione, distingui i fatti dalle tue deduzioni e indica cosa non hai potuto confermare.]",
+		"[Online research directive: before you propose or build a solution, read the request and the related code, identify what depends on external or current information and look it up online. Start from official documentation and primary sources for the versions used in the project; compare several sources on decisive or disputed points. Stop when every point has a reliable source. In your answer, cite links with their date or version, separate facts from your own inferences and state what you could not confirm.]"
+	]
+};
+
+const SUPERSEDED_FACTORY_PROMPTS: Record<FactoryDirectiveKey, readonly string[]> = {
+	plan: [
+		"[Modalita Piano: formula prima un piano di esecuzione dettagliato passo-passo ed esponilo per approvazione prima di procedere con modifiche.]"
+	],
+	discussion: [
+		"[Modalita Discussione: NON modificare codice subito. Analizza il progetto e usa la skill /grill-me o interroga l'utente con domande mirate per chiarire decisioni, vincoli e architettura prima di procedere.]"
+	],
+	minimal: [
+		"[Modalita Minimale: applica la soluzione piu pigra, semplice e minimale possibile (/ponytail). Evita astrazioni premature, boilerplate o nuove dipendenze se non indispensabili.]"
+	],
+	research: [
+		"[Direttiva Ricerca Online: Dopo aver analizzato al completo la richiesta e tutto il codice collegato nel progetto, effettua ricerche online approfondite sull'ambito e sulla richiesta (documentazione, riferimenti, librerie e best practice) prima di procedere con l'implementazione o le modifiche.]"
+	]
+};
+
 export const FACTORY_DIRECTIVES: readonly TaskDirectiveSnapshot[] = [
 	{
 		id: "dir_factory_plan",
 		factoryKey: "plan",
-		name: "Modalità Piano",
+		get name() {
+			return tr("Modalità Piano", "Plan Mode");
+		},
 		tag: "/plan",
-		prompt:
-			"[Modalita Piano: formula prima un piano di esecuzione dettagliato passo-passo ed esponilo per approvazione prima di procedere con modifiche.]",
+		get prompt() {
+			return tr(...FACTORY_PROMPTS.plan);
+		},
 		placement: "before",
 		order: 10,
-		revision: 1
+		revision: 2
 	},
 	{
 		id: "dir_factory_discussion",
 		factoryKey: "discussion",
-		name: "Discussione & Requisiti",
+		get name() {
+			return tr("Discussione & Requisiti", "Discussion & Requirements");
+		},
 		tag: "/grill-me",
-		prompt:
-			"[Modalita Discussione: NON modificare codice subito. Analizza il progetto e usa la skill /grill-me o interroga l'utente con domande mirate per chiarire decisioni, vincoli e architettura prima di procedere.]",
+		get prompt() {
+			return tr(...FACTORY_PROMPTS.discussion);
+		},
 		placement: "before",
 		order: 20,
-		revision: 1
+		revision: 2
 	},
 	{
 		id: "dir_factory_minimal",
 		factoryKey: "minimal",
-		name: "Soluzione Minimale",
+		get name() {
+			return tr("Soluzione Minimale", "Minimal Solution");
+		},
 		tag: "/ponytail",
-		prompt:
-			"[Modalita Minimale: applica la soluzione piu pigra, semplice e minimale possibile (/ponytail). Evita astrazioni premature, boilerplate o nuove dipendenze se non indispensabili.]",
+		get prompt() {
+			return tr(...FACTORY_PROMPTS.minimal);
+		},
 		placement: "before",
 		order: 30,
-		revision: 1
+		revision: 2
 	},
 	{
 		id: "dir_factory_research",
 		factoryKey: "research",
-		name: "Ricerca Web Online",
+		get name() {
+			return tr("Ricerca Web Online", "Online Web Research");
+		},
 		tag: "Web",
-		prompt:
-			"[Direttiva Ricerca Online: Dopo aver analizzato al completo la richiesta e tutto il codice collegato nel progetto, effettua ricerche online approfondite sull'ambito e sulla richiesta (documentazione, riferimenti, librerie e best practice) prima di procedere con l'implementazione o le modifiche.]",
+		get prompt() {
+			return tr(...FACTORY_PROMPTS.research);
+		},
 		placement: "after",
 		order: 40,
-		revision: 1
+		revision: 2
 	}
 ] as const;
+
+/** Catalogo salvato da Studio, riletto a ogni uso: le modifiche valgono subito. */
+function savedDirectives(): Record<string, unknown>[] {
+	const path = process.env.OMP_STUDIO_SETTINGS;
+	if (!path) return [];
+	try {
+		const list = JSON.parse(readFileSync(path, "utf8"))?.studioSettings?.taskDirectives;
+		return Array.isArray(list) ? list.filter((d) => d && typeof d === "object") : [];
+	} catch {
+		// File assente o in scrittura: valgono i testi di fabbrica.
+		return [];
+	}
+}
+
+/** Il preset come l'utente lo ha salvato in Studio, altrimenti quello di fabbrica. */
+function currentDirective(key: FactoryDirectiveKey): TaskDirectiveSnapshot {
+	const factory = FACTORY_DIRECTIVES.find((f) => f.factoryKey === key)!;
+	const saved = savedDirectives().find((d) => d.factoryKey === key || d.id === factory.id);
+	const text = typeof saved?.prompt === "string" ? saved.prompt.trim() : "";
+	if (!saved || !text) return { ...factory };
+	const superseded = SUPERSEDED_FACTORY_PROMPTS[key].includes(text);
+	const revision = typeof saved.revision === "number" && saved.revision > 0 ? saved.revision : 1;
+	return {
+		id: factory.id,
+		factoryKey: key,
+		name: typeof saved.name === "string" ? saved.name : factory.name,
+		...(typeof saved.description === "string" ? { description: saved.description } : {}),
+		tag: typeof saved.tag === "string" ? saved.tag : factory.tag,
+		prompt: superseded || FACTORY_PROMPTS[key].includes(text) ? factory.prompt : text,
+		placement: saved.placement === "before" || saved.placement === "after" ? saved.placement : factory.placement,
+		order: typeof saved.order === "number" ? saved.order : factory.order,
+		// Stessa regola di `upgradeFactoryPrompt` in Studio, o il task nuovo proporrebbe «Aggiorna».
+		revision: superseded ? Math.max(revision + 1, factory.revision) : revision
+	};
+}
 
 /**
  * Normalizza le opzioni di un task migrando i campi booleani legacy in snapshot di direttive.
@@ -259,14 +345,13 @@ export function normalizeTaskOptions(options?: TaskOptions): TaskOptions | undef
 	const seenIds = new Set(directives.map((d) => d.id));
 	const seenKeys = new Set(directives.map((d) => d.factoryKey).filter(Boolean));
 
-	function addFactoryDirective(key: "plan" | "discussion" | "minimal" | "research") {
+	function addFactoryDirective(key: FactoryDirectiveKey) {
 		if (seenKeys.has(key)) return;
-		const factory = FACTORY_DIRECTIVES.find((f) => f.factoryKey === key);
-		if (factory && !seenIds.has(factory.id)) {
-			directives.push({ ...factory });
-			seenIds.add(factory.id);
-			seenKeys.add(key);
-		}
+		const directive = currentDirective(key);
+		if (seenIds.has(directive.id)) return;
+		directives.push(directive);
+		seenIds.add(directive.id);
+		seenKeys.add(key);
 	}
 
 	if (rawOptions.discussionMode === true) addFactoryDirective("discussion");

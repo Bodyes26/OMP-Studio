@@ -32,8 +32,14 @@ import {
 	createDirectiveSnapshot,
 	compareDirectiveRevision,
 	sanitizeDirectivesCatalog,
-	applyTaskDirectives
+	applyTaskDirectives,
+	directiveDisplayName
 } from '../src/lib/stores/taskDirectives.ts';
+import { FACTORY_DIRECTIVES as EXTENSION_DIRECTIVES, composeTaskPrompt } from '../extensions/studio-tasks.ts';
+import { draftFrom } from '../src/lib/components/settings/tasks/directiveDraft.ts';
+import { settingsStore } from '../src/lib/stores/settings.svelte.ts';
+import { getLocale, overwriteGetLocale } from '../src/lib/paraglide/runtime.js';
+import { promptLine } from '../src/lib/design/rounds.ts';
 import { QueueHydration, mergeHydratedTasks, mergeReloadedTasks } from '../src/lib/stores/taskHydration.ts';
 import { mergeQueues } from '../src/lib/stores/queueReplication.ts';
 import { normalizeProjectPath, projectStore } from '../src/lib/stores/projects.svelte.ts';
@@ -376,6 +382,117 @@ describe('Store tasks.json: validazione e parsing', () => {
 				'[Before 1]\n\n[Before 2]\n\nCorpo del task\n\n[After 1]'
 			);
 		});
+
+		describe('testi di fabbrica aggiornati', () => {
+			const OLD_PROMPTS = {
+				plan: "[Modalita Piano: formula prima un piano di esecuzione dettagliato passo-passo ed esponilo per approvazione prima di procedere con modifiche.]",
+				discussion: "[Modalita Discussione: NON modificare codice subito. Analizza il progetto e usa la skill /grill-me o interroga l'utente con domande mirate per chiarire decisioni, vincoli e architettura prima di procedere.]",
+				minimal: "[Modalita Minimale: applica la soluzione piu pigra, semplice e minimale possibile (/ponytail). Evita astrazioni premature, boilerplate o nuove dipendenze se non indispensabili.]",
+				research: "[Direttiva Ricerca Online: Dopo aver analizzato al completo la richiesta e tutto il codice collegato nel progetto, effettua ricerche online approfondite sull'ambito e sulla richiesta (documentazione, riferimenti, librerie e best practice) prima di procedere con l'implementazione o le modifiche.]"
+			};
+			const saved = (key: keyof typeof OLD_PROMPTS, fields: Partial<TaskDirective> = {}): TaskDirective => ({
+				...FACTORY_DIRECTIVES.find((d) => d.factoryKey === key)!,
+				prompt: OLD_PROMPTS[key],
+				revision: 1,
+				...fields
+			});
+			const keys = Object.keys(OLD_PROMPTS) as (keyof typeof OLD_PROMPTS)[];
+
+			it('chi non ha personalizzato il testo riceve quello nuovo, una volta sola', () => {
+				const upgraded = sanitizeDirectivesCatalog(keys.map((key) => saved(key)));
+				assert.deepEqual(upgraded.map((d) => [d.factoryKey, d.prompt, d.revision]),
+					FACTORY_DIRECTIVES.map((d) => [d.factoryKey, d.prompt, 2]));
+				assert.deepEqual(sanitizeDirectivesCatalog(upgraded), upgraded);
+			});
+
+			it('un testo personalizzato e le copie dell\'utente restano identici', () => {
+				const edited = saved('plan', { prompt: `${OLD_PROMPTS.plan} Rispondi in inglese.`, revision: 4 });
+				const copy = saved('minimal', { id: 'dir_copia', factoryKey: undefined, name: 'Mia copia' });
+				const catalog = sanitizeDirectivesCatalog([edited, copy]);
+				for (const original of [edited, copy]) {
+					const kept = catalog.find((d) => d.id === original.id)!;
+					assert.equal(kept.prompt, original.prompt);
+					assert.equal(kept.revision, original.revision);
+				}
+			});
+
+			it('col solo testo di fabbrica, nome, tag, posizione, ordine e visibilita\' restano dell\'utente', () => {
+				const mine = { name: 'Cerca', description: 'Mia', tag: '/cerca', placement: 'before' as const, order: 3, hidden: true };
+				const result = sanitizeDirectivesCatalog([saved('research', { ...mine, revision: 6 })])[0];
+				assert.deepEqual({ ...result }, { ...result, ...mine });
+				assert.equal(result.prompt, FACTORY_DIRECTIVES[3].prompt);
+				assert.equal(result.revision, 7);
+			});
+
+			it('un preset eliminato non torna e un task in coda tiene il testo vecchio finche\' non si aggiorna', () => {
+				const catalog = sanitizeDirectivesCatalog([saved('plan')], ['research']);
+				assert.equal(catalog.some((d) => d.factoryKey === 'research'), false);
+				const snapshot = createDirectiveSnapshot(saved('plan'));
+				assert.equal(compareDirectiveRevision(snapshot, catalog), 'upgrade_available');
+				assert.equal(applyTaskDirectives('Fai X', [snapshot]), `${OLD_PROMPTS.plan}\n\nFai X`);
+			});
+
+			/** Stessa lingua per l'app (Paraglide) e per l'estensione (ambiente). */
+			const inLocale = (locale: 'it' | 'en', run: () => void) => {
+				const previous = getLocale();
+				overwriteGetLocale(() => locale);
+				process.env.OMP_STUDIO_LOCALE = locale;
+				try {
+					run();
+				} finally {
+					overwriteGetLocale(() => previous);
+					delete process.env.OMP_STUDIO_LOCALE;
+				}
+			};
+
+			for (const locale of ['it', 'en'] as const) {
+				it(`app ed estensione compongono lo stesso prompt per ogni combinazione (${locale})`, () => inLocale(locale, () => {
+					const task = 'Aggiungi il filtro per data';
+					for (let mask = 0; mask < 16; mask++) {
+						const pick = <T,>(list: readonly T[]) => list.filter((_, i) => mask & (1 << i));
+						const app = applyTaskDirectives(task, pick(FACTORY_DIRECTIVES));
+						const before = pick(FACTORY_DIRECTIVES.slice(0, 3)).map((d) => d.prompt);
+						const after = mask & 8 ? [FACTORY_DIRECTIVES[3].prompt] : [];
+						assert.equal(app, [...before, task, ...after].join('\n\n'));
+						assert.equal(composeTaskPrompt(task, { directives: pick(EXTENSION_DIRECTIVES) }), app);
+						assert.equal(promptLine(app), task);
+					}
+					const identity = (d: { name: string; revision: number }) => [d.name, d.revision];
+					assert.deepEqual(EXTENSION_DIRECTIVES.map(identity), FACTORY_DIRECTIVES.map(identity));
+				}));
+			}
+
+			it('un preset salvato in italiano segue l\'interfaccia inglese, un testo dell\'utente no', () => {
+				let italian: TaskDirective[] = [];
+				inLocale('it', () => (italian = sanitizeDirectivesCatalog(FACTORY_DIRECTIVES)));
+				inLocale('en', () => {
+					const snapshots = italian.map(createDirectiveSnapshot);
+					assert.deepEqual(snapshots.map((d) => d.prompt), FACTORY_DIRECTIVES.map((d) => d.prompt));
+					assert.ok(snapshots.every((d) => !/Modalità|Direttiva/.test(d.prompt)));
+					assert.equal(directiveDisplayName(italian[0]), 'Plan Mode');
+					const mine = { ...italian[0], prompt: 'Il mio testo', name: 'Il mio nome' };
+					assert.equal(createDirectiveSnapshot(mine).prompt, 'Il mio testo');
+					assert.equal(directiveDisplayName(mine), 'Il mio nome');
+				});
+			});
+
+			it('salvare senza modifiche dopo un cambio di lingua non alza la revisione', () => {
+				inLocale('it', () => settingsStore.setTaskDirectives(sanitizeDirectivesCatalog(FACTORY_DIRECTIVES)));
+				inLocale('en', () => {
+					const plan = settingsStore.taskDirectives[0];
+					settingsStore.upsertTaskDirective({ ...plan, ...draftFrom(plan), id: plan.id });
+					assert.equal(settingsStore.taskDirectives[0].revision, plan.revision);
+					settingsStore.upsertTaskDirective({ ...plan, prompt: 'Altro' });
+					assert.equal(settingsStore.taskDirectives[0].revision, plan.revision + 1);
+				});
+			});
+
+			it('la cronologia dei design toglie anche i vecchi testi, non il testo dell\'utente', () => {
+				const old = applyTaskDirectives('Rivedi la home', keys.map((key) => saved(key, { prompt: OLD_PROMPTS[key] })));
+				assert.equal(promptLine(old), 'Rivedi la home');
+				assert.equal(promptLine('[Bozza] Rivedi [Home]'), '[Bozza] Rivedi [Home]');
+			});
+		});
 	});
 
 	describe('applyTaskModeDirectives', () => {
@@ -390,9 +507,9 @@ describe('Store tasks.json: validazione e parsing', () => {
 				minimalMode: true
 			});
 
-			assert.ok(formatted.includes('[Modalita Discussione:'));
-			assert.ok(formatted.includes('[Modalita Piano:'));
-			assert.ok(formatted.includes('[Modalita Minimale:'));
+			assert.ok(formatted.includes(FACTORY_DIRECTIVES[1].prompt));
+			assert.ok(formatted.includes(FACTORY_DIRECTIVES[0].prompt));
+			assert.ok(formatted.includes(FACTORY_DIRECTIVES[2].prompt));
 			assert.ok(formatted.endsWith('Fai X'));
 		});
 
@@ -401,7 +518,7 @@ describe('Store tasks.json: validazione e parsing', () => {
 				researchMode: true
 			});
 
-			assert.ok(formatted.includes('[Direttiva Ricerca Online:'));
+			assert.ok(formatted.includes(FACTORY_DIRECTIVES[3].prompt));
 			assert.ok(formatted.startsWith('Fai Y'));
 		});
 	});

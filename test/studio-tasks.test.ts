@@ -9,6 +9,7 @@ import {
 	loadProjectTasks,
 	saveProjectTasks,
 	composeTaskPrompt,
+	FACTORY_DIRECTIVES,
 	normalizeTaskOptions,
 	resolveTaskRoot,
 	type ProjectTask,
@@ -216,13 +217,51 @@ describe('Estensione studio-tasks: I/O atomico e gestione task', () => {
 			researchMode: true
 		});
 
-		assert.ok(composed.startsWith('[Direttiva Sicurezza]\n\n[Modalita Piano:'));
+		assert.ok(composed.startsWith(`[Direttiva Sicurezza]\n\n${FACTORY_DIRECTIVES[0].prompt}`));
 		assert.ok(composed.includes('\n\nImplementa autenticazione\n\n'));
-		assert.ok(
-			composed.endsWith(
-				"[Direttiva Ricerca Online: Dopo aver analizzato al completo la richiesta e tutto il codice collegato nel progetto, effettua ricerche online approfondite sull'ambito e sulla richiesta (documentazione, riferimenti, librerie e best practice) prima di procedere con l'implementazione o le modifiche.]"
-			)
-		);
+		assert.ok(composed.endsWith(FACTORY_DIRECTIVES.find((d) => d.factoryKey === 'research')!.prompt));
+	});
+
+	describe('direttive personalizzate in Studio', () => {
+		const plan = { id: 'dir_factory_plan', factoryKey: 'plan', name: 'Mio piano', description: 'Mia', tag: '/p', prompt: '[Il mio piano]', placement: 'after', order: 7, revision: 4 };
+		const withSettings = (content: string, run: () => void) => {
+			const dir = mkdtempSync(join(tmpdir(), 'omp-studio-settings-'));
+			const previous = process.env.OMP_STUDIO_SETTINGS;
+			process.env.OMP_STUDIO_SETTINGS = join(dir, 'settings.json');
+			writeFileSync(process.env.OMP_STUDIO_SETTINGS, content);
+			try {
+				run();
+			} finally {
+				if (previous === undefined) delete process.env.OMP_STUDIO_SETTINGS;
+				else process.env.OMP_STUDIO_SETTINGS = previous;
+				rmSync(dir, { recursive: true, force: true });
+			}
+		};
+		const catalog = (...taskDirectives: unknown[]) => JSON.stringify({ studioSettings: { taskDirectives } });
+
+		it('un task creato dall\'agente usa testo, posizione e revisione dell\'utente', () => {
+			withSettings(catalog(plan), () => {
+				assert.deepEqual(normalizeTaskOptions({ planMode: true })?.directives, [plan]);
+				assert.equal(composeTaskPrompt('Fai X', { planMode: true }), 'Fai X\n\n[Il mio piano]');
+				assert.equal(normalizeTaskOptions({ minimalMode: true })?.directives?.[0].prompt, FACTORY_DIRECTIVES[2].prompt);
+			});
+		});
+
+		it('un testo non personalizzato segue la lingua; uno superato si aggiorna come in Studio', () => {
+			const old = '[Modalita Piano: formula prima un piano di esecuzione dettagliato passo-passo ed esponilo per approvazione prima di procedere con modifiche.]';
+			withSettings(catalog({ ...plan, prompt: old, revision: 3 }), () => {
+				const [directive] = normalizeTaskOptions({ planMode: true })!.directives!;
+				assert.equal(directive.prompt, FACTORY_DIRECTIVES[0].prompt);
+				assert.equal(directive.revision, 4);
+				assert.equal(directive.name, 'Mio piano');
+			});
+		});
+
+		it('impostazioni assenti o illeggibili: testo di fabbrica', () => {
+			for (const content of ['{ rotto', '{}', catalog(null, 'x')]) {
+				withSettings(content, () => assert.equal(normalizeTaskOptions({ planMode: true })?.directives?.[0].prompt, FACTORY_DIRECTIVES[0].prompt));
+			}
+		});
 	});
 
 	it('composeTaskPrompt non duplica direttive di fabbrica se gia presenti negli snapshot', () => {
