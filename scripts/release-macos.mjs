@@ -242,7 +242,15 @@ async function makeDmg({ version, commit, before, signal }) {
 	console.log(`Compilo il DMG universale di Studio ${version} (${commit})...`);
 	const dmg = await buildDmg({ version, commit, signal });
 	const after = readTree();
-	if (after.sha !== before.sha || after.dirty !== before.dirty) {
+	// Studio committa il diario da solo mentre altre chat lavorano: non entra nel DMG,
+	// e push e tag usano il commit di partenza.
+	const onlyJournal =
+		after.sha === before.sha ||
+		(isGitAncestor(before.sha, after.sha) &&
+			capture('git', ['diff', '--name-only', before.sha, after.sha])
+				.split('\n')
+				.every((file) => !file || /^docs\/(diario|progetto)\//.test(file)));
+	if (!onlyJournal || after.dirty !== before.dirty) {
 		throw new Error('Sorgenti o commit cambiati durante la build: DMG non pubblicato.');
 	}
 	const checked = verifyMacDmg({

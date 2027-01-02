@@ -5,6 +5,7 @@ import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 import adapter from "@sveltejs/adapter-static";
 import { paraglideVitePlugin } from "@inlang/paraglide-js";
 import { svelteLoopProbe } from "./scripts/svelte-loop-probe.js";
+import { paraglideFs, paraglideWriteCheck } from "./scripts/paraglide-writes.js";
 
 const host = process.env.TAURI_DEV_HOST;
 
@@ -25,7 +26,9 @@ export default defineConfig(() => ({
       strategy: ["baseLocale"],
       emitTsDeclarations: true,
       disableAsyncLocalStorage: true,
+      fs: paraglideFs,
     }),
+    paraglideWriteCheck(),
   ],
 
   build: {
