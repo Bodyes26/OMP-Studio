@@ -577,7 +577,8 @@
 		line-height: 1.45;
 	}
 
-	.data-table tbody tr:hover {
+	/* Solo nella griglia: nelle viste di lettura le righe sono testo, non elementi da premere. */
+	.framed tbody tr:hover {
 		background: var(--bg-hover);
 	}
 

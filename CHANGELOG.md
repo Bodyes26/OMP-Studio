@@ -54,6 +54,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- **Chat: Tabelle più pulite al passaggio del mouse** — Nelle tabelle mostrate come testo la riga sotto il puntatore non si colora più. L'evidenziazione resta nella vista a griglia (GRA-026).
 - **Remote: Cursore nella chat** — Quando si apre la tastiera, il campo scorre per mantenere visibile la riga che stai scrivendo, anche nelle bozze lunghe (R-REM-04, R-REM-29).
 - **Git: Nuovo ramo mentre main lavora** — La scheda «Nuovo ramo» si apre anche se l'agente di main sta lavorando. Prima tornavi subito su main (RAM-029).
 - **Git: Elimina ramo con cartella sparita** — Il ramo si elimina anche se la sua cartella è già stata cancellata a mano. Se Git rifiuta, leggi il motivo e il ramo non compare tra quelli chiusi (RAM-043).
