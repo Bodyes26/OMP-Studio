@@ -230,3 +230,5 @@ Catalogo modelli: CatalogTab.svelte considera Gratis ogni modello con prezzo zer
 Difetto: con la quota finita, Scegli un altro modello (Chat.svelte, onChooseModel) e /model senza argomenti (+page.svelte) aprono il catalogo nelle Impostazioni senza callback di selezione: si possono cambiare solo i ruoli e la chat resta bloccata. Dovrebbero aprire il selettore del composer e riprendere la chat. Segnalato, non corretto. [sessione 01a2d127]
 
 **Apple Intelligence fra i provider?** Raccomandazione in attesa di conferma: toglierla da Provider e dai selettori dei ruoli, e tenerla in Assistente. In omp 19.9.1 apple/on-device ha 4,1K di contesto, troppo pochi per un agente; Studio la usa già in modo diretto (src-tauri/swift/apple_model.swift) con le tre scelte di LOC-001. [sessione 01a2d127]
+
+Accesso agenti, seguito della proposta SSH di impostazioni-22: per MCP Streamable HTTP in LAN decidere fra un nome DNS con certificato pubblico gestito (solo URL e token, infrastruttura esterna ma niente relay) e un certificato locale riconosciuto solo dal client (Hermes: ssl_verify con file PEM). Fonte: scelta di Maurizio «explore» nel modulo sulla LAN. [sessione 01a2d65f]
