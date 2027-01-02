@@ -1,33 +1,37 @@
 <script lang="ts">
 	/**
-	 * Intelligenza locale (LOC-001): scelta per macchina fra automatica, solo omp
-	 * e solo locale. Il selettore esiste solo dove il dispositivo locale e'
-	 * disponibile; sugli altri sistemi resta omp.
+	 * Apple Intelligence (LOC-001): scelta per macchina fra Solo omp, Automatica e
+	 * Solo Mac. La riga esiste solo dove il modello locale c'e'; se una scelta
+	 * salvata resta senza modello, si mostra per poterla cambiare.
 	 */
 	import { onMount } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import { localIntelligence, type LocalMode } from '#lib/stores/localIntelligence.svelte.ts';
 	import Segmented from '#lib/ui/Segmented.svelte';
+	import SettingsRow from './parts/SettingsRow.svelte';
+
 	let saving = $state(false);
 	let saveError = $state(false);
+	// Prima della risposta di sistema «non disponibile» non e' ancora una notizia.
+	let checked = $state(false);
 
-	const options = $derived<{ value: LocalMode; label: string }[]>([
-		{ value: 'auto', label: m.settings_local_intelligence_mode_auto() },
-		{ value: 'omp', label: m.settings_local_intelligence_mode_omp() },
-		{ value: 'local', label: m.settings_local_intelligence_mode_local() }
+	const unavailable = $derived(checked && !localIntelligence.available && localIntelligence.mode !== 'omp');
+	const options = $derived<{ value: LocalMode; label: string; disabled?: boolean }[]>([
+		{ value: 'omp', label: m.stg_assistant_apple_omp() },
+		{ value: 'auto', label: m.stg_assistant_apple_auto(), disabled: unavailable },
+		{ value: 'local', label: m.stg_assistant_apple_local(), disabled: unavailable }
 	]);
-
-	const modeDesc = $derived(
+	const modeDetail = $derived(
 		localIntelligence.mode === 'auto'
-			? m.settings_local_intelligence_mode_auto_desc()
+			? m.stg_assistant_apple_auto_detail()
 			: localIntelligence.mode === 'local'
-				? m.settings_local_intelligence_mode_local_desc()
-				: m.settings_local_intelligence_mode_omp_desc()
+				? m.stg_assistant_apple_local_detail()
+				: m.stg_assistant_apple_omp_detail()
 	);
 
 	// La disponibilita' dipende dalla macchina: si rilegge a ogni apertura.
 	onMount(() => {
-		void localIntelligence.refresh();
+		void localIntelligence.refresh().then(() => (checked = true));
 	});
 
 	async function changeMode(next: LocalMode) {
@@ -44,80 +48,35 @@
 	}
 </script>
 
-{#if localIntelligence.available}
-	<div class="section-group">
-		<div class="form-row">
-			<div class="form-row-copy">
-				<span id="bg-local-intelligence-label" class="form-row-label">
-					{m.settings_local_intelligence_title()}
-				</span>
-				<span id="bg-local-intelligence-desc" class="form-row-desc">
-					{m.settings_local_intelligence_desc()}
-				</span>
-				<span id="bg-local-intelligence-mode-desc" class="form-row-desc">
-					{modeDesc}
-				</span>
-				{#if saveError}
-					<span class="form-row-error" role="alert">
-						{m.settings_local_intelligence_save_error()}
-					</span>
-				{/if}
-			</div>
-			<div class="form-row-control">
-				<Segmented
-					{options}
-					value={localIntelligence.mode}
-					disabled={saving}
-					ariaLabelledBy="bg-local-intelligence-label"
-					ariaDescribedBy="bg-local-intelligence-desc bg-local-intelligence-mode-desc"
-					onChange={(mode) => void changeMode(mode)}
-				/>
-			</div>
-		</div>
-	</div>
+{#if localIntelligence.available || unavailable}
+	<SettingsRow label={m.stg_assistant_apple()}>
+		{#snippet extra()}
+			{modeDetail}<br />{m.stg_assistant_apple_scope()}
+		{/snippet}
+		{#snippet control({ labelId, detailId })}
+			<Segmented
+				boxed
+				{options}
+				value={localIntelligence.mode}
+				disabled={saving}
+				ariaLabelledBy={labelId}
+				ariaDescribedBy={detailId}
+				onChange={(mode) => void changeMode(mode)}
+			/>
+		{/snippet}
+		{#snippet below()}
+			{#if unavailable}
+				<p class="warn" role="status">{m.stg_assistant_apple_unavailable()}</p>
+			{/if}
+			{#if saveError}
+				<p class="error" role="alert">{m.settings_local_intelligence_save_error()}</p>
+			{/if}
+		{/snippet}
+	</SettingsRow>
 {/if}
 
 <style>
-	.section-group {
-		display: flex;
-		flex-direction: column;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		background: var(--bg-raised);
-		overflow: hidden;
-	}
-
-	.form-row {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: var(--space-4);
-		padding: var(--space-3);
-	}
-
-	.form-row-copy {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		min-width: 0;
-		flex: 1;
-	}
-
-	.form-row-label {
-		font-size: var(--text-label);
-		font-weight: 500;
-		color: var(--ink);
-	}
-
-	.form-row-desc {
-		font-size: var(--text-caption);
-		color: var(--ink-muted);
-		line-height: 1.4;
-	}
-
-	.form-row-error {
-		font-size: var(--text-caption);
-		color: var(--danger);
-		line-height: 1.4;
-	}
+	p { margin: 0 0 10px; font-size: var(--text-label); line-height: 1.4; }
+	.warn { color: var(--warn); }
+	.error { color: var(--danger); }
 </style>

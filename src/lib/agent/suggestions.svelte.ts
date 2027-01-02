@@ -96,7 +96,7 @@ export class SessionSuggestions {
 		this.currentTurnKey = turnKey;
 
 		// Se i dinamici sono disabilitati nelle impostazioni, non generare
-		if (!settingsStore.suggestions.dynamicEnabled) {
+		if (!settingsStore.suggestions.enabled || !settingsStore.suggestions.dynamicEnabled) {
 			this.items = [];
 			this.pendingTurnKey = null;
 			this.isAnalyzing = false;
@@ -127,7 +127,7 @@ export class SessionSuggestions {
 		}
 
 		const { lastAssistant, lastUser } = extractLastTurnContext(this.session.entries);
-		if (!lastAssistant || !settingsStore.suggestions.dynamicEnabled) {
+		if (!lastAssistant || !settingsStore.suggestions.enabled || !settingsStore.suggestions.dynamicEnabled) {
 			this.isAnalyzing = false;
 			return;
 		}

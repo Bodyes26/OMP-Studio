@@ -17,7 +17,7 @@ use rusqlite::{params, Connection};
 use serde::Serialize;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{SocketAddr, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::sync::LazyLock;
@@ -156,6 +156,17 @@ pub struct StatsHour {
     pub cost: f64,
 }
 
+/// Un'ora di un provider, solo se ha lavorato: la serie per il grafico.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsProviderHour {
+    pub start: i64,
+    pub provider: String,
+    pub requests: i64,
+    pub tokens: i64,
+    pub cost: f64,
+}
+
 #[derive(Serialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct StatsModel {
@@ -192,6 +203,7 @@ pub struct StatsSummary {
     pub totals: StatsTotals,
     /// Serie oraria densa (ore vuote a zero) dall'ora di `from` a quella di `to`.
     pub hours: Vec<StatsHour>,
+    pub providers: Vec<StatsProviderHour>,
     pub models: Vec<StatsModel>,
     pub folders: Vec<StatsFolder>,
     pub agents: Vec<StatsAgent>,
@@ -346,6 +358,7 @@ fn summarize(
     let mut models: HashMap<(String, String), Facts> = HashMap::new();
     let mut folders: HashMap<String, Facts> = HashMap::new();
     let mut agents: HashMap<String, Facts> = HashMap::new();
+    let mut providers: BTreeMap<(i64, String), (i64, i64, f64)> = BTreeMap::new();
     for row in rows {
         totals.add(&row.facts);
         if let Some(hour) = usize::try_from((row.bucket - first_hour) / HOUR_MS).ok().and_then(|i| hours.get_mut(i)) {
@@ -353,6 +366,12 @@ fn summarize(
             hour.failed += row.facts.failed;
             hour.tokens += row.facts.total_tokens;
             hour.cost += row.facts.cost;
+        }
+        if row.facts.requests > 0 {
+            let cell = providers.entry((row.bucket, row.provider.clone())).or_default();
+            cell.0 += row.facts.requests;
+            cell.1 += row.facts.total_tokens;
+            cell.2 += row.facts.cost;
         }
         models.entry((row.model, row.provider)).or_default().add(&row.facts);
         folders.entry(row.folder).or_default().add(&row.facts);
@@ -371,6 +390,10 @@ fn summarize(
         to: now,
         totals: StatsTotals::from(&totals),
         hours,
+        providers: providers
+            .into_iter()
+            .map(|((start, provider), (requests, tokens, cost))| StatsProviderHour { start, provider, requests, tokens, cost })
+            .collect(),
         models: sorted_by_requests(models, |(model, provider), totals| StatsModel { model, provider, totals }),
         folders: sorted_by_requests(folders, |folder, totals| StatsFolder {
             project_path: by_candidate.get(&folder.to_lowercase()).map(|p| (*p).clone()),
@@ -575,6 +598,10 @@ mod tests {
         assert_eq!(b.project_path, None);
         let sub = s.agents.iter().find(|x| x.agent_type == "subagent").unwrap();
         assert_eq!(sub.totals.requests, 1);
+
+        // La serie per provider non ha ore vuote e torna con i totali.
+        let series: Vec<(i64, f64)> = s.providers.iter().map(|x| (x.start, x.cost)).collect();
+        assert_eq!(series, vec![(h(4), 2.0), (h(6), 4.0), (h(8), 24.0)]);
     }
 
     #[test]

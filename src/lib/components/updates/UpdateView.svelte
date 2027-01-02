@@ -11,8 +11,14 @@
 	import { updateNews } from '#lib/stores/updateNews.svelte.ts';
 	import { entryHeadline } from '#lib/updates/changelog.ts';
 	import { waitReasonText } from '#lib/updates/waitReasonText.ts';
+	import { noticeDeck } from '#lib/ui/notices.svelte.ts';
 	import StoneCanvas from './StoneCanvas.svelte';
 	import type { StoneState } from './stoneScene.ts';
+
+	let { inline = false }: {
+		/** Dentro la pagina Aggiornamenti: niente chiusura, canale e «Non ora». */
+		inline?: boolean;
+	} = $props();
 
 	const phase = $derived(updateCenter.phase);
 	const studio = $derived(updateCenter.studioChange);
@@ -126,6 +132,13 @@
 		return needs ? { text: short(version), to: short(target), update } : { text: short(version) || '—' };
 	}
 
+	// La notifica a lavoro finito la manda il centro aggiornamenti: qui basta
+	// chiudere la finestra, o dirlo dove non c'e' nulla da chiudere.
+	function notifyWhenFree() {
+		if (inline) noticeDeck.show({ tone: 'info', text: m.stg_up_notify_confirm() });
+		else updateCenter.close();
+	}
+
 	const bar = (value: number) => {
 		const full = Math.round(value / 5);
 		return '%'.repeat(full) + '·'.repeat(20 - full);
@@ -161,16 +174,18 @@
 	</div>
 {/snippet}
 
-<div class="scene">
+<div class="scene" class:inline>
 	<StoneCanvas state={scene} />
-	<button type="button" class="close ui-press" aria-label={m.common_close()} onclick={() => updateCenter.close()}><IconClose /></button>
+	{#if !inline}
+		<button type="button" class="close ui-press" aria-label={m.common_close()} onclick={() => updateCenter.close()}><IconClose /></button>
+	{/if}
 	<span class="sr-only" aria-live="polite">
 		{change ? `${main === 'omp' ? 'omp' : 'Studio'} ${m.updates_from_to({ from: short(change.from), to: short(change.to) })}` : `Studio ${short(studioUpdaterStore.currentVersion)}`}
 	</span>
 	{#if say}<p class="say" class:bad={Boolean(updateCenter.error)} role="status">{say}</p>{/if}
 	{#if change}<p class="from" aria-hidden="true">{main === 'omp' ? 'omp' : 'Studio'} {short(change.from)}</p>{/if}
 	<div class="below">
-		{#if peers.length === 0 && omp && main === 'studio'}
+		{#if !inline && peers.length === 0 && omp && main === 'studio'}
 			<p class="engine"><span class="product">omp</span>{@render cellView('omp', m.updates_here(), localCell('omp'))}</p>
 		{/if}
 		{#if change && featured.length > 0}
@@ -183,11 +198,14 @@
 				{/if}
 			</ul>
 		{/if}
+		{#if inline && main === 'studio' && studioUpdaterStore.updateInfo?.html_url}
+			<button type="button" class="github linked" title={m.updates_open_github()} onclick={() => void studioUpdaterStore.openReleaseInBrowser()}>GitHub ↗</button>
+		{/if}
 	</div>
 </div>
 
-{#if peers.length > 0}
-	<div class="machines" role="table" aria-label={m.updates_machines()}>
+{#if peers.length > 0 || inline}
+	<div class="machines" class:inline role="table" aria-label={m.updates_machines()}>
 		{@render machineRow(m.updates_here(), { studio: localCell('studio'), omp: localCell('omp') })}
 		{#each peers as machine (machine.id)}
 			{@render machineRow(machine.name, { studio: peerCell(machine, 'studio'), omp: peerCell(machine, 'omp') })}
@@ -195,20 +213,22 @@
 	</div>
 {/if}
 
-<footer class:ruled={peers.length === 0}>
-	<div class="channel" role="radiogroup" aria-label={m.updates_channel()}>
-		{#if main === 'studio'}
-			{#each channels as channel (channel.id)}
-				<button
-					type="button"
-					role="radio"
-					aria-checked={studioUpdaterStore.channel === channel.id}
-					disabled={studioUpdaterStore.channelChangeDisabled}
-					onclick={() => void studioUpdaterStore.setChannel(channel.id)}
-				>{channel.label()}</button>
-			{/each}
-		{/if}
-	</div>
+<footer class:ruled={peers.length === 0 && !inline}>
+	{#if !inline}
+		<div class="channel" role="radiogroup" aria-label={m.updates_channel()}>
+			{#if main === 'studio'}
+				{#each channels as channel (channel.id)}
+					<button
+						type="button"
+						role="radio"
+						aria-checked={studioUpdaterStore.channel === channel.id}
+						disabled={studioUpdaterStore.channelChangeDisabled}
+						onclick={() => void studioUpdaterStore.setChannel(channel.id)}
+					>{channel.label()}</button>
+				{/each}
+			{/if}
+		</div>
+	{/if}
 	{#if phase === 'available' || phase === 'ready' || phase === 'busy'}
 		<button
 			type="button"
@@ -219,12 +239,14 @@
 			onclick={() => void updateCenter.check()}
 		><span class="recheck-icon" class:spinning={updateCenter.checking} aria-hidden="true"><IconRefresh /></span><span aria-live="polite">{updateCenter.checking ? m.updates_checking() : updateCenter.nothingNewer ? m.updates_nothing_newer() : m.updates_check()}</span></button>
 	{/if}
-	{#if main === 'studio' && studioUpdaterStore.updateInfo?.html_url}
+	{#if !inline && main === 'studio' && studioUpdaterStore.updateInfo?.html_url}
 		<button type="button" class="github" title={m.updates_open_github()} onclick={() => void studioUpdaterStore.openReleaseInBrowser()}>GitHub ↗</button>
 	{/if}
 	<span class="spacer"></span>
 	{#if phase === 'available'}
-		<button type="button" class="ghost" onclick={() => updateCenter.close()}>{m.updates_not_now()}</button>
+		{#if !inline}
+			<button type="button" class="ghost" onclick={() => updateCenter.close()}>{m.updates_not_now()}</button>
+		{/if}
 		{#if installerMissing && !omp && !updateCenter.peersBehind}
 			<button type="button" class="go" data-update-primary onclick={() => void studioUpdaterStore.openReleaseInBrowser()}>{m.updates_open_github()}</button>
 		{:else}
@@ -234,17 +256,21 @@
 		{#if studioUpdaterStore.isDownloading}
 			<button type="button" class="ghost" onclick={() => void studioUpdaterStore.cancelDownload()}>{m.common_cancel()}</button>
 		{/if}
-		<button type="button" class="go" data-update-primary onclick={() => updateCenter.close()}>{m.updates_hide()}</button>
+		{#if !inline}
+			<button type="button" class="go" data-update-primary onclick={() => updateCenter.close()}>{m.updates_hide()}</button>
+		{/if}
 	{:else if phase === 'busy'}
 		<button type="button" class="ghost" onclick={() => void updateCenter.restart()}>{m.updates_restart_now()}</button>
-		<button type="button" class="go" data-update-primary onclick={() => updateCenter.close()}>{m.updates_notify()}</button>
+		<button type="button" class="go" data-update-primary onclick={notifyWhenFree}>{m.updates_notify()}</button>
 	{:else if phase === 'ready'}
-		<button type="button" class="ghost" onclick={() => updateCenter.close()}>{m.updates_later()}</button>
+		{#if !inline}
+			<button type="button" class="ghost" onclick={() => updateCenter.close()}>{m.updates_later()}</button>
+		{/if}
 		<button type="button" class="go" data-update-primary onclick={() => void updateCenter.restart()}>{m.updates_restart()}</button>
 	{:else if phase === 'restarting'}
 		<button type="button" class="go" data-update-primary disabled>{m.updates_restart()}</button>
 	{:else}
-		<button type="button" class="ghost" onclick={() => updateCenter.showNews()}>{m.updates_news()}</button>
+		<button type="button" class="ghost" onclick={() => updateCenter.showNews()}>{inline && updateCenter.unread > 0 ? m.stg_up_news_count({ count: updateCenter.unread }) : m.updates_news()}</button>
 		<button type="button" class="go" data-update-primary disabled={phase === 'checking'} onclick={() => void updateCenter.check()}>
 			{phase === 'error' ? m.updates_retry() : m.updates_check()}
 		</button>
@@ -337,6 +363,14 @@
 	.ghost { color: var(--ink-muted); font-weight: 500; }
 	.ghost:hover { background: var(--bg-hover); color: var(--ink); }
 	.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+	.scene.inline { height: 270px; min-height: 270px; }
+	.scene.inline .say { top: 24px; }
+	.scene.inline .from { top: 24px; }
+	.scene.inline .say + .from { top: 72px; }
+	.scene.inline .below { top: 104px; }
+	.linked { margin: 0; }
+	.machines.inline { max-height: none; }
 
 	@media (max-width: 700px) {
 		.machine { grid-template-columns: 96px minmax(0, 1fr) minmax(0, 1fr); gap: 8px; padding: 0 16px; }

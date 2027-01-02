@@ -356,6 +356,7 @@
 		const { snapshot } = convState;
 		if (isWorking || !snapshot?.message || !snapshot.canSend || convState.isSending) return [];
 		if (convState.draft.trim() || convState.attachments.length > 0) return [];
+		if (!settingsStore.suggestions.enabled) return [];
 		// Generati su un'altra sessione o su una risposta successiva: non valgono qui.
 		const latest = runtime?.latestAssistant;
 		const current = latest?.sessionId === snapshot.sessionId && latest.messageId === snapshot.message.id;

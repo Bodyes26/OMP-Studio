@@ -2,8 +2,8 @@
 //! FREE-015).
 //!
 //! Il pool contiene solo modelli provati con successo, o degradati da errori
-//! temporanei. L'ordine: fasce di salute, poi i modelli fissati dall'utente, poi il
-//! punteggio; dentro ogni fascia i provider si alternano, perche' un limite al minuto
+//! temporanei. L'ordine: fasce di salute, poi l'ordine scelto dall'utente, poi il
+//! punteggio; fra i modelli che l'utente non ha ordinato i provider si alternano, perche' un limite al minuto
 //! colpisce tutto il provider e la catena farebbe tentativi inutili in fila.
 
 use super::catalog::{ProviderCatalog, Stability};
@@ -44,6 +44,8 @@ pub enum RowStatus {
     /// Sparito dal catalogo del provider: periodo gratuito finito o modello ritirato.
     Removed { since: i64 },
     UserExcluded,
+    /// L'utente non usa i modelli gratuiti di questo provider.
+    ProviderExcluded,
     /// Il provider e' in `disabledProviders` (FREE-006).
     ProviderDisabled,
     /// Una catena dell'utente con chiave piu' specifica (`provider/*` o il selettore
@@ -135,6 +137,9 @@ fn eligibility(entry: &FreeModelEntry, ctx: &PoolContext<'_>) -> Result<Tier, Ro
     if ctx.settings.excluded_models.iter().any(|m| m == selector) {
         return Err(RowStatus::UserExcluded);
     }
+    if ctx.settings.excluded_providers.contains(&entry.candidate.provider) {
+        return Err(RowStatus::ProviderExcluded);
+    }
     if ctx.disabled_providers.contains(&entry.candidate.provider) {
         return Err(RowStatus::ProviderDisabled);
     }
@@ -220,6 +225,8 @@ fn interleave(entries: Vec<&FreeModelEntry>) -> Vec<&FreeModelEntry> {
 pub struct PoolPlan {
     /// Selettori del pool nell'ordine in cui omp li prova.
     pub pool: Vec<String>,
+    /// Idonei oltre `MAX_POOL`, nell'ordine in cui entrerebbero.
+    pub reserve: Vec<String>,
     pub statuses: HashMap<String, RowStatus>,
 }
 
@@ -245,17 +252,17 @@ pub fn build<'a>(models: &'a [FreeModelEntry], ctx: &PoolContext<'_>) -> PoolPla
         }
     }
 
-    let pin_rank = |entry: &FreeModelEntry| {
+    let manual_rank = |entry: &FreeModelEntry| {
         ctx.settings
-            .pinned
+            .order
             .iter()
             .position(|p| *p == entry.candidate.selector)
             .unwrap_or(usize::MAX)
     };
     let sort = |list: &mut [&FreeModelEntry]| {
         list.sort_by(|a, b| {
-            pin_rank(a)
-                .cmp(&pin_rank(b))
+            manual_rank(a)
+                .cmp(&manual_rank(b))
                 .then_with(|| score(b, ctx).cmp(&score(a, ctx)))
                 .then_with(|| {
                     let latency = |e: &FreeModelEntry| {
@@ -268,18 +275,20 @@ pub fn build<'a>(models: &'a [FreeModelEntry], ctx: &PoolContext<'_>) -> PoolPla
     };
     let arrange = |mut list: Vec<&'a FreeModelEntry>| {
         sort(&mut list);
-        let (pinned, rest): (Vec<_>, Vec<_>) =
-            list.into_iter().partition(|e| pin_rank(e) != usize::MAX);
-        pinned.into_iter().chain(interleave(rest))
+        let (manual, rest): (Vec<_>, Vec<_>) =
+            list.into_iter().partition(|e| manual_rank(e) != usize::MAX);
+        manual.into_iter().chain(interleave(rest))
     };
 
     let ordered = arrange(healthy).chain(arrange(degraded)).chain(arrange(quota));
 
     let mut pool = Vec::new();
+    let mut reserve = Vec::new();
     for entry in ordered {
         let selector = entry.candidate.selector.clone();
         if pool.len() >= MAX_POOL {
-            statuses.insert(selector, RowStatus::Reserve);
+            statuses.insert(selector.clone(), RowStatus::Reserve);
+            reserve.push(selector);
             continue;
         }
         let position = pool.len();
@@ -291,7 +300,7 @@ pub fn build<'a>(models: &'a [FreeModelEntry], ctx: &PoolContext<'_>) -> PoolPla
         statuses.insert(selector.clone(), status);
         pool.push(selector);
     }
-    PoolPlan { pool, statuses }
+    PoolPlan { pool, reserve, statuses }
 }
 
 #[cfg(test)]
@@ -358,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn fasce_fissati_alternanza_e_esclusioni() {
+    fn fasce_ordine_manuale_alternanza_e_esclusioni() {
         let models = vec![
             entry("openrouter/a:free", Some(ProbeOutcome::Ok)),
             entry("openrouter/b:free", Some(ProbeOutcome::Ok)),
@@ -374,7 +383,7 @@ mod tests {
         ];
         let settings = FreeModelsSettings {
             enabled: true,
-            pinned: vec!["openrouter/b:free".into()],
+            order: vec!["openrouter/b:free".into()],
             excluded_models: vec!["zai/mine".into()],
             ..Default::default()
         };
@@ -420,6 +429,43 @@ mod tests {
         assert_eq!(plan.pool.len(), MAX_POOL);
         assert!(!plan.pool.contains(&"kilo/a:free".to_string()), "degradato dopo dieci sani");
         assert_eq!(plan.statuses["kilo/a:free"], RowStatus::Reserve);
+    }
+
+    #[test]
+    fn ordine_manuale_vale_per_pool_e_riserve_e_i_nuovi_si_accodano() {
+        let models: Vec<_> = (0..12)
+            .map(|i| entry(&format!("openrouter/m{i:02}:free"), Some(ProbeOutcome::Ok)))
+            .collect();
+        // Undici scelti a mano al contrario; `m11` non c'e', come un modello nuovo.
+        let settings = FreeModelsSettings {
+            order: (0..11).rev().map(|i| format!("openrouter/m{i:02}:free")).collect(),
+            ..Default::default()
+        };
+        let catalog = catalog();
+        let disabled = HashSet::new();
+        let plan = build(&models, &ctx(&settings, &catalog, &disabled, &[]));
+        assert_eq!(plan.pool, settings.order[..MAX_POOL]);
+        assert_eq!(plan.reserve, ["openrouter/m00:free", "openrouter/m11:free"]);
+    }
+
+    #[test]
+    fn provider_escluso_resta_fuori_da_pool_e_riserve() {
+        let mut models: Vec<_> = (0..11)
+            .map(|i| entry(&format!("openrouter/m{i:02}:free"), Some(ProbeOutcome::Ok)))
+            .collect();
+        models.push(entry("kilo/a:free", Some(ProbeOutcome::Ok)));
+        // Anche se un suo modello era in testa all'ordine manuale.
+        let settings = FreeModelsSettings {
+            order: vec!["openrouter/m00:free".into()],
+            excluded_providers: vec!["openrouter".into()],
+            ..Default::default()
+        };
+        let catalog = catalog();
+        let disabled = HashSet::new();
+        let plan = build(&models, &ctx(&settings, &catalog, &disabled, &[]));
+        assert_eq!(plan.pool, ["kilo/a:free"]);
+        assert!(plan.reserve.is_empty());
+        assert_eq!(plan.statuses["openrouter/m00:free"], RowStatus::ProviderExcluded);
     }
 
     #[test]

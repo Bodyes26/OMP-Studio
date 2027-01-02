@@ -542,7 +542,6 @@ mod tests {
         FreeModelRow {
             entry: entry(selector, selector, Some(200_000)),
             status,
-            pinned: false,
             catalog_provider: Some(provider.to_string()),
         }
     }

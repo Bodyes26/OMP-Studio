@@ -76,3 +76,5 @@ un'installazione manuale; un altro computer collegato può comunque aggiornarlo.
 
 **Primo passaggio.** La base passa da 1.11.1 a 1.12.0: finché un computer collegato ha la
 Nightly vecchia, fra i due restano solo i comandi di aggiornamento (R-MI-10).
+
+**Cambiamento del 2027-01-02 (Impostazioni):** versioni, avanzamento, canale e controllo automatico si vedono nella pagina Aggiornamenti, con la stessa vista della finestra; la finestra della barra resta.

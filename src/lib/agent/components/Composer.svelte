@@ -122,6 +122,7 @@
 	import PathBrowser from '#lib/ui/PathBrowser.svelte';
 	import PrewalkCard from './PrewalkCard.svelte';
 	import ComposerStatusLine from './ComposerStatusLine.svelte';
+	import './composerControls.css';
 	import MachineIndicator from './MachineIndicator.svelte';
 	import { switchBlock, switchBlockText } from '#lib/agent/sessionMove.ts';
 	import type { MachineChoice } from '../machineChoice.ts';
@@ -602,6 +603,12 @@
 		)
 	);
 	const partitioned = $derived(partitionToolbar(toolbarPins));
+	const nearSendPins = $derived(
+		itemsInZone(layout, 'right').filter((pin) => pin.id !== 'handoff-local' || session.handoffLocalSupported)
+	);
+	const machinePins = $derived(
+		itemsInZone(layout, 'machine').filter((pin) => pin.id !== 'handoff-local' || session.handoffLocalSupported)
+	);
 	const toolbarLeftPins = $derived(partitioned.left);
 	// A destra c'e' solo il contesto: la sua voce in barra accende il bordo superiore.
 	const showContextEdge = $derived(partitioned.right.length > 0);
@@ -1322,7 +1329,7 @@ $effect(() => {
 	$effect(() => {
 		if (!visible || shellOverride || ask) return;
 		void [
-			toolbarLeftPins, toolbarCenterPins, spillPins,
+			toolbarLeftPins, toolbarCenterPins, spillPins, nearSendPins,
 			activeRole, activeModelName, session.model?.provider,
 			session.isStreaming, canStop, stopArmed, showDictation, standardChat,
 			session.plan.active, session.btw.open, session.btw.busy
@@ -1817,6 +1824,7 @@ $effect(() => {
 	// Nessun chip all'avvio (hero): hanno senso solo dopo una risposta dell'agente.
 	const hasAssistantTurn = $derived(session.entries.some((e: TranscriptEntry) => e.kind === 'assistant'));
 	const showSuggestionChips = $derived(
+		settingsStore.suggestions.enabled &&
 		visible &&
 			hasAssistantTurn &&
 			!session.isStreaming &&
@@ -1851,6 +1859,226 @@ $effect(() => {
 
 <!-- Il trascinamento dal sistema operativo arriva come evento nativo di
      Tauri e lo gestisce Chat.svelte (addPaths): i gestori HTML non ricevono file. -->
+<!-- Un comando fissato, uguale in ogni zona del composer. -->
+{#snippet pinContent(pin: PinnedCommand)}
+	{#if pin.id === 'ctl.attach'}
+		<MenuButton
+			open={activeMenu === 'attach'}
+			title={m.chat_v2_composer_attach_title()}
+			hasPopup="menu"
+			width="min(260px, calc(100vw - 16px))"
+			onToggle={() => (activeMenu = activeMenu === 'attach' ? null : 'attach')}
+			onClose={() => (activeMenu = null)}
+		>
+			{#snippet trigger()}
+				<span class="toolbar-attach-icon"><IconAttach /></span>
+			{/snippet}
+			{#snippet children()}
+				<AttachMenu
+					onPickFiles={() => openAttachPalette('files')}
+					onPickFolder={() => openAttachPalette('folders')}
+				/>
+				{#if session.machineId === LOCAL_MACHINE}
+					<div class="mode-items">
+						<button type="button" role="menuitem" class="ui-press" onclick={() => captureImage('area')}><IconCamera />{m.cmp_area()}</button>
+						<button type="button" role="menuitem" class="ui-press" onclick={() => captureImage('window')}><IconCamera />{m.cmp_window()}</button>
+						<button type="button" role="menuitem" class="ui-press" onclick={() => captureImage('studio')}><IconCamera />{m.cmp_studio()}</button>
+					</div>
+				{/if}
+			{/snippet}
+		</MenuButton>
+	{:else if pin.id === 'ctl.mention'}
+		<Tooltip text={m.chat_v2_composer_mention_title()} placement="top" offset={6}>
+			<button
+				type="button"
+				class="composer-icon-btn"
+				aria-label={m.chat_v2_composer_mention_title()}
+				onclick={() => editorRef?.insertTrigger('@')}
+			>
+				<IconAt />
+			</button>
+		</Tooltip>
+	{:else if pin.id === 'btw'}
+		{#if showBtwButton}
+			<Tooltip text={m.btw_button_tooltip()} placement="top" offset={6}>
+				<button
+					type="button"
+					class="btw-pill ui-press"
+					class:on={session.btw.open}
+					aria-pressed={session.btw.open}
+					aria-label={m.btw_button_tooltip()}
+					onclick={() => session.btw.toggle()}
+				>
+					<IconAside aria-hidden="true" />
+					<span class="btw-pill-label">{m.btw_title()}</span>
+					{#if session.btw.busy && !session.btw.open}
+						<span class="btw-pill-live" aria-hidden="true"></span>
+					{/if}
+				</button>
+			</Tooltip>
+		{/if}
+	{:else if pin.id === 'plan'}
+		<Tooltip
+			text={planActive
+				? (isLab ? m.plan_lab_pill_exit_title() : m.plan_pill_exit_title())
+				: (isLab ? m.plan_lab_pill_enter_title({ keys: IS_MAC ? '⌃⌥⇧P' : m.l10n_agentcmp_plan_keys() }) : m.plan_pill_enter_title({ keys: IS_MAC ? '⌃⌥⇧P' : m.l10n_agentcmp_plan_keys() }))}
+			placement="top"
+			offset={6}
+		>
+			<button
+				type="button"
+				class="plan-pill ui-press"
+				class:on={planActive}
+				aria-pressed={planActive}
+				aria-label={isLab ? m.plan_lab_pill_label() : m.plan_pill_label()}
+				disabled={session.plan.handingOff}
+				onclick={() => void session.plan.toggle()}
+			>
+				<IconPlan aria-hidden="true" />
+				<span class="plan-pill-label">{isLab ? m.plan_lab_pill_label() : m.plan_pill_label()}</span>
+			</button>
+		</Tooltip>
+	{:else if pin.id === 'ctl.role'}
+		<MenuButton
+			open={activeMenu === 'role'}
+			title={m.chat_v2_composer_role_title()}
+			ariaLabel={roleTooltip}
+			tooltip={roleTooltip}
+			hasPopup="listbox"
+			width="min(420px, calc(100vw - 16px))"
+			maxHeight="560px"
+			onToggle={() => (activeMenu = activeMenu === 'role' ? null : 'role')}
+			onClose={() => (activeMenu = null)}
+		>
+			{#snippet trigger()}
+				<span class="active-role-dot"></span>
+				<span class="role-name font-mono tabular-nums">{activeRole}</span>
+			{/snippet}
+			{#snippet children()}
+				<RoleMenu
+					activeRole={activeRole}
+					assignments={roleAssignments}
+					onPick={(roleId) => {
+						activeMenu = null;
+						onSlashCommand?.(`/role ${roleId}`);
+					}}
+				/>
+			{/snippet}
+		</MenuButton>
+	{:else if pin.id === 'ctl.model'}
+		<MenuButton
+			open={activeMenu === 'model'}
+			title={m.chat_v2_composer_model_title()}
+			ariaLabel={modelTooltip}
+			tooltip={modelTooltip}
+			hasPopup="dialog"
+			contentRole="dialog"
+			width="min(420px, calc(100vw - 16px))"
+			maxHeight="440px"
+			onToggle={() => (activeMenu = activeMenu === 'model' ? null : 'model')}
+			onClose={() => (activeMenu = null)}
+		>
+			{#snippet trigger()}
+				{#if session.model?.provider}
+					<ProviderLogo provider={session.model.provider} size={13} />
+				{/if}
+				<span class="model-name-label">{activeModelName}</span>
+				<span class="chevron-indicator"><IconChevronUp /></span>
+			{/snippet}
+			{#snippet children()}
+				<ModelPickerList
+					catalog={availableModels}
+					loading={modelsLoading}
+					hidden={settingsStore.hiddenModels}
+					value={session.model?.provider && session.model?.id
+						? `${session.model.provider}/${session.model.id}`
+						: session.model?.id || ''}
+					placeholder={m.chat_v2_composer_model_search()}
+					onSelect={(selector, mod) => {
+						activeMenu = null;
+						const provider = mod.provider || (selector.includes('/') ? selector.split('/')[0] : '');
+						const modelId = mod.id || (selector.includes('/') ? selector.split('/')[1] : selector);
+						if (provider && modelId) {
+							const target = session;
+							void target.client
+								.send({ type: 'set_model', provider, modelId })
+								.then(() => {
+									trackUsage('chat_model');
+									return target.refreshState();
+								})
+								.catch((error: unknown) =>
+									target.flashNotice('error', error instanceof Error ? error.message : String(error))
+								);
+						}
+					}}
+					onClose={() => (activeMenu = null)}
+				/>
+			{/snippet}
+		</MenuButton>
+	{:else if pin.id === 'ctl.thinking'}
+		<MenuButton
+			open={activeMenu === 'thinking'}
+			title={m.chat_v2_composer_thinking_title()}
+			ariaLabel={thinkingTooltip}
+			tooltip={thinkingTooltip}
+			hasPopup="dialog"
+			contentRole="dialog"
+			width="min(300px, calc(100vw - 16px))"
+			onToggle={() => (activeMenu = activeMenu === 'thinking' ? null : 'thinking')}
+			onClose={() => (activeMenu = null)}
+		>
+			{#snippet trigger()}
+				<ThinkingMeter level={activeThinking} />
+				<span class="thinking-label font-mono tabular-nums">{activeThinking}</span>
+			{/snippet}
+			{#snippet children()}
+				<!-- Il popover resta aperto mentre si trascina: ogni passo si applica subito. -->
+				<div class="thinking-popover">
+					{#if modelSupportsReasoning(session.model)}
+						<ReasoningSlider
+							value={activeThinking}
+							levels={chatThinkingLevels}
+							onChange={(level) => void applyThinkingLevel(level as ThinkingLevel)}
+						/>
+					{:else}
+						<p class="thinking-unsupported">
+							{m.chat_v2_composer_thinking_unsupported({ model: session.model?.name || session.model?.id || m.chat_v2_composer_model_fallback() })}
+						</p>
+					{/if}
+				</div>
+			{/snippet}
+		</MenuButton>
+	{:else}
+		{@const entry = manifestMap.get(pin.id)}
+		{#if entry}
+			<ComposerPinnedItem
+				{entry}
+				form={pin.form}
+				zone={pin.zone}
+				disabled={isPinnedCommandDisabled(entry)}
+				disabledReason={entry.id === 'fast' ? (fastDisabledText() ?? '') : ''}
+				active={entry.id === 'fast' && fastControl.on}
+				pressed={entry.id === 'fast' ? fastControl.pressed : false}
+				paused={entry.id === 'fast' && fastControl.paused}
+				tooltipText={entry.id === 'fast' ? fastTooltipText() : undefined}
+				onActivate={handlePinnedCommand}
+			/>
+		{/if}
+	{/if}
+{/snippet}
+
+{#snippet machineIndicatorSlot()}
+	{#if session.machineId && machineChoices.length > 1 && onPickMachine}
+		<MachineIndicator
+			bind:this={machineIndicator}
+			machines={machineChoices}
+			current={session.machineId}
+			blocked={machineBlocked}
+			onChange={onPickMachine}
+		/>
+	{/if}
+{/snippet}
+
 <div bind:this={rootEl} class="composer-root" class:hidden={!visible && !ask}>
 	{#if !shellOverride}
 		<PrewalkCard {session} models={availableModels} {roleAssignments} />
@@ -2167,24 +2395,7 @@ $effect(() => {
 			{/if}
 		{/snippet}
 
-		{#snippet toolbarPinnedItem(pin: PinnedCommand)}
-			{@const entry = manifestMap.get(pin.id)}
-			{#if entry}
-				<ComposerPinnedItem
-					{entry}
-					form={pin.form}
-					zone="toolbar"
-					disabled={isPinnedCommandDisabled(entry)}
-					disabledReason={entry.id === 'fast' ? (fastDisabledText() ?? '') : ''}
-					active={entry.id === 'fast' && fastControl.on}
-					pressed={entry.id === 'fast' ? fastControl.pressed : false}
-					paused={entry.id === 'fast' && fastControl.paused}
-					tooltipText={entry.id === 'fast' ? fastTooltipText() : undefined}
-					onActivate={handlePinnedCommand}
-				/>
-			{/if}
-		{/snippet}
-		<div class="composer-toolbar" bind:this={toolbarEl} data-fit={toolbarFit}>
+		<div class="composer-toolbar composer-faces" bind:this={toolbarEl} data-fit={toolbarFit}>
 			<div class="toolbar-left">
 				{#if branchDraft && draftProject}
 					<BranchStartMenu
@@ -2225,46 +2436,7 @@ $effect(() => {
 						in:scale={{ duration: motionReduced() ? 0 : GESTURE_MS, start: 0.85 }}
 						out:scale={{ duration: motionReduced() ? 0 : 100, start: 0.85 }}
 					>
-						{#if pin.id === 'ctl.attach'}
-							<MenuButton
-								open={activeMenu === 'attach'}
-								title={m.chat_v2_composer_attach_title()}
-								hasPopup="menu"
-								width="min(260px, calc(100vw - 16px))"
-								onToggle={() => (activeMenu = activeMenu === 'attach' ? null : 'attach')}
-								onClose={() => (activeMenu = null)}
-							>
-								{#snippet trigger()}
-									<span class="toolbar-attach-icon"><IconAttach /></span>
-								{/snippet}
-								{#snippet children()}
-									<AttachMenu
-										onPickFiles={() => openAttachPalette('files')}
-										onPickFolder={() => openAttachPalette('folders')}
-									/>
-									{#if session.machineId === LOCAL_MACHINE}
-										<div class="mode-items">
-											<button type="button" role="menuitem" class="ui-press" onclick={() => captureImage('area')}><IconCamera />{m.cmp_area()}</button>
-											<button type="button" role="menuitem" class="ui-press" onclick={() => captureImage('window')}><IconCamera />{m.cmp_window()}</button>
-											<button type="button" role="menuitem" class="ui-press" onclick={() => captureImage('studio')}><IconCamera />{m.cmp_studio()}</button>
-										</div>
-									{/if}
-								{/snippet}
-							</MenuButton>
-						{:else if pin.id === 'ctl.mention'}
-							<Tooltip text={m.chat_v2_composer_mention_title()} placement="top" offset={6}>
-								<button
-									type="button"
-									class="composer-icon-btn"
-									aria-label={m.chat_v2_composer_mention_title()}
-									onclick={() => editorRef?.insertTrigger('@')}
-								>
-									<IconAt />
-								</button>
-							</Tooltip>
-						{:else}
-							{@render toolbarPinnedItem(pin)}
-						{/if}
+						{@render pinContent(pin)}
 					</span>
 				{/each}
 				{#if showDictation}
@@ -2303,158 +2475,7 @@ $effect(() => {
 						in:scale={{ duration: motionReduced() ? 0 : GESTURE_MS, start: 0.85 }}
 						out:scale={{ duration: motionReduced() ? 0 : 100, start: 0.85 }}
 					>
-						{#if pin.id === 'btw'}
-							{#if showBtwButton}
-								<Tooltip text={m.btw_button_tooltip()} placement="top" offset={6}>
-									<button
-										type="button"
-										class="btw-pill ui-press"
-										class:on={session.btw.open}
-										aria-pressed={session.btw.open}
-										aria-label={m.btw_button_tooltip()}
-										onclick={() => session.btw.toggle()}
-									>
-										<IconAside aria-hidden="true" />
-										<span class="btw-pill-label">{m.btw_title()}</span>
-										{#if session.btw.busy && !session.btw.open}
-											<span class="btw-pill-live" aria-hidden="true"></span>
-										{/if}
-									</button>
-								</Tooltip>
-							{/if}
-						{:else if pin.id === 'plan'}
-							<Tooltip
-								text={planActive
-									? (isLab ? m.plan_lab_pill_exit_title() : m.plan_pill_exit_title())
-									: (isLab ? m.plan_lab_pill_enter_title({ keys: IS_MAC ? '⌃⌥⇧P' : m.l10n_agentcmp_plan_keys() }) : m.plan_pill_enter_title({ keys: IS_MAC ? '⌃⌥⇧P' : m.l10n_agentcmp_plan_keys() }))}
-								placement="top"
-								offset={6}
-							>
-								<button
-									type="button"
-									class="plan-pill ui-press"
-									class:on={planActive}
-									aria-pressed={planActive}
-									aria-label={isLab ? m.plan_lab_pill_label() : m.plan_pill_label()}
-									disabled={session.plan.handingOff}
-									onclick={() => void session.plan.toggle()}
-								>
-									<IconPlan aria-hidden="true" />
-									<span class="plan-pill-label">{isLab ? m.plan_lab_pill_label() : m.plan_pill_label()}</span>
-								</button>
-							</Tooltip>
-						{:else if pin.id === 'ctl.role'}
-							<MenuButton
-								open={activeMenu === 'role'}
-								title={m.chat_v2_composer_role_title()}
-								ariaLabel={roleTooltip}
-								tooltip={roleTooltip}
-								hasPopup="listbox"
-								width="min(420px, calc(100vw - 16px))"
-								maxHeight="560px"
-								onToggle={() => (activeMenu = activeMenu === 'role' ? null : 'role')}
-								onClose={() => (activeMenu = null)}
-							>
-								{#snippet trigger()}
-									<span class="active-role-dot"></span>
-									<span class="role-name font-mono tabular-nums">{activeRole}</span>
-								{/snippet}
-								{#snippet children()}
-									<RoleMenu
-										activeRole={activeRole}
-										assignments={roleAssignments}
-										onPick={(roleId) => {
-											activeMenu = null;
-											onSlashCommand?.(`/role ${roleId}`);
-										}}
-									/>
-								{/snippet}
-							</MenuButton>
-						{:else if pin.id === 'ctl.model'}
-							<MenuButton
-								open={activeMenu === 'model'}
-								title={m.chat_v2_composer_model_title()}
-								ariaLabel={modelTooltip}
-								tooltip={modelTooltip}
-								hasPopup="dialog"
-								contentRole="dialog"
-								width="min(420px, calc(100vw - 16px))"
-								maxHeight="440px"
-								onToggle={() => (activeMenu = activeMenu === 'model' ? null : 'model')}
-								onClose={() => (activeMenu = null)}
-							>
-								{#snippet trigger()}
-									{#if session.model?.provider}
-										<ProviderLogo provider={session.model.provider} size={13} />
-									{/if}
-									<span class="model-name-label">{activeModelName}</span>
-									<span class="chevron-indicator"><IconChevronUp /></span>
-								{/snippet}
-								{#snippet children()}
-									<ModelPickerList
-										catalog={availableModels}
-										loading={modelsLoading}
-										value={session.model?.provider && session.model?.id
-											? `${session.model.provider}/${session.model.id}`
-											: session.model?.id || ''}
-										placeholder={m.chat_v2_composer_model_search()}
-										onSelect={(selector, mod) => {
-											activeMenu = null;
-											const provider = mod.provider || (selector.includes('/') ? selector.split('/')[0] : '');
-											const modelId = mod.id || (selector.includes('/') ? selector.split('/')[1] : selector);
-											if (provider && modelId) {
-												const target = session;
-												void target.client
-													.send({ type: 'set_model', provider, modelId })
-													.then(() => {
-														trackUsage('chat_model');
-														return target.refreshState();
-													})
-													.catch((error: unknown) =>
-														target.flashNotice('error', error instanceof Error ? error.message : String(error))
-													);
-											}
-										}}
-										onClose={() => (activeMenu = null)}
-									/>
-								{/snippet}
-							</MenuButton>
-						{:else if pin.id === 'ctl.thinking'}
-							<MenuButton
-								open={activeMenu === 'thinking'}
-								title={m.chat_v2_composer_thinking_title()}
-								ariaLabel={thinkingTooltip}
-								tooltip={thinkingTooltip}
-								hasPopup="dialog"
-								contentRole="dialog"
-								width="min(300px, calc(100vw - 16px))"
-								onToggle={() => (activeMenu = activeMenu === 'thinking' ? null : 'thinking')}
-								onClose={() => (activeMenu = null)}
-							>
-								{#snippet trigger()}
-									<ThinkingMeter level={activeThinking} />
-									<span class="thinking-label font-mono tabular-nums">{activeThinking}</span>
-								{/snippet}
-								{#snippet children()}
-									<!-- Il popover resta aperto mentre si trascina: ogni passo si applica subito. -->
-									<div class="thinking-popover">
-										{#if modelSupportsReasoning(session.model)}
-											<ReasoningSlider
-												value={activeThinking}
-												levels={chatThinkingLevels}
-												onChange={(level) => void applyThinkingLevel(level as ThinkingLevel)}
-											/>
-										{:else}
-											<p class="thinking-unsupported">
-												{m.chat_v2_composer_thinking_unsupported({ model: session.model?.name || session.model?.id || m.chat_v2_composer_model_fallback() })}
-											</p>
-										{/if}
-									</div>
-								{/snippet}
-							</MenuButton>
-						{:else}
-							{@render toolbarPinnedItem(pin)}
-						{/if}
+						{@render pinContent(pin)}
 					</span>
 				{/each}
 				{#if !standardChat && spillPins.length}
@@ -2516,6 +2537,11 @@ $effect(() => {
 				{#if waiting}
 					<button class="send-original ui-press" type="button" onclick={() => handleSubmit(false)}>{m.cmp_send_original()}</button>
 				{/if}
+				{#each nearSendPins as pin (pin.id)}
+					<span class="toolbar-pin-item" class:pin-model={pin.id === 'ctl.model'} onoutroend={fitToolbar}>
+						{@render pinContent(pin)}
+					</span>
+				{/each}
 				<div class="send-split-group">
 						<Tooltip text={sendTooltip} placement="top" offset={6}>
 							<button
@@ -2585,14 +2611,15 @@ $effect(() => {
 	</div>
 
 	<div class="composer-footer">
-		{#if session.machineId && machineChoices.length > 1 && onPickMachine}
-			<MachineIndicator
-				bind:this={machineIndicator}
-				machines={machineChoices}
-				current={session.machineId}
-				blocked={machineBlocked}
-				onChange={onPickMachine}
-			/>
+		{#if machinePins.length}
+			<div class="machine-row composer-faces">
+				{@render machineIndicatorSlot()}
+				{#each machinePins as pin (pin.id)}
+					<span class="toolbar-pin-item">{@render pinContent(pin)}</span>
+				{/each}
+			</div>
+		{:else}
+			{@render machineIndicatorSlot()}
 		{/if}
 		<ComposerStatusLine
 			{session}
@@ -2614,6 +2641,13 @@ $effect(() => {
 <style>
 	/* Indicatore della macchina sopra la riga di stato: una riga sola quando
 	   c'è, nessuno spazio quando il progetto vive su una macchina sola. */
+	.machine-row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 2px var(--space-2);
+	}
+
 	.composer-footer {
 		display: flex;
 		flex-direction: column;
@@ -2852,19 +2886,7 @@ $effect(() => {
 		cursor: pointer;
 	}
 
-	.toolbar-attach-icon {
-		display: inline-flex;
-		align-items: center;
-		--icon-size: 15px;
-	}
 
-	.chevron-indicator {
-		display: inline-flex;
-		align-items: center;
-		--icon-size: 12px;
-		color: var(--ink-faint);
-		transition: transform var(--dur-fast) var(--ease-out);
-	}
 
 	.stop-slot { display: inline-flex; }
 	.send-arrow {
@@ -2995,46 +3017,6 @@ $effect(() => {
 		flex-shrink: 0;
 	}
 
-	/* Piano e «A margine»: testo e icona. Accesi si riconoscono dalla sottolineatura,
-	   a peso invariato perche' la larghezza non cambi. */
-	.plan-pill,
-	.btw-pill {
-		height: 28px;
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		flex: none;
-		padding: 0 6px;
-		border: 0;
-		border-radius: var(--radius-sm);
-		color: var(--ink-muted);
-		background: transparent;
-		font-family: var(--font-ui);
-		font-size: var(--text-sm);
-		font-weight: 500;
-		white-space: nowrap;
-		cursor: pointer;
-		--icon-size: 14px;
-	}
-	.plan-pill:hover:not(:disabled),
-	.btw-pill:hover:not(:disabled) {
-		background: var(--bg-hover);
-		color: var(--ink);
-	}
-	.plan-pill.on,
-	.btw-pill.on {
-		color: var(--ink);
-		box-shadow: inset 0 -2px var(--brand-ink);
-	}
-	.plan-pill.on :global(svg),
-	.btw-pill.on :global(svg) {
-		color: var(--brand-ink);
-	}
-	.plan-pill:disabled,
-	.btw-pill:disabled {
-		opacity: 0.5;
-		cursor: not-allowed;
-	}
 	.composer-shell.planmode {
 		border-style: dashed;
 		border-color: var(--brand-ink);
@@ -3142,46 +3124,9 @@ $effect(() => {
 		background: var(--bg-active);
 	}
 
-	.active-role-dot {
-		width: 7px;
-		height: 7px;
-		border-radius: var(--radius-full);
-		background: var(--brand-ink);
-	}
 
-	/* Ruolo e modello cambiano solo per scelta esplicita: basta un minimo che
-	   tenga ferma la barra fra i ruoli brevi e un massimo con ellissi (il nome
-	   intero e' nel tooltip). Il thinking invece cambia a ogni passo dello
-	   slider, quindi ha uno slot fisso. */
-	.role-name {
-		display: inline-block;
-		flex: none;
-		min-inline-size: 7ch;
-		max-inline-size: 12ch;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
 
-	.model-name-label {
-		display: inline-block;
-		flex: none;
-		max-inline-size: 160px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
 
-	.thinking-label {
-		display: inline-block;
-		flex: none;
-		inline-size: 7ch;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		font-size: var(--text-caption);
-		text-align: left;
-	}
 
 	.thinking-popover {
 		padding: 10px 15px 15px;

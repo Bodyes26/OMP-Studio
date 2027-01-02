@@ -530,7 +530,7 @@
 						}
 				  }
 				: undefined,
-			onChooseModel: () => modelSettingsStore.openModal('catalog'),
+			onChooseModel: () => modelSettingsStore.openPicker(),
 			onDismiss: () => session.dismissBlockedQuota(),
 			// Coda al reset (Gate R35): la sessione si rimette in testa
 			// alla coda e riprende con `/retry` quando il provider si resetta.

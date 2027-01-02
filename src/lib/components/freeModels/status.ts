@@ -131,6 +131,8 @@ export function rowStatusText(status: RowStatus): string {
 			return m.free_status_user_excluded();
 		case 'providerDisabled':
 			return m.free_status_provider_disabled();
+		case 'providerExcluded':
+			return m.stg_free_status_provider_excluded();
 		case 'preempted':
 			return m.free_status_preempted({ key: status.key });
 		case 'denied':
@@ -177,6 +179,7 @@ export function rowStatusTone(status: RowStatus): StatusTone {
 		case 'untested':
 		case 'userExcluded':
 		case 'providerDisabled':
+		case 'providerExcluded':
 			return 'muted';
 		default: {
 			const exhaustive: never = status;
@@ -203,6 +206,8 @@ export function poolDepartureReason(status: RowStatus | null): string {
 			return m.free_status_provider_disabled();
 		case 'userExcluded':
 			return m.free_status_user_excluded();
+		case 'providerExcluded':
+			return m.stg_free_status_provider_excluded();
 		case 'denied':
 			return status.reason;
 		case 'preempted':

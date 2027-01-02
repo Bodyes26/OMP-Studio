@@ -1,231 +1,174 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
-	import {
-		clamp,
-		settingsStore,
-		EDITOR_FONT_SIZE_RANGE,
-		TERMINAL_FONT_SIZE_RANGE,
-		SCROLLBACK_RANGE,
-		TAB_SIZE_RANGE
-	} from '#lib/stores/settings.svelte.ts';
 	import { i18n } from '#lib/i18n/i18n.svelte.ts';
+	import {
+		DEFAULT_SETTINGS,
+		EDITOR_FONT_SIZE_RANGE,
+		SCROLLBACK_RANGE,
+		TAB_SIZE_RANGE,
+		TERMINAL_FONT_SIZE_RANGE,
+		settingsStore
+	} from '#lib/stores/settings.svelte.ts';
+	import { IconEditor, IconTerminal, IconVolume } from '#lib/icons.ts';
+	import { ringBell } from '#lib/terminal/bell.ts';
+	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
+	import Segmented from '#lib/ui/Segmented.svelte';
 	import Switch from '#lib/ui/Switch.svelte';
+	import { noticeDeck, NOTICE_MS } from '#lib/ui/notices.svelte.ts';
+	import SettingsPage from './parts/SettingsPage.svelte';
+	import SettingsRow from './parts/SettingsRow.svelte';
+	import CodePreview from './workspace/CodePreview.svelte';
+	import FontPicker from './workspace/FontPicker.svelte';
+	import NumberStepper from './workspace/NumberStepper.svelte';
+	import { loadMonoFonts } from './workspace/monoFonts.svelte.ts';
+
+	type Env = 'editor' | 'terminal';
+	let env = $state<Env>('editor');
+	let confirming = $state<Env | 'all' | null>(null);
+	let previewFont = $state<string | null>(null);
+	let audio: AudioContext | null = null;
+
+	onMount(() => {
+		void loadMonoFonts();
+		return () => void audio?.close();
+	});
+
+	const chosenFont = $derived(env === 'editor' ? settingsStore.editor.fontFamily : settingsStore.terminal.fontFamily);
+	const shownFont = $derived(previewFont ?? chosenFont);
+	const confirmTitle = $derived(
+		confirming === 'editor' ? m.stg_ws_reset_editor_confirm()
+			: confirming === 'terminal' ? m.stg_ws_reset_terminal_confirm()
+				: m.stg_ws_reset_all_confirm()
+	);
+
+	function applyReset(): void {
+		if (confirming === 'editor') settingsStore.patchEditor({ ...DEFAULT_SETTINGS.editor });
+		else if (confirming === 'terminal') settingsStore.patchTerminal({ ...DEFAULT_SETTINGS.terminal });
+		else settingsStore.reset('workspace');
+		confirming = null;
+	}
+
+	function testBell(): void {
+		try {
+			audio ??= new AudioContext();
+			ringBell(audio);
+		} catch (error) {
+			console.warn('bell test', error);
+			noticeDeck.show({ tone: 'warn', text: m.stg_ws_bell_error(), duration: NOTICE_MS.read });
+		}
+	}
 </script>
 
-<div class="settings-section settings-shared settings-workspace">
-	<div class="section-header">
-		<h4>{m.ui_settingsmodal_editor_terminale_8f5d()}</h4>
-		<button type="button" class="ui-button ui-button-secondary" onclick={() => settingsStore.reset('workspace')}>{m.settings_section_reset()}</button>
-	</div>
+{#snippet fontRow()}
+	<SettingsRow label={m.stg_ws_font()}>
+		{#snippet control()}
+			{#key env}
+				<FontPicker
+					label={env === 'editor' ? m.stg_ws_font_editor() : m.stg_ws_font_terminal()}
+					value={chosenFont}
+					onChange={(fontFamily) => env === 'editor' ? settingsStore.patchEditor({ fontFamily }) : settingsStore.patchTerminal({ fontFamily })}
+					onPreview={(name) => (previewFont = name)}
+				/>
+			{/key}
+		{/snippet}
+	</SettingsRow>
+{/snippet}
 
-	<div class="section-block">
-		<span class="block-title">{m.settings_workspace_editor_title()}</span>
-		<div class="section-group">
-			<div class="form-row">
-				<div class="form-row-copy">
-					<label for="settings-editor-fontsize" id="settings-editor-fontsize-label" class="form-row-label">{m.settings_workspace_font_size()}</label>
-					<span id="settings-editor-fontsize-desc" class="form-row-desc">{m.settings_workspace_font_size_desc({ min: EDITOR_FONT_SIZE_RANGE.min, max: EDITOR_FONT_SIZE_RANGE.max })}</span>
-				</div>
-				<div class="form-row-control">
-					<input
-						id="settings-editor-fontsize"
-						type="number"
-						class="ui-input input-number"
-						min={EDITOR_FONT_SIZE_RANGE.min}
-						max={EDITOR_FONT_SIZE_RANGE.max}
-						value={settingsStore.editor.fontSize}
-						aria-labelledby="settings-editor-fontsize-label"
-						aria-describedby="settings-editor-fontsize-desc"
-						onchange={(e) => settingsStore.patchEditor({ fontSize: clamp((e.currentTarget as HTMLInputElement).value, EDITOR_FONT_SIZE_RANGE.min, EDITOR_FONT_SIZE_RANGE.max, settingsStore.editor.fontSize) })}
-					/>
-				</div>
+{#snippet toggleRow(label: string, detail: string, checked: boolean, onChange: (checked: boolean) => void)}
+	<SettingsRow {label} {detail}>
+		{#snippet control({ labelId, detailId })}
+			<Switch {checked} ariaLabelledBy={labelId} ariaDescribedBy={detailId} {onChange} />
+		{/snippet}
+	</SettingsRow>
+{/snippet}
+
+<SettingsPage section="workspace">
+	{#snippet actions()}
+		<button type="button" class="ui-button ui-button-secondary" onclick={() => (confirming = 'all')}>{m.stg_ws_reset_all()}</button>
+	{/snippet}
+
+	<div class="workspace">
+		<div class="nav">
+			<Segmented
+				boxed
+				ariaLabel={m.stg_ws_surface()}
+				value={env}
+				options={[
+					{ value: 'editor', label: m.settings_workspace_editor_title(), leading: IconEditor },
+					{ value: 'terminal', label: m.settings_general_terminal(), leading: IconTerminal }
+				]}
+				onChange={(next) => { env = next; previewFont = null; }}
+			/>
+			<button type="button" class="ui-button ui-button-ghost" onclick={() => (confirming = env)}>
+				{env === 'editor' ? m.stg_ws_reset_editor() : m.stg_ws_reset_terminal()}
+			</button>
+		</div>
+
+		<div class="grid">
+			<div class="fields">
+				{@render fontRow()}
+				{#if env === 'editor'}
+					<SettingsRow label={m.stg_ws_size()} detail={m.stg_ws_size_detail(EDITOR_FONT_SIZE_RANGE)}>
+						{#snippet control()}
+							<NumberStepper label={m.stg_ws_size_editor()} value={settingsStore.editor.fontSize} range={EDITOR_FONT_SIZE_RANGE} onChange={(fontSize) => settingsStore.patchEditor({ fontSize })} />
+						{/snippet}
+					</SettingsRow>
+					<SettingsRow label={m.stg_ws_tab()} detail={m.stg_ws_tab_detail(TAB_SIZE_RANGE)}>
+						{#snippet control()}
+							<NumberStepper label={m.stg_ws_tab()} value={settingsStore.editor.tabSize} range={TAB_SIZE_RANGE} onChange={(tabSize) => settingsStore.patchEditor({ tabSize })} />
+						{/snippet}
+					</SettingsRow>
+					{@render toggleRow(m.settings_workspace_line_numbers(), m.stg_ws_line_numbers_detail(), settingsStore.editor.lineNumbers, (lineNumbers) => settingsStore.patchEditor({ lineNumbers }))}
+					{@render toggleRow(m.settings_workspace_word_wrap(), m.stg_ws_wrap_detail(), settingsStore.editor.wordWrap, (wordWrap) => settingsStore.patchEditor({ wordWrap }))}
+					{@render toggleRow(m.settings_workspace_minimap(), m.stg_ws_minimap_detail(), settingsStore.editor.minimap, (minimap) => settingsStore.patchEditor({ minimap }))}
+				{:else}
+					<SettingsRow label={m.stg_ws_size()} detail={m.stg_ws_size_detail(TERMINAL_FONT_SIZE_RANGE)}>
+						{#snippet control()}
+							<NumberStepper label={m.stg_ws_size_terminal()} value={settingsStore.terminal.fontSize} range={TERMINAL_FONT_SIZE_RANGE} onChange={(fontSize) => settingsStore.patchTerminal({ fontSize })} />
+						{/snippet}
+					</SettingsRow>
+					<SettingsRow
+						label={m.stg_ws_scrollback()}
+						detail={m.stg_ws_scrollback_detail({ min: i18n.formatNumber(SCROLLBACK_RANGE.min), max: i18n.formatNumber(SCROLLBACK_RANGE.max) })}
+					>
+						{#snippet control()}
+							<NumberStepper wide step={1000} label={m.stg_ws_scrollback()} value={settingsStore.terminal.scrollback} range={SCROLLBACK_RANGE} onChange={(scrollback) => settingsStore.patchTerminal({ scrollback })} />
+						{/snippet}
+					</SettingsRow>
+					{@render toggleRow(m.settings_workspace_cursor_blink(), m.stg_ws_blink_detail(), settingsStore.terminal.cursorBlink, (cursorBlink) => settingsStore.patchTerminal({ cursorBlink }))}
+					<SettingsRow label={m.settings_workspace_bell()} detail={m.stg_ws_bell_detail()}>
+						{#snippet control({ labelId, detailId })}
+							<button type="button" class="ui-button ui-button-ghost" onclick={testBell}><IconVolume />{m.stg_ws_bell_test()}</button>
+							<Switch checked={settingsStore.terminal.bell} ariaLabelledBy={labelId} ariaDescribedBy={detailId} onChange={(bell) => settingsStore.patchTerminal({ bell })} />
+						{/snippet}
+					</SettingsRow>
+				{/if}
 			</div>
-			<div class="form-row">
-				<div class="form-row-copy">
-					<label for="settings-editor-fontfamily" id="settings-editor-fontfamily-label" class="form-row-label">{m.settings_workspace_font_family()}</label>
-					<span id="settings-editor-fontfamily-desc" class="form-row-desc">{m.settings_workspace_font_family_desc()}</span>
-				</div>
-				<div class="form-row-control">
-					<input
-						id="settings-editor-fontfamily"
-						type="text"
-						class="ui-input input-text"
-						placeholder={m.settings_workspace_font_family_placeholder()}
-						value={settingsStore.editor.fontFamily}
-						aria-labelledby="settings-editor-fontfamily-label"
-						aria-describedby="settings-editor-fontfamily-desc"
-						onchange={(e) => settingsStore.patchEditor({ fontFamily: (e.currentTarget as HTMLInputElement).value })}
-					/>
-				</div>
-			</div>
-			<div class="form-row">
-				<div class="form-row-copy">
-					<span id="settings-editor-minimap-label" class="form-row-label">{m.settings_workspace_minimap()}</span>
-					<span id="settings-editor-minimap-desc" class="form-row-desc">{m.ui_workspacesection_mostra_la_mappa_in_miniatura_del_file_256f()}</span>
-				</div>
-				<div class="form-row-control">
-					<Switch
-						id="settings-editor-minimap"
-						checked={settingsStore.editor.minimap}
-						ariaLabelledBy="settings-editor-minimap-label"
-						ariaDescribedBy="settings-editor-minimap-desc"
-						onChange={(checked) => settingsStore.patchEditor({ minimap: checked })}
-					/>
-				</div>
-			</div>
-			<div class="form-row">
-				<div class="form-row-copy">
-					<span id="settings-editor-wordwrap-label" class="form-row-label">{m.settings_workspace_word_wrap()}</span>
-					<span id="settings-editor-wordwrap-desc" class="form-row-desc">{m.settings_workspace_word_wrap_desc()}</span>
-				</div>
-				<div class="form-row-control">
-					<Switch
-						id="settings-editor-wordwrap"
-						checked={settingsStore.editor.wordWrap}
-						ariaLabelledBy="settings-editor-wordwrap-label"
-						ariaDescribedBy="settings-editor-wordwrap-desc"
-						onChange={(checked) => settingsStore.patchEditor({ wordWrap: checked })}
-					/>
-				</div>
-			</div>
-			<div class="form-row">
-				<div class="form-row-copy">
-					<label for="settings-editor-tabsize" id="settings-editor-tabsize-label" class="form-row-label">{m.settings_workspace_tab_size()}</label>
-					<span id="settings-editor-tabsize-desc" class="form-row-desc">{m.settings_workspace_tab_size_desc({ min: TAB_SIZE_RANGE.min, max: TAB_SIZE_RANGE.max })}</span>
-				</div>
-				<div class="form-row-control">
-					<input
-						id="settings-editor-tabsize"
-						type="number"
-						class="ui-input input-number"
-						min={TAB_SIZE_RANGE.min}
-						max={TAB_SIZE_RANGE.max}
-						value={settingsStore.editor.tabSize}
-						aria-labelledby="settings-editor-tabsize-label"
-						aria-describedby="settings-editor-tabsize-desc"
-						onchange={(e) => settingsStore.patchEditor({ tabSize: clamp((e.currentTarget as HTMLInputElement).value, TAB_SIZE_RANGE.min, TAB_SIZE_RANGE.max, settingsStore.editor.tabSize) })}
-					/>
-				</div>
-			</div>
-			<div class="form-row">
-				<div class="form-row-copy">
-					<span id="settings-editor-linenumbers-label" class="form-row-label">{m.settings_workspace_line_numbers()}</span>
-					<span id="settings-editor-linenumbers-desc" class="form-row-desc">{m.ui_workspacesection_mostra_la_numerazione_delle_righe_sul_bordo_7bb2()}</span>
-				</div>
-				<div class="form-row-control">
-					<Switch
-						id="settings-editor-linenumbers"
-						checked={settingsStore.editor.lineNumbers}
-						ariaLabelledBy="settings-editor-linenumbers-label"
-						ariaDescribedBy="settings-editor-linenumbers-desc"
-						onChange={(checked) => settingsStore.patchEditor({ lineNumbers: checked })}
-					/>
-				</div>
+
+			<div class="side">
+				<CodePreview kind={env} font={shownFont} />
+				<span class="family">{shownFont || m.stg_ws_default_detail()}</span>
+				<small>{m.stg_ws_fallback_note()}</small>
 			</div>
 		</div>
 	</div>
+</SettingsPage>
 
-	<div class="section-block">
-		<span class="block-title">{m.settings_general_terminal()}</span>
-		<div class="section-group">
-			<div class="form-row">
-				<div class="form-row-copy">
-					<label for="settings-terminal-fontsize" id="settings-terminal-fontsize-label" class="form-row-label">{m.settings_workspace_font_size()}</label>
-					<span id="settings-terminal-fontsize-desc" class="form-row-desc">{m.settings_workspace_font_size_desc({ min: TERMINAL_FONT_SIZE_RANGE.min, max: TERMINAL_FONT_SIZE_RANGE.max })}</span>
-				</div>
-				<div class="form-row-control">
-					<input
-						id="settings-terminal-fontsize"
-						type="number"
-						class="ui-input input-number"
-						min={TERMINAL_FONT_SIZE_RANGE.min}
-						max={TERMINAL_FONT_SIZE_RANGE.max}
-						value={settingsStore.terminal.fontSize}
-						aria-labelledby="settings-terminal-fontsize-label"
-						aria-describedby="settings-terminal-fontsize-desc"
-						onchange={(e) => settingsStore.patchTerminal({ fontSize: clamp((e.currentTarget as HTMLInputElement).value, TERMINAL_FONT_SIZE_RANGE.min, TERMINAL_FONT_SIZE_RANGE.max, settingsStore.terminal.fontSize) })}
-					/>
-				</div>
-			</div>
-			<div class="form-row">
-				<div class="form-row-copy">
-					<label for="settings-terminal-fontfamily" id="settings-terminal-fontfamily-label" class="form-row-label">{m.settings_workspace_font_family()}</label>
-					<span id="settings-terminal-fontfamily-desc" class="form-row-desc">{m.settings_workspace_font_family_desc()}</span>
-				</div>
-				<div class="form-row-control">
-					<input
-						id="settings-terminal-fontfamily"
-						type="text"
-						class="ui-input input-text"
-						placeholder={m.settings_workspace_font_family_placeholder()}
-						value={settingsStore.terminal.fontFamily}
-						aria-labelledby="settings-terminal-fontfamily-label"
-						aria-describedby="settings-terminal-fontfamily-desc"
-						onchange={(e) => settingsStore.patchTerminal({ fontFamily: (e.currentTarget as HTMLInputElement).value })}
-					/>
-				</div>
-			</div>
-			<div class="form-row">
-				<div class="form-row-copy">
-					<label for="settings-terminal-scrollback" id="settings-terminal-scrollback-label" class="form-row-label">{m.settings_workspace_scrollback()}</label>
-					<span id="settings-terminal-scrollback-desc" class="form-row-desc">{m.settings_workspace_scrollback_desc({ min: i18n.formatNumber(SCROLLBACK_RANGE.min), max: i18n.formatNumber(SCROLLBACK_RANGE.max) })}</span>
-				</div>
-				<div class="form-row-control">
-					<input
-						id="settings-terminal-scrollback"
-						type="number"
-						class="ui-input input-number"
-						min={SCROLLBACK_RANGE.min}
-						max={SCROLLBACK_RANGE.max}
-						step="1000"
-						value={settingsStore.terminal.scrollback}
-						aria-labelledby="settings-terminal-scrollback-label"
-						aria-describedby="settings-terminal-scrollback-desc"
-						onchange={(e) => settingsStore.patchTerminal({ scrollback: clamp((e.currentTarget as HTMLInputElement).value, SCROLLBACK_RANGE.min, SCROLLBACK_RANGE.max, settingsStore.terminal.scrollback) })}
-					/>
-				</div>
-			</div>
-			<div class="form-row">
-				<div class="form-row-copy">
-					<span id="settings-terminal-bell-label" class="form-row-label">{m.settings_workspace_bell()}</span>
-					<span id="settings-terminal-bell-desc" class="form-row-desc">{m.settings_workspace_bell_desc()}</span>
-				</div>
-				<div class="form-row-control">
-					<Switch
-						id="settings-terminal-bell"
-						checked={settingsStore.terminal.bell}
-						ariaLabelledBy="settings-terminal-bell-label"
-						ariaDescribedBy="settings-terminal-bell-desc"
-						onChange={(checked) => settingsStore.patchTerminal({ bell: checked })}
-					/>
-				</div>
-			</div>
-			<div class="form-row">
-				<div class="form-row-copy">
-					<span id="settings-terminal-cursorblink-label" class="form-row-label">{m.settings_workspace_cursor_blink()}</span>
-					<span id="settings-terminal-cursorblink-desc" class="form-row-desc">{m.ui_workspacesection_il_cursore_del_terminale_lampeggia_invece_di_0335()}</span>
-				</div>
-				<div class="form-row-control">
-					<Switch
-						id="settings-terminal-cursorblink"
-						checked={settingsStore.terminal.cursorBlink}
-						ariaLabelledBy="settings-terminal-cursorblink-label"
-						ariaDescribedBy="settings-terminal-cursorblink-desc"
-						onChange={(checked) => settingsStore.patchTerminal({ cursorBlink: checked })}
-					/>
-				</div>
-			</div>
-		</div>
-	</div>
-</div>
+<ConfirmDialog
+	open={confirming !== null}
+	title={confirmTitle}
+	cancelLabel={m.common_cancel()}
+	confirmLabel={m.stg_reset()}
+	onConfirm={applyReset}
+	onCancel={() => (confirming = null)}
+/>
 
 <style>
-	.input-number {
-		width: 90px;
-		font-variant-numeric: tabular-nums;
-	}
-
-	.input-text {
-		width: 240px;
-	}
+	.workspace { display: flex; flex-direction: column; gap: 15px; }
+	.nav { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+	.grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+	.side { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+	.family { color: var(--ink-muted); font-size: var(--text-label); }
+	small { color: var(--ink-muted); font-size: var(--text-label); line-height: 1.5; }
 </style>

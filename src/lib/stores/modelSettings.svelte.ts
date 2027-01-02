@@ -4,16 +4,7 @@ import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 import { load, type Store } from '@tauri-apps/plugin-store';
 import { restartOmpTerminals } from '../terminal/terminalEvents.ts';
 import { settingsStore } from './settings.svelte';
-import {
-	IconRoleDefault,
-	IconRolePlan,
-	IconRoleSmol,
-	IconRoleSlow,
-	IconRoleVision,
-	IconRoleTask,
-	IconRoleCommit,
-	IconRoleAdvisor
-} from '../icons';
+import { roleInfoFrom, type CustomRoleMeta, type RoleInfo } from '#lib/components/models/roles/roleCatalog.ts';
 import type {
 	ModelConfigDto,
 	ModelCost,
@@ -146,31 +137,30 @@ export interface ModelFixItem {
 	newSelector: string | null;
 }
 
-/**
- * Calcola un fingerprint deterministico e compatto a partire dall'elenco di findings.
- * Concatena i campi identificativi ordinati per rilevare variazioni del referto.
- */
-export function computeFindingsFingerprint(findings: ModelFinding[]): string {
-	if (findings.length === 0) return '';
-	const sorted = [...findings].sort((a, b) => {
-		const keyA = `${a.code}|${a.role}|${a.kind}|${a.index ?? -1}|${a.currentSelector}`;
-		const keyB = `${b.code}|${b.role}|${b.kind}|${b.index ?? -1}|${b.currentSelector}`;
-		return keyA.localeCompare(keyB);
-	});
-	return sorted
-		.map((f) => `${f.code}|${f.role}|${f.kind}|${f.index ?? -1}|${f.currentSelector}`)
-		.join(';');
+/** Identita' di un avviso: «Ignora» vale finche' assegnazione e motivo restano gli stessi. */
+export function findingKey(f: Pick<ModelFinding, 'code' | 'role' | 'kind' | 'index' | 'currentSelector'>): string {
+	return `${f.code}|${f.role}|${f.kind}|${f.index ?? -1}|${f.currentSelector}`;
+}
+
+function standardRole(id: string, abbr: string) {
+	return {
+		id,
+		abbr,
+		get icon() { return roleInfoFrom(id).icon; },
+		get label() { return roleInfoFrom(id).label; },
+		get desc() { return roleInfoFrom(id).desc; }
+	};
 }
 
 export const STANDARD_ROLES = [
-	{ id: 'default', label: 'Default / Chat', icon: IconRoleDefault, abbr: 'CH', get desc() { return msg.ui_ts_modelsettings_modello_principale_per_conversazione_e_attivita_generali_5d00(); } },
-	{ id: 'plan', label: 'Architectural Plan', icon: IconRolePlan, abbr: 'PL', get desc() { return msg.ui_ts_modelsettings_modello_per_pianificazione_e_analisi_architetturale_b3e1(); } },
-	{ id: 'smol', label: 'Smol (Fast)', icon: IconRoleSmol, abbr: 'SM', get desc() { return msg.ui_ts_modelsettings_modello_ultra_rapido_per_compiti_leggeri_esplorazione_24a7(); } },
-	{ id: 'slow', label: 'Slow (Reasoning)', icon: IconRoleSlow, abbr: 'SL', get desc() { return msg.ui_ts_modelsettings_modello_per_ragionamenti_complessi_e_deduzioni_approfondite_6f2d(); } },
-	{ id: 'vision', label: 'Vision / Images', icon: IconRoleVision, abbr: 'VI', get desc() { return msg.ui_ts_modelsettings_modello_multimodale_per_ispezione_e_comprensione_immagini_a594(); } },
-	{ id: 'task', label: 'Task Subagents', icon: IconRoleTask, abbr: 'TS', get desc() { return msg.ui_ts_modelsettings_modello_delegato_per_subagenti_ed_esecuzioni_parallele_427f(); } },
-	{ id: 'commit', label: 'Git Commit', icon: IconRoleCommit, abbr: 'CM', get desc() { return msg.ui_ts_modelsettings_modello_per_generazione_messaggi_di_commit_e_44fc(); } },
-	{ id: 'advisor', label: 'Advisor (Reviewer)', icon: IconRoleAdvisor, abbr: 'AD', get desc() { return msg.ui_ts_modelsettings_modello_di_revisione_e_controllo_passivo_di_f294(); } }
+	standardRole('default', 'CH'),
+	standardRole('plan', 'PL'),
+	standardRole('smol', 'SM'),
+	standardRole('slow', 'SL'),
+	standardRole('vision', 'VI'),
+	standardRole('task', 'TS'),
+	standardRole('commit', 'CM'),
+	standardRole('advisor', 'AD')
 ] as const;
 export interface SuggestedModelItem {
 	selector: string;
@@ -291,9 +281,10 @@ function mergeProviderDraft(
 class ModelSettingsStore {
 	/** Apertura/sezione hanno un'unica fonte: `settingsStore`. Nessun secondo flag da tenere allineato. */
 	get isOpen() {
-		return settingsStore.open && settingsStore.section === 'models';
+		return settingsStore.open && (settingsStore.section === 'roles' || settingsStore.section === 'providers');
 	}
-	activeTab = $state<'roles' | 'catalog' | 'providers' | 'free'>('roles');
+	/** Selettore dei modelli aperto sulla chat (senza le Impostazioni); `onPick` assente = chat attiva. */
+	picker = $state.raw<{ onPick: ((selector: string) => void) | null } | null>(null);
 	
 	loading = $state(false);
 	saving = $state(false);
@@ -315,13 +306,12 @@ class ModelSettingsStore {
 	/** Id accettati da `omp login` (OAuth e chiave API); null finche' nessuna sessione pronta li ha elencati. */
 	loginProviderIds = $state<Set<string> | null>(null);
 	selectedProviderId = $state<string | null>(null);
-	catalogFilterProviderId = $state<string | null>(null);
 	
 	healthReport = $state<ModelHealthReport | null>(null);
-	healthModalOpen = $state(false);
 	lastCheckAt = $state<number>(0);
-	dismissedFingerprint = $state<string>('');
-	modelPickCallback = $state<((selector: string) => void) | null>(null);
+	ignoredFindings = $state.raw<ReadonlySet<string>>(new Set());
+	/** Una scelta salvata che le chat gia' aperte non vedono ancora. */
+	changedSinceRestart = $state(false);
 	/** Con `modelRoleStorage: project` l'utente sceglie se scrivere progetto o globale. */
 	private roleScopeOverride = $state<'global' | null>(null);
 	private refreshPromise: Promise<void> | null = null;
@@ -337,6 +327,13 @@ class ModelSettingsStore {
 	private authenticationChecks = new Map<string, Promise<void>>();
 
 
+	/** Nome, scopo e icona dei ruoli creati qui; l'id e' l'unica cosa che omp conosce. */
+	customRoles = $state<Record<string, CustomRoleMeta>>({});
+
+	roleInfo(id: string): RoleInfo {
+		return roleInfoFrom(id, this.customRoles[id]);
+	}
+
 	suggestionsCache = new Map<string, RoleSuggestionsResponse>();
 	loadingSuggestionsRole = $state<string | null>(null);
 
@@ -346,11 +343,13 @@ class ModelSettingsStore {
 		const extra = new Set([
 			...Object.keys(configured?.modelRoles ?? {}),
 			...Object.keys(configured?.projectModelRoles ?? {}),
-			...Object.keys(configured?.fallbackChains ?? {})
+			...Object.keys(configured?.fallbackChains ?? {}),
+			...Object.keys(this.customRoles)
 		]);
-		return [...STANDARD_ROLES, ...[...extra].filter((id) => !known.has(id)).map((id) => ({
-			id, label: id, abbr: id.slice(0, 2).toUpperCase(), icon: IconRoleDefault, desc: ''
-		}))]
+		return [...STANDARD_ROLES, ...[...extra].filter((id) => !known.has(id)).map((id) => {
+			const info = this.roleInfo(id);
+			return { id, label: info.label, abbr: id.slice(0, 2).toUpperCase(), icon: info.icon, desc: info.desc };
+		})]
 			// `free-auto` esiste per le automazioni e la sua catena la scrive Studio:
 			// mostrarlo fra i ruoli assegnabili inviterebbe a romperla a mano.
 			.filter((role) => role.id !== FREE_AUTO_ROLE);
@@ -523,15 +522,19 @@ class ModelSettingsStore {
 		return new Set(list.map((m) => m.selector));
 	});
 
+	visibleFindings = $derived.by<ModelFinding[]>(() =>
+		(this.healthReport?.findings ?? []).filter((f) => !this.ignoredFindings.has(findingKey(f)))
+	);
+
 	blockingFindings = $derived.by<ModelFinding[]>(() => {
-		return (this.healthReport?.findings ?? []).filter((f) => f.severity !== 'info' && f.code !== 'upgrade');
+		return this.visibleFindings.filter((f) => f.severity !== 'info' && f.code !== 'upgrade');
 	});
 
 	upgradeFindings = $derived.by<ModelFinding[]>(() => {
-		return (this.healthReport?.findings ?? []).filter((f) => f.code === 'upgrade');
+		return this.visibleFindings.filter((f) => f.code === 'upgrade');
 	});
 
-	unverifiedFindings = $derived.by(() => (this.healthReport?.findings ?? []).filter((f) => f.code === 'unverified'));
+	unverifiedFindings = $derived.by(() => this.visibleFindings.filter((f) => f.code === 'unverified'));
 	reauthProviders = $derived.by(() => this.providers.filter((p) => p.enabled && p.authentication.status === 'reauth_required'));
 	attentionCount = $derived.by(() => {
 		if (this.reauthProviders.length > 0) return this.reauthProviders.length;
@@ -539,14 +542,7 @@ class ModelSettingsStore {
 		return this.upgradeFindings.length + this.unverifiedFindings.length;
 	});
 
-	currentFingerprint = $derived.by<string>(() => {
-		return `${computeFindingsFingerprint(this.healthReport?.findings ?? [])}|${this.reauthProviders.map((p) => p.id).sort().join(',')}`;
-	});
-
 	attentionLevel = $derived.by<'none' | 'info' | 'warn'>(() => {
-		const findings = this.healthReport?.findings ?? [];
-		if (findings.length === 0 && this.reauthProviders.length === 0) return 'none';
-		if (this.currentFingerprint === this.dismissedFingerprint) return 'none';
 		if (this.blockingFindings.length > 0 || this.reauthProviders.length > 0) return 'warn';
 		if (this.upgradeFindings.length > 0 || this.unverifiedFindings.length > 0) return 'info';
 		return 'none';
@@ -597,35 +593,27 @@ class ModelSettingsStore {
 		return source.filter((model) => modelSupportsRole(model, role) && !disabled.has(model.provider));
 	}
 
-	openModal(tab: 'roles' | 'catalog' | 'providers' | 'free' = 'roles', targetProvider?: string) {
-		this.modelPickCallback = null;
-		this.activeTab = tab;
-		if (targetProvider) {
-			if (tab === 'catalog') {
-				this.catalogFilterProviderId = targetProvider;
-			} else {
-				this.selectedProviderId = targetProvider;
-			}
-		}
-		settingsStore.openSection('models');
+	openModal(tab: 'roles' | 'providers' | 'free' = 'roles', targetProvider?: string) {
+		if (targetProvider) this.selectedProviderId = targetProvider;
+		settingsStore.openSection(tab);
 		void this.loadAll();
 	}
 
 	closeModal() {
-		this.modelPickCallback = null;
 		settingsStore.close();
 	}
 
-	openForSelection(callback: (selector: string) => void) {
-		this.openModal('catalog');
-		this.modelPickCallback = callback;
+	openPicker(onPick: ((selector: string) => void) | null = null) {
+		this.picker = { onPick };
+		void this.ensureLoaded();
 	}
 
-	selectModel(selector: string) {
-		const cb = this.modelPickCallback;
-		this.modelPickCallback = null;
-		this.closeModal();
-		cb?.(selector);
+	openForSelection(callback: (selector: string) => void) {
+		this.openPicker(callback);
+	}
+
+	closePicker() {
+		this.picker = null;
 	}
 
 	showToast(text: string, tone: 'info' | 'error' = 'info') {
@@ -633,6 +621,7 @@ class ModelSettingsStore {
 	}
 
 	async loadAll() {
+		void this.loadCustomRoles();
 		this.loading = true;
 		try {
 			const [cfg, cat, available, custom] = await Promise.all([
@@ -845,17 +834,13 @@ class ModelSettingsStore {
 		this.selectedProviderId = id;
 	}
 
-	/** Imposta il filtro per provider nella tab Catalogo (`null` = tutti i modelli). */
-	setCatalogFilter(id: string | null) {
-		this.catalogFilterProviderId = id;
-	}
-
 	/** Carica la configurazione e i cataloghi in background senza mostrare toast o bloccare l'interfaccia. */
 	private configMatchesProject(config: ModelConfigDto | null | undefined): boolean {
 		return (config?.projectPath ?? null) === this.projectPath;
 	}
 
 	async ensureLoaded() {
+		void this.loadCustomRoles();
 		if (
 			this.config &&
 			this.catalog.length > 0 &&
@@ -1024,7 +1009,67 @@ class ModelSettingsStore {
 		};
 	}
 
-	async saveConfig() {
+	private applyQueue: Promise<unknown> = Promise.resolve();
+	private undoNotice: number | null = null;
+
+	/**
+	 * Applica e salva subito una modifica a ruoli o provider, con «Annulla».
+	 * Le scritture sono in fila: ognuna parte dalla configurazione appena riletta.
+	 * `message: null` salta l'avviso. Se il salvataggio fallisce torna il valore di prima.
+	 */
+	applyNow(message: string | null, mutate: () => void): Promise<boolean> {
+		const run = this.applyQueue.then(async () => {
+			const before = this.snapshotChoices();
+			const rolesBefore = this.customRoles;
+			mutate();
+			if (!(await this.saveConfig({ quiet: true }))) {
+				this.customRoles = rolesBefore;
+				this.resetDraft();
+				return false;
+			}
+			if (this.customRoles !== rolesBefore) await this.saveCustomRoles();
+			this.changedSinceRestart = true;
+			this.offerUndo(message, before);
+			return true;
+		});
+		this.applyQueue = run.catch(() => {});
+		return run;
+	}
+
+	private snapshotChoices(): string {
+		return JSON.stringify({
+			config: this.draftConfig,
+			custom: this.draftCustomProviders,
+			roles: this.customRoles
+		});
+	}
+
+	/** «Annulla» riporta allo stato prima dell'ultima modifica: una nuova lo sostituisce. */
+	private offerUndo(message: string | null, before: string) {
+		if (this.undoNotice !== null) noticeDeck.remove(this.undoNotice);
+		this.undoNotice = message === null ? null : noticeDeck.show({
+			tone: 'info',
+			text: message,
+			duration: NOTICE_MS.read,
+			actions: [{
+				label: msg.stg_undo(),
+				closes: true,
+				run: () => void this.applyNow(null, () => this.restoreChoices(before))
+			}]
+		});
+	}
+
+	private restoreChoices(snapshot: string) {
+		const previous = JSON.parse(snapshot) as { config: ModelConfigDto; custom: Record<string, CustomProviderDef>; roles: Record<string, CustomRoleMeta> };
+		for (const id of Object.keys(this.draftCustomProviders)) {
+			if (!previous.custom[id]) this.deletedCustomProviders.add(id);
+		}
+		this.draftConfig = previous.config;
+		this.draftCustomProviders = previous.custom;
+		this.customRoles = previous.roles;
+	}
+
+	async saveConfig(opts: { quiet?: boolean } = {}) {
 		if (!this.draftConfig) return false;
 		this.saving = true;
 		try {
@@ -1041,6 +1086,8 @@ class ModelSettingsStore {
 					cacheWarming: config.cacheWarming ?? null
 				});
 			const cfgChanged = !this.config || globalComparable(this.config) !== globalComparable(this.draftConfig);
+			// Solo i provider spenti cambiano l'elenco dei modelli: un ruolo non lo rilegge.
+			const disabledChanged = JSON.stringify(this.config?.disabledProviders ?? []) !== JSON.stringify(this.draftConfig.disabledProviders ?? []);
 			const projectChanged =
 				storage === 'project' &&
 				JSON.stringify(this.config?.projectModelRoles ?? {}) !==
@@ -1060,10 +1107,12 @@ class ModelSettingsStore {
 				if (!projectPath) {
 					throw new Error(msg.ui_ts_modelsettings_errore_salvataggio_value1_1433({ value1: 'project path' }));
 				}
-				await invoke('save_project_model_roles', {
-					projectPath,
-					modelRoles: this.draftConfig.projectModelRoles ?? {}
-				});
+				// Il backend lascia le chiavi non ricevute: quelle tolte vanno azzerate.
+				const modelRoles: Record<string, string | null> = { ...this.draftConfig.projectModelRoles };
+				for (const role of Object.keys(this.config?.projectModelRoles ?? {})) {
+					if (!Object.hasOwn(modelRoles, role)) modelRoles[role] = null;
+				}
+				await invoke('save_project_model_roles', { projectPath, modelRoles });
 			}
 			if (cfgChanged || projectChanged) {
 				const cfg = await invoke<ModelConfigDto>('get_model_config', this.configInvokeArgs());
@@ -1100,14 +1149,14 @@ class ModelSettingsStore {
 				this.availableCatalogLoaded = true;
 				// Allineiamo comunque i provider senza avviare `omp models refresh`.
 				void this.loadProviders();
-			} else if (cfgChanged) {
+			} else if (disabledChanged) {
 				const cat = await invoke<ModelDto[]>('refresh_models_catalog');
 				this.catalog = cat;
 				this.availableCatalog = await invoke<ModelDto[]>('get_available_models_catalog').catch(() => cat);
 				this.availableCatalogLoaded = true;
 			}
 			this.clearSuggestionsCache();
-			this.showToast(msg.l10n_state_models_config_saved());
+			if (!opts.quiet) this.showToast(msg.l10n_state_models_config_saved());
 			return true;
 		} catch (e) {
 			console.error('Failed to save model config:', e);
@@ -1205,7 +1254,6 @@ class ModelSettingsStore {
 		delete updated[name];
 		this.draftCustomProviders = updated;
 		if (this.selectedProviderId === name) this.selectedProviderId = null;
-		if (this.catalogFilterProviderId === name) this.catalogFilterProviderId = null;
 	}
 
 	addDraftCustomModel(providerName: string, model: CustomModelDef) {
@@ -1233,6 +1281,23 @@ class ModelSettingsStore {
 				models: updatedModels
 			}
 		};
+	}
+
+	/** Toglie un ruolo dell'utente da ogni strato; i modelli restano negli altri ruoli. */
+	deleteRole(role: string) {
+		const config = this.draftConfig;
+		if (!config || !this.canEditRoles || this.isRoleLocked(role)) return;
+		delete config.modelRoles[role];
+		delete config.fallbackChains[role];
+		if (config.projectModelRoles) delete config.projectModelRoles[role];
+		config.cycleOrder = config.cycleOrder?.filter((id) => id !== role) ?? [];
+		const customRoles = { ...this.customRoles };
+		delete customRoles[role];
+		this.customRoles = customRoles;
+	}
+
+	setCustomRole(role: string, meta: CustomRoleMeta) {
+		this.customRoles = { ...this.customRoles, [role]: meta };
 	}
 
 	findingFor(
@@ -1265,13 +1330,13 @@ class ModelSettingsStore {
 		try {
 			const store = await this.ensureHealthSettingsStore();
 			if (!store) return;
-			const data = await store.get<{ lastCheckAt?: number; dismissedFingerprint?: string }>('modelHealth');
+			const data = await store.get<{ lastCheckAt?: number; ignored?: string[] }>('modelHealth');
 			if (data && typeof data === 'object') {
 				if (typeof data.lastCheckAt === 'number' && Number.isFinite(data.lastCheckAt)) {
 					this.lastCheckAt = data.lastCheckAt;
 				}
-				if (typeof data.dismissedFingerprint === 'string') {
-					this.dismissedFingerprint = data.dismissedFingerprint;
+				if (Array.isArray(data.ignored)) {
+					this.ignoredFindings = new Set(data.ignored.filter((key) => typeof key === 'string'));
 				}
 			}
 		} catch (e) {
@@ -1285,11 +1350,33 @@ class ModelSettingsStore {
 			if (!store) return;
 			await store.set('modelHealth', {
 				lastCheckAt: this.lastCheckAt,
-				dismissedFingerprint: this.dismissedFingerprint
+				ignored: [...this.ignoredFindings]
 			});
 			await store.save();
 		} catch (e) {
 			console.error(msg.ui_ts_modelsettings_errore_salvataggio_impostazioni_modelhealth_in_settings_json_e934(), e);
+		}
+	}
+
+	private customRolesLoaded: Promise<void> | null = null;
+
+	/** Legge nomi e icone dei ruoli creati in Studio; una volta per finestra. */
+	loadCustomRoles(): Promise<void> {
+		this.customRolesLoaded ??= (async () => {
+			const store = await this.ensureHealthSettingsStore();
+			const saved = await store?.get<Record<string, CustomRoleMeta>>('customRoles');
+			if (saved && typeof saved === 'object') this.customRoles = saved;
+		})().catch((error) => console.warn('Custom roles:', error));
+		return this.customRolesLoaded;
+	}
+
+	private async saveCustomRoles(): Promise<void> {
+		try {
+			const store = await this.ensureHealthSettingsStore();
+			await store?.set('customRoles', this.customRoles);
+			await store?.save();
+		} catch (error) {
+			console.error('Failed to save custom roles:', error);
 		}
 	}
 
@@ -1325,19 +1412,11 @@ class ModelSettingsStore {
 			await this.syncAuthentication();
 			this.lastCheckAt = report.checkedAt || Date.now();
 
-			const newFingerprint = this.currentFingerprint;
-			if (newFingerprint !== this.dismissedFingerprint) {
-				// Referto con findings diversi da quelli ignorati: azzera il dismiss per riaccendere il badge
-				this.dismissedFingerprint = '';
-			}
 			void this.saveHealthSettings();
 
 			if (!silent) {
-				if (report.findings && report.findings.length > 0) {
-					this.healthModalOpen = true;
-				} else {
-					this.showToast(msg.model_health_no_issues());
-				}
+				const count = this.blockingFindings.length + this.upgradeFindings.length + this.unverifiedFindings.length;
+				this.showToast(count > 0 ? msg.stg_roles_check_found({ count }) : msg.model_health_no_issues());
 			}
 		} catch (e) {
 			if (!silent) {
@@ -1351,35 +1430,40 @@ class ModelSettingsStore {
 		}
 	}
 
-	async applyFixes(fixes: ModelFixItem[]): Promise<void> {
-		if (fixes.length === 0) return;
-		this.saving = true;
-		try {
-			await invoke('apply_model_fixes', { fixes });
-			// `loadAll` butterebbe una bozza non salvata: si riallinea tenendola.
-			if (this.hasUnsavedChanges) await this.realignAfterFreeAction();
-			else await this.loadAll();
-			this.clearSuggestionsCache();
-			this.healthModalOpen = false;
-			await this.checkHealth({ refresh: false, silent: true });
-			const count = fixes.length;
-			this.showToast(
-				count === 1
-					? msg.ui_ts_modelsettings_correzione_modello_applicata_4a31()
-					: msg.l10n_state_models_fixes_applied({ count })
-			);
-		} catch (e) {
-			console.error('Failed to apply model fixes:', e);
-			this.showToast(msg.ui_ts_modelsettings_errore_applicazione_correzioni_value1_d4bc({ value1: String(e) }), 'error');
-		} finally {
-			this.saving = false;
-		}
+	applyFixes(fixes: ModelFixItem[]): Promise<void> {
+		if (fixes.length === 0) return Promise.resolve();
+		const run = this.applyQueue.then(async () => {
+			this.saving = true;
+			const before = this.snapshotChoices();
+			try {
+				await invoke('apply_model_fixes', { fixes });
+				// `loadAll` butterebbe una bozza non salvata: si riallinea tenendola.
+				if (this.hasUnsavedChanges) await this.realignAfterFreeAction();
+				else await this.loadAll();
+				this.clearSuggestionsCache();
+				await this.checkHealth({ refresh: false, silent: true });
+				this.changedSinceRestart = true;
+				this.offerUndo(
+					fixes.length === 1
+						? msg.ui_ts_modelsettings_correzione_modello_applicata_4a31()
+						: msg.l10n_state_models_fixes_applied({ count: fixes.length }),
+					before
+				);
+			} catch (e) {
+				console.error('Failed to apply model fixes:', e);
+				this.showToast(msg.ui_ts_modelsettings_errore_applicazione_correzioni_value1_d4bc({ value1: String(e) }), 'error');
+			} finally {
+				this.saving = false;
+			}
+		});
+		this.applyQueue = run.catch(() => {});
+		return run;
 	}
 
-	async dismissHealthFindings(): Promise<void> {
-		this.dismissedFingerprint = this.currentFingerprint;
+	/** «Ignora»: l'avviso resta nascosto finche' assegnazione e motivo non cambiano. */
+	async ignoreFinding(finding: ModelFinding): Promise<void> {
+		this.ignoredFindings = new Set([...this.ignoredFindings, findingKey(finding)]);
 		await this.saveHealthSettings();
-		this.healthModalOpen = false;
 	}
 
 	initHealthWatch(): void {
@@ -1421,6 +1505,7 @@ class ModelSettingsStore {
 	}
 
 	restartOmpSessions(targetCwd?: string) {
+		this.changedSinceRestart = false;
 		restartOmpTerminals(targetCwd);
 		this.showToast(msg.l10n_state_omp_sessions_restarted());
 	}
@@ -1564,31 +1649,6 @@ class ModelSettingsStore {
 		if (!this.draftConfig) return;
 		this.draftConfig.cycleOrder = order;
 	}
-	addToCycle(selector: string) {
-		if (!this.draftConfig) return;
-		const current = [...(this.draftConfig.cycleOrder || [])];
-		if (!current.includes(selector)) {
-			current.push(selector);
-			this.draftConfig.cycleOrder = current;
-		}
-	}
-
-	removeFromCycle(index: number) {
-		if (!this.draftConfig || !this.draftConfig.cycleOrder) return;
-		const current = [...this.draftConfig.cycleOrder];
-		current.splice(index, 1);
-		this.draftConfig.cycleOrder = current;
-	}
-
-	moveCycleItem(fromIndex: number, toIndex: number) {
-		if (!this.draftConfig || !this.draftConfig.cycleOrder) return;
-		const order = [...this.draftConfig.cycleOrder];
-		if (toIndex < 0 || toIndex >= order.length) return;
-		const [item] = order.splice(fromIndex, 1);
-		order.splice(toIndex, 0, item);
-		this.draftConfig.cycleOrder = order;
-	}
-
 	resetDraft() {
 		this.deletedCustomProviders.clear();
 		if (this.config) {

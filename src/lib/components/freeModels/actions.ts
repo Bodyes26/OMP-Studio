@@ -8,6 +8,8 @@
  * aggiornata dal backend.
  */
 import { freeModelsStore } from '#lib/freeModels/store.svelte.ts';
+import { m } from '#lib/paraglide/messages.js';
+import { NOTICE_MS, noticeDeck } from '#lib/ui/notices.svelte.ts';
 import type { FreeModelsSettings, FreeModelsView } from '#lib/freeModels/types.ts';
 
 let tail: Promise<unknown> = Promise.resolve();
@@ -21,48 +23,95 @@ export function queueFreeAction<T>(task: () => Promise<T | null>): Promise<T | n
 	return run;
 }
 
+/** Lo store aggiorna la vista in anticipo: se il backend rifiuta, rileggere lo
+ *  stato rimette i controlli dove sono davvero, senza perdere l'errore. */
+async function applied(view: FreeModelsView | null): Promise<FreeModelsView | null> {
+	if (!view) {
+		const failure = freeModelsStore.error;
+		await freeModelsStore.load();
+		if (failure) freeModelsStore.error = failure;
+	}
+	return view;
+}
+
 export function mutateSettings(
 	compute: (current: FreeModelsSettings) => Partial<FreeModelsSettings>
 ): Promise<FreeModelsView | null> {
 	return queueFreeAction(async () => {
 		const current = freeModelsStore.settings;
 		if (!current) return null;
-		const view = await freeModelsStore.setSettings(compute(current));
-		if (!view) {
-			// Lo store aggiorna la vista in modo ottimistico: se il backend rifiuta,
-			// rileggere lo stato rimette gli interruttori dove sono davvero.
-			const failure = freeModelsStore.error;
-			await freeModelsStore.load();
-			if (failure) freeModelsStore.error = failure;
-		}
-		return view;
+		return applied(await freeModelsStore.setSettings(compute(current)));
 	});
 }
 
-/** Pin in coda all'ordine scelto; toglierlo lo lascia decidere al punteggio. */
-export function togglePinned(selector: string): Promise<FreeModelsView | null> {
-	return mutateSettings((current) => ({
-		pinned: current.pinned.includes(selector)
-			? current.pinned.filter((item) => item !== selector)
-			: [...current.pinned, selector]
-	}));
+function offerUndo(text: string, undo: () => void): void {
+	noticeDeck.show({
+		tone: 'info',
+		text,
+		duration: NOTICE_MS.read,
+		actions: [{ label: m.home_row_undo(), run: undo, closes: true }]
+	});
 }
 
-export function toggleExcludedModel(selector: string): Promise<FreeModelsView | null> {
-	return mutateSettings((current) => ({
-		excludedModels: current.excludedModels.includes(selector)
-			? current.excludedModels.filter((item) => item !== selector)
-			: [...current.excludedModels, selector]
-	}));
+/** Modifica con «Annulla»: rimette solo i campi toccati, non le scelte fatte dopo. */
+export async function changeSettings(
+	message: string,
+	compute: (current: FreeModelsSettings) => Partial<FreeModelsSettings>
+): Promise<void> {
+	let previous: Partial<FreeModelsSettings> = {};
+	const view = await mutateSettings((current) => {
+		const patch = compute(current);
+		previous = Object.fromEntries(
+			Object.keys(patch).map((key) => [key, current[key as keyof FreeModelsSettings]])
+		) as Partial<FreeModelsSettings>;
+		return patch;
+	});
+	if (view) offerUndo(message, () => void mutateSettings(() => previous));
 }
 
-/** Lo stato voluto arriva dall'interruttore, non da un «inverti»: due clic rapidi restano due stati. */
-export function setSubagent(agent: string, enabled: boolean): Promise<FreeModelsView | null> {
-	return mutateSettings((current) => ({
+const saveOrder = (order: string[]) =>
+	queueFreeAction(async () => applied(await freeModelsStore.setOrder(order)));
+
+/** Ordine dei modelli scelto a mano; vuoto torna a quello di Studio. */
+export async function changeOrder(message: string, order: string[]): Promise<void> {
+	const previous = freeModelsStore.settings?.order ?? [];
+	if (await saveOrder(order)) offerUndo(message, () => void saveOrder(previous));
+}
+
+export function toggleExcludedModel(selector: string, name: string): Promise<void> {
+	const excluded = freeModelsStore.settings?.excludedModels.includes(selector) ?? false;
+	return changeSettings(
+		excluded ? m.stg_free_undo_included({ name }) : m.stg_free_undo_excluded({ name }),
+		(current) => ({
+			excludedModels: excluded
+				? current.excludedModels.filter((item) => item !== selector)
+				: [...current.excludedModels.filter((item) => item !== selector), selector]
+		})
+	);
+}
+
+/** Toglie o rimette tutti i gratuiti di un provider, con «Annulla». */
+export async function setProviderExcluded(provider: string, label: string, excluded: boolean): Promise<void> {
+	const apply = (next: boolean) =>
+		queueFreeAction(async () => applied(await freeModelsStore.setProviderExcluded(provider, next)));
+	if (!(await apply(excluded))) return;
+	offerUndo(
+		excluded ? m.stg_free_undo_excluded({ name: label }) : m.stg_free_undo_included({ name: label }),
+		() => void apply(!excluded)
+	);
+}
+
+/** Lo stato voluto arriva dal controllo, non da un «inverti»: due clic rapidi restano due stati. */
+export function setSubagent(agent: string, label: string, enabled: boolean): Promise<void> {
+	return changeSettings(usageMessage(label, enabled), (current) => ({
 		subagentOverrides: enabled
 			? [...current.subagentOverrides.filter((item) => item !== agent), agent]
 			: current.subagentOverrides.filter((item) => item !== agent)
 	}));
+}
+
+export function usageMessage(name: string, free: boolean): string {
+	return free ? m.stg_free_undo_uses_free({ name }) : m.stg_free_undo_uses_role({ name });
 }
 
 export function setConfirmedFreeAccount(
@@ -89,4 +138,3 @@ export function removeExcludedProject(path: string): Promise<FreeModelsView | nu
 		excludedProjects: current.excludedProjects.filter((item) => item !== path)
 	}));
 }
-

@@ -88,7 +88,7 @@ use omp_ops::{
 mod stats_ops;
 use stats_ops::{stats_open_dashboard, stats_summary, stats_sync};
 mod usage_ops;
-use usage_ops::{usage_record, usage_report, usage_set_enabled};
+use usage_ops::{usage_clear, usage_record, usage_report, usage_set_enabled};
 mod downloads;
 use downloads::save_diagram;
 mod wrapped_ops;
@@ -105,7 +105,7 @@ mod free_models;
 use free_models::{
     free_models_connect_provider, free_models_disconnect_provider, free_models_enable_provider,
     free_models_probe, free_models_refresh, free_models_resolve_conflict,
-    free_models_set_settings, free_models_state,
+    free_models_set_order, free_models_set_provider_excluded, free_models_set_settings, free_models_state,
 };
 mod provider_auth;
 use provider_auth::{check_provider_authentication, get_provider_authentication_states, record_provider_authentication};
@@ -113,8 +113,9 @@ use models_ops::{
     apply_model_fixes, check_model_health, get_auth_accounts, get_available_models_catalog,
     get_agent_model_overrides, get_cache_warming_setting, get_custom_providers, get_model_config, get_model_providers,
     get_models_catalog, get_prewalk_settings, get_role_suggestions, get_subagent_model_settings,
-    refresh_model_provider, refresh_models_catalog, remove_agent_model_override, remove_auth_account, save_custom_providers,
-    save_model_config, save_project_model_roles, set_cache_warming_setting, set_prewalk_settings, set_subagent_model_settings,
+    probe_model_server, refresh_model_provider, refresh_models_catalog, remove_agent_model_override, remove_auth_account, save_custom_providers,
+    save_model_config, save_project_model_roles, set_agent_model_override, set_cache_warming_setting, set_prewalk_settings,
+    set_model_role_storage, set_startup_model_preset, set_subagent_model_settings,
 };
 pub(crate) mod path_lookup;
 mod setup;
@@ -134,6 +135,7 @@ use system_idle::system_idle_seconds;
 mod main_window;
 mod stage;
 mod window_icon;
+mod system_fonts;
 mod perf_trace;
 use perf_trace::perf_trace_append;
 mod perf_flags;
@@ -164,8 +166,10 @@ mod prompt_helper_ops;
 mod apple_model;
 mod local_intelligence;
 mod suggestions_ops;
+mod fixed_suggestions_ops;
 mod turn_review_ops;
 use suggestions_ops::generate_prompt_suggestions;
+use fixed_suggestions_ops::generate_fixed_suggestions;
 mod lane_naming_ops;
 use lane_naming_ops::generate_lane_name;
 mod task_title_ops;
@@ -178,11 +182,13 @@ mod companion_ops;
 use companion_ops::{
     companion_prewarm, fit_companion_to_content, get_companion_state, hide_companion_window,
     init_global_shortcut, parse_quick_task_ai, persist_companion_geometry, set_companion_pinned,
-    toggle_companion_window, track_companion_geometry,
+    toggle_companion_window, track_companion_geometry, get_companion_shortcut,
+    set_companion_shortcut,
 };
 
 mod doctor_ops;
 use doctor_ops::run_studio_doctor;
+mod mac_permissions;
 mod subagent_cost;
 use subagent_cost::session_subagent_cost;
 mod subagent_trace;
@@ -355,6 +361,7 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
+            system_fonts::list_monospace_fonts,
             link::link_status,
             link::link_reset_identity,
             link::link_activity,
@@ -368,6 +375,8 @@ pub fn run() {
             link::link_pair_lan_answer,
             link::devices_set_name,
             link::devices_set_server,
+            link::server_setup::devices_check_server,
+            link::server_setup::devices_save_server_files,
             link::remote_create_phone_code,
             link::remote_revoke_device,
             link::link_permissions,
@@ -561,6 +570,7 @@ pub fn run() {
             refresh_models_catalog,
             get_custom_providers,
             save_custom_providers,
+            probe_model_server,
             get_model_providers,
             get_auth_accounts,
             remove_auth_account,
@@ -576,10 +586,15 @@ pub fn run() {
             set_subagent_model_settings,
             get_agent_model_overrides,
             remove_agent_model_override,
+            set_agent_model_override,
+            set_startup_model_preset,
+            set_model_role_storage,
             free_models_state,
             free_models_refresh,
             free_models_probe,
             free_models_set_settings,
+            free_models_set_order,
+            free_models_set_provider_excluded,
             free_models_resolve_conflict,
             free_models_enable_provider,
             free_models_connect_provider,
@@ -593,6 +608,8 @@ pub fn run() {
             setup_progress_set,
             setup_propose_roles,
             run_studio_doctor,
+            mac_permissions::macos_permissions,
+            mac_permissions::open_permission_pane,
             install_omp,
             install_nerd_font,
             detect_project_roots,
@@ -607,6 +624,7 @@ pub fn run() {
             refine_task_directive_ai,
             analyze_task_directives_friction,
             generate_prompt_suggestions,
+            generate_fixed_suggestions,
             turn_review_ops::review_turn,
             local_intelligence::local_model_available,
             local_intelligence::generate_local_text,
@@ -626,6 +644,8 @@ pub fn run() {
             session_title_save,
             companion_prewarm,
             toggle_companion_window,
+            get_companion_shortcut,
+            set_companion_shortcut,
             hide_companion_window,
             fit_companion_to_content,
             get_companion_state,
@@ -750,6 +770,7 @@ pub fn run() {
             usage_record,
             usage_report,
             usage_set_enabled,
+            usage_clear,
             stats_wrapped,
             wrapped_save_postcard,
             check_provider_authentication,

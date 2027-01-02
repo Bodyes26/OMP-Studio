@@ -1,258 +1,100 @@
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
+	import { IconAppWindow, IconGrip, IconLayoutGrid, IconListOrdered, IconSchedule, IconSortAlpha } from '#lib/icons.ts';
 	import {
 		settingsStore,
 		type ProjectBarOrder,
+		type ProjectLabelStyle,
 		type QueueBadgeStyle
 	} from '#lib/stores/settings.svelte.ts';
+	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
 	import Segmented from '#lib/ui/Segmented.svelte';
 	import Switch from '#lib/ui/Switch.svelte';
+	import SettingsPage from './parts/SettingsPage.svelte';
+	import SettingsRow from './parts/SettingsRow.svelte';
+	import ProjectBarPreview from './workspace/ProjectBarPreview.svelte';
 
-	// Ogni opzione di ordinamento porta con se' la sua spiegazione: l'utente
-	// deve capire l'effetto prima di cambiarlo, non scoprirlo per tentativi.
-	const ORDER_OPTIONS = $derived<{ id: ProjectBarOrder; label: string; desc: string }[]>([
-		{ id: 'fixed', label: m.settings_project_bar_order_fixed(), desc: m.settings_project_bar_order_fixed_desc() },
-		{ id: 'mru', label: m.settings_project_bar_order_mru(), desc: m.settings_project_bar_order_mru_desc() },
-		{ id: 'priority', label: m.settings_project_bar_order_priority(), desc: m.settings_project_bar_order_priority_desc() },
-		{ id: 'alpha', label: m.settings_project_bar_order_alpha(), desc: m.settings_project_bar_order_alpha_desc() }
+	let confirming = $state(false);
+
+	const bar = $derived(settingsStore.projectBar);
+
+	// Ogni scelta porta la sua spiegazione: l'effetto si deve capire prima di cambiarla.
+	const orders = $derived([
+		{ value: 'fixed' as ProjectBarOrder, label: m.settings_project_bar_order_fixed(), leading: IconGrip, detail: m.stg_pb_order_fixed_detail() },
+		{ value: 'mru' as ProjectBarOrder, label: m.settings_project_bar_order_mru(), leading: IconSchedule, detail: m.stg_pb_order_mru_detail() },
+		{ value: 'priority' as ProjectBarOrder, label: m.settings_project_bar_order_priority(), leading: IconListOrdered, detail: m.stg_pb_order_priority_detail() },
+		{ value: 'alpha' as ProjectBarOrder, label: m.settings_project_bar_order_alpha(), leading: IconSortAlpha, detail: m.stg_pb_order_alpha_detail() }
 	]);
 
-	// Il contatore vive dentro la tessera del progetto aperto: le tessere degli
-	// altri progetti restano mute per scelta, e il conto complessivo sta nel
-	// chip "Coda" della barra.
-	const QUEUE_BADGE_OPTIONS = $derived<{ id: QueueBadgeStyle; label: string; desc: string }[]>([
-		{ id: 'count-state', label: m.ui_projectbarsection_numero_e_stato_1099(), desc: m.settings_project_bar_badge_count_state_desc() },
-		{ id: 'count', label: m.settings_project_bar_badge_count(), desc: m.settings_project_bar_badge_count_desc() },
-		{ id: 'dot', label: m.settings_project_bar_badge_dot(), desc: m.ui_projectbarsection_un_puntino_se_c_e_almeno_un_4aff() },
-		{ id: 'off', label: m.settings_project_bar_badge_off(), desc: m.settings_project_bar_badge_off_desc() }
-	]);
+	// Il segno davanti all'etichetta e' quello che compare nella tessera.
+	const badges = $derived(
+		([
+			{ value: 'count-state' as QueueBadgeStyle, sign: '▸ 3', name: m.ui_projectbarsection_numero_e_stato_1099(), detail: m.stg_pb_badge_state_detail() },
+			{ value: 'count' as QueueBadgeStyle, sign: '3', name: m.settings_project_bar_badge_count(), detail: m.stg_pb_badge_count_detail() },
+			{ value: 'dot' as QueueBadgeStyle, sign: '•', name: m.settings_project_bar_badge_dot(), detail: m.stg_pb_badge_dot_detail() },
+			{ value: 'off' as QueueBadgeStyle, sign: '—', name: m.settings_project_bar_badge_off(), detail: m.stg_pb_badge_off_detail() }
+		]).map((option) => ({ ...option, label: `${option.sign}\u2002${option.name}`, ariaLabel: option.name }))
+	);
 </script>
 
-<div class="settings-section settings-shared settings-project-bar">
-	<div class="section-header">
-		<h4>{m.settings_project_bar_title()}</h4>
-		<button type="button" class="ui-button ui-button-secondary" onclick={() => settingsStore.reset('projectBar')}>{m.settings_section_reset()}</button>
+<SettingsPage section="projectBar">
+	{#snippet actions()}
+		<button type="button" class="ui-button ui-button-secondary" onclick={() => (confirming = true)}>{m.stg_reset()}</button>
+	{/snippet}
+
+	<ProjectBarPreview />
+
+	<div class="choice">
+		<h3 id="pb-order">{m.stg_pb_order_title()}</h3>
+		<Segmented boxed fill ariaLabelledBy="pb-order" ariaDescribedBy="pb-order-detail" value={bar.order} options={orders} onChange={(order) => settingsStore.patchProjectBar({ order })} />
+		<p id="pb-order-detail">{orders.find((option) => option.value === bar.order)?.detail}</p>
 	</div>
 
-	<div class="section-block">
-		<span class="block-title">{m.settings_project_bar_order_title()}</span>
-		<div class="option-list">
-			{#each ORDER_OPTIONS as opt (opt.id)}
-				<label class="option-row" class:active={settingsStore.projectBar.order === opt.id}>
-					<input
-						type="radio"
-						name="project-bar-order"
-						checked={settingsStore.projectBar.order === opt.id}
-						onchange={() => settingsStore.patchProjectBar({ order: opt.id })}
-					/>
-					<span class="option-copy">
-						<span class="option-title">{opt.label}</span>
-						<span class="option-desc">{opt.desc}</span>
-					</span>
-				</label>
-			{/each}
-		</div>
+	<div class="choice">
+		<h3 id="pb-badge">{m.stg_pb_badge_title()}</h3>
+		<Segmented boxed fill ariaLabelledBy="pb-badge" ariaDescribedBy="pb-badge-detail" value={bar.queueBadge} options={badges} onChange={(queueBadge) => settingsStore.patchProjectBar({ queueBadge })} />
+		<p id="pb-badge-detail">{badges.find((option) => option.value === bar.queueBadge)?.detail}</p>
 	</div>
 
-	<div class="section-block">
-		<span class="block-title">{m.settings_project_bar_badge_title()}</span>
-		<div class="badge-option-grid">
-			{#each QUEUE_BADGE_OPTIONS as opt (opt.id)}
-				<button
-					type="button"
-					class="badge-option"
-					class:active={settingsStore.projectBar.queueBadge === opt.id}
-					onclick={() => settingsStore.patchProjectBar({ queueBadge: opt.id })}
-				>
-					<span class="badge-preview">
-						{#if opt.id === 'count-state'}
-							<span class="badge-sample state">3</span>
-						{:else if opt.id === 'count'}
-							<span class="badge-sample">3</span>
-						{:else if opt.id === 'dot'}
-							<span class="dot-sample"></span>
-						{:else}
-							<span class="none-sample">—</span>
-						{/if}
-					</span>
-					<span class="option-copy">
-						<span class="option-title">{opt.label}</span>
-						<span class="option-desc">{opt.desc}</span>
-					</span>
-				</button>
-			{/each}
-		</div>
-	</div>
-
-	<div class="section-group">
-		<div class="form-row">
-			<div class="form-row-copy">
-				<span id="label-project-bar-name" class="form-row-label">{m.settings_project_bar_name_label()}</span>
-				<span id="desc-project-bar-name" class="form-row-desc">{m.ui_projectbarsection_la_sigla_c_e_sempre_il_nome_839b()}</span>
-			</div>
-			<div class="form-row-control">
+	<div>
+		<SettingsRow label={m.stg_pb_name_label()} detail={bar.label === 'name' ? m.stg_pb_name_all_detail() : m.stg_pb_name_open_detail()}>
+			{#snippet control({ labelId, detailId })}
 				<Segmented
-					value={settingsStore.projectBar.label}
-					ariaLabelledBy="label-project-bar-name"
-					ariaDescribedBy="desc-project-bar-name"
+					boxed
+					ariaLabelledBy={labelId}
+					ariaDescribedBy={detailId}
+					value={bar.label}
 					options={[
-						{ value: 'initials', label: m.settings_project_bar_name_open_only() },
-						{ value: 'name', label: m.settings_project_bar_name_all() }
+						{ value: 'initials' as ProjectLabelStyle, label: m.stg_pb_name_active(), leading: IconAppWindow },
+						{ value: 'name' as ProjectLabelStyle, label: m.stg_pb_name_all(), leading: IconLayoutGrid }
 					]}
-					onChange={(val) => settingsStore.patchProjectBar({ label: val as 'initials' | 'name' })}
+					onChange={(label) => settingsStore.patchProjectBar({ label })}
 				/>
-			</div>
-		</div>
-
-		<div class="form-row">
-			<div class="form-row-copy">
-				<span id="label-show-agent-dot" class="form-row-label">{m.ui_projectbarsection_segno_di_stato_agente_b812()}</span>
-				<span id="desc-show-agent-dot" class="form-row-desc">{m.settings_project_bar_agent_dot_desc()}</span>
-			</div>
-			<div class="form-row-control">
-				<Switch
-					id="settings-show-agent-dot"
-					checked={settingsStore.projectBar.showAgentDot}
-					ariaLabelledBy="label-show-agent-dot"
-					ariaDescribedBy="desc-show-agent-dot"
-					onChange={(checked) => settingsStore.patchProjectBar({ showAgentDot: checked })}
-				/>
-			</div>
-		</div>
-
-		<div class="form-row">
-			<div class="form-row-copy">
-				<span id="label-show-queue-peek" class="form-row-label">{m.settings_project_bar_queue_peek()}</span>
-				<span id="desc-show-queue-peek" class="form-row-desc">{m.ui_projectbarsection_mostra_l_elenco_dei_task_in_coda_cd99()}</span>
-			</div>
-			<div class="form-row-control">
-				<Switch
-					id="settings-show-queue-peek"
-					checked={settingsStore.projectBar.showQueuePeek}
-					ariaLabelledBy="label-show-queue-peek"
-					ariaDescribedBy="desc-show-queue-peek"
-					onChange={(checked) => settingsStore.patchProjectBar({ showQueuePeek: checked })}
-				/>
-			</div>
-		</div>
+			{/snippet}
+		</SettingsRow>
+		<SettingsRow label={m.stg_pb_agent_label()} detail={m.stg_pb_agent_detail()}>
+			{#snippet control({ labelId, detailId })}
+				<Switch checked={bar.showAgentDot} ariaLabelledBy={labelId} ariaDescribedBy={detailId} onChange={(showAgentDot) => settingsStore.patchProjectBar({ showAgentDot })} />
+			{/snippet}
+		</SettingsRow>
+		<SettingsRow label={m.stg_pb_peek_label()} detail={m.stg_pb_peek_detail()}>
+			{#snippet control({ labelId, detailId })}
+				<Switch checked={bar.showQueuePeek} ariaLabelledBy={labelId} ariaDescribedBy={detailId} onChange={(showQueuePeek) => settingsStore.patchProjectBar({ showQueuePeek })} />
+			{/snippet}
+		</SettingsRow>
 	</div>
-</div>
+</SettingsPage>
+
+<ConfirmDialog
+	open={confirming}
+	title={m.stg_pb_reset_confirm()}
+	cancelLabel={m.common_cancel()}
+	confirmLabel={m.stg_reset()}
+	onConfirm={() => { settingsStore.reset('projectBar'); confirming = false; }}
+	onCancel={() => (confirming = false)}
+/>
 
 <style>
-	.option-list {
-		display: flex;
-		flex-direction: column;
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		background: var(--bg-raised);
-		overflow: hidden;
-	}
-
-	.option-row {
-		display: flex;
-		align-items: flex-start;
-		gap: var(--space-2);
-		padding: var(--space-2) var(--space-3);
-		border-bottom: 1px solid var(--line);
-		cursor: pointer;
-		transition: background var(--dur-fast) var(--ease-out);
-	}
-
-	.option-row:last-child {
-		border-bottom: none;
-	}
-
-	.option-row:hover {
-		background: var(--bg-hover);
-	}
-
-	.option-row.active {
-		background: color-mix(in oklab, var(--brand) 7%, var(--bg-raised));
-	}
-
-	.option-row input[type='radio'] {
-		margin-top: 2px;
-	}
-
-	.option-copy {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		min-width: 0;
-	}
-
-	.option-title {
-		font-size: var(--text-label);
-		font-weight: 500;
-		color: var(--ink);
-	}
-
-	.option-desc {
-		font-size: var(--text-caption);
-		color: var(--ink-muted);
-		line-height: 1.4;
-	}
-
-	.badge-option-grid {
-		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-		gap: var(--space-2);
-	}
-
-	.badge-option {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-		padding: var(--space-2) var(--space-3);
-		border: 1px solid var(--line);
-		border-radius: var(--radius-md);
-		background: var(--bg-raised);
-		cursor: pointer;
-		text-align: left;
-		transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
-	}
-
-	.badge-option:hover {
-		background: var(--bg-hover);
-		border-color: var(--line-strong);
-	}
-
-	.badge-option.active {
-		background: color-mix(in oklab, var(--brand) 6%, var(--bg-raised));
-		border-color: color-mix(in oklab, var(--brand) 40%, var(--line));
-	}
-
-	.badge-preview {
-		flex-shrink: 0;
-		width: 28px;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-	}
-
-	/* L'anteprima mostra il contatore com'e' nella barra: numero mono nudo
-	   dentro la tessera, non una pastiglia in overlay. */
-	.badge-sample {
-		font-family: var(--font-mono);
-		font-size: var(--text-caption);
-		font-weight: 700;
-		font-variant-numeric: tabular-nums;
-		color: var(--ink-faint);
-	}
-
-	.badge-sample.state {
-		color: var(--brand-ink);
-	}
-
-	.dot-sample {
-		width: 6px;
-		height: 6px;
-		border-radius: var(--radius-sm);
-		background: var(--ink-faint);
-	}
-
-	.none-sample {
-		color: var(--ink-faint);
-		font-size: var(--text-caption);
-	}
+	.choice h3 { margin: 0 0 8px; font-size: var(--text-md); font-weight: 600; }
+	.choice p { margin: 7px 0 0; min-height: 18px; color: var(--ink-muted); font-size: var(--text-label); line-height: 1.45; }
 </style>

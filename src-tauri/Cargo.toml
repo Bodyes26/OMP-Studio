@@ -71,6 +71,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 # ancorati e nominali, compilati una volta sola.
 regex = "1"
 trash = "3"
+# Caratteri installati, per il selettore di editor e terminale: legge le cartelle di sistema
+# di macOS, Windows e Linux (fontconfig in Rust) senza processi esterni.
+fontdb = "0.24"
 # Collegamento fra istanze di Studio (Gate R49, R-MI-16/17): identita' della
 # macchina, cifratura da capo a capo, via diretta o relay proprio. I
 # certificati del relay si verificano con l'archivio di sistema

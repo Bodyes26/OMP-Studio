@@ -112,6 +112,29 @@ class FreeModelsStore {
 		return this.#run(() => invoke<FreeModelsView>('free_models_set_settings', { settings }));
 	}
 
+	/** Ordine manuale dei modelli; vuoto torna a quello di Studio. */
+	setOrder(order: string[]) {
+		if (this.view) this.view = { ...this.view, settings: { ...this.view.settings, order } };
+		return this.#run(() => invoke<FreeModelsView>('free_models_set_order', { order }));
+	}
+
+	/** `provider` e' l'id di omp (`openrouter`), come `FreeModelRow.provider`. */
+	isProviderExcluded(provider: string): boolean {
+		return this.settings?.excludedProviders.includes(provider) ?? false;
+	}
+
+	setProviderExcluded(provider: string, excluded: boolean) {
+		const settings = this.view?.settings;
+		if (this.view && settings) {
+			const others = settings.excludedProviders.filter((item) => item !== provider);
+			const excludedProviders = excluded ? [...others, provider] : others;
+			this.view = { ...this.view, settings: { ...settings, excludedProviders } };
+		}
+		return this.#run(() =>
+			invoke<FreeModelsView>('free_models_set_provider_excluded', { provider, excluded })
+		);
+	}
+
 	setEnabled(enabled: boolean) {
 		return this.setSettings({ enabled });
 	}

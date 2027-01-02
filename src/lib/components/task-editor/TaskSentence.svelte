@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	/**
 	 * Frase interattiva del task (CMP-003/019): le stesse opzioni del vecchio
 	 * editor diventano controlli in linea — avvio, ramo, modello, ragionamento,
@@ -379,6 +380,7 @@
 		{#snippet children()}
 			<ModelPickerList
 				{catalog}
+				hidden={settingsStore.hiddenModels}
 				value={modelSelector}
 				placeholder={m.chat_v2_composer_model_search()}
 				onSelect={selectModel}

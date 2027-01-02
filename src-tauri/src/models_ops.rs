@@ -1837,6 +1837,100 @@ pub fn remove_agent_model_override_path(path: &Path, agent: &str) -> Result<(), 
     write_yaml_mapping(path, mapping)
 }
 
+/// Impone il modello `model` (di solito `@ruolo`) a un agente: omp poi rifiuta
+/// per lui il modello per chiamata.
+pub fn set_agent_model_override_path(path: &Path, agent: &str, model: &str) -> Result<(), String> {
+    let (agent, model) = (agent.trim(), model.trim());
+    if agent.is_empty() {
+        return Err(crate::tr!("Nome agente vuoto", "Empty agent name").to_string());
+    }
+    if model.is_empty() {
+        return Err(crate::tr!("Modello vuoto", "Empty model").to_string());
+    }
+    let _guard = mutation_lock()?;
+    let mut mapping = read_yaml_mapping(path)?.unwrap_or_default();
+    // La forma puntata va consolidata, altrimenti coprirebbe quella annidata.
+    let dotted = mapping
+        .remove(yaml_key("task.agentModelOverrides"))
+        .and_then(|value| value.as_mapping().cloned())
+        .unwrap_or_default();
+    let task = mapping
+        .entry(yaml_key("task"))
+        .or_insert_with(|| serde_yaml::Value::Mapping(Default::default()));
+    if task.is_null() {
+        *task = serde_yaml::Value::Mapping(Default::default());
+    }
+    let task = task.as_mapping_mut().ok_or_else(|| {
+        crate::tr!("Campo task non valido", "Invalid task field").to_string()
+    })?;
+    let overrides = task
+        .entry(yaml_key("agentModelOverrides"))
+        .or_insert_with(|| serde_yaml::Value::Mapping(Default::default()));
+    if !overrides.is_mapping() {
+        *overrides = serde_yaml::Value::Mapping(Default::default());
+    }
+    if let Some(overrides) = overrides.as_mapping_mut() {
+        for (key, value) in dotted {
+            overrides.entry(key).or_insert(value);
+        }
+        overrides.insert(yaml_key(agent), serde_yaml::Value::String(model.to_string()));
+    }
+    write_yaml_mapping(path, mapping)
+}
+
+/// Scrive o toglie (`None`) una chiave testuale di primo livello del file globale:
+/// `modelPreset` e `modelRoleStorage`, che `save_model_config` non tocca.
+pub fn set_config_text_path(path: &Path, key: &str, value: Option<&str>) -> Result<(), String> {
+    let _guard = mutation_lock()?;
+    let mut mapping = read_yaml_mapping(path)?.unwrap_or_default();
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => {
+            mapping.insert(yaml_key(key), serde_yaml::Value::String(value.to_string()));
+        }
+        None => {
+            mapping.remove(yaml_key(key));
+        }
+    }
+    write_yaml_mapping(path, mapping)
+}
+
+async fn set_config_text(
+    task: &'static str,
+    key: &'static str,
+    value: Option<String>,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let dir = require_agent_dir()?;
+        set_config_text_path(&crate::setup::config_write_path(&dir), key, value.as_deref())
+    })
+    .await
+    .map_err(|e| task_error(task, e))?
+}
+
+#[command]
+pub async fn set_startup_model_preset(name: Option<String>) -> Result<(), String> {
+    set_config_text("set_startup_model_preset", "modelPreset", name).await
+}
+
+/// Ruoli uguali ovunque (`global`) o diversi per progetto (`project`).
+#[command]
+pub async fn set_model_role_storage(storage: String) -> Result<(), String> {
+    if storage != "global" && storage != "project" {
+        return Err(crate::tr!("Valore non valido", "Invalid value").to_string());
+    }
+    set_config_text("set_model_role_storage", "modelRoleStorage", Some(storage)).await
+}
+
+#[command]
+pub async fn set_agent_model_override(agent: String, model: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let dir = require_agent_dir()?;
+        set_agent_model_override_path(&crate::setup::config_write_path(&dir), &agent, &model)
+    })
+    .await
+    .map_err(|e| task_error("set_agent_model_override", e))?
+}
+
 #[command]
 pub async fn get_agent_model_overrides() -> Result<Vec<AgentModelOverrideDto>, String> {
     tokio::task::spawn_blocking(|| {
@@ -2511,11 +2605,25 @@ fn merge_custom_providers(
             })?,
             None => serde_yaml::Mapping::new(),
         };
+        // Passare a «senza chiave» toglie quella vecchia: tiene pero' cio' che
+        // il file aveva gia' con lo stesso schema, perche' una chiave redatta
+        // non deve cancellare un segreto locale (RV-L1).
+        let was_none = provider_mapping
+            .get(yaml_key("auth"))
+            .and_then(serde_yaml::Value::as_str)
+            == Some("none");
+        let now_none = desired_mapping
+            .get(yaml_key("auth"))
+            .and_then(serde_yaml::Value::as_str)
+            == Some("none");
         copy_yaml_fields(
             &mut provider_mapping,
             desired_mapping,
             &["baseUrl", "apiKey", "api", "auth", "discovery"],
         );
+        if now_none && !was_none {
+            provider_mapping.remove(yaml_key("apiKey"));
+        }
         // Conserva chiavi extra non gestite da Studio (es. timeout, headers) per non troncare config manuali.
         for (k, v) in desired_mapping {
             let ks = k.as_str().unwrap_or("");
@@ -2597,6 +2705,94 @@ fn save_custom_providers_paths(
 
     atomic_write(json_path, &json)?;
     atomic_write(yml_path, yaml.as_bytes())
+}
+
+/// Indirizzo dell'elenco modelli di un server proprio. Nei server Anthropic la
+/// base di omp non comprende `/v1`.
+fn server_models_url(base_url: &str, api: &str) -> Result<String, String> {
+    let base = base_url.trim().trim_end_matches('/');
+    if !(base.starts_with("http://") || base.starts_with("https://")) {
+        return Err(crate::tr!(
+            "L'indirizzo deve iniziare con http:// o https://",
+            "The address must start with http:// or https://"
+        )
+        .to_string());
+    }
+    Ok(if api == "anthropic-messages" && !base.ends_with("/v1") {
+        format!("{base}/v1/models")
+    } else {
+        format!("{base}/models")
+    })
+}
+
+/// Id dei modelli da una risposta `{data:[{id}]}` (OpenAI, Anthropic) o
+/// `{models:[{name}]}` (Ollama nativo).
+fn server_model_ids(body: &serde_json::Value) -> Vec<String> {
+    let list = body
+        .get("data")
+        .or_else(|| body.get("models"))
+        .and_then(serde_json::Value::as_array);
+    let mut ids: Vec<String> = list
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            entry
+                .get("id")
+                .or_else(|| entry.get("name"))
+                .and_then(serde_json::Value::as_str)
+        })
+        .map(str::to_string)
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// Cerca i modelli di un server proprio (Ollama, LM Studio o altro). La chiave
+/// viaggia solo nell'intestazione della richiesta, mai in processi o log.
+#[command]
+pub async fn probe_model_server(
+    base_url: String,
+    api: String,
+    api_key: Option<String>,
+) -> Result<Vec<String>, String> {
+    let url = server_models_url(&base_url, &api)?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(8))
+        .build()
+        .map_err(|error| error.to_string())?;
+    let mut request = client.get(&url).header("Accept", "application/json");
+    if let Some(key) = api_key.as_deref().map(str::trim).filter(|key| !key.is_empty()) {
+        request = if api == "anthropic-messages" {
+            request
+                .header("x-api-key", key)
+                .header("anthropic-version", "2023-06-01")
+        } else {
+            request.bearer_auth(key)
+        };
+    }
+    let response = request.send().await.map_err(|error| {
+        crate::tr!(
+            format!("Il server non risponde: {}", error.without_url()),
+            format!("The server does not answer: {}", error.without_url())
+        )
+    })?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(crate::tr!(
+            format!("Il server ha risposto {status}"),
+            format!("The server answered {status}")
+        ));
+    }
+    let body: serde_json::Value = response.json().await.map_err(|_| {
+        crate::tr!(
+            "La risposta non è un elenco di modelli",
+            "The answer is not a list of models"
+        )
+        .to_string()
+    })?;
+    Ok(server_model_ids(&body))
 }
 
 #[command]
@@ -4744,6 +4940,37 @@ fn build_deterministic_suggestions(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn indirizzo_e_id_del_server_proprio() {
+        use super::{server_model_ids, server_models_url};
+        assert_eq!(
+            server_models_url("http://localhost:11434/v1/", "openai-completions").unwrap(),
+            "http://localhost:11434/v1/models"
+        );
+        assert_eq!(
+            server_models_url("https://proxy.example", "anthropic-messages").unwrap(),
+            "https://proxy.example/v1/models"
+        );
+        assert!(server_models_url("localhost:1234", "openai-completions").is_err());
+        let openai = serde_json::json!({"data": [{"id": "b"}, {"id": "a"}, {"id": "b"}]});
+        assert_eq!(server_model_ids(&openai), ["a", "b"]);
+        let ollama = serde_json::json!({"models": [{"name": "qwen3:8b"}]});
+        assert_eq!(server_model_ids(&ollama), ["qwen3:8b"]);
+    }
+
+    #[test]
+    fn senza_chiave_toglie_quella_salvata() {
+        let mut root: serde_yaml::Mapping = serde_yaml::from_str(
+            "providers:\n  srv:\n    baseUrl: http://a/v1\n    apiKey: vecchia\n    auth: apiKey\n    models: []\n",
+        )
+        .unwrap();
+        let data: super::CustomProvidersFile = serde_json::from_value(serde_json::json!({
+            "providers": {"srv": {"baseUrl": "http://a/v1", "auth": "none", "models": []}}
+        }))
+        .unwrap();
+        super::merge_custom_providers(&mut root, &data).unwrap();
+        assert!(!serde_yaml::to_string(&root).unwrap().contains("vecchia"));
+    }
     use super::*;
 
     struct TestDir(PathBuf);
@@ -6116,6 +6343,35 @@ prewalk:
         let intact = get_prewalk_settings_path(&path).expect("rilettura");
         assert_eq!(intact.into, "original/into");
         assert_eq!(intact.from, "original/from");
+    }
+
+    #[test]
+    fn override_agente_e_preset_di_avvio_preservano_il_resto() {
+        let dir = std::env::temp_dir().join(format!("omp-studio-override-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.yml");
+        std::fs::write(
+            &path,
+            "modelPreset: notte\ntask:\n  maxConcurrency: 4\ntask.agentModelOverrides:\n  scout: '@smol'\n",
+        )
+        .unwrap();
+
+        set_agent_model_override_path(&path, "reviewer", "@slow").expect("override");
+        set_config_text_path(&path, "modelPreset", None).expect("preset");
+
+        let mapping = read_yaml_mapping(&path).unwrap().unwrap();
+        assert!(mapping.get(yaml_key("modelPreset")).is_none());
+        assert!(mapping.get(yaml_key("task.agentModelOverrides")).is_none());
+        let task = mapping.get(yaml_key("task")).and_then(|v| v.as_mapping()).unwrap();
+        assert_eq!(task.get(yaml_key("maxConcurrency")).and_then(|v| v.as_u64()), Some(4));
+        let list = get_agent_model_overrides_path(&path).unwrap();
+        let mut found: Vec<(String, String)> = list.into_iter().map(|e| (e.agent, e.model)).collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [("reviewer".into(), "@slow".into()), ("scout".into(), "@smol".into())]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

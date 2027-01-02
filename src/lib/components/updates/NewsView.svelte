@@ -4,10 +4,10 @@
 	import { IconClose } from '#lib/icons.ts';
 	import { matchBands } from '#lib/matchBands.ts';
 	import { phraseHits } from '#lib/textHits.ts';
-	import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
 	import { ompChangelogStore } from '#lib/stores/ompChangelog.svelte.ts';
 	import { ompVersionStore } from '#lib/stores/ompVersion.svelte.ts';
-	import { settingsStore, type SettingsSection } from '#lib/stores/settings.svelte.ts';
+	import { resolveSettingsSection } from '#lib/settings/navigation.ts';
+	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { studioUpdaterStore, formatVersion } from '#lib/stores/studioUpdater.svelte.ts';
 	import { updateCenter, type UpdateProduct } from '#lib/stores/updateCenter.svelte.ts';
 	import { updateNews } from '#lib/stores/updateNews.svelte.ts';
@@ -73,8 +73,7 @@
 
 	function reveal(target: ShowTarget): void {
 		updateCenter.close();
-		if (target.section === 'models') modelSettingsStore.openModal((target.tab ?? 'roles') as Parameters<typeof modelSettingsStore.openModal>[0]);
-		else settingsStore.openSection(target.section as SettingsSection);
+		settingsStore.openSection(resolveSettingsSection(target.section, target.tab) ?? 'general');
 	}
 
 	/** Le immagini accompagnano solo le versioni stabili (AGG-005). */

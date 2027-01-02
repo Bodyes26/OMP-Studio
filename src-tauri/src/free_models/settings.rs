@@ -20,12 +20,17 @@ pub struct FreeModelsSettings {
     /// Ruolo `free` gestito da Studio (FREE-031, FREE-032).
     #[serde(default)]
     pub enabled: bool,
-    /// Modelli fissati in testa al pool, nell'ordine scelto.
-    #[serde(default)]
-    pub pinned: Vec<String>,
+    /// Ordine scelto a mano per pool e riserve; vuoto = ordine di Studio. I modelli
+    /// che non ci sono si accodano nell'ordine automatico. L'alias porta dentro le
+    /// impostazioni di prima, dove i modelli fissati stavano in testa.
+    #[serde(default, alias = "pinned")]
+    pub order: Vec<String>,
     /// Modelli che l'utente non vuole nel pool.
     #[serde(default)]
     pub excluded_models: Vec<String>,
+    /// Provider (id di omp) di cui l'utente non vuole i modelli gratuiti.
+    #[serde(default)]
+    pub excluded_providers: Vec<String>,
     /// Progetti in cui il ruolo `free` non vale (FREE-023), come percorsi della radice.
     #[serde(default)]
     pub excluded_projects: Vec<String>,
@@ -48,8 +53,9 @@ impl Default for FreeModelsSettings {
     fn default() -> Self {
         Self {
             enabled: false,
-            pinned: Vec::new(),
+            order: Vec::new(),
             excluded_models: Vec::new(),
+            excluded_providers: Vec::new(),
             excluded_projects: Vec::new(),
             subagent_overrides: Vec::new(),
             free_agent: true,
@@ -70,8 +76,9 @@ fn dedup(list: &mut Vec<String>) {
 impl FreeModelsSettings {
     /// Elenchi senza doppioni e senza voci vuote; i progetti come radici canoniche.
     pub fn normalized(mut self) -> Self {
-        dedup(&mut self.pinned);
+        dedup(&mut self.order);
         dedup(&mut self.excluded_models);
+        dedup(&mut self.excluded_providers);
         self.excluded_projects = self
             .excluded_projects
             .iter()
@@ -150,17 +157,29 @@ mod tests {
         assert!(parsed.enabled);
         assert!(parsed.free_agent, "l'agente free e' attivo se non lo si spegne");
         assert!(!parsed.background);
+        assert!(parsed.excluded_providers.is_empty());
+    }
+
+    #[test]
+    fn i_fissati_di_prima_diventano_la_testa_dell_ordine() {
+        let parsed: FreeModelsSettings =
+            serde_json::from_str(r#"{"enabled":true,"pinned":["b/x","a/y"],"background":true}"#).unwrap();
+        assert!(parsed.enabled && parsed.background, "il resto delle scelte resta");
+        assert_eq!(parsed.order, ["b/x", "a/y"]);
+        let saved = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(saved["order"], serde_json::json!(["b/x", "a/y"]));
+        assert!(saved.get("pinned").is_none(), "si salva solo il campo nuovo");
     }
 
     #[test]
     fn normalizza_doppioni_e_agente_free() {
         let settings = FreeModelsSettings {
-            pinned: vec!["a/b".into(), " a/b ".into(), "".into()],
+            order: vec!["a/b".into(), " a/b ".into(), "".into()],
             subagent_overrides: vec!["scout".into(), "free".into(), "scout".into()],
             ..Default::default()
         }
         .normalized();
-        assert_eq!(settings.pinned, vec!["a/b".to_string()]);
+        assert_eq!(settings.order, vec!["a/b".to_string()]);
         assert_eq!(settings.subagent_overrides, vec!["scout".to_string()]);
     }
 }

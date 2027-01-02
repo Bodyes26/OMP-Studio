@@ -5,7 +5,7 @@
 <script lang="ts">
 	import QuotaModal from './QuotaModal.svelte';
 	import type { ProviderHost } from '#lib/stores/quota.svelte.ts';
-	import type { SettingsSection } from '#lib/stores/settings.svelte.ts';
+	import type { SettingsSection } from '#lib/settings/navigation.ts';
 
 	let {
 		open = false,

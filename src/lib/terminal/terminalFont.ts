@@ -14,6 +14,6 @@ const MONO_FONT = IS_MAC
 
 /** Font family effettiva: la preferenza dell'utente in testa, lo stack del
  *  guscio come fallback (glifi Nerd Font per icone e powerline della TUI). */
-export function terminalFontFamily(): string {
-	return withFontFamily(settingsStore.terminal.fontFamily, MONO_FONT);
+export function terminalFontFamily(preferred: string = settingsStore.terminal.fontFamily): string {
+	return withFontFamily(preferred, MONO_FONT);
 }

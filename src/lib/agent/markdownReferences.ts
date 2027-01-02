@@ -3,6 +3,7 @@
 // codespan, link e testo in riferimenti tipizzati; la navigazione vive in
 // referenceNavigation.ts e i componenti decidono solo come mostrarli.
 
+import type { SettingsSection } from '../settings/navigation.ts';
 import { findFileMentions } from './fileMentionSyntax.ts';
 import {
 	findReferences,
@@ -12,24 +13,7 @@ import {
 	type ReferenceKind as CanonicalReferenceKind
 } from './referenceSyntax.ts';
 
-export type SettingsSectionId =
-	| 'general'
-	| 'appearance'
-	| 'accessibility'
-	| 'notifications'
-	| 'companion'
-	| 'workspace'
-	| 'projectBar'
-	| 'tasks'
-	| 'commands'
-	| 'suggestions'
-	| 'backgroundJobs'
-	| 'doctor'
-	| 'stats'
-	| 'models'
-	| 'devices'
-	| 'agentAccess'
-	| 'github';
+export type SettingsSectionId = SettingsSection;
 
 export type InlineReference =
 	| {
@@ -75,11 +59,11 @@ const SETTINGS_ALIASES: Record<string, SettingsSectionId> = {
 	generale: 'general',
 	appearance: 'appearance',
 	aspetto: 'appearance',
-	accessibility: 'accessibility',
-	accessibilita: 'accessibility',
+	accessibility: 'appearance',
+	accessibilita: 'appearance',
 	notifications: 'notifications',
 	notifiche: 'notifications',
-	companion: 'companion',
+	companion: 'general',
 	workspace: 'workspace',
 	areadilavoro: 'workspace',
 	projectbar: 'projectBar',
@@ -100,24 +84,43 @@ const SETTINGS_ALIASES: Record<string, SettingsSectionId> = {
 	stats: 'stats',
 	statistiche: 'stats',
 	statistics: 'stats',
-	models: 'models',
-	modelli: 'models',
-	modelliai: 'models',
-	aimodels: 'models',
+	models: 'roles',
+	modelli: 'roles',
+	modelliai: 'roles',
+	aimodels: 'roles',
 	devices: 'devices',
 	dispositivi: 'devices',
 	altreistanze: 'devices',
 	otherinstances: 'devices',
 	agentaccess: 'agentAccess',
 	accessoagenti: 'agentAccess',
-	github: 'github'
+	github: 'github',
+	roles: 'roles',
+	ruoli: 'roles',
+	providers: 'providers',
+	provider: 'providers',
+	freemodels: 'free',
+	modelligratuiti: 'free',
+	capture: 'capture',
+	cattura: 'capture',
+	chat: 'chat',
+	assistant: 'assistant',
+	assistente: 'assistant',
+	editoreterminale: 'workspace',
+	editorandterminal: 'workspace',
+	updates: 'updates',
+	aggiornamenti: 'updates',
+	performance: 'backgroundJobs',
+	prestazioni: 'backgroundJobs',
+	usage: 'stats',
+	usodistudio: 'stats'
 };
 
 // Etichette umane riconosciute dopo la freccia delle impostazioni. Sono
 // volutamente esplicite: un titolo generico non deve aprire una sezione a caso.
 const SETTINGS_LABELS: Array<{ raw: string; section: SettingsSectionId }> = [
-	{ raw: 'Accessibilità', section: 'accessibility' },
-	{ raw: 'Accessibilita', section: 'accessibility' },
+	{ raw: 'Accessibilità', section: 'appearance' },
+	{ raw: 'Accessibilita', section: 'appearance' },
 	{ raw: 'Barra Progetti', section: 'projectBar' },
 	{ raw: 'Barra dei Progetti', section: 'projectBar' },
 	{ raw: 'Task & Direttive', section: 'tasks' },
@@ -133,10 +136,10 @@ const SETTINGS_LABELS: Array<{ raw: string; section: SettingsSectionId }> = [
 	{ raw: 'Accesso agenti', section: 'agentAccess' },
 	{ raw: 'Agent access', section: 'agentAccess' },
 	{ raw: 'Project Bar', section: 'projectBar' },
-	{ raw: 'AI Models', section: 'models' },
-	{ raw: 'Models', section: 'models' },
-	{ raw: 'Modelli AI', section: 'models' },
-	{ raw: 'Modelli', section: 'models' },
+	{ raw: 'AI Models', section: 'roles' },
+	{ raw: 'Models', section: 'roles' },
+	{ raw: 'Modelli AI', section: 'roles' },
+	{ raw: 'Modelli', section: 'roles' },
 	{ raw: 'Appearance', section: 'appearance' },
 	{ raw: 'Aspetto', section: 'appearance' },
 	{ raw: 'Notifications', section: 'notifications' },
@@ -152,9 +155,25 @@ const SETTINGS_LABELS: Array<{ raw: string; section: SettingsSectionId }> = [
 	{ raw: 'General', section: 'general' },
 	{ raw: 'Generale', section: 'general' },
 	{ raw: 'Workspace', section: 'workspace' },
-	{ raw: 'Companion', section: 'companion' },
+	{ raw: 'Companion', section: 'general' },
 	{ raw: 'GitHub', section: 'github' },
-	{ raw: 'Doctor', section: 'doctor' }
+	{ raw: 'Doctor', section: 'doctor' },
+	{ raw: 'Modelli gratuiti', section: 'free' },
+	{ raw: 'Free models', section: 'free' },
+	{ raw: 'Editor e terminale', section: 'workspace' },
+	{ raw: 'Editor and terminal', section: 'workspace' },
+	{ raw: 'Uso di Studio', section: 'stats' },
+	{ raw: 'Ruoli', section: 'roles' },
+	{ raw: 'Roles', section: 'roles' },
+	{ raw: 'Provider', section: 'providers' },
+	{ raw: 'Cattura', section: 'capture' },
+	{ raw: 'Capture', section: 'capture' },
+	{ raw: 'Assistente', section: 'assistant' },
+	{ raw: 'Assistant', section: 'assistant' },
+	{ raw: 'Aggiornamenti', section: 'updates' },
+	{ raw: 'Updates', section: 'updates' },
+	{ raw: 'Prestazioni', section: 'backgroundJobs' },
+	{ raw: 'Performance', section: 'backgroundJobs' }
 ];
 
 function normalizeLabel(value: string): string {

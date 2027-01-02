@@ -5,7 +5,7 @@
 
 import { projectStore } from '#lib/stores/projects.svelte.ts';
 import { laneSurfaceStore } from '#lib/stores/laneSurfaces.svelte.ts';
-import { settingsStore, type SettingsSection } from '#lib/stores/settings.svelte.ts';
+import { settingsStore } from '#lib/stores/settings.svelte.ts';
 import { sessionRegistry } from './sessionRegistry.ts';
 import { previewsFromEntry } from '#lib/agentAccess/jobs.ts';
 import type { InlineReference, SettingsSectionId } from './markdownReferences.ts';
@@ -72,7 +72,7 @@ export function openPreviewReference(reference: Extract<InlineReference, { kind:
 }
 
 export function openSettingsReference(section: SettingsSectionId): void {
-	settingsStore.openSection(section as SettingsSection);
+	settingsStore.openSection(section);
 }
 
 /**

@@ -6,7 +6,8 @@ import CssWorker from 'monaco-editor/language/css/css.worker?worker';
 import HtmlWorker from 'monaco-editor/language/html/html.worker?worker';
 import TsWorker from 'monaco-editor/language/typescript/ts.worker?worker';
 import { canvasColors, onThemeChange } from '#lib/theme.ts';
-import { settingsStore, withFontFamily } from '#lib/stores/settings.svelte.ts';
+import { settingsStore } from '#lib/stores/settings.svelte.ts';
+import { editorFontFamily } from './editorFont.ts';
 import { perfMark } from '#lib/perf.ts';
 import {
 	registerActiveEditorProvider,
@@ -102,16 +103,12 @@ function watchEditorActivity(editor: monaco.editor.IStandaloneCodeEditor): void 
 	};
 	notifyActiveEditorChange();
 }
-// Stack letterale: Monaco misura i caratteri anche via canvas, dove
-// `var(--font-mono)` non viene risolto.
-const MONO_FONT = '"JetBrainsMono Nerd Font", "JetBrains Mono NF", "JetBrainsMonoNerdFont", "CaskaydiaCove Nerd Font", "CaskaydiaMono Nerd Font", "CaskaydiaCove NF", "Cascadia Code NF", "CascadiaMono NF", "Symbols Nerd Font Mono", "Symbols Nerd Font", "FiraCode Nerd Font", "MesloLGS NF", "Hack Nerd Font", "JetBrains Mono Variable", "JetBrains Mono", "Cascadia Code", "Cascadia Mono", Consolas, monospace';
-
 /** Opzioni condivise dalle tre creazioni di Monaco: unica fonte le
  *  preferenze in settingsStore, cosi' i tre editor non possono divergere. */
 function editorSettingsOptions(): monaco.editor.IEditorOptions & monaco.editor.IGlobalEditorOptions {
 	const settings = settingsStore.editor;
 	return {
-		fontFamily: withFontFamily(settings.fontFamily, MONO_FONT),
+		fontFamily: editorFontFamily(),
 		fontSize: settings.fontSize,
 		minimap: { enabled: settings.minimap },
 		wordWrap: settings.wordWrap ? 'on' : 'off',

@@ -246,10 +246,10 @@ export function isTaskDirectiveSnapshot(value: unknown): value is TaskDirectiveS
 
 /**
  * Sanitizza e normalizza il catalogo delle direttive salvato su disco.
- * Assicura che tutti i preset di fabbrica siano presenti (se mancanti, vengono reinseriti)
- * e che l'ordinamento sia valido.
+ * Reinserisce i preset di fabbrica mancanti, tranne quelli che l'utente ha eliminato
+ * (`removed`), e che l'ordinamento sia valido.
  */
-export function sanitizeDirectivesCatalog(input: unknown): TaskDirective[] {
+export function sanitizeDirectivesCatalog(input: unknown, removed: readonly string[] = []): TaskDirective[] {
 	const result: TaskDirective[] = [];
 	const seenIds = new Set<string>();
 
@@ -278,7 +278,7 @@ export function sanitizeDirectivesCatalog(input: unknown): TaskDirective[] {
 		const existing = result.find(
 			(d) => d.id === factory.id || (factory.factoryKey && d.factoryKey === factory.factoryKey)
 		);
-		if (!existing) {
+		if (!existing && !removed.includes(factory.factoryKey!)) {
 			result.push({ ...factory });
 			seenIds.add(factory.id);
 		}

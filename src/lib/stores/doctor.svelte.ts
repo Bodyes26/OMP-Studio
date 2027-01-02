@@ -1,7 +1,7 @@
 import { invoke } from '#lib/backend/ipc.ts';
 import { getLocale } from '#lib/paraglide/runtime.js';
 
-export type DoctorCategory = 'omp' | 'shell_git' | 'pty' | 'sqlite' | 'providers';
+export type DoctorCategory = 'omp' | 'shell_git' | 'pty' | 'sqlite' | 'providers' | 'permissions';
 export type DoctorStatus = 'ok' | 'warn' | 'error';
 
 export interface DoctorItem {
@@ -17,6 +17,8 @@ export interface SystemInfo {
 	os: string;
 	arch: string;
 	osVersion: string;
+	/** Versione del sistema come la conosce chi lo usa: assente fuori da macOS. */
+	productVersion?: string | null;
 	studioVersion: string;
 	timestamp: string;
 }
@@ -29,6 +31,14 @@ export interface DoctorReport {
 	markdownReport: string;
 }
 
+/** Stato di un permesso di macOS, letto dal sistema. */
+export type PermissionState = 'granted' | 'denied' | 'ask' | 'unknown';
+
+export interface PermissionItem {
+	id: string;
+	state: PermissionState;
+}
+
 class DoctorStore {
 	report = $state<DoctorReport | null>(null);
 	/** Lingua in cui il backend ha scritto il referto. */
@@ -38,29 +48,25 @@ class DoctorStore {
 	copiedToast = $state(false);
 	/** Timer del riscontro «copiato»: uno solo, riarmato a ogni copia. */
 	private copiedTimer: ReturnType<typeof setTimeout> | null = null;
-	filter = $state<'all' | 'issues'>('all');
+	/** Permessi di macOS; vuoto sulle altre piattaforme. */
+	permissions = $state.raw<PermissionItem[]>([]);
+	permissionsLoaded = $state(false);
+	/**
+	 * Permessi chiesti adesso: macOS li applica dopo il riavvio di Studio.
+	 * Sta qui e non nel referto perche' il referto non sa cosa hai appena premuto.
+	 */
+	restartNeeded = $state<string[]>([]);
 
 	get issuesCount(): number {
-		if (!this.report) return 0;
-		return this.report.items.filter((i) => i.status === 'warn' || i.status === 'error').length;
+		return this.report?.items.filter((item) => item.status !== 'ok').length ?? 0;
 	}
 
 	get errorsCount(): number {
-		if (!this.report) return 0;
-		return this.report.items.filter((i) => i.status === 'error').length;
+		return this.report?.items.filter((item) => item.status === 'error').length ?? 0;
 	}
 
 	get warningsCount(): number {
-		if (!this.report) return 0;
-		return this.report.items.filter((i) => i.status === 'warn').length;
-	}
-
-	get filteredItems(): DoctorItem[] {
-		if (!this.report) return [];
-		if (this.filter === 'issues') {
-			return this.report.items.filter((i) => i.status === 'warn' || i.status === 'error');
-		}
-		return this.report.items;
+		return this.report?.items.filter((item) => item.status === 'warn').length ?? 0;
 	}
 
 	async runDoctor(projectPath?: string): Promise<DoctorReport | null> {
@@ -81,6 +87,25 @@ class DoctorStore {
 			this.loading = false;
 		}
 	}
+
+	async loadPermissions(): Promise<void> {
+		try {
+			const items = await invoke<PermissionItem[]>('macos_permissions');
+			this.permissions = items;
+			this.permissionsLoaded = true;
+		} catch (err) {
+			console.warn('Permessi di macOS non leggibili:', err);
+		}
+	}
+
+	/** Apre il pannello di Sistema del permesso e ricorda che va riavviato. */
+	async openPermissionPane(id: string): Promise<void> {
+		await invoke('open_permission_pane', { id });
+		if (!this.restartNeeded.includes(id)) this.restartNeeded = [...this.restartNeeded, id];
+	}
+
+	/** Chi ha detto «Non mi serve»: resta com'è fino al prossimo avvio. */
+	skipped = $state<string[]>([]);
 
 	async copyReport(): Promise<boolean> {
 		if (!this.report) return false;

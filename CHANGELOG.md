@@ -21,6 +21,15 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 - **Coda: Leggi i task senza aprire l’editor** — Nell’elenco sotto il composer e in bacheca, «Leggi» espande il testo completo. Puoi copiarlo, confrontare più task aperti e modificarli dalla matita. In bacheca modello e direttive vanno a capo senza tagli (CMP-093).
 - **Agenti: Logo del provider** — Accanto al modello di ogni subagente c'è il logo del provider, come nel selettore dei modelli (VSUB-023).
+- **Impostazioni: Una finestra nuova, ventuno pagine** — Le Impostazioni sono divise in sei gruppi: Modelli e account, Interfaccia, Chat e task, Progetti, Connessioni, Attività e diagnosi. Cerchi con ⌘/Ctrl+K, torni indietro con la freccia e in fondo a ogni pagina trovi «Vedi anche». Ruoli, Provider e Modelli gratuiti sono in cima, dove servono; le vecchie sezioni Companion, Accessibilità e Uso di Studio vivono dentro Generale, Aspetto e Statistiche (IMP-001, IMP-012, IMP-013). <!-- mostra: settings/general -->
+- **Impostazioni: Ruoli e provider si salvano subito** — Ogni scelta di modello, riserva o provider vale all'istante, con «Annulla» e il valore di prima se il salvataggio non riesce. Non c'è più «Salva modifiche» (IMP-014). <!-- mostra: settings/roles -->
+- **Impostazioni: Collegare un provider senza terminale** — L'accesso e la chiave API si fanno in un campo di Studio, con il terminale solo come ripiego. La chiave resta fuori da log e argomenti dei processi (IMP-015, SAL-003, SAL-004, SET-040). <!-- mostra: settings/providers -->
+- **Impostazioni: Nascondere un modello dai selettori** — In Provider togli un modello dagli elenchi di Studio senza toccare la configurazione di omp: resta assegnato dove era in uso e compare ancora da terminale (IMP-016). <!-- mostra: settings/providers -->
+- **Impostazioni: Modelli gratuiti in ordine tuo** — Trascini i modelli del pool e delle riserve; al posto di «Fissa» c'è un ordine manuale, con «Torna all'ordine di Studio». Puoi escludere anche un intero provider dai gratuiti (IMP-017, FREE-031, FREE-032). <!-- mostra: settings/models/free -->
+- **Impostazioni: Il modello della chat si sceglie senza aprire le Impostazioni** — `/model`, la quota finita e Ctrl+Alt+M aprono il selettore da solo: un modello è una voce anche se arriva da più account, filtrabile per costo, visione e ragionamento (IMP-018). <!-- mostra: settings/roles -->
+- **Impostazioni: Dispositivi in mappa, con guida al server** — Computer, telefoni e server in una mappa sola; aggiunta guidata con codice, QR e file del server già pronti. Accesso agenti e Aggiornamenti vivono nella stessa finestra (IMP-003, IMP-004, IMP-009).
+- **Impostazioni: Editor e terminale con i caratteri della macchina** — Scegli tra i caratteri a larghezza fissa installati e vedi l'anteprima mentre cambi misura, tabulazione o minimappa (IMP-013).
+- **Impostazioni: Studio Doctor mostra i permessi** — Su macOS dice cosa concedere e apre il pannello di Sistema; il rapporto si copia o si porta a un agente con un clic (IMP-013).
 
 ### Changed
 

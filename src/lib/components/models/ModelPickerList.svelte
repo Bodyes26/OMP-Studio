@@ -19,6 +19,7 @@
 		formatContextTokens,
 		filterAndGroupModels
 	} from './modelPicker';
+	import { isFreeModel, priceLabel, selectableModels, type ModelFilters } from './picker/pickerModels.ts';
 	import { recentModelsStore, resolveRecentModels } from './recentModels.svelte';
 
 	/**
@@ -33,6 +34,9 @@
 		placeholder = m.models_picker_search_placeholder(),
 		autoFocus = true,
 		loading = false,
+		hidden = [],
+		exhausted,
+		filters = false,
 		onSelect,
 		onClose
 	} = $props<{
@@ -42,6 +46,12 @@
 		autoFocus?: boolean;
 		/** L'elenco e' stato chiesto e non e' ancora arrivato (TM-6). */
 		loading?: boolean;
+		/** Modelli nascosti dalle Impostazioni: restano solo se in uso. */
+		hidden?: readonly string[];
+		/** Provider con la quota finita. */
+		exhausted?: ReadonlySet<string>;
+		/** Filtri e prezzi: nei selettori grandi, non in quelli della barra. */
+		filters?: boolean;
 		onSelect?: (selector: string, model: T) => void;
 		onClose?: () => void;
 	}>();
@@ -96,6 +106,26 @@
 
 	const q = $derived(searchQuery.trim());
 
+	let filter = $state<ModelFilters>({ free: false, vision: false, reasoning: false });
+	const FILTERS: { id: keyof ModelFilters; label: () => string }[] = [
+		{ id: 'free', label: () => m.catalog_tab_filter_free() },
+		{ id: 'vision', label: () => m.catalog_tab_filter_vision() },
+		{ id: 'reasoning', label: () => m.catalog_tab_filter_reasoning() }
+	];
+	const items = $derived.by(() => {
+		const usable = selectableModels<T>(catalog, hidden, value);
+		if (!filter.free && !filter.vision && !filter.reasoning) return usable;
+		return usable.filter((model) =>
+			(!filter.free || isFreeModel(model)) &&
+			(!filter.vision || modelSupportsVision(model)) &&
+			(!filter.reasoning || modelSupportsReasoning(model)));
+	});
+
+	function toggleFilter(id: keyof ModelFilters) {
+		filter[id] = !filter[id];
+		queryChanged();
+	}
+
 	function toSections(recent: T[], groups: Array<[string, T[]]>): Section[] {
 		const providers = groups.map(([provider, models]) => ({ key: provider, label: provider, provider, models }));
 		return recent.length === 0
@@ -103,19 +133,19 @@
 			: [{ key: RECENT, label: m.chat_v2_composer_model_recent(), provider: null, models: recent }, ...providers];
 	}
 
-	const recentModels = $derived(resolveRecentModels<T>(catalog, recentSelectors));
-	const sections = $derived(toSections(recentModels, filterAndGroupModels<T>(catalog, '').groupedModels));
+	const recentModels = $derived(resolveRecentModels<T>(items, recentSelectors));
+	const sections = $derived(toSections(recentModels, filterAndGroupModels<T>(items, '').groupedModels));
 
 	// Un modello recente che corrisponde compare solo fra i Recenti, non anche sotto il suo provider.
 	const matches = $derived.by(() => {
 		if (!q) return [];
 		const recent = filterAndGroupModels<T>(recentModels, q).visibleModels;
 		const ordered = recentModels.filter((model) => recent.includes(model));
-		const others = catalog.filter((model: T) => !ordered.some((seen) => isSameModel(seen, model)));
+		const others = items.filter((model: T) => !ordered.some((seen) => isSameModel(seen, model)));
 		return toSections(ordered, filterAndGroupModels<T>(others, q).groupedModels);
 	});
 
-	const currentModel = $derived((catalog as T[]).find(isSelected));
+	const currentModel = $derived(items.find(isSelected));
 	const currentProvider = $derived(currentModel ? getEffectiveProvider(currentModel) : null);
 	const activeTab = $derived(
 		(sections.find((section) => section.key === chosenTab) ??
@@ -308,6 +338,20 @@
 		{/if}
 	</div>
 
+	{#if filters}
+		<div class="filter-row" role="group" aria-label={m.stg_picker_filters()}>
+			{#each FILTERS as item (item.id)}
+				<button
+					type="button"
+					class="ui-chip"
+					aria-pressed={filter[item.id]}
+					onmousedown={(e) => e.preventDefault()}
+					onclick={() => toggleFilter(item.id)}
+				>{item.label()}</button>
+			{/each}
+		</div>
+	{/if}
+
 	<div class="picker-body">
 		{#if sections.length > 0}
 			<!-- Il fuoco resta nella ricerca: cambiare provider con il mouse non interrompe la scrittura. -->
@@ -372,6 +416,9 @@
 										<ProviderLogo provider={entry.section.provider} size={13} />
 										<span class="section-name" use:matchBands={looseHits(q, entry.section.label)}>{entry.section.label}</span>
 									{/if}
+									{#if entry.section.provider && exhausted?.has(entry.section.provider)}
+										<span class="quota-done">{m.stg_picker_quota_done()}</span>
+									{/if}
 									<span class="section-count">{entry.section.models.length}</span>
 								</div>
 							{:else}
@@ -424,6 +471,14 @@
 			{/if}
 		</span>
 
+		{#if filters}
+			{@const price = priceLabel(model, m.catalog_tab_cost_free())}
+			{#if price}
+				<Tooltip text={m.stg_picker_price()} placement="top">
+					<span class="option-context">{price}</span>
+				</Tooltip>
+			{/if}
+		{/if}
 		{#if model.isCustom}
 			<span class="custom-chip">{m.model_picker_list_custom_badge()}</span>
 		{/if}
@@ -477,6 +532,9 @@
 		min-width: 0;
 		color: var(--ink);
 	}
+
+	.filter-row { display: flex; flex-shrink: 0; gap: 6px; padding: 7px 10px; border-bottom: 1px solid var(--line); }
+	.quota-done { color: var(--warn); font-size: var(--text-caption); }
 
 	.search-box {
 		flex-shrink: 0;

@@ -1,0 +1,104 @@
+/*
+ * Aspetto dei controlli del composer, unico per la barra vera e per
+ * l'anteprima in Impostazioni > Comandi. La classe `composer-faces` sul
+ * contenitore da' la stessa specificita' che avrebbero gli stili del componente.
+ */
+.composer-faces .toolbar-attach-icon {
+	display: inline-flex;
+	align-items: center;
+	--icon-size: 15px;
+}
+
+.composer-faces .chevron-indicator {
+	display: inline-flex;
+	align-items: center;
+	--icon-size: 12px;
+	color: var(--ink-faint);
+	transition: transform var(--dur-fast) var(--ease-out);
+}
+
+/* Piano e «A margine»: testo e icona. Accesi si riconoscono dalla sottolineatura,
+   a peso invariato perche' la larghezza non cambi. */
+.composer-faces .plan-pill,
+.composer-faces .btw-pill {
+	height: 28px;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	flex: none;
+	padding: 0 6px;
+	border: 0;
+	border-radius: var(--radius-sm);
+	color: var(--ink-muted);
+	background: transparent;
+	font-family: var(--font-ui);
+	font-size: var(--text-sm);
+	font-weight: 500;
+	white-space: nowrap;
+	cursor: pointer;
+	--icon-size: 14px;
+}
+
+.composer-faces .plan-pill:hover:not(:disabled),
+.composer-faces .btw-pill:hover:not(:disabled) {
+	background: var(--bg-hover);
+	color: var(--ink);
+}
+
+.composer-faces .plan-pill.on,
+.composer-faces .btw-pill.on {
+	color: var(--ink);
+	box-shadow: inset 0 -2px var(--brand-ink);
+}
+
+.composer-faces .plan-pill.on svg,
+.composer-faces .btw-pill.on svg {
+	color: var(--brand-ink);
+}
+
+.composer-faces .plan-pill:disabled,
+.composer-faces .btw-pill:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+.composer-faces .active-role-dot {
+	width: 7px;
+	height: 7px;
+	border-radius: var(--radius-full);
+	background: var(--brand-ink);
+}
+
+/* Ruolo e modello cambiano solo per scelta esplicita: basta un minimo che
+   tenga ferma la barra fra i ruoli brevi e un massimo con ellissi (il nome
+   intero e' nel tooltip). Il thinking invece cambia a ogni passo dello
+   slider, quindi ha uno slot fisso. */
+.composer-faces .role-name {
+	display: inline-block;
+	flex: none;
+	min-inline-size: 7ch;
+	max-inline-size: 12ch;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.composer-faces .model-name-label {
+	display: inline-block;
+	flex: none;
+	max-inline-size: 160px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.composer-faces .thinking-label {
+	display: inline-block;
+	flex: none;
+	inline-size: 7ch;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: var(--text-caption);
+	text-align: left;
+}

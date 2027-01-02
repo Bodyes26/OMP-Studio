@@ -27,7 +27,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[serde(rename_all = "camelCase")]
 pub struct DoctorItemDto {
     pub id: String,
-    pub category: String, // "omp", "shell_git", "pty", "sqlite", "providers"
+    pub category: String, // "omp", "shell_git", "pty", "sqlite", "providers", "permissions"
     pub name: String,
     pub status: String, // "ok", "warn", "error"
     pub value: String,
@@ -40,6 +40,8 @@ pub struct SystemInfoDto {
     pub os: String,
     pub arch: String,
     pub os_version: String,
+    /// Versione del sistema come la conosce chi lo usa (`27.3` su macOS).
+    pub product_version: Option<String>,
     pub studio_version: String,
     pub timestamp: String,
 }
@@ -109,6 +111,59 @@ fn get_os_version() -> String {
         }
         std::env::consts::OS.to_string()
     }
+}
+
+/// `sw_vers -productVersion`: `uname` direbbe la versione di Darwin.
+fn get_product_version() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let output = Command::new("/usr/bin/sw_vers")
+            .arg("-productVersion")
+            .output()
+            .ok()?;
+        let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        (!version.is_empty()).then_some(version)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// Permessi di macOS nel referto: un consigliato mancante e' un avviso.
+fn permission_items() -> Vec<DoctorItemDto> {
+    use crate::mac_permissions::PermissionState;
+    crate::mac_permissions::read_permissions()
+        .into_iter()
+        .map(|permission| {
+            let name = match permission.id {
+                "screen" => crate::tr!("Registrazione schermo", "Screen Recording"),
+                "disk" => crate::tr!("Accesso completo al disco", "Full Disk Access"),
+                "accessibility" => crate::tr!("Accessibilità", "Accessibility"),
+                "microphone" => crate::tr!("Microfono", "Microphone"),
+                "notifications" => crate::tr!("Notifiche", "Notifications"),
+                _ => crate::tr!("Rete locale", "Local network"),
+            };
+            let value = match permission.state {
+                PermissionState::Granted => crate::tr!("Attivo", "On"),
+                PermissionState::Denied => crate::tr!("Non attivo", "Off"),
+                PermissionState::Ask => crate::tr!("Non ancora chiesto", "Not asked yet"),
+                PermissionState::Unknown => {
+                    crate::tr!("macOS non lo comunica", "macOS does not say")
+                }
+            };
+            let missing = permission.state == PermissionState::Denied
+                && matches!(permission.id, "screen" | "disk");
+            DoctorItemDto {
+                id: format!("permission_{}", permission.id),
+                category: "permissions".to_string(),
+                name: name.to_string(),
+                status: if missing { "warn" } else { "ok" }.to_string(),
+                value: value.to_string(),
+                recommendation: None,
+            }
+        })
+        .collect()
 }
 
 /// Controlli eseguibile `omp` (PATH, percorso assoluto, versione, RPC).
@@ -980,8 +1035,8 @@ async fn check_provider_items() -> Vec<DoctorItemDto> {
             .to_string(),
             recommendation: Some(
                 crate::tr!(
-                    "Configura almeno un provider (es. Anthropic, OpenAI, Google) nelle Impostazioni > Modelli",
-                    "Configure at least one provider (e.g. Anthropic, OpenAI, Google) in Settings > Models"
+                    "Configura almeno un provider (es. Anthropic, OpenAI, Google) nelle Impostazioni > Provider",
+                    "Configure at least one provider (e.g. Anthropic, OpenAI, Google) in Settings > Providers"
                 )
                 .to_string(),
             ),
@@ -1035,10 +1090,10 @@ async fn check_provider_items() -> Vec<DoctorItemDto> {
                     .to_string(),
                     Some(crate::tr!(
                         format!(
-                            "Indica la baseUrl del provider {provider_id} in models.yml (Impostazioni > Modelli)"
+                            "Indica la baseUrl del provider {provider_id} in models.yml (Impostazioni > Provider)"
                         ),
                         format!(
-                            "Set the baseUrl of provider {provider_id} in models.yml (Settings > Models)"
+                            "Set the baseUrl of provider {provider_id} in models.yml (Settings > Providers)"
                         )
                     )),
                 ),
@@ -1096,11 +1151,11 @@ async fn check_provider_items() -> Vec<DoctorItemDto> {
                 ),
                 recommendation: Some(crate::tr!(
                     format!(
-                        "Riconnetti o riabilita il provider {} nelle Impostazioni > Modelli",
+                        "Riconnetti o riabilita il provider {} nelle Impostazioni > Provider",
                         provider_id
                     ),
                     format!(
-                        "Reconnect or re-enable provider {} in Settings > Models",
+                        "Reconnect or re-enable provider {} in Settings > Providers",
                         provider_id
                     )
                 )),
@@ -1205,8 +1260,9 @@ pub async fn run_studio_doctor(project_path: Option<String>) -> Result<DoctorRep
 
     // I controlli locali lanciano processi (omp, git, bash) e aprono database:
     // fuori dal runtime async, per non bloccare gli altri comandi di Studio.
-    let (os_version, mut items) = tokio::task::spawn_blocking(move || {
+    let (os_version, product_version, mut items) = tokio::task::spawn_blocking(move || {
         let os_version = get_os_version();
+        let product_version = get_product_version();
         let mut items = Vec::new();
 
         items.extend(check_omp_items());
@@ -1217,7 +1273,9 @@ pub async fn run_studio_doctor(project_path: Option<String>) -> Result<DoctorRep
 
         items.extend(check_sqlite_items());
 
-        (os_version, items)
+        items.extend(permission_items());
+
+        (os_version, product_version, items)
     })
     .await
     .map_err(|e| {
@@ -1231,6 +1289,7 @@ pub async fn run_studio_doctor(project_path: Option<String>) -> Result<DoctorRep
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
         os_version,
+        product_version,
         studio_version: env!("CARGO_PKG_VERSION").to_string(),
         timestamp: crate::lab::util::now_iso8601(),
     };
@@ -1260,7 +1319,8 @@ pub async fn run_studio_doctor(project_path: Option<String>) -> Result<DoctorRep
         markdown_report: String::new(),
     };
 
-    report.markdown_report = generate_markdown_report(&report);
+    // Il referto si condivide: si ripulisce per intero, non solo i percorsi noti.
+    report.markdown_report = anonymize_text(&generate_markdown_report(&report));
 
     Ok(report)
 }
@@ -1366,6 +1426,7 @@ mod tests {
                 os: "windows".to_string(),
                 arch: "x86_64".to_string(),
                 os_version: "Windows 11".to_string(),
+                product_version: None,
                 studio_version: "0.2.0".to_string(),
                 timestamp: "2026-09-30T10:00:00.000Z".to_string(),
             },

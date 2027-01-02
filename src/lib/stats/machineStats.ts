@@ -153,6 +153,7 @@ export function mergeSummaries(machines: readonly MachineStats[]): StatsSummary 
 		.sort((a, b) => b.requests - a.requests || b.cost - a.cost);
 
 	return {
+		providers: list.flatMap((summary) => summary.providers ?? []),
 		from: Math.min(...list.map((summary) => summary.from)),
 		to: Math.max(...list.map((summary) => summary.to)),
 		totals: combineTotals(list.map((summary) => summary.totals)),

@@ -3,7 +3,7 @@ import { m } from '#lib/paraglide/messages.js';
 
 /**
  * Rappresentazione unificata di un modello usata da tutti i selettori
- * (TaskEditor, RolesTab, CycleDrawer, Composer).
+ * (TaskEditor, RolesTab, Composer).
  * Compatibile strutturalmente sia con ModelDto sia con ModelInfo.
  */
 export interface SharedModelItem {

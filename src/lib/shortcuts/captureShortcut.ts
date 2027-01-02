@@ -157,6 +157,11 @@ export function sanitizeCaptureShortcut(value: unknown, fallback = DEFAULT_CAPTU
 
 /** Etichetta leggibile della scorciatoia, con i simboli di macOS su Mac. */
 export function formatCaptureShortcut(accelerator: string, isMac: boolean): string {
+	return captureShortcutParts(accelerator, isMac).join(isMac ? '' : '+');
+}
+
+/** Un'etichetta per tasto, per disegnare la combinazione. */
+export function captureShortcutParts(accelerator: string, isMac: boolean): string[] {
 	const parsed = parseCaptureAccelerator(accelerator) ?? accelerator;
 	const parts = parsed.split('+');
 	const modifiers = parts.slice(0, -1);
@@ -169,7 +174,7 @@ export function formatCaptureShortcut(accelerator: string, isMac: boolean): stri
 			alt: '⌥',
 			shift: '⇧'
 		};
-		return `${modifiers.map((modifier) => symbols[modifier] ?? modifier).join('')}${displayKey(key)}`;
+		return [...modifiers.map((modifier) => symbols[modifier] ?? modifier), displayKey(key)];
 	}
 	const labels: Record<string, string> = {
 		CommandOrControl: 'Ctrl',
@@ -178,7 +183,7 @@ export function formatCaptureShortcut(accelerator: string, isMac: boolean): stri
 		alt: 'Alt',
 		shift: 'Shift'
 	};
-	return [...modifiers.map((modifier) => labels[modifier] ?? modifier), displayKey(key)].join('+');
+	return [...modifiers.map((modifier) => labels[modifier] ?? modifier), displayKey(key)];
 }
 
 function displayKey(key: string): string {

@@ -35,3 +35,5 @@ Limite noto: l'ordine di tabulazione resta quello del DOM (barra laterale, edito
 | 2026-11-08 | COL-005 | Frecce invertite quando la colonna sta dall'altro lato del divisore | superata | `test/panel-geometry.test.ts`, `npm test` |
 | 2026-11-08 | COL-001, COL-004, COL-006 | Resa reale in Chromium dell'output di `panelPlacement` per le 12 disposizioni: nessuna sovrapposizione, divisori adiacenti, editor sempre largo 120 px (orizzontale) e alto 50 px (verticale) | superata | banco di prova usa e getta nel browser; l'app in Vite non si apre per l'errore `rune_outside_svelte` in `src/lib/externalOpen.ts`, estraneo a questa modifica |
 | 2026-11-09 | COL-002, COL-003, COL-007, COL-008 | Percorso reale nell'app desktop: Impostazioni → Aspetto, cambio progetto, icona e animazione della barra a destra, vista Automazioni | superata | Utente, 2026-11-09: «ho provato tutto funziona». |
+
+**Cambiamento del 2027-01-02:** l'ordine delle colonne si cambia anche trascinando le tessere e con le frecce da tastiera nella pagina Aspetto, con un avviso che permette «Annulla»; il predefinito resta `files, agent, editor` (COL-002).

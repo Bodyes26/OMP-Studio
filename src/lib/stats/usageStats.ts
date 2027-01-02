@@ -37,6 +37,15 @@ export interface StatsHour {
 	cost: number;
 }
 
+/** Un'ora di un provider, presente solo se ha lavorato. */
+export interface StatsProviderHour {
+	start: number;
+	provider: string;
+	requests: number;
+	tokens: number;
+	cost: number;
+}
+
 export interface StatsModel extends StatsTotals {
 	model: string;
 	provider: string;
@@ -56,51 +65,17 @@ export interface StatsSummary {
 	to: number;
 	totals: StatsTotals;
 	hours: StatsHour[];
+	/** Assente da una macchina con una versione precedente. */
+	providers?: StatsProviderHour[];
 	models: StatsModel[];
 	folders: StatsFolder[];
 	agents: StatsAgent[];
 }
 
-export type StatsRange = '24h' | '7d' | '30d';
-export type StatsMetric = 'requests' | 'tokens' | 'cost';
+export type StatsRange = '24h' | '7d' | '30d' | '90d' | '1y';
 
-export const RANGE_HOURS: Record<StatsRange, number> = { '24h': 24, '7d': 24 * 7, '30d': 24 * 30 };
-
-export type StatsBucket = StatsHour;
-
-function localDayStart(ms: number): number {
-	const d = new Date(ms);
-	d.setHours(0, 0, 0, 0);
-	return d.getTime();
-}
-
-/**
- * Barre del grafico: ore per le 24 ore, giorni locali per 7 e 30 giorni.
- * Il giorno si calcola nel fuso dell'utente (non UTC) perche' «ieri» deve
- * essere il suo ieri; anche i giorni senza attivita' hanno la loro barra.
- */
-export function bucketize(hours: StatsHour[], range: StatsRange): StatsBucket[] {
-	if (range === '24h') return hours.map((h) => ({ ...h }));
-	if (hours.length === 0) return [];
-	const byDay = new Map<number, StatsBucket>();
-	const first = localDayStart(hours[0].start);
-	const last = localDayStart(hours[hours.length - 1].start);
-	for (let day = first; day <= last; ) {
-		byDay.set(day, { start: day, requests: 0, failed: 0, tokens: 0, cost: 0 });
-		const next = new Date(day);
-		next.setDate(next.getDate() + 1);
-		day = next.getTime();
-	}
-	for (const h of hours) {
-		const bucket = byDay.get(localDayStart(h.start));
-		if (!bucket) continue;
-		bucket.requests += h.requests;
-		bucket.failed += h.failed;
-		bucket.tokens += h.tokens;
-		bucket.cost += h.cost;
-	}
-	return [...byDay.values()];
-}
+export const RANGE_DAYS: Record<StatsRange, number> = { '24h': 1, '7d': 7, '30d': 30, '90d': 90, '1y': 365 };
+export const RANGE_HOURS: Record<StatsRange, number> = { '24h': 24, '7d': 24 * 7, '30d': 24 * 30, '90d': 24 * 90, '1y': 24 * 366 };
 
 export function share(part: number, total: number): number {
 	return total > 0 ? part / total : 0;
@@ -144,12 +119,4 @@ export function createFormatters(locale: string): StatsFormatters {
 		day: (ms: number) => day.format(ms),
 		dayHour: (ms: number) => dayHour.format(ms)
 	};
-}
-
-export function metricValue(bucket: StatsBucket, metric: StatsMetric): number {
-	return metric === 'requests' ? bucket.requests : metric === 'tokens' ? bucket.tokens : bucket.cost;
-}
-
-export function formatMetric(f: StatsFormatters, metric: StatsMetric, value: number): string {
-	return metric === 'requests' ? f.count(value) : metric === 'tokens' ? f.tokens(value) : f.cost(value);
 }

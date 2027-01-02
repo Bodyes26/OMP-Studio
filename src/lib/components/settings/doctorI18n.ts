@@ -33,6 +33,18 @@ export function getDoctorCheckName(item: DoctorItem): string {
 			return m.doctor_check_sqlite_agent_db();
 		case 'provider_none':
 			return m.doctor_check_provider_none();
+		case 'permission_screen':
+			return m.stg_dr_pm_screen();
+		case 'permission_disk':
+			return m.stg_dr_pm_disk();
+		case 'permission_accessibility':
+			return m.stg_dr_pm_ax();
+		case 'permission_microphone':
+			return m.stg_dr_pm_mic();
+		case 'permission_notifications':
+			return m.stg_dr_pm_notif();
+		case 'permission_network':
+			return m.stg_dr_pm_net();
 		default:
 			return item.name;
 	}

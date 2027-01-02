@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { m } from '#lib/paraglide/messages.js';
 	import type { ModelDto } from '#lib/stores/modelSettings.svelte.ts';
 import { splitModelSelector, resolveCatalogModel } from '#lib/stores/modelSettingsHelpers.ts';
@@ -117,6 +118,7 @@ import ProviderLogo from './ProviderLogo.svelte';
 			{/if}
 			<ModelPickerList
 				{catalog}
+				hidden={settingsStore.hiddenModels}
 				value={cleanSelector || value || ''}
 				placeholder={m.models_picker_search_placeholder()}
 				onSelect={handleSelect}

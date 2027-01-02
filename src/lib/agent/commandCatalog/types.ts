@@ -9,8 +9,12 @@
 /** Da dove viene il comando. `control` = controllo del composer che non e' uno slash. */
 export type CommandOrigin = 'omp' | 'studio' | 'control';
 
-/** Aree del composer in cui un comando puo' essere fissato. */
-export type ComposerZone = 'toolbar' | 'statusLine';
+/**
+ * Aree del composer in cui un comando puo' essere fissato. `right` (vicino a
+ * Invio) e `machine` (accanto al selettore macchina) non stanno nel manifesto:
+ * si ricavano dalle posizioni dichiarate, vedi `placementsFor`.
+ */
+export type ComposerZone = 'toolbar' | 'right' | 'statusLine' | 'machine';
 
 /**
  * Forma di resa dentro una zona:

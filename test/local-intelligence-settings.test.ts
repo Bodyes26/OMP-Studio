@@ -145,7 +145,7 @@ describe('Impostazioni intelligenza locale (LOC-001)', () => {
 		installFake(makeFake({ available: false }));
 		current = mountComponent();
 		assert.equal(radioButtons(current.target).length, 0);
-		assert.equal(current.target.textContent.includes(m.settings_local_intelligence_title()), false);
+		assert.equal(current.target.textContent.includes(m.stg_assistant_apple()), false);
 	});
 
 	it('legge la disponibilità all\'apertura e mostra il selettore quando arriva', () => {
@@ -156,7 +156,7 @@ describe('Impostazioni intelligenza locale (LOC-001)', () => {
 		fake.setAvailable(true);
 		flushSync();
 		assert.equal(radioButtons(current.target).length, 3);
-		assert.match(current.target.textContent, new RegExp(m.settings_local_intelligence_title()));
+		assert.match(current.target.textContent, new RegExp(m.stg_assistant_apple()));
 	});
 
 	it('espone i tre modi, quello attivo selezionato e la descrizione della scelta', () => {
@@ -165,34 +165,30 @@ describe('Impostazioni intelligenza locale (LOC-001)', () => {
 		const radios = radioButtons(current.target);
 		assert.deepEqual(
 			radios.map((button) => button.textContent.trim()),
-			[
-				m.settings_local_intelligence_mode_auto(),
-				m.settings_local_intelligence_mode_omp(),
-				m.settings_local_intelligence_mode_local()
-			]
+			[m.stg_assistant_apple_omp(), m.stg_assistant_apple_auto(), m.stg_assistant_apple_local()]
 		);
 		assert.deepEqual(
 			radios.map((button) => button.getAttribute('aria-checked')),
-			['false', 'true', 'false']
+			['true', 'false', 'false']
 		);
-		assert.ok(current.target.textContent.includes(m.settings_local_intelligence_mode_omp_desc()));
-		assert.ok(current.target.textContent.includes(m.settings_local_intelligence_desc()));
+		assert.ok(current.target.textContent.includes(m.stg_assistant_apple_omp_detail()));
+		assert.ok(current.target.textContent.includes(m.stg_assistant_apple_scope()));
 	});
 
 	it('salva il modo scelto e aggiorna selezione e descrizione', async () => {
 		const fake = makeFake({ mode: 'omp' });
 		installFake(fake);
 		current = mountComponent();
-		radioButtons(current.target)[0].dispatchEvent(makeEvent('click', { bubbles: true }));
+		radioButtons(current.target)[1].dispatchEvent(makeEvent('click', { bubbles: true }));
 		flushSync();
 		await fake.whenSaved();
 		flushSync();
 		assert.deepEqual(fake.counts.setMode, ['auto']);
 		assert.deepEqual(
 			radioButtons(current.target).map((button) => button.getAttribute('aria-checked')),
-			['true', 'false', 'false']
+			['false', 'true', 'false']
 		);
-		assert.ok(current.target.textContent.includes(m.settings_local_intelligence_mode_auto_desc()));
+		assert.ok(current.target.textContent.includes(m.stg_assistant_apple_auto_detail()));
 	});
 
 	it('segnala l\'errore di salvataggio e conserva il modo precedente', async () => {
@@ -210,7 +206,25 @@ describe('Impostazioni intelligenza locale (LOC-001)', () => {
 		assert.equal(alert.textContent.trim(), m.settings_local_intelligence_save_error());
 		assert.deepEqual(
 			radioButtons(current.target).map((button) => button.getAttribute('aria-checked')),
-			['false', 'true', 'false']
+			['true', 'false', 'false']
 		);
+	});
+
+	it('con una scelta salvata senza modello del Mac lascia tornare a Solo omp', async () => {
+		const fake = makeFake({ available: false, mode: 'local' });
+		installFake(fake);
+		current = mountComponent();
+		// La risposta di sistema arriva dopo un giro di microtask.
+		await new Promise((resolve) => setImmediate(resolve));
+		flushSync();
+		assert.ok(current.target.textContent.includes(m.stg_assistant_apple_unavailable()));
+		assert.deepEqual(
+			radioButtons(current.target).map((button) => Boolean(button.disabled)),
+			[false, true, true]
+		);
+		radioButtons(current.target)[0].dispatchEvent(makeEvent('click', { bubbles: true }));
+		flushSync();
+		await fake.whenSaved();
+		assert.deepEqual(fake.counts.setMode, ['omp']);
 	});
 });

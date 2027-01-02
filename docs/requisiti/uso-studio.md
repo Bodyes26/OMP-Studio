@@ -43,3 +43,5 @@ Questo registro riguarda le funzioni di Studio. I consumi dei modelli (token, co
 | 2026-12-25 | USO-006…009 | Vista reale in Chromium con IPC di prova, a 1000 e 640 px: un gesto fa salire il conteggio, a raccolta spenta resta fermo, computer spento dichiarato, filtro «Mai usate» e testo copiato corretti. |
 | 2026-12-27 | USO-001, 004 | Studio installato, prova con l'utente: apertura dall'albero e poi dal badge in una risposta dell'agente. Entrambi i file visibili nell'editor. Prima nessun `file_open`; dopo, lettura in sola lettura dei totali di `usage_daily` per `feature`, `source`, `detail`: `main/tree` 1 e `main/chat_agent` 1. Superati il conteggio del gesto e la distinzione delle due origini. |
 | — | USO-001, 003 | Restano da provare nell'app Companion, telefono e anteprime. |
+
+**Cambiamento del 2027-01-02 (Impostazioni):** la pagina Uso di Studio e' stata assorbita da Statistiche; raccolta, elenco delle funzioni e cancellazione dei conteggi (`usage_clear`) sono li'.

@@ -10,7 +10,7 @@
 // - una voce fissata di fabbrica che il layout salvato non conosceva ancora
 //   (`known`) compare nella sua posizione di fabbrica: le novita' arrivano anche
 //   a chi ha personalizzato il composer, le rimozioni dell'utente restano;
-// - una posizione e' valida solo se il manifesto la dichiara in `supported`.
+// - una posizione e' valida solo se `placementsFor` la ricava da `supported`.
 
 import type {
 	CommandManifestEntry,
@@ -22,7 +22,7 @@ import type {
 
 export type Manifest = readonly CommandManifestEntry[];
 
-const ZONES: readonly ComposerZone[] = ['toolbar', 'statusLine'];
+export const ZONES: readonly ComposerZone[] = ['toolbar', 'right', 'statusLine', 'machine'];
 
 /**
  * Voci diventate fissate di fabbrica quando i layout senza `known` erano gia'
@@ -39,8 +39,22 @@ function byId(manifest: Manifest): Map<string, CommandManifestEntry> {
 	return new Map(manifest.map((entry) => [entry.id, entry]));
 }
 
+/**
+ * Posizioni consentite a una voce: quelle del manifesto, piu' «vicino a Invio»
+ * per tutto cio' che sta in barra (il contesto no: li' accende il bordo
+ * superiore) e la riga macchina per tutto cio' che non e' una sola lettura.
+ */
+export function placementsFor(entry: CommandManifestEntry): CommandPlacement[] {
+	const right =
+		entry.id === 'ctl.context'
+			? []
+			: entry.supported.filter((p) => p.zone === 'toolbar').map((p) => ({ zone: 'right' as const, form: p.form }));
+	const forms = entry.control === 'readout' ? [] : [...new Set(entry.supported.map((p) => p.form))];
+	return [...entry.supported, ...right, ...forms.map((form) => ({ zone: 'machine' as const, form }))];
+}
+
 export function isSupported(entry: CommandManifestEntry, placement: CommandPlacement): boolean {
-	return entry.supported.some((p) => p.zone === placement.zone && p.form === placement.form);
+	return placementsFor(entry).some((p) => p.zone === placement.zone && p.form === placement.form);
 }
 
 /** Riassegna `order` 0..n-1 dentro ogni zona, mantenendo la sequenza attuale. */
@@ -204,6 +218,20 @@ export function movePin(
 		version: 1,
 		pinned: renumber([...others, ...zoneItems.map((p, order) => ({ ...p, order }))])
 	};
+}
+
+/** Rilascio di un trascinamento prima di `beforeId`; senza, in fondo alla zona. */
+export function dropPin(
+	layout: ComposerLayout,
+	manifest: Manifest,
+	id: string,
+	placement: CommandPlacement,
+	beforeId: string | null
+): ComposerLayout {
+	if (beforeId === id) return layout;
+	const others = itemsInZone(layout, placement.zone).filter((p) => p.id !== id);
+	const at = others.findIndex((p) => p.id === beforeId);
+	return placePin(layout, manifest, id, placement, at < 0 ? others.length : at);
 }
 
 /** Fissa (se serve) e colloca `id` alla posizione `index` della zona: e' il rilascio di un trascinamento. */

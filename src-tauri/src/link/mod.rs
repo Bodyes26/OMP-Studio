@@ -13,6 +13,7 @@ mod relay;
 mod depot;
 mod direct;
 mod discovery;
+pub(crate) mod server_setup;
 pub(crate) mod streams;
 pub(crate) mod host;
 

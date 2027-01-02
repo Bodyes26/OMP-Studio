@@ -100,6 +100,12 @@ fn set_enabled(conn: &Connection, enabled: bool) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Toglie i conteggi raccolti; la scelta sulla raccolta resta.
+fn clear(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM usage_daily", [])?;
+    Ok(())
+}
+
 fn clip(text: &str) -> String {
     text.chars().take(MAX_TEXT_CHARS).collect()
 }
@@ -191,6 +197,12 @@ pub async fn usage_set_enabled(app: AppHandle, enabled: bool) -> Result<(), Stri
     blocking(app, move |conn| set_enabled(conn, enabled)).await
 }
 
+/// Cancella i conteggi di questo computer.
+#[command]
+pub async fn usage_clear(app: AppHandle) -> Result<(), String> {
+    blocking(app, |conn| clear(conn)).await
+}
+
 /// Gesto che nasce nel backend, dove l'interfaccia non lo vede (la scorciatoia
 /// globale della Companion). Non blocca e non fa mai fallire chi lo chiama.
 pub fn note(app: &AppHandle, feature: &'static str, source: &'static str) {
@@ -236,6 +248,17 @@ mod tests {
         let counts: Vec<_> = result.rows.iter().map(|row| (row.source.as_str(), row.count)).collect();
         assert_eq!(counts, [("main", 5), ("phone", 1)]);
         assert_eq!(result.first_day.as_deref(), Some("2026-12-24"));
+    }
+
+    #[test]
+    fn cancellare_toglie_i_conteggi_e_lascia_la_scelta() {
+        let mut conn = open(Path::new(":memory:")).unwrap();
+        record(&mut conn, day("2026-12-25"), &[entry("git_commit", "main", 1)]).unwrap();
+        set_enabled(&conn, false).unwrap();
+        clear(&conn).unwrap();
+        let after = report(&conn, "2026-01-01").unwrap();
+        assert!(after.rows.is_empty() && after.first_day.is_none());
+        assert!(!after.enabled);
     }
 
     #[test]

@@ -697,13 +697,9 @@
 			actionNotices = [payload, ...actionNotices.slice(0, 4)];
 		}));
 
+		// CPN-012: la finestra non fissata si chiude con un clic fuori.
 		const handleBlur = () => {
-			if (
-				!companionStore.isPinned &&
-				!usageOpen &&
-				!isFileDialogOpen &&
-				settingsStore.appearance.companionSpotlightDismiss === 'esc-and-blur'
-			) {
+			if (!companionStore.isPinned && !usageOpen && !isFileDialogOpen) {
 				void companionStore.hideCompanion();
 			}
 		};
@@ -739,7 +735,8 @@
 				usageOpen = false;
 				return;
 			}
-			void companionStore.hideCompanion();
+			// Fissata si nasconde solo con la scorciatoia (o togliendo la puntina).
+			if (!companionStore.isPinned) void companionStore.hideCompanion();
 		}
 	}
 

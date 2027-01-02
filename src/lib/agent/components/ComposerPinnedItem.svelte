@@ -59,8 +59,8 @@
 	<button
 		type="button"
 		class="pinned-btn"
-		class:in-toolbar={zone === 'toolbar'}
-		class:in-status={zone === 'statusLine'}
+		class:in-toolbar={zone === 'toolbar' || zone === 'right'}
+		class:in-status={zone === 'statusLine' || zone === 'machine'}
 		class:form-icon={form === 'icon'}
 		class:form-chip={form === 'chip'}
 		class:is-active={active}

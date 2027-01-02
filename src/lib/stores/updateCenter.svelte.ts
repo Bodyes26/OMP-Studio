@@ -37,6 +37,8 @@ class UpdateCenter {
 	/** L'ultimo controllo chiesto a mano non ha trovato altro oltre a cio' che era gia' in attesa. */
 	nothingNewer = $state(false);
 	#started = false;
+	/** La pagina Aggiornamenti delle Impostazioni mostra la stessa vista della finestra. */
+	#embedded = false;
 	/** Versioni di partenza dell'aggiornamento in corso: a installazione finita non si leggono piu'. */
 	#ompChange = $state<VersionChange | null>(null);
 
@@ -151,6 +153,16 @@ class UpdateCenter {
 
 	show(): void {
 		this.view = 'update';
+		this.#prepare();
+	}
+
+	/** La pagina delle Impostazioni si apre o si chiude. */
+	embed(open: boolean): void {
+		this.#embedded = open;
+		if (open) this.#prepare();
+	}
+
+	#prepare(): void {
 		this.nothingNewer = false;
 		this.#loadNextNews();
 		if (!this.studioChange && (this.phase === 'current' || this.phase === 'available')) void this.check(false);
@@ -193,7 +205,7 @@ class UpdateCenter {
 			this.waiting = [];
 		}
 		this.nothingNewer = manual && this.error === null && latest === studioBefore && ompUpdater.latest === ompBefore;
-		if (this.view === 'update') this.#loadNextNews();
+		if (this.view === 'update' || this.#embedded) this.#loadNextNews();
 	}
 
 	/** Studio e omp qui e sulle macchine collegate, un solo riavvio per macchina. */

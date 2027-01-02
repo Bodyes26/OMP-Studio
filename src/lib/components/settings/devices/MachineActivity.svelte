@@ -1,10 +1,15 @@
+<!-- Registro delle azioni remote (R-MI-39), letto solo quando si apre. -->
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
 	import { invoke, LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import { i18n } from '#lib/i18n/i18n.svelte.ts';
 	import type { LinkedMachine } from '#lib/backend/link.svelte.ts';
+	import Segmented from '#lib/ui/Segmented.svelte';
+	import Select from '#lib/ui/Select.svelte';
+	import { IconRefresh } from '#lib/icons.ts';
+	import Fold from './Fold.svelte';
 
-	/** Voce del registro delle azioni remote (R-MI-39), come la scrive `link/audit.rs`. */
+	/** Voce del registro delle azioni remote, come la scrive `link/audit.rs`. */
 	interface AuditEntry {
 		at: number;
 		machineId: string;
@@ -14,8 +19,11 @@
 		projectName?: string;
 	}
 
+	const PAGE = 30;
+
 	let { peer }: { peer: LinkedMachine } = $props();
 
+	let open = $state(false);
 	// «here»: cosa ha fatto `peer` su questa macchina (registro locale);
 	// «there»: cosa e' stato fatto su `peer`, letto dal suo registro.
 	let side = $state<'here' | 'there'>('here');
@@ -23,6 +31,7 @@
 	let project = $state('');
 	let loading = $state(false);
 	let error = $state('');
+	let all = $state(false);
 
 	const projects = $derived.by(() => {
 		const seen = new Map<string, string>();
@@ -30,6 +39,7 @@
 		return [...seen].sort((a, b) => a[1].localeCompare(b[1]));
 	});
 	const visible = $derived(project ? entries.filter((entry) => entry.projectId === project) : entries);
+	const shown = $derived(all ? visible : visible.slice(0, PAGE));
 
 	let loadToken = 0;
 
@@ -55,6 +65,7 @@
 	}
 
 	$effect(() => {
+		if (!open) return;
 		void side;
 		void peer.online;
 		void load();
@@ -65,52 +76,52 @@
 	}
 </script>
 
-<div class="activity">
-	<div class="controls">
-		<div class="sides" role="radiogroup" aria-label={m.instances_activity()}>
-			<label><input type="radio" name="activity-side-{peer.id}" value="here" bind:group={side} />{m.instances_activity_here({ name: peer.name })}</label>
-			<label><input type="radio" name="activity-side-{peer.id}" value="there" bind:group={side} disabled={!peer.online} />{m.instances_activity_there({ name: peer.name })}</label>
-		</div>
-		<label class="filter">
-			<span>{m.instances_activity_project_filter()}</span>
-			<select class="ui-input" bind:value={project}>
-				<option value="">{m.instances_activity_all_projects()}</option>
-				{#each projects as [id, name] (id)}<option value={id}>{name}</option>{/each}
-			</select>
-		</label>
-		<button type="button" class="ui-button ui-button-ghost" disabled={loading} onclick={() => void load()}>{m.instances_activity_refresh()}</button>
+<Fold title={m.devices_activity()} bind:open>
+	<div class="dv-actions">
+		<Segmented
+			boxed
+			ariaLabel={m.stg_devices_direction()}
+			value={side}
+			options={[
+				{ value: 'here' as const, label: m.instances_activity_here({ name: peer.name }) },
+				{ value: 'there' as const, label: m.instances_activity_there({ name: peer.name }), disabled: !peer.online }
+			]}
+			onChange={(value) => { side = value; all = false; }}
+		/>
+		<Select
+			ariaLabel={m.instances_activity_project_filter()}
+			value={project}
+			options={[{ value: '', label: m.instances_activity_all_projects() }, ...projects.map(([value, label]) => ({ value, label }))]}
+			onChange={(value) => { project = value; }}
+		/>
+		<button type="button" class="ui-button ui-button-ghost" disabled={loading} onclick={() => void load()}><IconRefresh />{m.instances_activity_refresh()}</button>
 	</div>
 	{#if error}
-		<p class="error" role="alert">{error}</p>
+		<p class="dv-error" role="alert">{error}</p>
 	{:else if loading && entries.length === 0}
-		<p>{m.instances_activity_loading()}</p>
+		<p class="dv-text">{m.instances_activity_loading()}</p>
 	{:else if visible.length === 0}
-		<p>{m.instances_activity_empty()}</p>
+		<p class="dv-text">{m.instances_activity_empty()}</p>
 	{:else}
 		<ol>
-			{#each visible as entry, index (index)}
+			{#each shown as entry, index (index)}
 				<li>
 					<time datetime={new Date(entry.at).toISOString()}>{when(entry.at)}</time>
 					<code>{entry.action}</code>
-					{#if entry.projectName ?? entry.projectId}<span class="project">{entry.projectName ?? entry.projectId}</span>{/if}
-					{#if side === 'there'}<span class="from">{m.instances_activity_from({ name: entry.machineName })}</span>{/if}
+					{#if entry.projectName ?? entry.projectId}<span>{entry.projectName ?? entry.projectId}</span>{/if}
+					{#if side === 'there'}<span>{m.instances_activity_from({ name: entry.machineName })}</span>{/if}
 				</li>
 			{/each}
 		</ol>
+		{#if visible.length > shown.length}
+			<div><button type="button" class="ui-button ui-button-ghost" onclick={() => (all = true)}>{m.stg_devices_show_all({ count: visible.length })}</button></div>
+		{/if}
 	{/if}
-</div>
+</Fold>
 
 <style>
-	.activity { display: flex; flex-direction: column; gap: 8px; }
-	.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-	.sides { display: flex; flex-wrap: wrap; gap: 4px 12px; }
-	.sides label, .filter { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-muted); font-size: 12px; }
-	.filter select { max-width: 220px; }
-	p { margin: 0; color: var(--ink-muted); font-size: 12px; }
-	ol { list-style: none; margin: 0; padding: 0; max-height: 280px; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
-	li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 2px 0; font-size: 12px; color: var(--ink); }
-	time, .from { color: var(--ink-faint); font-variant-numeric: tabular-nums; }
-	code { font-family: var(--font-mono); font-size: 11px; }
-	.project { color: var(--ink-muted); }
-	.error { color: var(--danger); overflow-wrap: anywhere; }
+	ol { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+	li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 4px 0; font-size: var(--text-label); }
+	time, span { color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+	code { font-family: var(--font-mono); font-size: var(--text-caption); }
 </style>

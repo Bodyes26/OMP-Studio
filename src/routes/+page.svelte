@@ -121,7 +121,9 @@
 	import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
 	import { freeModelsStore } from '#lib/freeModels/store.svelte.ts';
 	import FreePoolNotice from '#lib/components/freeModels/FreePoolNotice.svelte';
-	import { settingsStore, type SettingsSection } from '#lib/stores/settings.svelte.ts';
+	import ModelPickerDialog from '#lib/components/models/picker/ModelPickerDialog.svelte';
+	import { resolveSettingsSection } from '#lib/settings/navigation.ts';
+	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { backgroundJobs } from '#lib/stores/backgroundJobs.svelte.ts';
 	import { projectOrder } from '#lib/stores/projectOrder.svelte.ts';
 	import { secondaryCopyIds, startupRemoteLane } from '#lib/stores/projectCopies.ts';
@@ -173,7 +175,7 @@
 	import { normalizeProjectPath, projectStore, type AgentState, type Project } from '#lib/stores/projects.svelte.ts';
 	import { githubStore } from '#lib/stores/github.svelte.ts';
 	import { rulesStore } from '#lib/stores/rules.svelte.ts';
-	import { PANEL_SPLIT as SPLIT, DEFAULT_COLUMN_ORDER, panelScope, panelMetrics, resizePanel, panelKeyValue, panelPlacement, filesOnRight, type PanelGeometry, type SplitterAxis } from '#lib/panelGeometry.ts';
+	import { PANEL_SPLIT as SPLIT, DEFAULT_COLUMN_ORDER, panelScope, panelMetrics, resizePanel, panelKeyValue, panelPlacement, filesOnRight, resolveLayout, type PanelGeometry, type SplitterAxis } from '#lib/panelGeometry.ts';
 	import { taskStore, formatTaskPrompt, type StudioTask, type TaskRunLaneContext } from '#lib/stores/tasks.svelte.ts';
 	import { runTaskStart, taskStartPending } from '#lib/stores/taskStartPending.svelte.ts';
 	import { mergeRemoved, parseReplicatedQueue, type RemovedTasks } from '#lib/stores/queueReplication.ts';
@@ -3015,8 +3017,8 @@
 		// La Companion e' una webview separata: il CTA «Configura» della quota
 		// chiede alla finestra principale di aprire le impostazioni, perche' li'
 		// vive la modale (S6-02).
-		register(listen<{ section?: SettingsSection | null }>('studio-open-settings', (event) => {
-			settingsStore.openSection(event.payload?.section ?? undefined);
+		register(listen<{ section?: string | null }>('studio-open-settings', (event) => {
+			settingsStore.openSection(resolveSettingsSection(event.payload?.section) ?? 'general');
 		}));
 
 		// «Porta in chat» dalla finestra staccata di Studio Design: la finestra
@@ -3880,7 +3882,7 @@
 		function settings(event: Event) {
 			const section = (event as CustomEvent).detail;
 			if (!projectStore.activeProject) return;
-			settingsStore.openSection(['general','appearance','accessibility','projectBar','workspace','tasks','models','commands','companion','capture','devices','agentAccess','stats','usage'].includes(section) ? section : 'general');
+			settingsStore.openSection(resolveSettingsSection(section) ?? 'general');
 		}
 		function commit(event: Event) {
 			const detail = (event as CustomEvent<{hash?: string} | string>).detail;
@@ -5767,7 +5769,7 @@
 			return true;
 		}
 		if (lowerCmd === '/settings' || lowerCmd === '/setup' || lowerCmd === '/models') {
-			modelSettingsStore.openModal();
+			modelSettingsStore.openModal('roles');
 			return true;
 		}
 		if (lowerCmd === '/doctor') {
@@ -5868,7 +5870,7 @@
 		}
 		if (lowerCmd === '/model') {
 			if (!argument) {
-				modelSettingsStore.openModal('catalog');
+				modelSettingsStore.openPicker();
 				return true;
 			}
 			if (argument.toLowerCase() === 'next' || argument.toLowerCase() === 'cycle') {
@@ -6817,13 +6819,7 @@
 		return () => window.removeEventListener('resize', updateDims);
 	});
 
-	// Determina il layout effettivo: se 'auto', confronta larghezza e altezza della finestra (o soglia 1100px)
-	const effectiveLayout = $derived.by<'horizontal' | 'vertical'>(() => {
-		if (settingsStore.general.layoutMode === 'horizontal') return 'horizontal';
-		if (settingsStore.general.layoutMode === 'vertical') return 'vertical';
-		// 'auto': se la finestra e' portrait (altezza > larghezza) o la larghezza e' troppo stretta per 3 colonne (< 1100px)
-		return (windowHeight > windowWidth || windowWidth < 1100) ? 'vertical' : 'horizontal';
-	});
+	const effectiveLayout = $derived(resolveLayout(settingsStore.general.layoutMode, windowWidth, windowHeight));
 	const activeLaneKind = $derived(projectStore.activeProject?.lane.kind ?? 'git');
 	const isSidebarCollapsed = $derived(
 		activeLaneKind === 'lab'
@@ -7258,10 +7254,7 @@
 
 	$effect(() => {
 		if (!settingsStore.open) return;
-		const section = settingsStore.section;
-		trackUsage('settings_open', {
-			detail: section === 'models' ? `models/${modelSettingsStore.activeTab}` : section
-		});
+		trackUsage('settings_open', { detail: settingsStore.section });
 	});
 
 	let countedSection: SidebarSection = 'files';
@@ -7361,7 +7354,7 @@
 			usageOpen = !usageOpen;
 		} else if (e.key.toLowerCase() === 'm') {
 			e.preventDefault();
-			modelSettingsStore.openModal();
+			modelSettingsStore.openPicker();
 		} else if (e.key.toLowerCase() === 'd') {
 			e.preventDefault();
 			settingsStore.openSection('doctor');
@@ -7607,6 +7600,7 @@
 	<NoticeDeck />
 	{#if !activeTaskEditor}<TaskSaveNotice />{/if}
 	<FreePoolNotice />
+	<ModelPickerDialog session={projectStore.activeProject ? registeredSessionFor(projectStore.activeProject) : undefined} />
 
 
 	{#if !projectStore.ready}
@@ -7637,7 +7631,7 @@
 					{ key: 'Ctrl+Alt+P', label: m.page_empty_lab_shortcut(), action: () => void handleNewFreeDraft() },
 					{ key: 'Ctrl+Alt+U', label: m.page_empty_quota_shortcut(), action: () => usageOpen = true },
 					{ key: 'Ctrl+Alt+,', label: m.page_empty_settings_shortcut(), action: () => settingsStore.openSection() },
-					{ key: 'Ctrl+Alt+M', label: m.page_empty_models_shortcut(), action: () => settingsStore.openSection('models') }
+					{ key: 'Ctrl+Alt+M', label: m.page_empty_models_shortcut(), action: () => modelSettingsStore.openPicker() }
 				]}
 			/>
 		</main>

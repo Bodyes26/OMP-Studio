@@ -90,9 +90,10 @@ export function isPromptSuggestion(value: unknown): value is PromptSuggestion {
 }
 
 /**
- * Sanitizza e normalizza il catalogo dei suggerimenti salvato su disco.
- * Assicura che tutti i preset di fabbrica siano presenti (se mancanti, vengono reinseriti),
+ * Sanitizza e normalizza il catalogo dei suggerimenti salvato su disco:
  * tronca le etichette a 28 caratteri, deduplica per id e rinormalizza gli order a passo 10.
+ * Un elenco salvato resta com'e', anche vuoto: i preset di fabbrica si possono
+ * eliminare, e tornano solo se l'elenco non e' mai stato salvato.
  */
 export function sanitizeSuggestionsCatalog(input: unknown): PromptSuggestion[] {
 	const result: PromptSuggestion[] = [];
@@ -119,17 +120,8 @@ export function sanitizeSuggestionsCatalog(input: unknown): PromptSuggestion[] {
 				result.push(candidate);
 			}
 		}
-	}
-
-	// Assicura che i 3 preset di fabbrica esistano sempre nel catalogo
-	for (const factory of FACTORY_SUGGESTIONS) {
-		const existing = result.find(
-			(s) => s.id === factory.id || (factory.factoryKey && s.factoryKey === factory.factoryKey)
-		);
-		if (!existing) {
-			result.push({ ...factory });
-			seenIds.add(factory.id);
-		}
+	} else {
+		result.push(...FACTORY_SUGGESTIONS.map((factory) => ({ ...factory })));
 	}
 
 	// Ordina e rinormalizza gli order a passo 10

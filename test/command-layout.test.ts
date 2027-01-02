@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import type { CommandManifestEntry, ComposerLayout } from '../src/lib/agent/commandCatalog/types.ts';
 import {
 	defaultLayout,
+	dropPin,
 	isSupported,
 	itemsInZone,
 	layoutToSave,
@@ -329,4 +330,21 @@ test('Command Layout — novita di fabbrica compaiono se non ancora note, rimozi
 	const resolvedAddition = resolveLayout(savedMissingFeature, SYNTHETIC_MANIFEST);
 	const slAdded = itemsInZone(resolvedAddition, 'statusLine');
 	assert.ok(slAdded.some((p) => p.id === 'fast'), 'Una novita di fabbrica non ancora nota deve comparire');
+});
+
+test('Command Layout — vicino a Invio e riga macchina si ricavano dal manifesto e si salvano', () => {
+	const base = resolveLayout(null, SYNTHETIC_MANIFEST);
+	const right = dropPin(base, SYNTHETIC_MANIFEST, 'compact', { zone: 'right', form: 'icon' }, null);
+	const moved = dropPin(right, SYNTHETIC_MANIFEST, 'fast', { zone: 'machine', form: 'icon' }, null);
+	const reloaded = resolveLayout(layoutToSave(moved, null, SYNTHETIC_MANIFEST), SYNTHETIC_MANIFEST);
+	assert.deepEqual(itemsInZone(reloaded, 'right').map((p) => p.id), ['compact']);
+	assert.deepEqual(itemsInZone(reloaded, 'machine').map((p) => p.id), ['fast']);
+	// fast non sta in barra, quindi nemmeno vicino a Invio.
+	assert.strictEqual(dropPin(base, SYNTHETIC_MANIFEST, 'fast', { zone: 'right', form: 'icon' }, null).pinned.find((p) => p.id === 'fast')?.zone, 'statusLine');
+});
+
+test('Command Layout — il rilascio davanti a un comando ne prende il posto', () => {
+	const base = resolveLayout(null, SYNTHETIC_MANIFEST);
+	const dropped = dropPin(base, SYNTHETIC_MANIFEST, 'compact', { zone: 'toolbar', form: 'icon' }, 'ctl.model');
+	assert.deepEqual(itemsInZone(dropped, 'toolbar').map((p) => p.id), ['ctl.attach', 'compact', 'ctl.model']);
 });

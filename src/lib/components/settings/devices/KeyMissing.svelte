@@ -9,6 +9,7 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
 	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
+	import { IconKey } from '#lib/icons.ts';
 
 	let error = $state('');
 	let confirming = $state(false);
@@ -25,21 +26,24 @@
 </script>
 
 {#if linkStore.status.keyMissing && !dismissed}
-	<section class="key-missing" role="alert" aria-labelledby="devices-key-title">
-		<h5 id="devices-key-title">{m.devices_key_missing_title()}</h5>
-		<p>{m.devices_key_missing_description()}</p>
-		<div class="actions">
-			<button type="button" class="ui-button ui-button-secondary" disabled={linkStore.busy} onclick={() => void perform(() => linkStore.refresh())}>
-				{m.devices_key_retry()}
-			</button>
-			<button type="button" class="ui-button ui-button-secondary" disabled={linkStore.busy} onclick={() => (confirming = true)}>
-				{m.devices_key_new_identity()}
-			</button>
-			<button type="button" class="ui-button ui-button-ghost" onclick={() => (dismissed = true)}>
-				{m.devices_key_leave_off()}
-			</button>
+	<section role="alert" aria-labelledby="devices-key-title">
+		<IconKey />
+		<div>
+			<strong id="devices-key-title">{m.devices_key_missing_title()}</strong>
+			<p class="dv-text">{m.devices_key_missing_description()}</p>
+			<div class="dv-actions">
+				<button type="button" class="ui-button ui-button-secondary" disabled={linkStore.busy} onclick={() => void perform(() => linkStore.refresh())}>
+					{m.devices_key_retry()}
+				</button>
+				<button type="button" class="ui-button ui-button-secondary" disabled={linkStore.busy} onclick={() => (confirming = true)}>
+					{m.devices_key_new_identity()}
+				</button>
+				<button type="button" class="ui-button ui-button-ghost" onclick={() => (dismissed = true)}>
+					{m.devices_key_leave_off()}
+				</button>
+			</div>
+			{#if error}<p class="dv-error" role="alert">{error}</p>{/if}
 		</div>
-		{#if error}<p class="field-error" role="alert">{error}</p>{/if}
 	</section>
 {/if}
 
@@ -58,38 +62,8 @@
 />
 
 <style>
-	.key-missing {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-2);
-		padding: var(--space-3);
-		border: 1px solid var(--warn);
-		border-radius: var(--radius-md);
-	}
-
-	h5 {
-		margin: 0;
-		font-size: var(--text-label);
-		font-weight: 600;
-		color: var(--ink);
-	}
-
-	p {
-		margin: 0;
-		font-size: var(--text-caption);
-		color: var(--ink-muted);
-		line-height: 1.45;
-	}
-
-	.actions {
-		display: flex;
-		flex-wrap: wrap;
-		gap: var(--space-2);
-	}
-
-	.field-error {
-		font-size: var(--text-caption);
-		color: var(--danger);
-		overflow-wrap: anywhere;
-	}
+	section { display: flex; gap: 12px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: var(--radius-md); }
+	section > :global(svg) { flex: none; margin-top: 2px; color: var(--warn); }
+	div > strong { display: block; font-size: var(--text-label); font-weight: 600; }
+	div { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
 </style>

@@ -1,19 +1,44 @@
+<!--
+	Studio Doctor: i controlli raggruppati con il loro rimedio, i permessi di
+	macOS letti dal sistema, il registro di Studio, il rapporto da copiare.
+-->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import { getLocale } from '#lib/paraglide/runtime.js';
+	import { invoke } from '#lib/backend/ipc.ts';
+	import { restartStudio } from '#lib/backend/ompPeerUpdate.svelte.ts';
+	import { currentWaitReasons } from '#lib/backend/peerUpdate.svelte.ts';
 	import { doctorStore, type DoctorCategory, type DoctorItem } from '#lib/stores/doctor.svelte.ts';
 	import { projectStore } from '#lib/stores/projects.svelte.ts';
-	import { IconWarning, IconRefresh, IconCopy, IconArrowRight, IconFolderOpen } from '#lib/icons.ts';
-	import { invoke } from '#lib/backend/ipc.ts';
+	import { settingsStore } from '#lib/stores/settings.svelte.ts';
+	import { setupFlow, SETUP_STEPS } from '#lib/stores/setupFlow.svelte.ts';
+	import { noticeDeck } from '#lib/ui/notices.svelte.ts';
+	import {
+		IconAgent, IconChevronDown, IconChevronUp, IconDatabase, IconGitBranch,
+		IconLockKeyhole, IconPlug, IconRefresh, IconTerminal, IconWarning
+	} from '#lib/icons.ts';
 	import { revealItemInDir } from '@tauri-apps/plugin-opener';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
-	import Segmented from '#lib/ui/Segmented.svelte';
-	import {
-		getDoctorCheckName,
-		getDoctorCheckValue,
-		getDoctorCheckRecommendation
-	} from './doctorI18n';
+	import SettingsPage from './parts/SettingsPage.svelte';
+	import PermissionsPanel from './doctor/PermissionsPanel.svelte';
+	import PermissionGuide from './doctor/PermissionGuide.svelte';
+	import DoctorChecks from './doctor/DoctorChecks.svelte';
+	import DoctorTop from './doctor/DoctorTop.svelte';
+	import DoctorHelp from './doctor/DoctorHelp.svelte';
+	import { PERMISSIONS } from './doctor/permissions.ts';
+
+	type GroupId = 'agents' | 'permissions' | 'projects' | 'terminal' | 'data' | 'providers';
+	type Tone = 'ok' | 'warn' | 'bad' | 'run';
+
+	interface Group {
+		id: GroupId;
+		title: string;
+		icon: typeof IconAgent;
+		tone: Tone;
+		summary: string;
+		items: DoctorItem[];
+	}
 
 	const activePath = $derived(
 		projectStore.activeProject?.lane.workspacePath ||
@@ -21,473 +46,284 @@
 		undefined
 	);
 
-	// Esegue la diagnostica al primo ingresso se il referto non e' ancora presente
-	onMount(() => {
-		// I testi del referto nascono nella lingua di allora: cambiata, si rifa'.
-		if ((!doctorStore.report || doctorStore.reportLocale !== getLocale()) && !doctorStore.loading) {
-			void doctorStore.runDoctor(activePath);
-		}
+	let expanded = $state<GroupId | null>(null);
+	let ranAt = $state<number | null>(null);
+	let busy = $state(false);
+	let guide = $state<{ ids: string[]; step: number; opened: boolean } | null>(null);
+	let known: Record<string, string> = {};
+	let focused = false;
+
+	onMount(() => void refresh());
+
+	// Tornando da Impostazioni di Sistema i permessi si rileggono da soli.
+	function onFocus() {
+		if (focused) void recheckPermissions();
+		focused = true;
+	}
+	$effect(() => {
+		window.addEventListener('focus', onFocus);
+		return () => window.removeEventListener('focus', onFocus);
 	});
 
-	function handleRefresh() {
+	async function refresh() {
 		void doctorStore.runDoctor(activePath);
+		await Promise.all([recheckPermissions(), checkBusy()]);
+		ranAt = Date.now();
+		if (!doctorStore.report) void doctorStore.runDoctor(activePath);
 	}
 
-	function handleCopy() {
-		void doctorStore.copyReport();
+	async function recheckPermissions() {
+		const before = { ...known };
+		await doctorStore.loadPermissions();
+		// Un permesso diventato attivo mentre eri in Impostazioni di Sistema
+		// arriva al prossimo riavvio di Studio, non subito.
+		const granted = doctorStore.permissions
+			.filter((item) => item.state === 'granted' && before[item.id] && before[item.id] !== 'granted')
+			.map((item) => item.id);
+		if (granted.length > 0) {
+			doctorStore.restartNeeded = [...new Set([...doctorStore.restartNeeded, ...granted])];
+		}
+		known = Object.fromEntries(doctorStore.permissions.map((item) => [item.id, item.state]));
 	}
 
-	// Il registro di vita (`studio.log`) e' cio' che serve allegare a una
-	// segnalazione: si apre la cartella con il file gia' selezionato.
-	async function handleOpenLogs() {
+	async function checkBusy() {
+		try {
+			busy = (await currentWaitReasons()).length > 0;
+		} catch {
+			busy = false;
+		}
+	}
+
+	async function restart() {
+		try {
+			await restartStudio();
+		} catch (error) {
+			noticeDeck.show({ text: String(error), tone: 'error' });
+		}
+	}
+
+	function installOmp() {
+		settingsStore.close();
+		const done = SETUP_STEPS.filter((id) => id !== 'engine' && id !== 'summary');
+		setupFlow.openAt('return', 'engine', done);
+		void setupFlow.runEngineJob('install');
+	}
+
+	/** Il rapporto va in una chat nuova, come citazione, senza inviarlo. */
+	function askAgent() {
+		const text = doctorStore.report?.markdownReport;
+		if (!text) return;
+		settingsStore.close();
+		window.dispatchEvent(new CustomEvent('studio-quote', { detail: { text } }));
+	}
+
+	async function openLog() {
 		try {
 			await revealItemInDir(await invoke<string>('studio_log_path'));
 		} catch (error) {
-			console.warn('Apertura della cartella dei log non riuscita:', error);
+			noticeDeck.show({ text: String(error), tone: 'error' });
 		}
 	}
 
-	const categoryTitles: Record<DoctorCategory, string> = {
-		omp: m.settings_doctor_cat_omp(),
-		shell_git: m.settings_doctor_cat_shell_git(),
-		pty: m.settings_doctor_cat_pty(),
-		sqlite: m.settings_doctor_cat_sqlite(),
-		providers: m.settings_doctor_cat_providers()
+	function startGuide(ids: string[]) {
+		if (ids.length === 0) return;
+		guide = { ids, step: 0, opened: false };
+	}
+
+	async function guideNext() {
+		if (!guide) return;
+		if (!guide.opened) {
+			// Prima si apre il pannello del permesso, poi si spiega il resto.
+			const meta = PERMISSIONS.find((item) => item.id === guide!.ids[guide!.step]);
+			if (meta) await doctorStore.openPermissionPane(meta.id);
+			guide = { ...guide, opened: true };
+			return;
+		}
+		guide = { ...guide, step: guide.step + 1, opened: false };
+	}
+
+	function guideBack() {
+		if (!guide) return;
+		if (guide.step > 0 && guide.step < guide.ids.length) guide = { ...guide, step: guide.step - 1, opened: false };
+		else guide = null;
+	}
+
+	const items = $derived(doctorStore.report?.items ?? []);
+	const of = (category: DoctorCategory) => items.filter((item) => item.category === category);
+	const worst = (list: DoctorItem[]): Tone =>
+		list.some((item) => item.status === 'error') ? 'bad' : list.some((item) => item.status === 'warn') ? 'warn' : 'ok';
+
+	const ompMissing = $derived(items.find((item) => item.id === 'omp_binary')?.status === 'error');
+	const failingProvider = $derived(items.find((item) => item.category === 'providers' && item.status === 'error'));
+	const missing = $derived(
+		PERMISSIONS.filter((meta) => meta.recommended && !doctorStore.skipped.includes(meta.id) &&
+			doctorStore.permissions.find((item) => item.id === meta.id)?.state === 'denied')
+	);
+	const hasPermissions = $derived(doctorStore.permissions.length > 0);
+	const restartIds = $derived(doctorStore.restartNeeded.filter((id) =>
+		PERMISSIONS.some((meta) => meta.id === id && meta.restart)));
+
+	const run = $derived(doctorStore.loading);
+	const tone = (value: Tone): Tone => (run ? 'run' : value);
+	const groupItems = $derived({
+		agents: of('omp'),
+		projects: of('shell_git'),
+		terminal: of('pty'),
+		data: of('sqlite'),
+		providers: of('providers')
+	});
+	// Il problema piu' urgente si apre da solo.
+	const defaultOpen = $derived<GroupId | null>(
+		ompMissing ? 'agents'
+			: failingProvider ? 'providers'
+				: missing.length > 0 || restartIds.length > 0 ? 'permissions'
+					: (['agents', 'projects', 'terminal', 'data', 'providers'] as const)
+						.find((id) => worst(groupItems[id]) !== 'ok') ?? null
+	);
+	const openGroup = $derived(expanded ?? defaultOpen);
+
+	const summary = (category: DoctorCategory, ok: string, loading: string): string => {
+		if (run) return m.stg_dr_g_run();
+		const list = of(category);
+		if (category === 'providers' && failingProvider) return m.stg_dr_g_warn_providers();
+		if (category === 'omp' && ompMissing) return m.stg_dr_g_bad_omp();
+		const bad = list.find((item) => item.status !== 'ok');
+		return bad ? (bad.recommendation ?? bad.name) : ok;
 	};
 
-	const CATEGORY_ORDER: DoctorCategory[] = ['omp', 'shell_git', 'pty', 'sqlite', 'providers'];
+	const groups = $derived<Group[]>(([
+		{ id: 'agents', title: m.stg_dr_g_agents(), icon: IconAgent, tone: tone(worst(groupItems.agents)), summary: summary('omp', m.stg_dr_g_ok_agents(), ''), items: groupItems.agents },
+		{
+			id: 'permissions', title: m.stg_dr_g_perms(), icon: IconLockKeyhole,
+			tone: tone(restartIds.length > 0 || missing.length > 0 ? 'warn' : 'ok'),
+			summary: restartIds.length > 0 ? m.stg_dr_pm_restart_only()
+				: missing.length === 2 ? m.stg_dr_pm_missing_two()
+					: missing.length === 1 ? m.stg_dr_pm_missing_one({ name: missing[0].label().toLocaleLowerCase() })
+						: m.stg_dr_pm_ok_desc(),
+			items: []
+		},
+		{ id: 'projects', title: m.stg_dr_g_projects(), icon: IconGitBranch, tone: tone(worst(groupItems.projects)), summary: summary('shell_git', m.stg_dr_g_ok_projects(), ''), items: groupItems.projects },
+		{ id: 'terminal', title: m.stg_dr_g_term(), icon: IconTerminal, tone: tone(worst(groupItems.terminal)), summary: summary('pty', m.stg_dr_g_ok_term(), ''), items: groupItems.terminal },
+		{ id: 'data', title: m.stg_dr_g_data(), icon: IconDatabase, tone: tone(worst(groupItems.data)), summary: summary('sqlite', m.stg_dr_g_ok_data(), ''), items: groupItems.data },
+		{ id: 'providers', title: m.stg_dr_g_providers(), icon: IconPlug, tone: tone(worst(groupItems.providers)), summary: summary('providers', m.stg_dr_g_ok_providers(), ''), items: groupItems.providers }
+	] as Group[]).filter((group) => group.id !== 'permissions' || hasPermissions));
 
-	function groupByCategory(items: DoctorItem[]): { category: DoctorCategory; title: string; items: DoctorItem[] }[] {
-		const groups: { category: DoctorCategory; title: string; items: DoctorItem[] }[] = [];
-		for (const cat of CATEGORY_ORDER) {
-			const catItems = items.filter((i) => i.category === cat);
-			if (catItems.length > 0) {
-				groups.push({
-					category: cat,
-					title: categoryTitles[cat] || cat,
-					items: catItems
-				});
-			}
-		}
-		return groups;
-	}
-
-	const groupedItems = $derived(groupByCategory(doctorStore.filteredItems));
+	const topTone = $derived<'ok' | 'warn' | 'bad' | 'run'>(
+		run || !doctorStore.report ? 'run'
+			: ompMissing ? 'bad'
+				: failingProvider ? 'bad'
+					: missing.length > 0 || restartIds.length > 0 || doctorStore.report.overallStatus !== 'ok' ? 'warn'
+						: 'ok'
+	);
+	const when = $derived(ranAt ? new Date(ranAt).toLocaleTimeString(getLocale(), { hour: '2-digit', minute: '2-digit' }) : m.stg_dr_now());
+	const system = $derived(doctorStore.report?.system ?? null);
 </script>
 
-<div class="settings-section settings-shared settings-doctor">
-	<div class="section-header">
-		<div class="section-title-wrap">
-			<div class="title-with-badge">
-				<h4>{m.settings_doctor_title()}</h4>
-				{#if doctorStore.report}
-					<div class="doctor-status-summary">
-						{#if doctorStore.report.overallStatus === 'ok'}
-							<StatusMark status="completed" label={m.settings_doctor_mark_all_passed()} />
-							<span class="status-summary-text">{m.settings_doctor_status_ok()}</span>
-						{:else if doctorStore.report.overallStatus === 'warn'}
-							<StatusMark status="attention" active={false} label={m.settings_doctor_mark_warnings()} />
-							<span class="status-summary-text">
-								{#if doctorStore.warningsCount > 0}
-									<span class="status-count">{doctorStore.warningsCount}</span>
-								{/if}
-								{m.settings_doctor_status_warn()}
-							</span>
-						{:else}
-							<StatusMark status="failed" label={m.settings_doctor_mark_errors()} />
-							<span class="status-summary-text">
-								{#if doctorStore.errorsCount > 0}
-									<span class="status-count">{doctorStore.errorsCount}</span>
-								{/if}
-								{m.settings_doctor_status_error()}
-							</span>
-						{/if}
-						<span class="elapsed-badge">{doctorStore.report.elapsedMs} ms</span>
-					</div>
-				{/if}
+<SettingsPage section="doctor">
+	{#snippet actions()}
+		<button type="button" class="ui-button ui-button-secondary recheck" disabled={run} onclick={refresh}>
+			{#if run}<StatusMark status="running" />{:else}<IconRefresh />{/if}
+			<span>{run ? m.stg_dr_checking() : m.stg_dr_recheck()}</span>
+		</button>
+	{/snippet}
+	{#snippet children()}
+		<DoctorTop
+			tone={topTone}
+			{ompMissing}
+			failingProvider={failingProvider}
+			missingNames={missing.map((meta) => meta.label())}
+			restarting={restartIds.length > 0}
+			{busy}
+			{when}
+			onRun={refresh}
+			onInstall={installOmp}
+			onFix={() => startGuide(missing.map((meta) => meta.id))}
+			onSkip={() => (doctorStore.skipped = [...doctorStore.skipped, ...missing.map((meta) => meta.id)])}
+			onProviders={() => settingsStore.openSection('providers')}
+			onAsk={askAgent}
+			onRestart={restart}
+		/>
+
+		{#if doctorStore.error && !doctorStore.report}
+			<div class="error">
+				<IconWarning />
+				<span><strong>{m.settings_doctor_run_error()}</strong>{doctorStore.error}</span>
+				<button type="button" class="ui-button ui-button-secondary" onclick={refresh}>{m.git_btn_retry()}</button>
 			</div>
-			<p class="section-lead">{m.settings_doctor_desc()}</p>
-		</div>
-
-		<div class="header-actions">
-			<button
-				type="button"
-				class="ui-button ui-button-secondary"
-				onclick={handleOpenLogs}
-				title={m.settings_doctor_open_logs_title()}
-			>
-				<IconFolderOpen />
-				<span>{m.settings_doctor_open_logs()}</span>
-			</button>
-
-			<button
-				type="button"
-				class="ui-button ui-button-secondary"
-				onclick={handleCopy}
-				disabled={!doctorStore.report || doctorStore.loading}
-				aria-label={m.settings_doctor_copy_report()}
-			>
-				<IconCopy />
-				<span>{doctorStore.copiedToast ? m.settings_doctor_copied() : m.settings_doctor_copy_report()}</span>
-			</button>
-
-			<button
-				type="button"
-				class="ui-button ui-button-secondary"
-				onclick={handleRefresh}
-				disabled={doctorStore.loading}
-				aria-label={m.settings_doctor_run()}
-			>
-				{#if doctorStore.loading}
-					<StatusMark status="running" label={m.settings_doctor_mark_running()} />
-				{:else}
-					<IconRefresh />
-				{/if}
-				<span>{m.settings_doctor_run()}</span>
-			</button>
-		</div>
-	</div>
-
-	{#if doctorStore.report}
-		<div class="filter-bar">
-			<Segmented
-				options={[
-					{
-						value: 'all',
-						label: m.settings_doctor_filter_all_label(),
-						count: doctorStore.report.items.length
-					},
-					{
-						value: 'issues',
-						label: m.settings_doctor_filter_issues_label(),
-						count: doctorStore.issuesCount,
-						countTone: doctorStore.issuesCount > 0 ? 'attention' : 'neutral'
-					}
-				]}
-				value={doctorStore.filter}
-				onChange={(val) => (doctorStore.filter = val as 'all' | 'issues')}
-				ariaLabel={m.settings_doctor_filter_aria()}
-			/>
-
-			<div class="sys-summary">
-				<span><strong>OS:</strong> {doctorStore.report.system.os} ({doctorStore.report.system.arch})</span>
-				<span class="sys-sep">·</span>
-				<span><strong>Studio:</strong> v{doctorStore.report.system.studioVersion}</span>
-			</div>
-		</div>
-	{/if}
-
-	{#if doctorStore.loading && !doctorStore.report}
-		<div class="loading-state">
-			<StatusMark status="running" label={m.settings_doctor_loading_label()} />
-			<span>{m.settings_doctor_loading_text()}</span>
-		</div>
-	{:else if doctorStore.error}
-		<div class="error-banner">
-			<IconWarning />
-			<div class="error-text">
-				<strong>{m.settings_doctor_run_error()}</strong>
-				<span>{doctorStore.error}</span>
-			</div>
-			<button type="button" class="ui-button ui-button-danger btn-retry" onclick={handleRefresh}>{m.git_btn_retry()}</button>
-		</div>
-	{:else if doctorStore.report}
-		{#if doctorStore.filteredItems.length === 0}
-			<div class="empty-state">
-				<StatusMark status="completed" label={m.settings_doctor_mark_no_issues()} />
-				<p>{m.settings_doctor_empty_issues()}</p>
-			</div>
-		{:else}
-			{#each groupedItems as group (group.category)}
-				<div class="section-block">
-					<div class="block-header-row">
-						<span class="block-title">{group.title}</span>
-						<span class="block-count">{group.items.length}</span>
-					</div>
-
-					<div class="section-group">
-						{#each group.items as item (item.id)}
-							<div class="form-row doctor-row" class:row-warn={item.status === 'warn'} class:row-error={item.status === 'error'}>
-								<div class="form-row-copy">
-									<div class="doctor-check-line">
-										{#if item.status === 'ok'}
-											<StatusMark status="completed" label={m.settings_doctor_item_ok()} />
-										{:else if item.status === 'warn'}
-											<StatusMark status="attention" active={false} label={m.settings_doctor_item_warn()} />
-										{:else}
-											<StatusMark status="failed" label={m.settings_doctor_item_error()} />
-										{/if}
-										<span class="form-row-label">{getDoctorCheckName(item)}</span>
-									</div>
-									{#if item.recommendation}
-										<div class="doctor-rec-box" class:rec-error={item.status === 'error'} class:rec-warn={item.status === 'warn'}>
-											<span class="rec-bullet" aria-hidden="true"><IconArrowRight /></span>
-											<span class="rec-text">{getDoctorCheckRecommendation(item)}</span>
-										</div>
-									{/if}
-								</div>
-
-								<div class="form-row-control">
-									<code class="val-code" title={getDoctorCheckValue(item)}>{getDoctorCheckValue(item)}</code>
-									<span
-										class="status-pill"
-										class:status-ok={item.status === 'ok'}
-										class:status-warn={item.status === 'warn'}
-										class:status-error={item.status === 'error'}
-									>
-										{item.status === 'ok' ? m.settings_doctor_item_ok() : item.status === 'warn' ? m.settings_doctor_item_warn() : m.settings_doctor_item_error()}
-									</span>
-								</div>
-							</div>
-						{/each}
-					</div>
-				</div>
-			{/each}
 		{/if}
-	{/if}
-</div>
+
+		{#if guide}
+			<PermissionGuide
+				items={guide.ids.flatMap((id) => PERMISSIONS.filter((meta) => meta.id === id))}
+				step={guide.step}
+				opened={guide.opened}
+				{busy}
+				onStep={guideNext}
+				onBack={guideBack}
+				onClose={() => (guide = null)}
+				onRestart={restart}
+			/>
+		{:else}
+			<ul class="groups">
+				{#each groups as group (group.id)}
+					{@const Icon = group.icon}
+					{@const open = openGroup === group.id}
+					<li class={group.tone} class:open>
+						<button type="button" class="head" aria-expanded={open} aria-controls={`doctor-${group.id}`} onclick={() => (expanded = open ? null : group.id)}>
+							<span class="mark">
+								{#if group.tone === 'run'}<StatusMark status="running" />
+								{:else if group.tone === 'ok'}<StatusMark status="completed" />
+								{:else if group.tone === 'warn'}<StatusMark status="attention" active={false} />
+								{:else}<StatusMark status="failed" />{/if}
+							</span>
+							<span class="icon"><Icon /></span>
+							<span class="copy"><strong>{group.title}</strong><small>{group.summary}</small></span>
+							{#if open}<IconChevronUp />{:else}<IconChevronDown />{/if}
+						</button>
+						{#if open}
+							<div class="body" id={`doctor-${group.id}`}>
+								{#if group.id === 'permissions'}
+									<PermissionsPanel
+										items={doctorStore.permissions}
+										restartNeeded={doctorStore.restartNeeded}
+										skipped={doctorStore.skipped}
+										onOpenPane={(id) => void doctorStore.openPermissionPane(id)}
+										onGuide={startGuide}
+									/>
+								{:else}
+									<DoctorChecks items={group.items} />
+								{/if}
+							</div>
+						{/if}
+					</li>
+				{/each}
+			</ul>
+		{/if}
+
+		<DoctorHelp {ompMissing} onAsk={askAgent} onOpenLog={openLog} />
+
+		{#if system}
+			<p class="version">{m.stg_dr_version({ studio: system.studioVersion, system: system.productVersion ?? system.osVersion, arch: system.arch })}</p>
+		{/if}
+	{/snippet}
+</SettingsPage>
 
 <style>
-	.section-header {
-		display: flex;
-		align-items: flex-start;
-		justify-content: space-between;
-		gap: var(--space-4);
-		padding-bottom: var(--space-2);
-		border-bottom: 1px solid var(--line);
-	}
-
-	.section-title-wrap {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-1);
-		min-width: 0;
-	}
-
-	.title-with-badge {
-		display: flex;
-		align-items: center;
-		gap: var(--space-3);
-		flex-wrap: wrap;
-	}
-
-	.section-lead {
-		margin: 0;
-		font-size: var(--text-caption);
-		color: var(--ink-muted);
-		line-height: 1.4;
-	}
-
-	.header-actions {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-		flex-shrink: 0;
-	}
-
-	.doctor-status-summary {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		font-size: var(--text-caption);
-		font-weight: 500;
-		color: var(--ink);
-	}
-
-	.status-summary-text {
-		color: var(--ink);
-	}
-
-	.status-count {
-		font-variant-numeric: tabular-nums;
-		font-weight: 600;
-		margin-right: 2px;
-	}
-
-	.elapsed-badge {
-		font-size: var(--text-meta);
-		font-variant-numeric: tabular-nums;
-		color: var(--ink-faint);
-		margin-left: 2px;
-	}
-
-	.filter-bar {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: var(--space-3);
-		flex-wrap: wrap;
-	}
-
-	.sys-summary {
-		font-size: var(--text-caption);
-		color: var(--ink-muted);
-		display: flex;
-		align-items: center;
-		gap: 6px;
-	}
-
-	.sys-sep {
-		color: var(--ink-faint);
-	}
-
-	.block-count {
-		font-size: var(--text-caption);
-		font-variant-numeric: tabular-nums;
-		color: var(--ink-faint);
-	}
-
-	.form-row {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: var(--space-4);
-		padding: var(--space-3);
-		border-bottom: 1px solid var(--line);
-		transition: background-color var(--dur-fast) var(--ease-out);
-	}
-
-	.form-row:hover {
-		background: var(--bg-hover);
-	}
-
-	.form-row.row-warn {
-		background: color-mix(in oklab, var(--warn) 4%, transparent);
-	}
-
-	.form-row.row-warn:hover {
-		background: color-mix(in oklab, var(--warn) 8%, var(--bg-hover));
-	}
-
-	.form-row.row-error {
-		background: color-mix(in oklab, var(--danger) 5%, transparent);
-	}
-
-	.form-row.row-error:hover {
-		background: color-mix(in oklab, var(--danger) 9%, var(--bg-hover));
-	}
-
-	.form-row-copy {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-1);
-		min-width: 0;
-		flex: 1;
-	}
-
-	.doctor-check-line {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-		min-width: 0;
-	}
-
-	.doctor-rec-box {
-		display: flex;
-		align-items: flex-start;
-		gap: 6px;
-		font-size: var(--text-caption);
-		line-height: 1.4;
-		margin-left: calc(var(--space-2) + 14px);
-	}
-
-	.doctor-rec-box.rec-warn {
-		color: var(--warn);
-	}
-
-	.doctor-rec-box.rec-error {
-		color: var(--danger);
-		font-weight: 500;
-	}
-
-	.rec-bullet {
-		--icon-size: 12px;
-		color: var(--ink-faint);
-		display: inline-flex;
-		align-items: center;
-		margin-top: 2px;
-		flex-shrink: 0;
-	}
-
-	.rec-text {
-		flex: 1;
-	}
-
-	.val-code {
-		font-family: var(--font-mono);
-		font-size: var(--text-caption);
-		padding: 2px 6px;
-		background: var(--bg-sunken);
-		border: 1px solid var(--line);
-		border-radius: var(--radius-sm);
-		color: var(--ink);
-		max-width: 320px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	.status-pill {
-		font-size: var(--text-caption);
-		font-weight: 500;
-		padding: 1px 6px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--line);
-		background: var(--bg-raised);
-		color: var(--ink-muted);
-	}
-
-	.status-pill.status-warn {
-		color: var(--warn);
-		border-color: color-mix(in oklab, var(--warn) 30%, var(--line));
-		background: color-mix(in oklab, var(--warn) 8%, var(--bg-raised));
-	}
-
-	.status-pill.status-error {
-		color: var(--danger);
-		font-weight: 600;
-		border-color: color-mix(in oklab, var(--danger) 30%, var(--line));
-		background: color-mix(in oklab, var(--danger) 8%, var(--bg-raised));
-	}
-
-	.loading-state,
-	.empty-state {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		gap: var(--space-2);
-		padding: 48px 16px;
-		color: var(--ink-muted);
-		font-size: var(--text-body);
-	}
-
-	.empty-state p {
-		margin: 0;
-	}
-
-	.error-banner {
-		display: flex;
-		align-items: center;
-		gap: var(--space-3);
-		padding: var(--space-3) var(--space-4);
-		border-radius: var(--radius-md);
-		border: 1px solid var(--danger);
-		background: color-mix(in oklab, var(--danger) 8%, var(--bg-raised));
-		color: var(--danger);
-		font-size: var(--text-label);
-		--icon-size: 16px;
-	}
-
-	.error-text {
-		flex: 1;
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-	}
-
-	.btn-retry {
-		padding: 4px 10px;
-		font-size: var(--text-caption);
-	}
+	.recheck { display: inline-flex; align-items: center; gap: 6px; --icon-size: 14px; }
+	.error { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid var(--danger); border-radius: var(--radius-lg); color: var(--danger); font-size: var(--text-label); --icon-size: 16px; }
+	.error span { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+	.groups { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg-raised); overflow: hidden; }
+	.groups li { border-bottom: 1px solid var(--line); }
+	.groups li:last-child { border-bottom: 0; }
+	.head { display: flex; align-items: center; gap: 10px; width: 100%; padding: 11px 14px; border: 0; background: none; color: var(--ink-muted); font: inherit; text-align: left; cursor: pointer; --icon-size: 16px; }
+	.head:hover { background: var(--bg-hover); }
+	.head:focus-visible { outline: none; box-shadow: var(--focus-wash); }
+	.mark { display: inline-flex; flex: none; }
+	.icon { display: inline-flex; flex: none; color: var(--ink-muted); }
+	.copy { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+	.copy strong { font-size: var(--text-label); font-weight: 600; color: var(--ink); }
+	.copy small { color: var(--ink-muted); font-size: var(--text-caption); line-height: 1.4; }
+	.body { padding: 0 14px 12px 44px; }
+	.version { margin: 0; color: var(--ink-faint); font-size: var(--text-caption); font-variant-numeric: tabular-nums; }
+	@media (max-width: 620px) { .body { padding-left: 14px; } }
 </style>

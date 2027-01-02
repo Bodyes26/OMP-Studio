@@ -18,6 +18,10 @@
  *   «yes». In RPC e' l'unico `input` che puo' precedere l'URL (gli altri omp li
  *   rifiuta), quindi la tessera lo mostra come avviso da accettare.
  *
+ * Le Impostazioni (pagina Provider) usano lo stesso flusso con `secretsInApp`:
+ * la chiave si scrive in un campo di Studio e va a omp sullo stdin RPC, mai in
+ * argomenti di processo o log; il setup guidato resta sul terminale (SET-040).
+ *
  * Un solo login per volta: il processo è uno, gli eventi non portano il
  * provider con sé, quindi due flussi aperti insieme si confonderebbero. Chi
  * avvia il secondo annulla il primo, che è anche quello che l'utente si aspetta
@@ -50,6 +54,20 @@ export interface LoginState {
 	riskMessage: string | null;
 	/** Messaggio d'errore vero, quando il runtime lo dice. */
 	error: string | null;
+	/** La domanda in corso chiede una chiave: il campo va mascherato. */
+	promptSecret: boolean;
+}
+
+/** La parte di `OmpRpcClient` che serve al login: nei test basta un finto. */
+export type LoginClient = Pick<
+	OmpRpcClient,
+	'open' | 'close' | 'isOpen' | 'onEvent' | 'getLoginProviders' | 'login' | 'respondUi'
+>;
+
+export interface SetupLoginOptions {
+	/** Le chiavi si scrivono in un campo di Studio invece che nel terminale. */
+	secretsInApp?: boolean;
+	createClient?: () => LoginClient;
 }
 
 const IDLE: LoginState = {
@@ -60,20 +78,12 @@ const IDLE: LoginState = {
 	promptTitle: null,
 	promptPlaceholder: null,
 	riskMessage: null,
-	error: null
+	error: null,
+	promptSecret: false
 };
 
 /** Stato di una tessera già collegata prima che il passo si aprisse. */
-const CONNECTED_STATE: LoginState = {
-	status: 'connected',
-	id: null,
-	url: null,
-	deviceCode: null,
-	promptTitle: null,
-	promptPlaceholder: null,
-	riskMessage: null,
-	error: null
-};
+const CONNECTED_STATE: LoginState = { ...IDLE, status: 'connected' };
 
 /** Codice dispositivo `XXXX-XXXX` dentro il testo che manda omp. */
 const DEVICE_CODE = /\b[A-Z0-9]{4}-[A-Z0-9]{4}\b/;
@@ -91,7 +101,13 @@ export class SetupLoginStore {
 	/** Ultimo errore d'apertura del processo: senza client il login RPC non parte. */
 	openError = $state<string | null>(null);
 
-	private client: OmpRpcClient | null = null;
+	private client: LoginClient | null = null;
+	/** Apertura del browser del flusso attivo: per le chiavi l'indirizzo resta un pulsante. */
+	private openBrowser = true;
+	/** Chiave appena inviata: serve solo a toglierla da un eventuale errore. */
+	private sentSecret: string | null = null;
+
+	constructor(private readonly options: SetupLoginOptions = {}) {}
 	private opening: Promise<void> | null = null;
 	/** Id del flusso attivo: gli eventi arrivano senza provider, si attribuiscono qui. */
 	private activeId: string | null = null;
@@ -159,7 +175,7 @@ export class SetupLoginStore {
 		if (this.opening) return this.opening;
 		this.opening = (async () => {
 			try {
-				const client = new OmpRpcClient();
+				const client = this.options.createClient?.() ?? new OmpRpcClient();
 				this.client = client;
 				client.onEvent((event) => this.onEvent(event));
 				await client.open('', null);
@@ -214,7 +230,7 @@ export class SetupLoginStore {
 			if (target === null) return;
 			this.authUrlSeen = true;
 			this.set(id, { url: target, deviceCode: extractDeviceCode(event, target) });
-			if (isAllowedExternalUrl(target)) void openExternalUrl(target);
+			if (this.openBrowser && isAllowedExternalUrl(target)) void openExternalUrl(target);
 			return;
 		}
 
@@ -231,6 +247,16 @@ export class SetupLoginStore {
 			const title = typeof event.title === 'string' ? event.title : '';
 			const placeholder = typeof event.placeholder === 'string' ? event.placeholder : null;
 			if (looksLikeSecretPrompt(title, placeholder)) {
+				if (this.options.secretsInApp) {
+					this.pendingInputId = requestId;
+					this.set(id, {
+						status: 'waiting',
+						promptTitle: title || null,
+						promptPlaceholder: placeholder,
+						promptSecret: true
+					});
+					return;
+				}
 				// Una chiave non passa da un campo della GUI (SET-040): si annulla la
 				// richiesta e si continua in un vero `omp login <id>`, dove la chiave
 				// resta nascosta e la salva omp.
@@ -249,7 +275,7 @@ export class SetupLoginStore {
 				return;
 			}
 			this.pendingInputId = requestId;
-			this.set(id, { status: 'waiting', promptTitle: title || null, promptPlaceholder: placeholder });
+			this.set(id, { status: 'waiting', promptTitle: title || null, promptPlaceholder: placeholder, promptSecret: false });
 		}
 	}
 
@@ -259,10 +285,11 @@ export class SetupLoginStore {
 	 * omp lo rifiuta perché vuole un terminale: la decide il chiamante, che sa
 	 * quale tessera ha davanti.
 	 */
-	async start(providerId: string, fallback: 'terminal' | null): Promise<void> {
+	async start(providerId: string, fallback: 'terminal' | null, openBrowser = true): Promise<void> {
 		// Un flusso alla volta: il precedente viene annullato, non lasciato appeso.
 		if (this.activeId && this.activeId !== providerId) this.cancel(this.activeId);
 		const attempt = ++this.attempt;
+		this.openBrowser = openBrowser;
 		this.activeId = providerId;
 		this.pendingInputId = null;
 		this.authUrlSeen = false;
@@ -297,14 +324,32 @@ export class SetupLoginStore {
 			// non un esito da mostrare.
 			const status = this.states[providerId]?.status;
 			if (status === 'terminal' || status === 'cancelled') return;
-			const message = error instanceof Error ? error.message : String(error);
+			let message = error instanceof Error ? error.message : String(error);
 			if (/requires secret input|requires interactive prompts/i.test(message)) {
 				// omp stesso dice che serve la TUI: la tessera mostra il terminale.
 				this.set(providerId, { status: 'terminal' });
 				return;
 			}
+			if (this.sentSecret) message = message.replaceAll(this.sentSecret, '•••');
 			this.set(providerId, { status: 'error', error: message });
+		} finally {
+			if (attempt === this.attempt) this.sentSecret = null;
 		}
+	}
+
+	/**
+	 * Risposta a un campo di Studio (chiave o testo richiesto da omp). Il valore
+	 * puo' essere vuoto quando omp lo dichiara facoltativo, quindi non si filtra.
+	 */
+	async submitInput(providerId: string, value: string): Promise<void> {
+		const requestId = this.pendingInputId;
+		const client = this.client;
+		if (!requestId || !client) return;
+		this.pendingInputId = null;
+		const trimmed = value.trim();
+		this.sentSecret = this.states[providerId]?.promptSecret && trimmed ? trimmed : null;
+		this.set(providerId, { status: 'linking', promptTitle: null, promptPlaceholder: null, promptSecret: false });
+		await client.respondUi({ type: 'extension_ui_response', id: requestId, value: trimmed });
 	}
 
 	/** Riapre il browser: una seconda `login` rimanda `open_url` con un URL nuovo. */
@@ -352,7 +397,8 @@ export class SetupLoginStore {
 			this.opening = null;
 			void client.close().catch(() => {});
 		}
-		this.set(providerId, { status: 'cancelled', promptTitle: null, promptPlaceholder: null, riskMessage: null });
+		this.sentSecret = null;
+		this.set(providerId, { status: 'cancelled', promptTitle: null, promptPlaceholder: null, riskMessage: null, promptSecret: false });
 	}
 
 	/** Il terminale si è chiuso: si rilegge lo stato vero, senza indovinare. */

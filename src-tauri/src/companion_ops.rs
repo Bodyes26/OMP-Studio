@@ -9,9 +9,10 @@
 //! 2. **Parsing in linguaggio naturale rapido e isolato:**
 //!    - Esecuzione effimera `omp -p --no-session --no-tools --no-skills --no-rules` con il
 //!      ruolo `smol` per mappare il testo dell'utente su progetto, ruolo, direttive e modello.
-//! 3. **Resilienza alle scorciatoie di sistema:**
-//!    - Registrazione tollerante di Alt+Spazio con fallback automatico su Ctrl+Alt+Spazio
-//!      se il sistema operativo Windows riserva Alt+Spazio per il menu di sistema.
+//! 3. **Scorciatoia configurabile (CPN-013):**
+//!    - Predefinita Alt+Spazio, con ripiego su Ctrl+Alt+Spazio se Windows riserva la
+//!      prima per il menu di sistema. Quella scelta dall'utente sta nello stato
+//!      persistente; se non si registra, resta attiva la precedente.
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -84,6 +85,9 @@ pub struct CompanionState {
     pub y: Option<i32>,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    /// Scorciatoia scelta dall'utente; `None` = predefinita.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcut: Option<String>,
 }
 
 /// Metadati di un progetto noto per il matching del linguaggio naturale.
@@ -607,46 +611,131 @@ pub async fn hide_companion_window(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Inizializza la scorciatoia globale a livello di sistema operativo.
-pub fn init_global_shortcut(app: &AppHandle) {
-    let app_handle = app.clone();
+const DEFAULT_COMPANION_SHORTCUTS: [&str; 2] = ["alt+Space", "control+alt+Space"];
 
-    // Proviamo a registrare Alt+Space; se Windows lo riserva per il menu di sistema,
-    // registriamo come fallback sicuro Ctrl+Alt+Space.
-    let candidates = ["alt+space", "ctrl+alt+space"];
-    let mut registered_shortcut: Option<Shortcut> = None;
+/// Scorciatoia registrata adesso, con il testo con cui e' stata chiesta.
+static COMPANION_SHORTCUT: Mutex<Option<(Shortcut, String)>> = Mutex::new(None);
 
-    for candidate in candidates {
-        if let Ok(shortcut) = candidate.parse::<Shortcut>() {
-            let app_cb = app_handle.clone();
-            let result = app
-                .global_shortcut()
-                .on_shortcut(shortcut, move |_app, _sc, event| {
-                    if event.state() == ShortcutState::Pressed {
-                        // La prima pressione puo' dover creare la finestra: fuori
-                        // dal thread dell'event loop, altrimenti si blocca.
-                        let app_toggle = app_cb.clone();
-                        std::thread::spawn(move || {
-                            if let Err(err) = toggle_companion_window_internal(&app_toggle) {
-                                eprintln!("[companion] {}", err);
-                            }
-                        });
+/// Scorciatoia in funzione, per le Impostazioni.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionShortcut {
+    /// `None` se nessuna combinazione si e' potuta registrare.
+    pub active: Option<String>,
+    /// L'utente ne ha scelta una sua.
+    pub custom: bool,
+}
+
+/// Combinazioni da provare in ordine: quella scelta, poi le predefinite, cosi' la
+/// finestra resta raggiungibile anche se la scelta e' occupata all'avvio.
+fn shortcut_candidates(saved: Option<&str>) -> impl Iterator<Item = &str> {
+    saved.into_iter().chain(DEFAULT_COMPANION_SHORTCUTS)
+}
+
+/// Registra la nuova combinazione e solo dopo libera la precedente: un
+/// conflitto lascia in funzione quella che c'era.
+fn register_companion_shortcut(app: &AppHandle, accelerator: &str) -> Result<(), String> {
+    let next = accelerator.parse::<Shortcut>().map_err(|error| {
+        crate::tr!(
+            format!("Scorciatoia non valida: {error}"),
+            format!("Invalid shortcut: {error}")
+        )
+    })?;
+    let mut slot = COMPANION_SHORTCUT.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.as_ref().is_some_and(|(current, _)| *current == next) {
+        return Ok(());
+    }
+    if app.global_shortcut().is_registered(next) {
+        return Err(crate::tr!(
+            "Scorciatoia gia' in uso da un'altra funzione di Studio",
+            "Shortcut already used by another Studio feature"
+        )
+        .to_string());
+    }
+    let handler_app = app.clone();
+    app.global_shortcut()
+        .on_shortcut(next, move |_app, _shortcut, event| {
+            if event.state() == ShortcutState::Pressed {
+                // La prima pressione puo' dover creare la finestra: fuori
+                // dal thread dell'event loop, altrimenti si blocca.
+                let app_toggle = handler_app.clone();
+                std::thread::spawn(move || {
+                    if let Err(err) = toggle_companion_window_internal(&app_toggle) {
+                        eprintln!("[companion] {}", err);
                     }
                 });
-
-            if result.is_ok() {
-                registered_shortcut = Some(shortcut);
-                break;
             }
+        })
+        .map_err(|error| {
+            crate::tr!(
+                format!("Registrazione della scorciatoia fallita: {error}"),
+                format!("Shortcut registration failed: {error}")
+            )
+        })?;
+    if let Some((previous, _)) = slot.replace((next, accelerator.to_string())) {
+        let _ = app.global_shortcut().unregister(previous);
+    }
+    Ok(())
+}
+
+/// Registra la prima combinazione libera; l'errore e' quello dell'ultimo tentativo.
+fn register_first_shortcut(app: &AppHandle, saved: Option<&str>) -> Result<(), String> {
+    let mut outcome = Ok(());
+    for candidate in shortcut_candidates(saved) {
+        outcome = register_companion_shortcut(app, candidate);
+        if outcome.is_ok() {
+            break;
         }
     }
+    outcome
+}
 
-    if let Some(sc) = registered_shortcut {
-        let _ = sc;
-    } else {
-        eprintln!(
-            "[companion] Impossibile registrare la scorciatoia globale per la finestra Companion"
-        );
+fn current_companion_shortcut() -> CompanionShortcut {
+    CompanionShortcut {
+        active: COMPANION_SHORTCUT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(_, accelerator)| accelerator.clone()),
+        custom: get_cached_companion_state().shortcut.is_some(),
+    }
+}
+
+#[command]
+pub async fn get_companion_shortcut() -> Result<CompanionShortcut, String> {
+    Ok(current_companion_shortcut())
+}
+
+/// Cambia la scorciatoia (`None` torna alla predefinita) e la salva solo se
+/// la registrazione riesce.
+#[command]
+pub async fn set_companion_shortcut(
+    app: AppHandle,
+    shortcut: Option<String>,
+) -> Result<CompanionShortcut, String> {
+    match shortcut.as_deref() {
+        Some(accelerator) => register_companion_shortcut(&app, accelerator)?,
+        None => register_first_shortcut(&app, None)?,
+    }
+    let to_save = {
+        let mut state = COMPANION_STATE.lock().map_err(|e| e.to_string())?;
+        state.shortcut = shortcut;
+        state.clone()
+    };
+    tokio::task::spawn_blocking(move || write_companion_state_to_disk(&to_save))
+        .await
+        .map_err(|e| crate::tr!(
+            format!("Scrittura stato companion fallita: {}", e),
+            format!("Writing the companion state failed: {}", e)
+        ))??;
+    Ok(current_companion_shortcut())
+}
+
+/// Inizializza la scorciatoia globale a livello di sistema operativo.
+pub fn init_global_shortcut(app: &AppHandle) {
+    let saved = get_cached_companion_state().shortcut;
+    if let Err(error) = register_first_shortcut(app, saved.as_deref()) {
+        eprintln!("[companion] {error}");
     }
 }
 
@@ -778,6 +867,24 @@ pub async fn parse_quick_task_ai(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_scorciatoia_scelta_precede_le_predefinite() {
+        let chosen: Vec<_> = shortcut_candidates(Some("CommandOrControl+alt+KeyJ")).collect();
+        assert_eq!(chosen, ["CommandOrControl+alt+KeyJ", "alt+Space", "control+alt+Space"]);
+        assert_eq!(shortcut_candidates(None).collect::<Vec<_>>(), DEFAULT_COMPANION_SHORTCUTS);
+        for accelerator in chosen {
+            assert!(accelerator.parse::<Shortcut>().is_ok(), "{accelerator}");
+        }
+    }
+
+    #[test]
+    fn lo_stato_senza_scorciatoia_si_legge_ancora() {
+        let old: CompanionState =
+            serde_json::from_str(r#"{"isPinned":true,"x":1,"y":2,"width":3,"height":4}"#).unwrap();
+        assert!(old.is_pinned);
+        assert_eq!(old.shortcut, None);
+    }
 
     #[test]
     fn chiusura_di_riserva_solo_se_la_vista_non_risponde() {

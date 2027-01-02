@@ -96,6 +96,7 @@ export type RowStatus =
 	| { kind: 'failed'; outcome: ProbeOutcome; retryAfter: number | null }
 	| { kind: 'removed'; since: number }
 	| { kind: 'userExcluded' }
+	| { kind: 'providerExcluded' }
 	| { kind: 'providerDisabled' }
 	| { kind: 'preempted'; key: string }
 	| { kind: 'denied'; reason: string }
@@ -137,15 +138,17 @@ export interface FreeModelRow {
 	probe: ProbeRecord | null;
 	runtime: RuntimeHealth;
 	status: RowStatus;
-	pinned: boolean;
 	/** Id della voce di catalogo del provider. */
 	catalogProvider: string | null;
 }
 
 export interface FreeModelsSettings {
 	enabled: boolean;
-	pinned: string[];
+	/** Ordine scelto a mano di pool e riserve; vuoto = ordine di Studio. */
+	order: string[];
 	excludedModels: string[];
+	/** Provider (id di omp) di cui non si usano i modelli gratuiti. */
+	excludedProviders: string[];
 	excludedProjects: string[];
 	subagentOverrides: string[];
 	freeAgent: boolean;
@@ -204,6 +207,8 @@ export interface FreeModelsView {
 	catalogGeneratedAt: string;
 	models: FreeModelRow[];
 	pool: string[];
+	/** Idonei oltre i primi 10, in ordine. */
+	reserve: string[];
 	conflict: ConflictItem[] | null;
 	config: ConfigInfo | null;
 	configError: string | null;

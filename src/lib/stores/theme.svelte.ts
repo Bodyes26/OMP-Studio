@@ -2,7 +2,7 @@ import { invoke } from '#lib/backend/ipc.ts';
 import type { Store } from '@tauri-apps/plugin-store';
 import { loadSharedSettings } from './sharedSettings';
 import { broadcastToWindows, listenFromWindows } from './windowBridge';
-import { DEFAULT_THEME, THEMES, THEME_NAMES, anchorsFor, applyAnchors, type ThemeMode } from '#lib/theme.ts';
+import { DEFAULT_THEME, THEMES, THEME_NAMES, anchorsFor, applyAnchors } from '#lib/theme.ts';
 
 /** Annuncio inter-finestra del tema scelto. */
 const THEME_CHANGED_EVENT = 'studio-theme-changed';
@@ -28,8 +28,6 @@ class ThemeStore {
 	private store: Store | null = null;
 
 	names = THEME_NAMES;
-	pickerMode = $state<ThemeMode>('dark');
-
 
 	async init() {
 		// Il colore del guscio non puo' dipendere dal fatto che le impostazioni
@@ -39,13 +37,7 @@ class ThemeStore {
 		const userThemePromise = invoke<string | null>('omp_user_theme').catch(() => null);
 		try {
 			this.store = await loadSharedSettings();
-			const [stored, storedPickerMode] = await Promise.all([
-				this.store.get('theme') as Promise<string | null>,
-				this.store.get('themePickerMode') as Promise<ThemeMode | null>
-			]);
-			if (storedPickerMode === 'dark' || storedPickerMode === 'light') {
-				this.pickerMode = storedPickerMode;
-			}
+			const stored = (await this.store.get('theme')) as string | null;
 			if (stored && THEMES[stored]) {
 				this.current = stored;
 				this.bridged = true;
@@ -64,13 +56,10 @@ class ThemeStore {
 		// La Companion vive in un'altra webview con la propria copia di questo
 		// store: senza questo ascolto resterebbe del colore di partenza finche'
 		// l'applicazione non viene riavviata.
-		void listenFromWindows<{ theme: string; pickerMode: ThemeMode }>(THEME_CHANGED_EVENT, (remote) => {
+		void listenFromWindows<{ theme: string }>(THEME_CHANGED_EVENT, (remote) => {
 			if (remote.theme && THEMES[remote.theme] && remote.theme !== this.current) {
 				this.current = remote.theme;
 				applyAnchors(anchorsFor(THEMES[remote.theme]));
-			}
-			if (remote.pickerMode === 'dark' || remote.pickerMode === 'light') {
-				this.pickerMode = remote.pickerMode;
 			}
 		});
 	}
@@ -112,14 +101,7 @@ class ThemeStore {
 
 		await this.store?.set('theme', name);
 		await this.store?.save();
-		await broadcastToWindows(THEME_CHANGED_EVENT, { theme: name, pickerMode: this.pickerMode });
-	}
-
-	async setPickerMode(mode: ThemeMode) {
-		this.pickerMode = mode;
-		await this.store?.set('themePickerMode', mode);
-		await this.store?.save();
-		await broadcastToWindows(THEME_CHANGED_EVENT, { theme: this.current, pickerMode: mode });
+		await broadcastToWindows(THEME_CHANGED_EVENT, { theme: name });
 	}
 }
 

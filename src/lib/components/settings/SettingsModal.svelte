@@ -1,375 +1,244 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { untrack, type Component } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
-	import { IconRefresh, IconSearch, IconSettings } from '#lib/icons.ts';
-	import { settingsStore, type SettingsSection } from '#lib/stores/settings.svelte.ts';
+	import { IconArrowLeft, IconClose, IconRelated, IconSearch } from '#lib/icons.ts';
+	import { RELATED_SECTIONS, SETTINGS_GROUPS, SETTINGS_SECTIONS, searchSections, type SettingsSection } from '#lib/settings/navigation.ts';
+	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
-	import { updateCenter } from '#lib/stores/updateCenter.svelte.ts';
+	import { doctorStore } from '#lib/stores/doctor.svelte.ts';
+	import { IS_MAC } from '#lib/utils/platform.ts';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import StatusMark from '#lib/ui/StatusMark.svelte';
+	import StoneCanvas from '../updates/StoneCanvas.svelte';
 	import RolesTab from '../models/RolesTab.svelte';
-	import CatalogTab from '../models/CatalogTab.svelte';
 	import ProvidersTab from '../models/ProvidersTab.svelte';
 	import FreeModelsTab from '../freeModels/FreeModelsTab.svelte';
-	import ModelHealthModal from '../models/ModelHealthModal.svelte';
 	import GeneralSection from './GeneralSection.svelte';
 	import AppearanceSection from './AppearanceSection.svelte';
 	import NotificationsSection from './NotificationsSection.svelte';
-	import ProjectBarSection from './ProjectBarSection.svelte';
-	import WorkspaceSection from './WorkspaceSection.svelte';
-	import TasksSection from './TasksSection.svelte';
-	import SuggestionsSection from './SuggestionsSection.svelte';
-	import AccessibilitySection from './AccessibilitySection.svelte';
-	import CompanionSection from './CompanionSection.svelte';
+	import CaptureSection from './CaptureSection.svelte';
+	import ChatSection from './ChatSection.svelte';
 	import AssistantSection from './AssistantSection.svelte';
-	import GithubSection from './GithubSection.svelte';
-	import DoctorSection from './DoctorSection.svelte';
 	import CommandsSection from './CommandsSection.svelte';
+	import SuggestionsSection from './SuggestionsSection.svelte';
+	import TasksSection from './TasksSection.svelte';
+	import WorkspaceSection from './WorkspaceSection.svelte';
+	import ProjectBarSection from './ProjectBarSection.svelte';
+	import GithubSection from './GithubSection.svelte';
 	import DevicesSection from './devices/DevicesSection.svelte';
-	import AgentAccessSection from './AgentAccessSection.svelte';
 	import PairRequestDialog from './devices/PairRequestDialog.svelte';
+	import AgentAccessSection from './AgentAccessSection.svelte';
+	import UpdatesSection from './UpdatesSection.svelte';
 	import BackgroundJobsSection from './BackgroundJobsSection.svelte';
 	import StatsSection from './StatsSection.svelte';
-	import UsageSection from './UsageSection.svelte';
-	import CaptureSection from './CaptureSection.svelte';
-	import { doctorStore } from '#lib/stores/doctor.svelte.ts';
-	import { studioUpdaterStore } from '#lib/stores/studioUpdater.svelte.ts';
+	import DoctorSection from './DoctorSection.svelte';
+	import { GROUP_LABELS, SECTION_META } from './sectionMeta.ts';
 
-	type ModelTab = typeof modelSettingsStore.activeTab;
-	// La sezione Assistente e' nuova: teniamo il tipo locale senza toccare
-	// l'unione condivisa di settingsStore finche' non viene integrata.
-	type NavSection = SettingsSection | 'assistant';
-	type NavItem = { id: NavSection | 'updates'; label: string; modelTab?: ModelTab };
-	const NAV_GROUPS = $derived.by((): { label: string; items: NavItem[] }[] => [
-		{ label: 'omp', items: [
-			{ id: 'models', modelTab: 'catalog', label: m.settings_redo_models() },
-			{ id: 'models', modelTab: 'roles', label: m.settings_models_tab_roles() },
-			{ id: 'models', modelTab: 'free', label: m.free_tab_title() },
-			{ id: 'models', modelTab: 'providers', label: m.settings_models_tab_providers() },
-			{ id: 'stats', label: m.settings_nav_stats() }
-		] },
-		{ label: 'Studio', items: [
-			{ id: 'devices', label: m.devices_title() },
-			{ id: 'agentAccess', label: m.agent_access_title() },
-			{ id: 'usage', label: m.usage_title() },
-			{ id: 'updates', label: m.settings_redo_updates() },
-			{ id: 'general', label: m.settings_nav_general() },
-			{ id: 'appearance', label: m.settings_nav_appearance() },
-			{ id: 'accessibility', label: m.settings_nav_accessibility() },
-			{ id: 'notifications', label: m.settings_nav_notifications() },
-			{ id: 'companion', label: m.settings_nav_companion() },
-			{ id: 'assistant', label: m.settings_nav_assistant() },
-			{ id: 'capture', label: m.settings_nav_capture() }
-		] },
-		{ label: m.settings_nav_workspace(), items: [
-			{ id: 'workspace', label: m.settings_nav_workspace() },
-			{ id: 'projectBar', label: m.settings_nav_project_bar() },
-			{ id: 'tasks', label: m.settings_nav_tasks() },
-			{ id: 'commands', label: m.settings_nav_commands() },
-			{ id: 'suggestions', label: m.settings_nav_suggestions() },
-			{ id: 'backgroundJobs', label: m.settings_nav_background_jobs() },
-			{ id: 'github', label: 'GitHub' },
-			{ id: 'doctor', label: m.settings_nav_doctor() }
-		] }
-	]);
+	// Ogni pagina ha prop sue: il tipo generico basta a montarle tutte.
+	// svelte-check ignora i props qui, quindi la conformita' la tiene il compilatore Svelte.
+	const PAGES = {
+		roles: RolesTab,
+		providers: ProvidersTab,
+		free: FreeModelsTab,
+		general: GeneralSection,
+		appearance: AppearanceSection,
+		notifications: NotificationsSection,
+		capture: CaptureSection,
+		chat: ChatSection,
+		assistant: AssistantSection,
+		commands: CommandsSection,
+		suggestions: SuggestionsSection,
+		tasks: TasksSection,
+		workspace: WorkspaceSection,
+		projectBar: ProjectBarSection,
+		github: GithubSection,
+		devices: DevicesSection,
+		agentAccess: AgentAccessSection,
+		updates: UpdatesSection,
+		backgroundJobs: BackgroundJobsSection,
+		stats: StatsSection,
+		doctor: DoctorSection
+	} satisfies Record<SettingsSection, Component<any>>;
 
-	function selected(item: NavItem): boolean {
-		return item.id === settingsStore.section &&
-			(!item.modelTab || item.modelTab === modelSettingsStore.activeTab);
-	}
+	const section = $derived(settingsStore.section);
+	const Page = $derived(PAGES[section]);
+	const usesModels = $derived(section === 'roles' || section === 'providers');
 
-	function select(item: NavItem): void {
-		if (item.id === 'updates') {
-			updateCenter.show();
-			return;
-		}
-		if (item.modelTab) modelSettingsStore.activeTab = item.modelTab;
-		settingsStore.section = item.id as SettingsSection;
-	}
+	let query = $state('');
+	let searchEl = $state<HTMLInputElement | null>(null);
+	let pageEl = $state<HTMLElement | null>(null);
+	const searchable = SETTINGS_SECTIONS.map((id) => ({
+		id,
+		label: SECTION_META[id].label(),
+		keywords: SECTION_META[id].keywords()
+	}));
+	const results = $derived(searchSections(query, searchable));
 
-	// Stato di una sezione letto da un numero, non da un puntino colorato: gli
-	// avvisi in ambra (attention), gli aggiornamenti disponibili neutri.
-	type NavCount = { value: number; attention: boolean; detail: string };
-
-	const navCounts = $derived.by((): Partial<Record<NavSection, NavCount>> => {
-		const counts: Partial<Record<NavSection, NavCount>> = {};
-		const level = modelSettingsStore.attentionLevel;
-		if (level !== 'none') {
-			const warn = level === 'warn';
-			counts.models = {
-				value: modelSettingsStore.attentionCount,
-				attention: warn,
-				detail: modelSettingsStore.attentionTooltip || m.settings_models_attention_fallback()
-			};
-		}
-		if (doctorStore.issuesCount > 0) {
-			counts.doctor = {
-				value: doctorStore.issuesCount,
-				attention: true,
-				detail: m.settings_doctor_issues_detected({ count: doctorStore.issuesCount })
-			};
-		}
-		return counts;
-	});
+	// Solo un numero dice che una pagina ha qualcosa da sistemare.
+	const counts = $derived.by((): Partial<Record<SettingsSection, { value: number; detail: string }>> => ({
+		...(modelSettingsStore.attentionLevel === 'warn'
+			? { roles: { value: modelSettingsStore.attentionCount, detail: modelSettingsStore.attentionTooltip || m.settings_models_attention_fallback() } }
+			: {}),
+		...(doctorStore.issuesCount > 0
+			? { doctor: { value: doctorStore.issuesCount, detail: m.settings_doctor_issues_detected({ count: doctorStore.issuesCount }) } }
+			: {})
+	}));
 
 	let showDiscardConfirm = $state(false);
 
-	const sectionLabel = $derived(NAV_GROUPS.flatMap((group) => group.items).find(selected)?.label ?? '');
-	const blockingCount = $derived(modelSettingsStore.attentionLevel === 'warn' ? modelSettingsStore.attentionCount : 0);
+	function go(next: SettingsSection): void {
+		query = '';
+		settingsStore.openSection(next);
+	}
 
-	function requestClose() {
-		// Esc arriva al dialogo anche col referto salute aperto sopra: chiude solo quello.
-		if (modelSettingsStore.healthModalOpen) {
-			modelSettingsStore.healthModalOpen = false;
-			return;
-		}
-		if (modelSettingsStore.hasUnsavedChanges) {
+	function requestClose(): void {
+		// Esc toglie prima la ricerca e il referto, poi chiude la finestra.
+		if (query) {
+			query = '';
+		} else if (modelSettingsStore.hasUnsavedChanges) {
 			showDiscardConfirm = true;
 		} else {
 			forceClose();
 		}
 	}
 
-	function forceClose() {
+	function forceClose(): void {
 		showDiscardConfirm = false;
 		modelSettingsStore.resetDraft();
-		modelSettingsStore.modelPickCallback = null;
-		settingsStore.close();
+		modelSettingsStore.closeModal();
 	}
 
-	function cancelDiscard() {
-		showDiscardConfirm = false;
+	function handleKeydown(event: KeyboardEvent): void {
+		if (!settingsStore.open || event.altKey || event.shiftKey || !(IS_MAC ? event.metaKey : event.ctrlKey) || event.key.toLowerCase() !== 'k') return;
+		event.preventDefault();
+		event.stopPropagation();
+		searchEl?.focus();
+		searchEl?.select();
 	}
 
-	async function handleSave() {
-		await modelSettingsStore.saveConfig();
-	}
-
-	function handleRestart() {
-		modelSettingsStore.restartOmpSessions();
-	}
-
-	function handleCheckHealth() {
-		void modelSettingsStore.checkHealth({ refresh: true });
-	}
-
-	// La sezione Modelli e' raggiungibile anche senza passare da `openModal()`
-	// (voce di navigazione, chip Impostazioni con avviso): senza questo
-	// caricamento i ruoli risulterebbero tutti "Non configurato".
 	$effect(() => {
-		if (settingsStore.open && settingsStore.section === 'models') {
-			// La risposta cambia config: non deve innescare una nuova lettura.
-			void modelSettingsStore.projectPath;
-			untrack(() => {
-				void modelSettingsStore.ensureLoaded();
-				void modelSettingsStore.refreshForPanel();
-			});
-		}
+		void section;
+		pageEl?.scrollTo({ top: 0 });
+	});
+
+	// Ruoli e Provider si aprono anche dal menu, senza passare da `openModal()`.
+	$effect(() => {
+		if (!settingsStore.open || !usesModels) return;
+		void modelSettingsStore.projectPath;
+		untrack(() => {
+			void modelSettingsStore.ensureLoaded();
+			void modelSettingsStore.refreshForPanel();
+		});
 	});
 </script>
 
+<svelte:window onkeydowncapture={handleKeydown} />
+
+{#snippet navItem(id: SettingsSection)}
+	{@const meta = SECTION_META[id]}
+	{@const count = counts[id]}
+	<Tooltip text={count?.detail} placement="bottom" disabled={!count}>
+		<button
+			type="button"
+			class="nav-item"
+			class:active={section === id}
+			aria-current={section === id ? 'page' : undefined}
+			onclick={() => go(id)}
+		>
+			<meta.icon />
+			<span>{meta.label()}</span>
+			{#if count}<span class="ui-count attention">{count.value}</span>{/if}
+		</button>
+	</Tooltip>
+{/snippet}
+
 <Dialog
 	open={settingsStore.open}
-	title={`${m.ui_settingsmodal_impostazioni_d713()} · ${sectionLabel}`}
+	ariaLabel={m.ui_settingsmodal_impostazioni_d713()}
 	onClose={requestClose}
 	size="wide"
 	flush
-	initialFocus=".section-nav-item.active"
+	initialFocus=".nav-item.active"
 >
-	{#snippet icon()}
-		<IconSettings />
+	{#snippet header()}
+		<header class="top">
+			<span class="stone">
+				<StoneCanvas state={{ layout: 'start', text: '', from: '', accent: false, fill: 0, dim: false }} />
+			</span>
+			<h1>{m.ui_settingsmodal_impostazioni_d713()}</h1>
+			<button type="button" class="icon-button" aria-label={m.stg_back()} disabled={!settingsStore.canGoBack} onclick={() => settingsStore.back()}>
+				<IconArrowLeft />
+			</button>
+			<label class="search">
+				<IconSearch />
+				<input
+					bind:this={searchEl}
+					bind:value={query}
+					type="text"
+					placeholder={m.stg_search()}
+					aria-label={m.stg_search()}
+					autocomplete="off"
+					spellcheck="false"
+					onkeydown={(event) => { if (event.key === 'Enter' && results[0]) go(results[0]); }}
+				/>
+				{#if query}
+					<button type="button" class="icon-button small" aria-label={m.stg_search_clear()} onclick={() => { query = ''; searchEl?.focus(); }}><IconClose /></button>
+				{:else}
+					<kbd>{IS_MAC ? '⌘' : 'Ctrl'} K</kbd>
+				{/if}
+			</label>
+			<button type="button" class="icon-button" aria-label={m.common_close()} onclick={requestClose}><IconClose /></button>
+		</header>
 	{/snippet}
 
-	{#snippet actions()}
-		{#if settingsStore.section === 'models' && modelSettingsStore.activeTab !== 'free'}
-			<Tooltip text={m.ui_settingsmodal_verifica_disponibilita_e_versioni_dei_modelli_configurati_02ef()} placement="bottom">
-				<button
-					type="button"
-					class="ui-button ui-button-secondary header-action"
-					class:loading={modelSettingsStore.isCheckingHealth}
-					disabled={modelSettingsStore.isCheckingHealth}
-					onclick={handleCheckHealth}
-				>
-					{#if modelSettingsStore.isCheckingHealth}
-						<StatusMark status="running" />
-					{:else}
-						<IconSearch />
-					{/if}
-					<span>{modelSettingsStore.isCheckingHealth ? m.page_omp_update_status_checking() : m.ui_settingsmodal_verifica_modelli_3b0a()}</span>
-					{#if blockingCount > 0}
-						<span class="ui-count attention">{blockingCount}</span>
-					{/if}
-				</button>
-			</Tooltip>
-
-			<Tooltip text={m.settings_models_restart_omp_tooltip()} placement="bottom">
-				<button type="button" class="ui-button ui-button-secondary header-action" onclick={handleRestart}>
-					<IconRefresh />
-					<span>{m.settings_models_restart_omp()}</span>
-				</button>
-			</Tooltip>
-		{/if}
-	{/snippet}
-
-	<div class="modal-layout">
-		<nav class="section-nav" aria-label={m.ui_settingsmodal_sezioni_impostazioni_7e84()}>
-			{#each NAV_GROUPS as group (group.label)}
-				<div class="section-nav-group">
-					<span class="section-nav-heading">{group.label}</span>
-					{#each group.items as item (item.modelTab ?? item.id)}
-						{@const count = item.id === 'updates' || (item.modelTab && item.modelTab !== 'catalog') ? undefined : navCounts[item.id]}
-						<Tooltip text={count?.detail} placement="bottom" disabled={!count}>
-							<button
-								type="button"
-								class="section-nav-item ui-press"
-								class:active={selected(item)}
-								aria-current={selected(item) ? 'page' : undefined}
-								onclick={() => select(item)}
-							>
-								<span class="section-nav-label">{item.label}</span>
-								{#if count}
-									<span class="ui-count" class:attention={count.attention}>{count.value}</span>
-								{/if}
-							</button>
-						</Tooltip>
-					{/each}
-				</div>
-			{/each}
+	<div class="layout">
+		<nav aria-label={m.ui_settingsmodal_sezioni_impostazioni_7e84()}>
+			{#if query.trim()}
+				<span class="nav-heading" role="status">{m.stg_results({ count: results.length })}</span>
+				{#each results as id (id)}{@render navItem(id)}{:else}<p class="empty">{m.stg_no_results()}</p>{/each}
+			{:else}
+				{#each SETTINGS_GROUPS as group (group.id)}
+					<span class="nav-heading">{GROUP_LABELS[group.id]()}</span>
+					{#each group.sections as id (id)}{@render navItem(id)}{/each}
+				{/each}
+			{/if}
 		</nav>
 
-		<div class="section-content">
-			{#if settingsStore.section === 'models'}
-				<div class="modal-body">
-					{#if modelSettingsStore.loading && modelSettingsStore.activeTab !== 'free'}
-						<div class="loading-state">
-							<StatusMark status="running" />
-							<span>{m.ui_settingsmodal_caricamento_configurazione_modelli_omp_71c9()}</span>
-						</div>
-					{:else}
-						{#key modelSettingsStore.activeTab}
-						<div class="tab-panel rv-blur section-pane">
-							{#if modelSettingsStore.activeTab === 'roles'}
-								<RolesTab />
-							{:else if modelSettingsStore.activeTab === 'catalog'}
-								<CatalogTab />
-							{:else if modelSettingsStore.activeTab === 'providers'}
-								<ProvidersTab />
-							{:else if modelSettingsStore.activeTab === 'free'}
-								<FreeModelsTab />
-							{/if}
-						</div>
-						{/key}
-					{/if}
+		<div class="main">
+			<div class="scroll" bind:this={pageEl}>
+				{#if usesModels && modelSettingsStore.loading}
+					<div class="loading"><StatusMark status="running" /><span>{m.ui_settingsmodal_caricamento_configurazione_modelli_omp_71c9()}</span></div>
+				{:else}
+					{#key section}
+						<div class="rv-blur page"><Page /></div>
+					{/key}
+					<footer class="related">
+						<IconRelated />
+						<span>{m.stg_related()}</span>
+						{#each RELATED_SECTIONS[section] as id (id)}
+							<button type="button" onclick={() => go(id)}>{SECTION_META[id].label()}</button>
+						{/each}
+					</footer>
+				{/if}
+			</div>
+			{#if usesModels && modelSettingsStore.hasUnsavedChanges}
+				<div class="draft">
+					<span>{m.settings_models_unsaved_changes()}</span>
+					<button type="button" class="ui-button ui-button-secondary" disabled={modelSettingsStore.saving} onclick={() => modelSettingsStore.resetDraft()}>{m.settings_models_reset_draft()}</button>
+					<button type="button" class="ui-button ui-button-primary" disabled={modelSettingsStore.saving} onclick={() => void modelSettingsStore.saveConfig()}>{m.ui_settingsmodal_salva_modifiche_891d()}</button>
 				</div>
-
-				<div class="modal-footer">
-					<div class="footer-left">
-						{#if modelSettingsStore.activeTab !== 'free'}
-							{#if modelSettingsStore.hasUnsavedChanges}
-								<span class="unsaved-badge">
-									<span class="unsaved-dot"></span>
-									<span>{m.settings_models_unsaved_changes()}</span>
-								</span>
-							{/if}
-						{/if}
-					</div>
-
-					<div class="footer-right">
-						{#if modelSettingsStore.activeTab !== 'free'}
-							{#if modelSettingsStore.hasUnsavedChanges}
-								<button
-									type="button"
-									class="ui-button ui-button-secondary"
-									disabled={modelSettingsStore.saving}
-									onclick={() => modelSettingsStore.resetDraft()}
-								>
-									{m.settings_models_reset_draft()}
-								</button>
-							{/if}
-						{/if}
-						<button type="button" class="ui-button ui-button-secondary" onclick={requestClose}>{m.page_modal_restart_btn_close()}</button>
-						{#if modelSettingsStore.activeTab !== 'free'}
-							<button
-								type="button"
-								class="ui-button ui-button-primary"
-								disabled={!modelSettingsStore.hasUnsavedChanges || modelSettingsStore.saving}
-								aria-busy={modelSettingsStore.saving}
-								onclick={handleSave}
-							>
-								{#if modelSettingsStore.saving}
-									{m.companion_status_saving()}
-								{:else}
-									{m.ui_settingsmodal_salva_modifiche_891d()}
-								{/if}
-							</button>
-						{/if}
-					</div>
-				</div>
-			{:else}
-				{#key settingsStore.section}
-				<div class="modal-body rv-blur section-pane">
-					{#if settingsStore.section === 'general'}
-						<GeneralSection />
-					{:else if settingsStore.section === 'appearance'}
-						<AppearanceSection />
-					{:else if settingsStore.section === 'companion'}
-						<CompanionSection />
-					{:else if settingsStore.section === 'accessibility'}
-						<AccessibilitySection />
-					{:else if settingsStore.section === 'notifications'}
-						<NotificationsSection />
-					{:else if settingsStore.section === 'projectBar'}
-						<ProjectBarSection />
-					{:else if settingsStore.section === 'workspace'}
-						<WorkspaceSection />
-					{:else if settingsStore.section === 'tasks'}
-						<TasksSection />
-					{:else if settingsStore.section === 'suggestions'}
-						<SuggestionsSection />
-					{:else if settingsStore.section === 'commands'}
-						<CommandsSection />
-					{:else if settingsStore.section === 'backgroundJobs'}
-						<BackgroundJobsSection />
-					{:else if settingsStore.section === 'stats'}
-						<StatsSection />
-					{:else if settingsStore.section === 'usage'}
-						<UsageSection />
-					{:else if settingsStore.section === 'github'}
-						<GithubSection />
-					{:else if settingsStore.section === 'doctor'}
-						<DoctorSection />
-					{:else if settingsStore.section === 'devices'}
-						<DevicesSection />
-					{:else if settingsStore.section === 'agentAccess'}
-						<AgentAccessSection />
-					{:else if (settingsStore.section as string) === 'assistant'}
-						<AssistantSection />
-					{:else if settingsStore.section === 'capture'}
-						<CaptureSection />
-					{/if}
-				</div>
-				{/key}
 			{/if}
 		</div>
 	</div>
 
 	{#snippet outside()}
-		<!-- Dialoghi secondari nel top layer (referto di salute, conferma di scarto
-		     e richieste di abbinamento in arrivo R-MI-54: queste ultime riguardano
-		     tutta l'app, non solo la sezione Dispositivi). -->
-		<ModelHealthModal />
+		<!-- Le richieste di abbinamento riguardano tutta l'app, non solo Dispositivi (R-MI-54). -->
 		<PairRequestDialog />
-
-		<Dialog
-			open={showDiscardConfirm}
-			title={m.settings_models_discard_title()}
-			onClose={cancelDiscard}
-			initialFocus=".discard-keep"
-		>
-			<p class="discard-text">{m.ui_settingsmodal_hai_apportato_modifiche_alla_configurazione_dei_modelli_171d()}</p>
+		<Dialog open={showDiscardConfirm} title={m.settings_models_discard_title()} onClose={() => (showDiscardConfirm = false)} initialFocus=".discard-keep">
+			<p>{m.ui_settingsmodal_hai_apportato_modifiche_alla_configurazione_dei_modelli_171d()}</p>
 			{#snippet footer()}
-				<button type="button" class="ui-button ui-button-secondary discard-keep" onclick={cancelDiscard}>{m.settings_models_keep_editing()}</button>
+				<button type="button" class="ui-button ui-button-secondary discard-keep" onclick={() => (showDiscardConfirm = false)}>{m.settings_models_keep_editing()}</button>
 				<button type="button" class="ui-button ui-button-danger" onclick={forceClose}>{m.ui_settingsmodal_scarta_e_chiudi_3a7c()}</button>
 			{/snippet}
 		</Dialog>
@@ -377,192 +246,40 @@
 </Dialog>
 
 <style>
-	.header-action.loading:disabled {
-		opacity: 0.85;
-		cursor: wait;
-	}
+	.top { display: flex; align-items: center; gap: 10px; flex: none; height: 65px; padding: 0 14px; box-sizing: border-box; border-bottom: 1px solid var(--line); }
+	.stone { position: relative; flex: none; width: 52px; height: 48px; }
+	h1 { margin: 0 4px 0 0; font-size: 17px; font-weight: 600; letter-spacing: -0.02em; }
+	.icon-button { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--ink-muted); cursor: pointer; }
+	.icon-button:hover:not(:disabled) { background: var(--bg-hover); color: var(--ink); }
+	.icon-button:disabled { opacity: 0.35; cursor: default; }
+	.icon-button.small { width: 22px; height: 22px; --icon-size: 12px; }
+	.search { display: flex; align-items: center; gap: 8px; width: 264px; height: 32px; margin-left: auto; padding: 0 8px 0 10px; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg-sunken); color: var(--ink-muted); }
+	.search:focus-within { border-color: var(--brand-ink); }
+	.search input { flex: 1; min-width: 0; padding: 0; border: 0; outline: none; background: none; color: var(--ink); font: inherit; font-size: var(--text-body); }
+	.search input::placeholder { color: var(--ink-muted); }
+	kbd { font-family: var(--font-mono); font-size: var(--text-caption); color: var(--ink-muted); }
 
-	.modal-layout {
-		flex: 1;
-		display: flex;
-		min-height: 0;
-		overflow: hidden;
-	}
+	.layout { display: flex; flex: 1; min-height: 0; }
+	nav { display: flex; flex-direction: column; flex: none; width: 235px; padding: 8px 11px 20px; box-sizing: border-box; border-right: 1px solid var(--line); background: var(--bg-raised); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+	nav > :global(.tooltip-wrapper) { display: flex; flex: none; }
+	.nav-heading { flex: none; margin: 17px 9px 5px; color: var(--ink-faint); font-size: var(--text-group-label); font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; }
+	.nav-heading:first-child { margin-top: 7px; }
+	.nav-item { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; min-height: 29px; padding: 5px 9px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--ink-muted); font: inherit; font-size: var(--text-body); font-weight: 450; text-align: left; cursor: pointer; }
+	.nav-item > span:not(.ui-count) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.nav-item:hover { background: var(--bg-hover); color: var(--ink); }
+	.nav-item:focus-visible { outline: none; box-shadow: var(--focus-wash); }
+	.nav-item.active { background: color-mix(in srgb, var(--brand-ink) 12%, transparent); color: var(--ink); font-weight: 550; }
+	.nav-item.active > :global(svg) { color: var(--brand-ink); }
+	.empty { margin: 4px 9px; color: var(--ink-muted); font-size: var(--text-label); line-height: 1.5; }
 
-	.section-nav {
-		/* Larghezza consolidata della nav: le etichette lunghe vanno in ellissi
-		   e il margine ridotto lascia spazio al conteggio numerico. */
-		width: 172px;
-		flex-shrink: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		padding: var(--space-2);
-		border-right: 1px solid var(--line);
-		background: var(--bg-raised);
-		overflow-y: auto;
-		overscroll-behavior: contain;
-	}
-
-	.section-nav-group {
-		display: grid;
-		gap: 2px;
-	}
-
-	/* Una riga sottile separa i gruppi: l'intestazione da sola non basta a
-	   leggere il salto fra omp, Studio e Area di lavoro. */
-	.section-nav-group + .section-nav-group {
-		margin-top: var(--space-2);
-		padding-top: var(--space-2);
-		border-top: 1px solid var(--line);
-	}
-
-	.section-nav-heading {
-		/* Il rientro combacia con il testo delle voci, che vive dentro un
-		   bordo da 1 px sempre presente. */
-		padding: var(--space-1) var(--space-2) 2px calc(var(--space-2) + 1px);
-		font-size: var(--text-group-label);
-		font-weight: 600;
-		letter-spacing: 0.05em;
-		text-transform: uppercase;
-		color: var(--ink-faint);
-	}
-
-	.section-nav-group > :global(.tooltip-wrapper) { display: flex; }
-
-	.section-nav-item {
-		flex: 1;
-		min-width: 0;
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: var(--space-2);
-		text-align: left;
-		/* Bordo sempre presente ma trasparente: la voce attiva non sposta il
-		   testo di un pixel quando compare la cornice. */
-		padding: 6px var(--space-2);
-		border: 1px solid transparent;
-		border-radius: var(--radius-md);
-		background: transparent;
-		color: var(--ink-muted);
-		font-size: var(--text-label);
-		font-weight: 450;
-		line-height: 1.35;
-		font-family: var(--font-ui);
-		cursor: pointer;
-	}
-
-	.section-nav-item:hover {
-		background: var(--bg-hover);
-		color: var(--ink);
-	}
-
-	.section-nav-item:active {
-		background: var(--bg-active);
-		color: var(--ink);
-	}
-
-	.section-nav-item.active {
-		background: var(--bg-active);
-		border-color: var(--line-strong);
-		color: var(--ink);
-		font-weight: 500;
-	}
-
-	.section-nav-label {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	.section-content {
-		flex: 1;
-		display: flex;
-		flex-direction: column;
-		min-width: 0;
-		overflow: hidden;
-	}
-
-
-	.modal-body {
-		flex: 1;
-		overflow-y: auto;
-		background: var(--bg-base);
-		position: relative;
-		/* La barra riservata evita che il contenuto si sposti di lato quando
-		   si passa a una sezione piu' alta e compare lo scorrimento. */
-		scrollbar-gutter: stable;
-	}
-
-	/* Cambio di sezione o di scheda Modelli: il passaggio si assesta a
-	   --dur-move, senza trattenere il gesto successivo. Il pannello e' lo
-	   stesso nodo che scorre, quindi l'altezza non cambia. */
-	.section-pane {
-		--dur: var(--dur-move);
-		--blur: 3px;
-	}
-
-	.tab-panel {
-		height: 100%;
-	}
-
-	.loading-state {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		gap: var(--space-3);
-		height: 100%;
-		min-height: 240px;
-		color: var(--ink-muted);
-		font-size: var(--text-label);
-	}
-
-	.modal-footer {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		padding: var(--space-2) var(--space-4);
-		border-top: 1px solid var(--line);
-		background: var(--bg-base);
-		min-height: 48px;
-		gap: var(--space-3);
-	}
-
-	.footer-left {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-		min-width: 0;
-	}
-
-	.footer-right {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-		flex-shrink: 0;
-	}
-
-	.unsaved-badge {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		font-size: var(--text-caption);
-		color: var(--ink-muted);
-	}
-
-	.unsaved-dot {
-		width: 6px;
-		height: 6px;
-		border-radius: var(--radius-full);
-		background: var(--brand);
-	}
-
-	.discard-text {
-		margin: 0;
-		font-size: var(--text-body);
-		color: var(--ink-muted);
-		line-height: 1.45;
-	}
+	.main { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+	.scroll { flex: 1; min-height: 0; padding: 26px 32px 32px; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+	.page { --dur: var(--dur-move); --blur: 3px; }
+	.loading { display: flex; align-items: center; justify-content: center; gap: var(--space-2); height: 100%; color: var(--ink-muted); font-size: var(--text-label); }
+	.related { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; margin-top: 24px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--ink-muted); font-size: var(--text-label); --icon-size: 13px; }
+	.related > :global(svg) { margin-right: -7px; }
+	.related button { padding: 0; border: 0; background: none; color: var(--brand-ink); font: inherit; cursor: pointer; }
+	.related button:hover { text-decoration: underline; text-underline-offset: 3px; }
+	.draft { display: flex; align-items: center; gap: var(--space-2); padding: 10px 32px; border-top: 1px solid var(--line); background: var(--bg-raised); font-size: var(--text-label); }
+	.draft span { flex: 1; }
 </style>

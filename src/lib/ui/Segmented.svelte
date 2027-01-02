@@ -14,6 +14,8 @@
 		/** Opzione iconica: l'icona prende il posto dell'etichetta, che resta
 		 *  il nome accessibile e il testo del `Tooltip` (D8). */
 		icon?: Component;
+		/** Icona accanto all'etichetta. */
+		leading?: Component;
 		/** Testo del `Tooltip` se diverso dall'etichetta (es. con la scorciatoia). */
 		tooltip?: string;
 	}
@@ -34,6 +36,8 @@
 		fill?: boolean;
 		/** Selettore a celle uguali con fondo scorrevole. */
 		sliding?: boolean;
+		/** Selettore con fondo sempre visibile, per le pagine delle Impostazioni. */
+		boxed?: boolean;
 		onChange?: (val: P) => void;
 	}
 
@@ -49,6 +53,7 @@
 		panelIdPrefix = 'panel-',
 		fill = false,
 		sliding = false,
+		boxed = false,
 		onChange
 	}: SegmentedProps<T> = $props();
 
@@ -124,6 +129,7 @@
 	class:disabled
 	class:fill
 	class:sliding
+	class:boxed
 	style:--cells={sliding ? options.length : undefined}
 	style:--selected={sliding ? options.findIndex(opt => opt.value === value) : undefined}
 	aria-label={ariaLabel}
@@ -166,6 +172,7 @@
 		{#if opt.icon}
 			<opt.icon />
 		{:else}
+			{#if opt.leading}<opt.leading />{/if}
 			{opt.label}
 		{/if}
 		{#if opt.count}
@@ -222,6 +229,12 @@
 	.sliding .segmented-button::after { display: none; }
 	.sliding .segmented-button:disabled { pointer-events: none; }
 	.sliding .segmented-button:active:not(:disabled) { background: transparent; }
+
+	.boxed { padding: 3px; border-radius: var(--radius-md); background: var(--bg-sunken); }
+	.boxed .segmented-button { height: 28px; padding: 0 12px; gap: 7px; font-size: var(--text-body); }
+	.boxed .segmented-button.active { background: var(--bg-active); }
+	.boxed .segmented-button.active > :global(svg) { color: var(--brand-ink); }
+	.boxed .segmented-button::after { display: none; }
 
 	/* Altezza fissa da 26 px come l'opzione iconica: con il solo padding il
 	   testo misurava 24 px e in un gruppo misto i pulsanti non combaciavano. */

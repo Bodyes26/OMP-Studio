@@ -20,6 +20,7 @@ import {
 import type { StreamingBehavior, QueueMode, InterruptMode, CacheWarmingMode } from '#lib/agent/wire.ts';
 import { m as msg } from '#lib/paraglide/messages.js';
 import { broadcastToWindows, listenFromWindows } from './windowBridge';
+import type { SettingsSection } from '#lib/settings/navigation.ts';
 import { readColumnOrder, type ColumnRole } from '#lib/panelGeometry.ts';
 import {
 	DEFAULT_CAPTURE_SHORTCUT,
@@ -91,7 +92,8 @@ export type ChatReveal = 'blur' | 'stream' | 'final';
 export type { StreamingBehavior, QueueMode, InterruptMode, CacheWarmingMode };
 
 
-export type SettingsSection = 'general' | 'appearance' | 'accessibility' | 'notifications' | 'projectBar' | 'workspace' | 'tasks' | 'models' | 'suggestions' | 'companion' | 'capture' | 'github' | 'doctor' | 'commands' | 'devices' | 'agentAccess' | 'backgroundJobs' | 'stats' | 'usage';
+/** Pagine con «Ripristina». */
+export type ResettableSection = 'general' | 'chat' | 'appearance' | 'notifications' | 'capture' | 'commands' | 'workspace' | 'projectBar' | 'backgroundJobs';
 /** Dispositivo da aprire nel dettaglio della sezione «Dispositivi» (R-MI-52). */
 export type DeviceTarget = { kind: 'computer' | 'phone'; id: string };
 /** Stile del messaggio della notifica di sistema. */
@@ -137,9 +139,6 @@ export interface QuotaPopoverSettings {
 /** Vista delle righe task in coda: compatta su 3 piani o card ariosa. */
 export type QueueViewVariant = 'compact' | 'cards';
 
-/** Come si chiude la companion in modalita Spotlight. */
-export type CompanionSpotlightDismiss = 'esc-only' | 'esc-and-blur';
-
 /** Grafica delle misure (quota, contesto, avanzamenti): caratteri o barre piene (GRA-012). */
 export type MeterStyle = 'characters' | 'bars';
 
@@ -148,7 +147,6 @@ export interface AppearanceSettings {
 	quotaChip: QuotaChipSettings;
 	quotaPopover: QuotaPopoverSettings;
 	queueView: QueueViewVariant;
-	companionSpotlightDismiss: CompanionSpotlightDismiss;
 }
 
 export interface ProjectBarSettings {
@@ -232,6 +230,8 @@ export interface GeneralSettings {
 
 
 export interface SuggestionSettings {
+	/** Interruttore generale: spento nasconde testi fissi, scorciatoie e proposte, senza perdere nulla. */
+	enabled: boolean;
 	/** Abilita la generazione di suggerimenti dinamici con modello leggero a fine turno. */
 	dynamicEnabled: boolean;
 	/** Modello specifico per i suggerimenti ('provider/modello[:thinking]'); vuoto = ruolo smol. */
@@ -269,6 +269,8 @@ export interface StudioSettings {
 	taskDefaults: TaskDefaults;
 	backgroundJobs: BackgroundJobsSettings;
 	taskDirectives: TaskDirective[];
+	/** Direttive iniziali eliminate: senza questo elenco tornerebbero al riavvio. */
+	removedDirectiveKeys: FactoryDirectiveKey[];
 	promptSuggestions: PromptSuggestion[];
 	suggestions: SuggestionSettings;
 	general: GeneralSettings;
@@ -279,6 +281,8 @@ export interface StudioSettings {
 	capture: CaptureSettings;
 	github: GithubSettings;
 	composerLayout: ComposerLayout | null;
+	/** Modelli tolti dai selettori di Studio (`provider/modello`); omp continua a vederli. */
+	hiddenModels: string[];
 }
 export const DEFAULT_SETTINGS: StudioSettings = {
 	projectBar: {
@@ -322,11 +326,13 @@ export const DEFAULT_SETTINGS: StudioSettings = {
 		jobs: { ...DEFAULT_BACKGROUND_JOBS_SETTINGS.jobs }
 	},
 	taskDirectives: sanitizeDirectivesCatalog(FACTORY_DIRECTIVES),
+	removedDirectiveKeys: [],
 	promptSuggestions: sanitizeSuggestionsCatalog(FACTORY_SUGGESTIONS),
 	suggestions: {
 		// La generazione dinamica consuma chiamate al modello a ogni turno:
 		// resta disattivata di default per non consumare quota all'insaputa dell'utente.
 		dynamicEnabled: false,
+		enabled: true,
 		modelSelector: '',
 		maxDynamic: 3,
 		timeoutMs: 20000
@@ -373,15 +379,15 @@ export const DEFAULT_SETTINGS: StudioSettings = {
 		quotaPopover: {
 			semanticColors: false
 		},
-		queueView: 'compact',
-		companionSpotlightDismiss: 'esc-only'
+		queueView: 'compact'
 	},
 	capture: {
 		enabled: true,
 		shortcut: DEFAULT_CAPTURE_SHORTCUT,
 		defaultMode: 'area'
 	},
-	composerLayout: null
+	composerLayout: null,
+	hiddenModels: []
 };
 
 export const EDITOR_FONT_SIZE_RANGE = { min: 9, max: 28 } as const;
@@ -406,7 +412,7 @@ function str(value: unknown, fallback: string): string {
 function pick<T extends string | number>(value: unknown, allowed: readonly T[], fallback: T): T {
 	return allowed.includes(value as T) ? (value as T) : fallback;
 }
-const VALID_COMPOSER_ZONES: readonly ComposerZone[] = ['toolbar', 'statusLine'];
+const VALID_COMPOSER_ZONES: readonly ComposerZone[] = ['toolbar', 'right', 'statusLine', 'machine'];
 const VALID_COMPOSER_FORMS: readonly ComposerForm[] = ['icon', 'chip'];
 
 /**
@@ -463,6 +469,9 @@ export function parseSettings(value: unknown): StudioSettings {
 	const legacyTaskTitles = record.taskTitles && typeof record.taskTitles === 'object' ? (record.taskTitles as Record<string, unknown>) : null;
 	const legacyGithub = record.github && typeof record.github === 'object' ? (record.github as Record<string, unknown>) : null;
 	const rawDirectives = record.taskDirectives;
+	const removedDirectives = Array.isArray(record.removedDirectiveKeys)
+		? FACTORY_DIRECTIVES.flatMap((f) => (record.removedDirectiveKeys as unknown[]).includes(f.factoryKey) ? [f.factoryKey!] : [])
+		: [];
 	const rawPromptSuggestions = record.promptSuggestions;
 	const rawSuggestions = (record.suggestions && typeof record.suggestions === 'object' ? record.suggestions : {}) as Record<string, unknown>;
 	const general = (record.general && typeof record.general === 'object' ? record.general : {}) as Record<string, unknown>;
@@ -513,9 +522,11 @@ export function parseSettings(value: unknown): StudioSettings {
 					]
 		},
 		backgroundJobs: parseBackgroundJobsSettings(rawBgJobs, legacyTaskTitles, legacyGithub, d.backgroundJobs),
-		taskDirectives: sanitizeDirectivesCatalog(rawDirectives ?? d.taskDirectives),
+		taskDirectives: sanitizeDirectivesCatalog(rawDirectives ?? d.taskDirectives, removedDirectives),
+		removedDirectiveKeys: removedDirectives,
 		promptSuggestions: sanitizeSuggestionsCatalog(rawPromptSuggestions ?? d.promptSuggestions),
 		suggestions: {
+			enabled: bool(rawSuggestions.enabled, d.suggestions.enabled),
 			dynamicEnabled: bool(rawSuggestions.dynamicEnabled, d.suggestions.dynamicEnabled),
 			modelSelector: str(rawSuggestions.modelSelector, d.suggestions.modelSelector),
 			maxDynamic: clamp(rawSuggestions.maxDynamic as number, 1, 3, d.suggestions.maxDynamic),
@@ -576,19 +587,15 @@ export function parseSettings(value: unknown): StudioSettings {
 				semanticColors: bool(quotaPopover.semanticColors, d.appearance.quotaPopover.semanticColors)
 			},
 			meterStyle: pick(appearance.meterStyle, ['characters', 'bars'] as const, d.appearance.meterStyle),
-			queueView: pick(appearance.queueView, ['compact', 'cards'] as const, d.appearance.queueView),
-			companionSpotlightDismiss: pick(
-				appearance.companionSpotlightDismiss,
-				['esc-only', 'esc-and-blur'] as const,
-				d.appearance.companionSpotlightDismiss
-			),
+			queueView: pick(appearance.queueView, ['compact', 'cards'] as const, d.appearance.queueView)
 		},
 		capture: {
 			enabled: bool(capture.enabled, d.capture.enabled),
 			shortcut: sanitizeCaptureShortcut(capture.shortcut, d.capture.shortcut),
 			defaultMode: isCaptureMode(capture.defaultMode) ? capture.defaultMode : d.capture.defaultMode
 		},
-		composerLayout: sanitizeComposerLayout(record.composerLayout)
+		composerLayout: sanitizeComposerLayout(record.composerLayout),
+		hiddenModels: Array.isArray(record.hiddenModels) ? record.hiddenModels.filter((id): id is string => typeof id === 'string') : []
 	};
 }
 
@@ -634,6 +641,7 @@ class SettingsStore {
 		}
 	});
 	taskDirectives = $state<TaskDirective[]>(sanitizeDirectivesCatalog(DEFAULT_SETTINGS.taskDirectives));
+	removedDirectiveKeys = $state<FactoryDirectiveKey[]>([]);
 	promptSuggestions = $state<PromptSuggestion[]>(sanitizeSuggestionsCatalog(DEFAULT_SETTINGS.promptSuggestions));
 	suggestions = $state<SuggestionSettings>({ ...DEFAULT_SETTINGS.suggestions });
 	general = $state<GeneralSettings>({ ...DEFAULT_SETTINGS.general });
@@ -644,12 +652,12 @@ class SettingsStore {
 		meterStyle: DEFAULT_SETTINGS.appearance.meterStyle,
 		quotaChip: { ...DEFAULT_SETTINGS.appearance.quotaChip },
 		quotaPopover: { ...DEFAULT_SETTINGS.appearance.quotaPopover },
-		queueView: DEFAULT_SETTINGS.appearance.queueView,
-		companionSpotlightDismiss: DEFAULT_SETTINGS.appearance.companionSpotlightDismiss
+		queueView: DEFAULT_SETTINGS.appearance.queueView
 	});
 	capture = $state<CaptureSettings>({ ...DEFAULT_SETTINGS.capture });
 	github = $state<GithubSettings>({ ...DEFAULT_SETTINGS.github });
 	composerLayout = $state<ComposerLayout | null>(DEFAULT_SETTINGS.composerLayout);
+	hiddenModels = $state<string[]>([]);
 	/** Errore dell'ultima registrazione della scorciatoia globale, mostrato nelle impostazioni. */
 	captureShortcutError = $state<string | null>(null);
 	/** Vero quando il disco e' stato letto: prima di allora valgono i default. */
@@ -658,6 +666,9 @@ class SettingsStore {
 	/** Stato del centro impostazioni: unica fonte, nessun secondo flag. */
 	open = $state(false);
 	section = $state<SettingsSection>('general');
+	/** Pagine visitate da quando la finestra e' aperta, per il tasto indietro. */
+	private history = $state<SettingsSection[]>([]);
+	readonly canGoBack = $derived(this.history.length > 0);
 	/**
 	 * Dettaglio del dispositivo da mostrare quando si apre «Dispositivi»: lo
 	 * impostano i chip e il pannello del progetto, che sanno quale macchina
@@ -750,6 +761,7 @@ class SettingsStore {
 		this.taskDefaults = parsed.taskDefaults;
 		this.backgroundJobs = parsed.backgroundJobs;
 		this.taskDirectives = parsed.taskDirectives;
+		this.removedDirectiveKeys = parsed.removedDirectiveKeys;
 		this.promptSuggestions = parsed.promptSuggestions;
 		this.suggestions = parsed.suggestions;
 		this.general = parsed.general;
@@ -760,6 +772,7 @@ class SettingsStore {
 		this.capture = parsed.capture;
 		this.github = parsed.github;
 		this.composerLayout = parsed.composerLayout;
+		this.hiddenModels = parsed.hiddenModels;
 		cacheSnapshot(parsed);
 		this.notifyCaptureSync();
 	}
@@ -773,6 +786,7 @@ class SettingsStore {
 			taskDefaults: $state.snapshot(this.taskDefaults),
 			backgroundJobs: $state.snapshot(this.backgroundJobs),
 			taskDirectives: $state.snapshot(this.taskDirectives),
+			removedDirectiveKeys: $state.snapshot(this.removedDirectiveKeys),
 			promptSuggestions: $state.snapshot(this.promptSuggestions),
 			suggestions: $state.snapshot(this.suggestions),
 			notifications: $state.snapshot(this.notifications),
@@ -782,7 +796,8 @@ class SettingsStore {
 			appearance: $state.snapshot(this.appearance),
 			capture: $state.snapshot(this.capture),
 			github: $state.snapshot(this.github),
-			composerLayout: $state.snapshot(this.composerLayout)
+			composerLayout: $state.snapshot(this.composerLayout),
+			hiddenModels: $state.snapshot(this.hiddenModels)
 		};
 		// Lo stato in memoria e' gia' cambiato quando `patch*` chiama `save()`:
 		// un rifiuto di `store.save()` diventerebbe una promessa rifiutata non
@@ -825,11 +840,22 @@ class SettingsStore {
 	saveError = $state<string | null>(null);
 
 	openSection(section: SettingsSection = 'general') {
-		this.section = section;
+		this.navigate(section);
 		// Aperta per sezione, «Dispositivi» mostra l'elenco e non l'ultimo dettaglio.
 		this.deviceTarget = null;
 		this.connectionMapRequested = false;
 		this.open = true;
+	}
+
+	private navigate(section: SettingsSection) {
+		if (!this.open) this.history = [];
+		else if (section !== this.section) this.history.push(this.section);
+		this.section = section;
+	}
+
+	back() {
+		const previous = this.history.pop();
+		if (previous) this.section = previous;
 	}
 
 	/**
@@ -839,14 +865,14 @@ class SettingsStore {
 	openDevice(kind: DeviceTarget['kind'], id: string) {
 		this.connectionMapRequested = false;
 		this.deviceTarget = { kind, id };
-		this.section = 'devices';
+		this.navigate('devices');
 		this.open = true;
 	}
 
 	openConnectionMap() {
 		this.deviceTarget = null;
 		this.connectionMapRequested = true;
-		this.section = 'devices';
+		this.navigate('devices');
 		this.open = true;
 	}
 
@@ -916,11 +942,6 @@ class SettingsStore {
 		this.save();
 	}
 
-	patchCompanionSpotlightDismiss(companionSpotlightDismiss: CompanionSpotlightDismiss) {
-		this.appearance.companionSpotlightDismiss = companionSpotlightDismiss;
-		this.save();
-	}
-
 	patchCapture(patch: Partial<CaptureSettings>) {
 		if (patch.enabled !== undefined) this.capture.enabled = patch.enabled;
 		if (patch.shortcut !== undefined) {
@@ -968,7 +989,7 @@ class SettingsStore {
 	}
 
 	setTaskDirectives(directives: TaskDirective[]) {
-		this.taskDirectives = sanitizeDirectivesCatalog(directives);
+		this.taskDirectives = sanitizeDirectivesCatalog(directives, this.removedDirectiveKeys);
 		this.save();
 	}
 
@@ -993,22 +1014,32 @@ class SettingsStore {
 				revision: 1
 			});
 		}
-		this.taskDirectives = sanitizeDirectivesCatalog(list);
+		this.taskDirectives = sanitizeDirectivesCatalog(list, this.removedDirectiveKeys);
 		this.save();
 	}
 
 	deleteTaskDirective(id: string) {
+		const key = this.taskDirectives.find((d) => d.id === id)?.factoryKey;
+		if (key && !this.removedDirectiveKeys.includes(key)) this.removedDirectiveKeys.push(key);
 		const list = this.taskDirectives.filter((d) => d.id !== id);
-		this.taskDirectives = sanitizeDirectivesCatalog(list);
+		this.taskDirectives = sanitizeDirectivesCatalog(list, this.removedDirectiveKeys);
 		if (this.taskDefaults.selectedDirectiveIds.includes(id)) {
 			this.taskDefaults.selectedDirectiveIds = this.taskDefaults.selectedDirectiveIds.filter((dId) => dId !== id);
 		}
 		this.save();
 	}
 
+	/** Rimette le direttive iniziali eliminate, senza toccare quelle presenti. */
+	restoreFactoryDirectives() {
+		this.removedDirectiveKeys = [];
+		this.taskDirectives = sanitizeDirectivesCatalog(this.taskDirectives);
+		this.save();
+	}
+
 	resetFactoryDirective(key: FactoryDirectiveKey) {
 		const factory = getFactoryDirective(key);
 		if (!factory) return;
+		this.removedDirectiveKeys = this.removedDirectiveKeys.filter((k) => k !== key);
 		const list = [...this.taskDirectives];
 		const index = list.findIndex((d) => d.factoryKey === key || d.id === factory.id);
 		if (index >= 0) {
@@ -1019,7 +1050,7 @@ class SettingsStore {
 		} else {
 			list.push({ ...factory });
 		}
-		this.taskDirectives = sanitizeDirectivesCatalog(list);
+		this.taskDirectives = sanitizeDirectivesCatalog(list, this.removedDirectiveKeys);
 		this.save();
 	}
 
@@ -1067,38 +1098,13 @@ class SettingsStore {
 		this.save();
 	}
 
-	movePromptSuggestion(id: string, delta: -1 | 1) {
+	movePromptSuggestion(id: string, targetIndex: number) {
 		const list = [...this.promptSuggestions];
 		const index = list.findIndex((s) => s.id === id);
 		if (index === -1) return;
-		const targetIndex = index + delta;
-		if (targetIndex < 0 || targetIndex >= list.length) return;
+		if (targetIndex === index || targetIndex < 0 || targetIndex >= list.length) return;
 		const [moved] = list.splice(index, 1);
 		list.splice(targetIndex, 0, moved);
-		list.forEach((item, idx) => {
-			item.order = (idx + 1) * 10;
-		});
-		this.promptSuggestions = sanitizeSuggestionsCatalog(list);
-		this.save();
-	}
-
-	duplicatePromptSuggestion(id: string) {
-		const list = [...this.promptSuggestions];
-		const index = list.findIndex((s) => s.id === id);
-		if (index === -1) return;
-		const original = list[index];
-		const duplicateId = `sug_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-		const baseLabel = original.label.slice(0, 20).trim();
-		const duplicateLabel = msg.ui_ts_settings_value1_copia_ebaf({ value1: baseLabel }).slice(0, 28);
-		const duplicate: PromptSuggestion = {
-			id: duplicateId,
-			factoryKey: null,
-			label: duplicateLabel,
-			prompt: original.prompt,
-			order: original.order + 1,
-			hidden: original.hidden
-		};
-		list.splice(index + 1, 0, duplicate);
 		list.forEach((item, idx) => {
 			item.order = (idx + 1) * 10;
 		});
@@ -1185,69 +1191,63 @@ class SettingsStore {
 		this.save();
 	}
 
+	setModelsHidden(selectors: readonly string[], hidden: boolean) {
+		const rest = this.hiddenModels.filter((id) => !selectors.includes(id));
+		this.hiddenModels = hidden ? [...rest, ...selectors] : rest;
+		this.save();
+	}
+
 	patchPerformance(patch: Partial<PerformanceSettings>) {
 		Object.assign(this.performance, patch);
 		this.save();
 	}
 
-	/** Riporta ai default una sezione, o tutto se non se ne indica una. */
-	reset(section?: Exclude<SettingsSection, 'models' | 'doctor' | 'devices' | 'agentAccess' | 'stats' | 'usage'>) {
-		if (!section || section === 'projectBar') this.projectBar = { ...DEFAULT_SETTINGS.projectBar };
-		if (!section || section === 'workspace') {
-			this.editor = { ...DEFAULT_SETTINGS.editor };
-			this.terminal = { ...DEFAULT_SETTINGS.terminal };
+	/** Riporta ai default le preferenze mostrate in una pagina. */
+	reset(section: ResettableSection) {
+		const d = DEFAULT_SETTINGS;
+		switch (section) {
+			case 'general': {
+				const { language, defaultSurface, closeWithQueuedTasks, browserPathInDesign, sidebarCollapsed, labSidebarCollapsed } = d.general;
+				Object.assign(this.general, { language, defaultSurface, closeWithQueuedTasks, browserPathInDesign, sidebarCollapsed, labSidebarCollapsed });
+				break;
+			}
+			case 'chat': {
+				const { chatWidth, chatReveal, showInternalAgentMessages, defaultStreamingBehavior, steeringMode, followUpMode, interruptMode, cacheWarming } = d.general;
+				Object.assign(this.general, { chatWidth, chatReveal, showInternalAgentMessages, defaultStreamingBehavior, steeringMode, followUpMode, interruptMode, cacheWarming });
+				void invoke('set_cache_warming_setting', { mode: cacheWarming }).catch(() => {});
+				break;
+			}
+			case 'appearance':
+				Object.assign(this.general, { layoutMode: d.general.layoutMode, columnOrder: [...d.general.columnOrder] });
+				Object.assign(this.appearance, {
+					meterStyle: d.appearance.meterStyle,
+					quotaChip: { ...d.appearance.quotaChip },
+					quotaPopover: { ...d.appearance.quotaPopover }
+				});
+				this.accessibility = { ...d.accessibility };
+				break;
+			case 'notifications':
+				this.notifications = { ...d.notifications, mutedProjects: [] };
+				break;
+			case 'capture':
+				this.capture = { ...d.capture };
+				this.notifyCaptureSync();
+				break;
+			case 'commands':
+				this.composerLayout = null;
+				break;
+			case 'workspace':
+				this.editor = { ...d.editor };
+				this.terminal = { ...d.terminal };
+				break;
+			case 'projectBar':
+				this.projectBar = { ...d.projectBar };
+				break;
+			case 'backgroundJobs':
+				this.performance = { ...d.performance };
+				break;
 		}
-		if (!section || section === 'tasks') {
-			this.taskDefaults = { ...DEFAULT_SETTINGS.taskDefaults };
-			this.taskDirectives = sanitizeDirectivesCatalog(DEFAULT_SETTINGS.taskDirectives);
-		}
-		if (!section || section === 'suggestions') {
-			this.promptSuggestions = sanitizeSuggestionsCatalog(DEFAULT_SETTINGS.promptSuggestions);
-			this.suggestions = { ...DEFAULT_SETTINGS.suggestions };
-		}
-		if (!section || section === 'general') {
-			this.general = { ...DEFAULT_SETTINGS.general };
-			void invoke('set_cache_warming_setting', { mode: DEFAULT_SETTINGS.general.cacheWarming }).catch(() => {});
-		}
-		if (!section || section === 'notifications') this.notifications = { ...DEFAULT_SETTINGS.notifications };
-		if (!section || section === 'accessibility') this.accessibility = { ...DEFAULT_SETTINGS.accessibility };
-		if (!section || section === 'backgroundJobs') this.performance = { ...DEFAULT_SETTINGS.performance };
-		if (!section || section === 'appearance') {
-			this.appearance = {
-				meterStyle: DEFAULT_SETTINGS.appearance.meterStyle,
-				quotaChip: { ...DEFAULT_SETTINGS.appearance.quotaChip },
-				quotaPopover: { ...DEFAULT_SETTINGS.appearance.quotaPopover },
-				queueView: DEFAULT_SETTINGS.appearance.queueView,
-				companionSpotlightDismiss: DEFAULT_SETTINGS.appearance.companionSpotlightDismiss
-			};
-		}
-		if (section === 'companion') {
-			this.appearance.companionSpotlightDismiss = DEFAULT_SETTINGS.appearance.companionSpotlightDismiss;
-		}
-		if (!section || section === 'capture') {
-			this.capture = { ...DEFAULT_SETTINGS.capture };
-			this.notifyCaptureSync();
-		}
-		if (!section || section === 'github') {
-			this.github = { ...DEFAULT_SETTINGS.github, actionsProjects: {} };
-		}
-		if (!section || section === 'backgroundJobs') {
-			this.backgroundJobs = {
-				...DEFAULT_SETTINGS.backgroundJobs,
-				jobs: {
-					taskTitles: { ...DEFAULT_SETTINGS.backgroundJobs.jobs.taskTitles },
-					sessionTitles: { ...DEFAULT_SETTINGS.backgroundJobs.jobs.sessionTitles },
-					sessionIndex: { ...DEFAULT_SETTINGS.backgroundJobs.jobs.sessionIndex },
-					gitFetch: { ...DEFAULT_SETTINGS.backgroundJobs.jobs.gitFetch },
-					updateCheck: { ...DEFAULT_SETTINGS.backgroundJobs.jobs.updateCheck }
-				}
-			};
-		}
-		if (!section || section === 'commands') this.composerLayout = null;
 		this.save();
-	}
-	resetToDefaults(section?: Exclude<SettingsSection, 'models' | 'doctor' | 'devices' | 'agentAccess' | 'stats' | 'usage'>) {
-		this.reset(section);
 	}
 }
 

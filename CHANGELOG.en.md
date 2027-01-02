@@ -21,6 +21,15 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 - **Queue: Read tasks without opening the editor** — In the list below the composer and on the board, “Read” expands the full text. Copy it, compare several open tasks or use the pencil to edit. Model and directive names wrap on the board instead of getting cut off (CMP-093).
 - **Agents: Provider logo** — Each subagent's model now shows its provider logo, as in the model picker (VSUB-023).
+- **Settings: A new window, twenty-one pages** — Settings are grouped in six groups: Models and accounts, Interface, Chat and tasks, Projects, Connections, Activity and diagnosis. Search with ⌘/Ctrl+K, go back with the arrow and see «See also» at the bottom of every page. Roles, Providers and Free models sit at the top; the old Companion, Accessibility and Studio usage sections live inside General, Appearance and Statistics (IMP-001, IMP-012, IMP-013). <!-- mostra: settings/general -->
+- **Settings: Roles and providers save at once** — Every model, fallback or provider choice applies immediately, with «Undo» and the old value back if saving fails. «Save changes» is gone (IMP-014). <!-- mostra: settings/roles -->
+- **Settings: Connect a provider without the terminal** — Sign-in and the API key now happen in a Studio field, with the terminal only as a fallback. The key stays out of logs and process arguments (IMP-015, SAL-003, SAL-004, SET-040). <!-- mostra: settings/providers -->
+- **Settings: Hide a model from the pickers** — In Providers you take a model out of Studio's lists without touching omp's configuration: it stays assigned where it was in use and still works from the terminal (IMP-016). <!-- mostra: settings/providers -->
+- **Settings: Free models in your own order** — Drag pool and fallback models into the order you want; manual order replaces «Pin», with «Back to Studio's order». You can also leave a whole provider out of free models (IMP-017, FREE-031, FREE-032). <!-- mostra: settings/models/free -->
+- **Settings: Pick the chat model without opening Settings** — `/model`, an exhausted quota and Ctrl+Alt+M open the picker on its own: one model is one entry even across accounts, filterable by cost, vision and reasoning (IMP-018). <!-- mostra: settings/roles -->
+- **Settings: Devices as a map, with a server guide** — Computers, phones and server in one map, guided pairing with codes, QR and ready-made server files. Agent access and Updates live in the same window (IMP-003, IMP-004, IMP-009).
+- **Settings: Editor and terminal with your system fonts** — Choose among the installed fixed-width fonts and watch the preview while you change size, tab or minimap (IMP-013).
+- **Settings: Studio Doctor shows permissions** — On macOS it says what to allow and opens the System pane; the report can be copied or handed to an agent with one click (IMP-013).
 
 ### Changed
 

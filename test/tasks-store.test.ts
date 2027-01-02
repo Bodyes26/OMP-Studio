@@ -290,6 +290,11 @@ describe('Store tasks.json: validazione e parsing', () => {
 	});
 
 	describe('Catalogo direttive e snapshot (taskDirectives.ts)', () => {
+		it('non rimette un preset di fabbrica eliminato dall\'utente', () => {
+			const catalog = sanitizeDirectivesCatalog([], ['plan']);
+			assert.deepEqual(catalog.map((d) => d.factoryKey), ['discussion', 'minimal', 'research']);
+		});
+
 		it('sanitizeDirectivesCatalog include sempre tutti i 4 preset di fabbrica', () => {
 			const catalog = sanitizeDirectivesCatalog([]);
 			assert.equal(catalog.length, 4);

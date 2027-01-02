@@ -54,3 +54,5 @@
 | 2026-12-28 | CPN-010 | Companion nel browser con dati simulati: il task passa alla finestra principale e nessun file viene scritto qui. Consegna all'altra macchina da provare sulla Nightly con due computer. |
 | — | Tutti | Da provare nell'app sulla Nightly, soprattutto su Windows. |
 | 2026-12-30 | CPN-011 | `test/lane-label.test.ts` (regole di etichetta e `laneLabel` nel bus), `test/companion-attention.test.ts`, `test/prompt-bus.test.ts`, `test/lanes-routing.test.ts` superati; `npm run check` 0 errori. Verifica nella finestra Companion dell'app da fare sulla prossima Nightly. |
+
+**Cambiamento del 2027-01-02 (Impostazioni):** la Companion si chiude con Esc o clic fuori quando non e' fissata (CPN-012); la scorciatoia si sceglie dalla pagina Generale (CPN-013) con `get_companion_shortcut` e `set_companion_shortcut`; la preferenza `companionSpotlightDismiss` e' stata tolta. La sezione Companion non esiste piu' come pagina.

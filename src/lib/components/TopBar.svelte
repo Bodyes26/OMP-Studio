@@ -7,7 +7,8 @@
 	import { projectOrder } from '#lib/stores/projectOrder.svelte.ts';
 	import { taskStore } from '#lib/stores/tasks.svelte.ts';
 	import { countQueuedAcrossCopies } from '#lib/stores/remoteQueue.ts';
-	import { settingsStore, type ProjectBarOrder, type SettingsSection } from '#lib/stores/settings.svelte.ts';
+	import { settingsStore, type ProjectBarOrder } from '#lib/stores/settings.svelte.ts';
+	import type { SettingsSection } from '#lib/settings/navigation.ts';
 	import { filesOnRight } from '#lib/panelGeometry.ts';
 	import { themeStore } from '#lib/stores/theme.svelte.ts';
 	import { automaticProjectHue, THEMES } from '#lib/theme.ts';
@@ -1614,7 +1615,7 @@
 			onclick={(e) => {
 				e.stopPropagation();
 				if (modelSettingsStore.attentionLevel !== 'none') {
-					onSettingsClick?.('models');
+					onSettingsClick?.('roles');
 				} else {
 					onSettingsClick?.();
 				}
@@ -1626,7 +1627,7 @@
 					label: m.ui_settingsmodal_impostazioni_d713(),
 					items: [
 						{ kind: 'item', label: m.ui_settingsmodal_impostazioni_d713(), run: () => onSettingsClick?.('general'), shortcut: 'Ctrl+Alt+,' },
-						{ kind: 'item', label: m.settings_nav_models(), run: () => onSettingsClick?.('models'), shortcut: 'Ctrl+Alt+M' },
+						{ kind: 'item', label: m.settings_nav_models(), run: () => onSettingsClick?.('roles'), shortcut: 'Ctrl+Alt+M' },
 						{ kind: 'item', label: m.settings_nav_doctor(), run: () => onSettingsClick?.('doctor'), shortcut: 'Ctrl+Alt+D' }
 					]
 				});
@@ -1750,7 +1751,7 @@
 		anchor={panel.anchor}
 		pinned={panel.pinned}
 		opening={panel}
-		onAssistantSettings={() => onSettingsClick?.('assistant' as SettingsSection)}
+		onAssistantSettings={() => onSettingsClick?.('assistant')}
 		autoHue={themeHue(panelProject)}
 		onClose={() => closePanel(true)}
 		onHoverChange={handlePanelHoverChange}

@@ -574,6 +574,17 @@ fn reveal_window(window: &tauri::Window) {
     }
 }
 
+/// Lo stesso controllo che precede ogni cattura, per Studio Doctor.
+#[cfg(target_os = "macos")]
+pub(crate) fn screen_recording_granted() -> bool {
+    mac_capture::screen_recording_granted()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn request_screen_recording() {
+    mac_capture::request_screen_recording();
+}
+
 #[cfg(target_os = "macos")]
 mod mac_capture {
     use super::*;
@@ -587,15 +598,23 @@ mod mac_capture {
         fn CGRequestScreenCaptureAccess() -> bool;
     }
 
+    pub(super) fn screen_recording_granted() -> bool {
+        unsafe { CGPreflightScreenCaptureAccess() }
+    }
+
+    /// Il richiamo fa comparire Studio tra le app di Registrazione schermo.
+    pub(super) fn request_screen_recording() {
+        let _ = unsafe { CGRequestScreenCaptureAccess() };
+    }
+
     /// Controlla il permesso TCC prima di lanciare `screencapture`: senza
     /// Registrazione schermo il sistema puo' restituire un'immagine solo
     /// sfondo o fallire senza messaggio, e l'utente deve sapere dove attivarlo.
     fn ensure_screen_recording_access() -> Result<(), String> {
-        if unsafe { CGPreflightScreenCaptureAccess() } {
+        if screen_recording_granted() {
             return Ok(());
         }
-        // Il richiamo fa comparire Studio tra le app di Registrazione schermo.
-        let _ = unsafe { CGRequestScreenCaptureAccess() };
+        request_screen_recording();
         Err(crate::tr!(
             "Per catturare lo schermo concedi a Studio il permesso Registrazione schermo in Impostazioni di Sistema > Privacy e sicurezza > Registrazione schermo, poi riprova.",
             "To capture the screen, allow Studio Screen Recording in System Settings > Privacy & Security > Screen Recording, then try again."

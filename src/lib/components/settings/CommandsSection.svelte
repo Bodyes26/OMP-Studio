@@ -1,420 +1,248 @@
-<!--
-  CommandsSection.svelte — Voce Impostazioni > Comandi:
-  1. Editor di layout con anteprima del fake composer e drag & drop continuo
-     (pointer events con ghost fluttuante, riordino e rimozione tramite × o drag fuori).
-  2. Palette dei comandi disponibili sotto il composer, con ricerca e drag verso l'alto.
-  3. Pannello di dettaglio laterale con documentazione completa, esempi e selettore forma.
--->
+<!-- Impostazioni > Comandi: cosa tenere accanto al messaggio, con il catalogo completo. -->
 <script lang="ts">
 	import { m } from '#lib/paraglide/messages.js';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { projectStore } from '#lib/stores/projects.svelte.ts';
 	import { sessionRegistry } from '#lib/agent/sessionRegistry.ts';
 	import type { AgentSession } from '#lib/agent/session.svelte.ts';
-	import type { AvailableCommand } from '#lib/agent/wire.ts';
 	import { COMMAND_MANIFEST } from '#lib/agent/commandCatalog/manifest/index.ts';
-	import type {
-		CommandManifestEntry,
-		CommandPlacement,
-		ComposerLayout,
-		ComposerZone,
-		PinnedCommand
-	} from '#lib/agent/commandCatalog/types.ts';
+	import type { CommandCategory, ComposerForm, ComposerLayout, ComposerZone } from '#lib/agent/commandCatalog/types.ts';
 	import {
-		resolveLayout,
-		pin,
-		unpin,
-		movePin,
-		placePin,
-		layoutToSave,
-		suggestedPlacement,
-		itemsInZone
+		ZONES, dropPin, itemsInZone, layoutToSave, movePin, pin, placementsFor, resolveLayout, suggestedPlacement, unpin
 	} from '#lib/agent/commandCatalog/layout.ts';
-	import { resolveCommandText } from '#lib/agent/commandCatalog/text.ts';
-	import ComposerPreview from './commands/ComposerPreview.svelte';
-	import CommandPalette from './commands/CommandPalette.svelte';
+	import { matchesCommandSearch, resolveCommandText } from '#lib/agent/commandCatalog/text.ts';
+	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
+	import Segmented from '#lib/ui/Segmented.svelte';
+	import Select from '#lib/ui/Select.svelte';
+	import { IconClose, IconGrip, IconLock, IconSearch } from '#lib/icons.ts';
+	import SettingsPage from './parts/SettingsPage.svelte';
 	import CommandDetail from './commands/CommandDetail.svelte';
 	import CommandIcon from './commands/CommandIcon.svelte';
-	import ConfirmDialog from '#lib/ui/ConfirmDialog.svelte';
+	import CommandList from './commands/CommandList.svelte';
+	import ComposerPreview from './commands/ComposerPreview.svelte';
+	import NewCommands from './commands/NewCommands.svelte';
+	import { CATEGORY_LABELS } from './commands/commandText.ts';
+	import { startDrag, type DragState } from './commands/drag.ts';
 
-	// Stato ricerca e selezione
-	let searchQuery = $state('');
-	let selectedCommandId = $state<string | null>(null);
-	let selectedNewCommand = $state<AvailableCommand | null>(null);
-	let showResetConfirm = $state(false);
+	type Filter = 'all' | 'pinned' | 'available';
 
-	// Layout risolto reattivo
-	const resolvedLayout = $derived(
-		resolveLayout(settingsStore.composerLayout, COMMAND_MANIFEST)
-	);
+	const entries = new Map(COMMAND_MANIFEST.map((entry) => [entry.id, entry]));
 
-	// Set di id fissati per evidenziazione rapida
-	const pinnedIds = $derived(
-		new Set(resolvedLayout.pinned.map((p) => p.id))
-	);
+	let query = $state('');
+	let filter = $state<Filter>('all');
+	let category = $state<CommandCategory | 'all'>('all');
+	let chosenId = $state('loop');
+	let drag = $state<DragState | null>(null);
+	let confirmReset = $state(false);
 
-	// Sessione attiva per comandi runtime nuovi
-	const activeSession = $derived.by(() => {
+	const layout = $derived(resolveLayout(settingsStore.composerLayout, COMMAND_MANIFEST));
+	const pinnedIds = $derived(new Set(layout.pinned.map((p) => p.id)));
+
+	const hits = $derived.by(() => {
+		const pool =
+			filter === 'pinned'
+				? ZONES.flatMap((zone) => itemsInZone(layout, zone)).flatMap((p) => entries.get(p.id) ?? [])
+				: COMMAND_MANIFEST;
+		return pool.filter(
+			(entry) =>
+				(category === 'all' || entry.category === category) &&
+				(filter !== 'available' || (placementsFor(entry).length > 0 && !pinnedIds.has(entry.id))) &&
+				matchesCommandSearch(entry, query)
+		);
+	});
+	const selected = $derived(hits.find((entry) => entry.id === chosenId) ?? hits[0] ?? null);
+
+	// Builtin del runtime omp assenti dal catalogo curato.
+	const newCommands = $derived.by(() => {
 		const project = projectStore.activeProject;
-		if (project) {
-			const s = sessionRegistry.getLaneSession(project.id, project.lane.laneId);
-			if (s) return s as AgentSession;
-		}
-		const all = sessionRegistry.getAllSessions();
-		const withCommands = all.find((s) => (s as AgentSession).availableCommands?.length > 0);
-		return (withCommands ?? all[0] ?? null) as AgentSession | null;
+		const lane = project ? sessionRegistry.getLaneSession(project.id, project.lane.laneId) : null;
+		const session = (lane ??
+			sessionRegistry.getAllSessions().find((s) => (s as AgentSession).availableCommands?.length)) as AgentSession | undefined;
+		return (session?.availableCommands ?? []).filter((cmd) => cmd.source === 'builtin' && !entries.has(cmd.name));
 	});
 
-	// Comandi builtin esposti dal runtime omp ma assenti dal manifesto
-	const uncataloguedBuiltinCommands = $derived.by(() => {
-		if (!activeSession || !activeSession.availableCommands) return [];
-		const manifestIds = new Set(COMMAND_MANIFEST.map((e) => e.id));
-		return activeSession.availableCommands.filter((cmd) => {
-			const isBuiltin = cmd.source === 'builtin';
-			return isBuiltin && !manifestIds.has(cmd.name);
+	function save(next: ComposerLayout) {
+		settingsStore.setComposerLayout(layoutToSave(next, settingsStore.composerLayout, COMMAND_MANIFEST));
+	}
+
+	function remove(id: string) {
+		if (!entries.get(id)?.locked) save(unpin(layout, COMMAND_MANIFEST, id));
+	}
+
+	function toggle(id: string) {
+		chosenId = id;
+		if (pinnedIds.has(id)) return remove(id);
+		const entry = entries.get(id);
+		const placement = entry && suggestedPlacement(entry);
+		if (placement) save(pin(layout, COMMAND_MANIFEST, id, placement));
+	}
+
+	/** La forma resta quella attuale se la zona di arrivo la consente. */
+	function setZone(id: string, zone: ComposerZone) {
+		const entry = entries.get(id);
+		const current = layout.pinned.find((p) => p.id === id);
+		if (!entry || !current || current.zone === zone) return;
+		const options = placementsFor(entry).filter((p) => p.zone === zone);
+		const placement = options.find((p) => p.form === current.form) ?? options[0];
+		if (placement) save(dropPin(layout, COMMAND_MANIFEST, id, placement, null));
+	}
+
+	function setForm(id: string, form: ComposerForm) {
+		const current = layout.pinned.find((p) => p.id === id);
+		if (!current) return;
+		const index = itemsInZone(layout, current.zone).findIndex((p) => p.id === id);
+		save(movePin(layout, COMMAND_MANIFEST, id, { zone: current.zone, form }, index));
+	}
+
+	function shift(id: string, delta: -1 | 1) {
+		const current = layout.pinned.find((p) => p.id === id);
+		if (!current) return;
+		// Il contesto sta sul bordo superiore: non conta fra i vicini.
+		const order = itemsInZone(layout, current.zone);
+		const visible = order.filter((p) => p.id !== 'ctl.context');
+		const neighbour = visible[visible.findIndex((p) => p.id === id) + delta];
+		if (!neighbour) return;
+		save(movePin(layout, COMMAND_MANIFEST, id, current, order.findIndex((p) => p.id === neighbour.id)));
+	}
+
+	function dragStart(event: PointerEvent, id: string, fromPreview: boolean) {
+		const entry = entries.get(id);
+		if (!entry) return;
+		startDrag(event, {
+			entry,
+			form: layout.pinned.find((p) => p.id === id)?.form,
+			fromPreview,
+			onState: (state) => {
+				drag = state;
+				if (state) chosenId = id;
+			},
+			onDrop: (result) => {
+				if (result.kind === 'remove') remove(id);
+				else save(dropPin(layout, COMMAND_MANIFEST, id, result.placement, result.beforeId));
+			}
 		});
-	});
-
-	// Mappa id -> entry del manifesto
-	const entryMap = $derived(new Map(COMMAND_MANIFEST.map((e) => [e.id, e])));
-
-	// Seleziona la prima voce se nulla e' selezionato
-	$effect(() => {
-		if (selectedCommandId === null && selectedNewCommand === null) {
-			if (COMMAND_MANIFEST.length > 0) {
-				selectedCommandId = COMMAND_MANIFEST[0].id;
-			}
-		}
-	});
-
-	const selectedEntry = $derived(
-		selectedCommandId ? entryMap.get(selectedCommandId) ?? null : null
-	);
-
-	function selectEntry(id: string) {
-		selectedCommandId = id;
-		selectedNewCommand = null;
 	}
 
-	function selectNewCommand(cmd: AvailableCommand) {
-		selectedNewCommand = cmd;
-		selectedCommandId = null;
+	function clearFilters() {
+		query = '';
+		filter = 'all';
+		category = 'all';
 	}
 
-	// Salvataggio reattivo del layout tramite layoutToSave
-	function handleLayoutChange(newLayout: ComposerLayout) {
-		const merged = layoutToSave(newLayout, settingsStore.composerLayout, COMMAND_MANIFEST);
-		settingsStore.setComposerLayout(merged);
-	}
-
-	function handleTogglePin(id: string, pinAction: boolean) {
-		if (pinAction) {
-			const newLayout = pin(resolvedLayout, COMMAND_MANIFEST, id);
-			handleLayoutChange(newLayout);
-		} else {
-			const newLayout = unpin(resolvedLayout, COMMAND_MANIFEST, id);
-			handleLayoutChange(newLayout);
-		}
-	}
-
-	function handleChangePlacement(id: string, placement: CommandPlacement) {
-		const currentPin = resolvedLayout.pinned.find((p) => p.id === id);
-		if (currentPin && currentPin.zone === placement.zone) {
-			const zoneItems = itemsInZone(resolvedLayout, placement.zone);
-			const idx = zoneItems.findIndex((p) => p.id === id);
-			const newLayout = movePin(resolvedLayout, COMMAND_MANIFEST, id, placement, idx >= 0 ? idx : 0);
-			handleLayoutChange(newLayout);
-		} else {
-			const newLayout = pin(resolvedLayout, COMMAND_MANIFEST, id, placement);
-			handleLayoutChange(newLayout);
-		}
-	}
-
-	function handleConfirmReset() {
-		settingsStore.setComposerLayout(null);
-		showResetConfirm = false;
-	}
-
-	function handleQuickPin(entry: CommandManifestEntry) {
-		const placement = suggestedPlacement(entry);
-		if (!placement) return;
-		const newLayout = pin(resolvedLayout, COMMAND_MANIFEST, entry.id, placement);
-		handleLayoutChange(newLayout);
-		selectedCommandId = entry.id;
-	}
-
-	function handleRemovePin(id: string) {
-		const entry = entryMap.get(id);
-		if (entry?.locked) return;
-		const newLayout = unpin(resolvedLayout, COMMAND_MANIFEST, id);
-		handleLayoutChange(newLayout);
-	}
-
-	// -------------------------------------------------------------------------
-	// Controller Drag & Drop globale basato su Pointer Events
-	// -------------------------------------------------------------------------
-	interface DragSession {
-		id: string;
-		entry: CommandManifestEntry;
-		source: 'palette' | 'preview';
-		originPin?: PinnedCommand;
-		clientX: number;
-		clientY: number;
-	}
-
-	let activeDrag = $state<DragSession | null>(null);
-
-	function startDragFromPalette(entry: CommandManifestEntry, clientX: number, clientY: number) {
-		activeDrag = {
-			id: entry.id,
-			entry,
-			source: 'palette',
-			clientX,
-			clientY
-		};
-		selectedCommandId = entry.id;
-		attachGlobalDragListeners();
-	}
-
-	function startDragFromPreview(pinItem: PinnedCommand, clientX: number, clientY: number) {
-		const entry = entryMap.get(pinItem.id);
-		if (!entry || entry.locked) return;
-		activeDrag = {
-			id: pinItem.id,
-			entry,
-			source: 'preview',
-			originPin: pinItem,
-			clientX,
-			clientY
-		};
-		selectedCommandId = pinItem.id;
-		attachGlobalDragListeners();
-	}
-
-	function handleGlobalPointerMove(e: PointerEvent) {
-		if (!activeDrag) return;
-		activeDrag.clientX = e.clientX;
-		activeDrag.clientY = e.clientY;
-	}
-
-	function handleGlobalPointerUp(e: PointerEvent) {
-		if (!activeDrag) return;
-		const dropX = e.clientX;
-		const dropY = e.clientY;
-
-		// Rilevamento della drop zone sotto il cursore
-		const elUnderPointer = document.elementFromPoint(dropX, dropY);
-		const dropTarget = elUnderPointer?.closest('[data-drop-zone]') as HTMLElement | null;
-		const dropZoneAttr = dropTarget?.dataset.dropZone;
-
-		if (dropZoneAttr) {
-			const targetZone: ComposerZone =
-				dropZoneAttr.startsWith('toolbar') ? 'toolbar' : 'statusLine';
-
-			const canDropInZone = activeDrag.entry.supported.some((p) => p.zone === targetZone);
-			if (canDropInZone) {
-				// Trova la forma preferita
-				const preferredForm = activeDrag.originPin?.form ?? activeDrag.entry.supported.find((p) => p.zone === targetZone)!.form;
-
-				// Calcolo della posizione target in base alla prossimità visiva dei pin esistenti
-				const pinElements = Array.from(
-					dropTarget.querySelectorAll<HTMLElement>('[data-pin-id]')
-				);
-				let targetIndex = pinElements.length;
-
-				for (let i = 0; i < pinElements.length; i++) {
-					const rect = pinElements[i].getBoundingClientRect();
-					const midX = rect.left + rect.width / 2;
-					if (dropX < midX) {
-						targetIndex = i;
-						break;
-					}
-				}
-
-				const newLayout = placePin(
-					resolvedLayout,
-					COMMAND_MANIFEST,
-					activeDrag.id,
-					{ zone: targetZone, form: preferredForm },
-					targetIndex
-				);
-				handleLayoutChange(newLayout);
-			}
-		} else if (activeDrag.source === 'preview') {
-			// Se un pin del composer viene trascinato fuori dalle zone valide, viene rimosso
-			handleRemovePin(activeDrag.id);
-		}
-
-		endDrag();
-	}
-
-	function handleGlobalKeyDown(e: KeyboardEvent) {
-		if (e.key === 'Escape') {
-			e.stopPropagation();
-			endDrag();
-		}
-	}
-
-	function attachGlobalDragListeners() {
-		window.addEventListener('pointermove', handleGlobalPointerMove);
-		window.addEventListener('pointerup', handleGlobalPointerUp);
-		window.addEventListener('keydown', handleGlobalKeyDown, true);
-	}
-
-	function endDrag() {
-		activeDrag = null;
-		window.removeEventListener('pointermove', handleGlobalPointerMove);
-		window.removeEventListener('pointerup', handleGlobalPointerUp);
-		window.removeEventListener('keydown', handleGlobalKeyDown, true);
+	/** Dall'anteprima si sceglie anche cio' che i filtri stanno nascondendo. */
+	function choose(id: string) {
+		if (!hits.some((entry) => entry.id === id)) clearFilters();
+		chosenId = id;
 	}
 </script>
 
-<div class="settings-section">
-	<!-- Intestazione della sezione (allineata alla convenzione standard) -->
-	<div class="section-header">
-		<div class="section-header-copy">
-			<h4>{m.settings_commands_title()}</h4>
-			<p class="section-desc">{m.settings_commands_desc()}</p>
+<SettingsPage section="commands">
+	{#snippet actions()}
+		<button type="button" class="ui-button ui-button-secondary" onclick={() => (confirmReset = true)}>{m.stg_reset()}</button>
+	{/snippet}
+
+	<div class="commands">
+		<ComposerPreview
+			{layout}
+			{entries}
+			selectedId={selected?.id ?? null}
+			{drag}
+			onSelect={choose}
+			onRemove={remove}
+			onShift={shift}
+			onDragStart={(event, id) => dragStart(event, id, true)}
+		/>
+
+		<div class="tools">
+			<label class="search">
+				<IconSearch />
+				<input type="text" bind:value={query} placeholder={m.stg_cmd_search()} aria-label={m.stg_cmd_search()} />
+				<span class="count">{hits.length}</span>
+				{#if query}
+					<button type="button" aria-label={m.file_tree_clear_search()} onclick={() => (query = '')}><IconClose /></button>
+				{/if}
+			</label>
+			<Segmented
+				boxed
+				ariaLabel={m.stg_commands_label()}
+				value={filter}
+				options={[
+					{ value: 'all' as const, label: m.stg_cmd_filter_all() },
+					{ value: 'pinned' as const, label: m.stg_cmd_filter_pinned() },
+					{ value: 'available' as const, label: m.stg_cmd_filter_available() }
+				]}
+				onChange={(value) => (filter = value)}
+			/>
+			<Select
+				ariaLabel={m.stg_cmd_category()}
+				value={category}
+				options={[
+					{ value: 'all', label: m.stg_cmd_all_categories() },
+					...Object.entries(CATEGORY_LABELS).map(([value, label]) => ({ value: value as CommandCategory, label: label() }))
+				]}
+				onChange={(value) => (category = value)}
+			/>
 		</div>
-	</div>
 
-	<!-- Editor di layout: Fake Composer interattivo -->
-	<ComposerPreview
-		layout={resolvedLayout}
-		manifest={COMMAND_MANIFEST}
-		selectedId={selectedCommandId}
-		activeDrag={activeDrag}
-		onSelect={selectEntry}
-		onRemovePin={handleRemovePin}
-		onResetRequest={() => (showResetConfirm = true)}
-		onStartPinDrag={startDragFromPreview}
-	/>
-
-	<!-- Dialogo di conferma ripristino fabbrica -->
-	<ConfirmDialog
-		open={showResetConfirm}
-		title={m.settings_commands_reset_confirm_title()}
-		message={m.settings_commands_reset_confirm_desc()}
-		confirmLabel={m.settings_commands_reset_confirm_action()}
-		tone="danger"
-		onConfirm={handleConfirmReset}
-		onCancel={() => (showResetConfirm = false)}
-	/>
-
-	<!-- Area inferiore: Palette comandi disponibili a sinistra + Dettaglio a destra -->
-	<div class="lower-grid">
-		<div class="grid-palette">
-			<CommandPalette
-				manifest={COMMAND_MANIFEST}
+		<div class="split">
+			<CommandList
+				entries={hits}
+				{query}
 				{pinnedIds}
-				bind:searchQuery
-				selectedId={selectedCommandId}
-				newCommands={uncataloguedBuiltinCommands}
-				{selectedNewCommand}
-				onSelect={selectEntry}
-				onSelectNew={selectNewCommand}
-				onQuickPin={handleQuickPin}
-				onStartDrag={startDragFromPalette}
+				selectedId={selected?.id ?? null}
+				onSelect={(id) => (chosenId = id)}
+				onToggle={toggle}
+				onDragStart={(event, id) => dragStart(event, id, false)}
+				onClearFilters={clearFilters}
 			/>
+			{#if selected}
+				<CommandDetail entry={selected} {layout} onToggle={toggle} onZone={setZone} onForm={setForm} onShift={shift} />
+			{/if}
 		</div>
 
-		<div class="grid-detail">
-			<CommandDetail
-				entry={selectedEntry}
-				newCommand={selectedNewCommand}
-				layout={resolvedLayout}
-				onTogglePin={handleTogglePin}
-				onChangePlacement={handleChangePlacement}
-			/>
-		</div>
+		<p class="tip"><IconGrip />{m.stg_cmd_tip()} <IconLock />{m.stg_cmd_tip_locked()}</p>
 	</div>
 
-	<!-- Fantasma di trascinamento (Drag Ghost) -->
-	{#if activeDrag}
-		<div
-			class="drag-ghost"
-			style="left: {activeDrag.clientX + 10}px; top: {activeDrag.clientY + 10}px;"
-		>
-			<CommandIcon icon={activeDrag.entry.icon} />
-			<span class="ghost-title">{resolveCommandText(activeDrag.entry).title}</span>
+	{#if newCommands.length}<NewCommands commands={newCommands} />{/if}
+</SettingsPage>
+
+{#if drag}
+	{@const entry = entries.get(drag.id)}
+	{#if entry}
+		<div class="ghost" class:removing={drag.removing} style:left="{drag.x + 12}px" style:top="{drag.y + 12}px">
+			<CommandIcon icon={entry.icon} />
+			{drag.removing ? m.stg_cmd_drop_remove() : resolveCommandText(entry).title}
 		</div>
 	{/if}
-</div>
+{/if}
+
+<ConfirmDialog
+	open={confirmReset}
+	title={m.settings_commands_reset_confirm_title()}
+	message={m.settings_commands_reset_confirm_desc()}
+	confirmLabel={m.settings_commands_reset_confirm_action()}
+	tone="danger"
+	onConfirm={() => {
+		settingsStore.reset('commands');
+		clearFilters();
+		confirmReset = false;
+	}}
+	onCancel={() => (confirmReset = false)}
+/>
 
 <style>
-	.settings-section {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-4);
-		padding: var(--space-3) var(--space-4);
+	.commands { display: flex; flex-direction: column; gap: var(--space-3); container-type: inline-size; }
+	.tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+	.search { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 200px; height: 34px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--bg-base); color: var(--ink-muted); --icon-size: 14px; }
+	.search:focus-within { border-color: var(--brand); }
+	.search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--ink); font: inherit; font-size: var(--text-body); }
+	.search button { display: inline-flex; padding: 2px; border: 0; background: transparent; color: var(--ink-muted); cursor: pointer; }
+	.count { font-size: var(--text-caption); font-variant-numeric: tabular-nums; }
+	.split { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(0, 1.8fr); grid-template-rows: 300px; gap: var(--space-4); }
+	@container (max-width: 560px) {
+		.split { grid-template-columns: minmax(0, 1fr); grid-template-rows: 220px 300px; }
 	}
-
-	.section-header {
-		display: flex;
-		align-items: flex-start;
-		justify-content: space-between;
-		gap: var(--space-4);
-		padding-bottom: var(--space-2);
-		border-bottom: 1px solid var(--line);
-	}
-
-	.section-header h4 {
-		font-size: var(--text-base);
-		font-weight: 600;
-		color: var(--ink);
-		margin: 0;
-	}
-
-	.section-desc {
-		margin: 2px 0 0;
-		font-size: var(--text-xs);
-		color: var(--ink-muted);
-		line-height: 1.4;
-	}
-
-	.lower-grid {
-		display: grid;
-		grid-template-columns: 1fr 340px;
-		gap: var(--space-4);
-		align-items: start;
-	}
-
-	.grid-palette {
-		min-width: 0;
-	}
-
-	.grid-detail {
-		min-width: 0;
-	}
-
-	/* Ghost visivo durante il trascinamento */
-	.drag-ghost {
-		position: fixed;
-		/* Segue il puntatore sopra ogni superficie: il livello e' quello dei
-		   toast, non un numero inventato. L'ombra e' una delle tre a token. */
-		z-index: var(--z-toast);
-		pointer-events: none;
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		padding: 5px 12px;
-		background: var(--bg-raised);
-		color: var(--ink);
-		border: 1px solid var(--brand);
-		border-radius: var(--radius-md);
-		box-shadow: var(--shadow-overlay);
-		font-size: var(--text-xs);
-		font-weight: 500;
-		transform: translate3d(0, 0, 0);
-	}
-
-	.ghost-title {
-		white-space: nowrap;
-	}
-
-	@media (max-width: 820px) {
-		.lower-grid {
-			grid-template-columns: 1fr;
-		}
-	}
+	.tip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; color: var(--ink-muted); font-size: var(--text-caption); --icon-size: 12px; }
+	.ghost { position: fixed; z-index: var(--z-toast); display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--bg-raised); box-shadow: var(--shadow-overlay); color: var(--ink); font-size: var(--text-label); white-space: nowrap; pointer-events: none; }
+	.ghost.removing { color: var(--danger); }
 </style>

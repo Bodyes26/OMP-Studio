@@ -2,6 +2,7 @@
 	// Pillola in linea per riferimenti a file, anteprime, commit, impostazioni
 	// e token canonici `@ref:` (CMP-041..043). Il clic naviga solo se il
 	// riferimento e' risolvibile; una selezione di testo attiva non apre nulla.
+	import { SECTION_META } from '#lib/components/settings/sectionMeta.ts';
 	import { m } from '#lib/paraglide/messages.js';
 	import {
 		IconFileCode,
@@ -19,7 +20,7 @@
 	} from '#lib/icons.ts';
 	import { agentUiHooks, hasAgentUiHooks } from '../ui-context';
 	import { baseName } from '#lib/git/branchDiffTree.ts';
-	import { fileReferenceRangeLabel, type InlineReference, type SettingsSectionId } from '../markdownReferences';
+	import { fileReferenceRangeLabel, type InlineReference } from '../markdownReferences';
 	import { openReference, resolvePreviewFilePath } from '../referenceNavigation';
 	import type { ReferenceKind as CanonicalReferenceKind } from '../referenceSyntax';
 
@@ -41,47 +42,6 @@
 
 	const hooks = agentUiHooks();
 	const hasFileHooks = hasAgentUiHooks();
-
-	function settingsLabel(section: SettingsSectionId): string {
-		switch (section) {
-			case 'general':
-				return m.settings_nav_general();
-			case 'appearance':
-				return m.settings_nav_appearance();
-			case 'accessibility':
-				return m.settings_nav_accessibility();
-			case 'notifications':
-				return m.settings_nav_notifications();
-			case 'companion':
-				return m.settings_nav_companion();
-			case 'workspace':
-				return m.settings_nav_workspace();
-			case 'projectBar':
-				return m.settings_nav_project_bar();
-			case 'tasks':
-				return m.settings_nav_tasks();
-			case 'commands':
-				return m.settings_nav_commands();
-			case 'suggestions':
-				return m.settings_nav_suggestions();
-			case 'backgroundJobs':
-				return m.settings_nav_background_jobs();
-			case 'doctor':
-				return m.settings_nav_doctor();
-			case 'stats':
-				return m.settings_nav_stats();
-			case 'models':
-				return m.settings_nav_models();
-			case 'devices':
-				return m.devices_title();
-			case 'agentAccess':
-				return m.agent_access_title();
-			case 'github':
-				return 'GitHub';
-			default:
-				return section;
-		}
-	}
 
 	function kindLabel(kind: CanonicalReferenceKind): string {
 		switch (kind) {
@@ -176,7 +136,7 @@
 			case 'commit':
 				return reference.hash.slice(0, 7);
 			case 'settings':
-				return settingsLabel(reference.section);
+				return SECTION_META[reference.section].label();
 			default:
 				if (reference.refKind === 'branch' || reference.refKind === 'project' || reference.refKind === 'folder') {
 					return shortIdentifier(reference.locator) || kindLabel(reference.refKind);
@@ -221,7 +181,7 @@
 			case 'commit':
 				return m.replies_ref_open_commit({ hash: reference.hash });
 			case 'settings':
-				return m.replies_ref_open_settings({ section: settingsLabel(reference.section) });
+				return m.replies_ref_open_settings({ section: SECTION_META[reference.section].label() });
 			default:
 				return reference.locator;
 		}

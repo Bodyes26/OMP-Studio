@@ -13,6 +13,12 @@ export const PANEL_SPLIT = 6;
 const PANEL_MIN_COL = 160;
 const PANEL_MIN_ROW = 120;
 
+/** In automatico la finestra verticale o stretta (sotto 1100px) impila editor e chat. */
+export function resolveLayout(mode: 'auto' | 'horizontal' | 'vertical', width: number, height: number): 'horizontal' | 'vertical' {
+	if (mode !== 'auto') return mode;
+	return height > width || width < 1100 ? 'vertical' : 'horizontal';
+}
+
 export function panelScope(kind: 'git' | 'lab', identity: string): string {
 	return JSON.stringify([kind, identity]);
 }

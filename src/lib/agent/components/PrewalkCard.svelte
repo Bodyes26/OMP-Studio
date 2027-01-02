@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	/**
 	 * Scheda del prewalk sopra il composer: dice se e' acceso e verso quale
 	 * modello passera', e lascia scegliere destinazione e ripartenza.
@@ -150,6 +151,7 @@
 					<div class="picker">
 						<ModelPickerList
 							catalog={models}
+							hidden={settingsStore.hiddenModels}
 							value={intoRole ? roleModel(intoRole) : targets.into}
 							onSelect={(selector) => void choose('into', selector)}
 							onClose={() => (pickerOpen = false)}

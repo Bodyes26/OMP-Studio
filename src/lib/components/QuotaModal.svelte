@@ -37,7 +37,7 @@
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import type TerminalSurface from '#lib/terminal/Terminal.svelte';
 	import { modelSettingsStore } from '#lib/stores/modelSettings.svelte.ts';
-	import type { SettingsSection } from '#lib/stores/settings.svelte.ts';
+	import type { SettingsSection } from '#lib/settings/navigation.ts';
 
 	let {
 		open = false,
@@ -341,7 +341,7 @@
 						<button
 							type="button"
 							class="ui-button ui-button-primary action-btn"
-							onclick={() => { handleExplicitClose(); onOpenSettings('models'); }}
+							onclick={() => { handleExplicitClose(); onOpenSettings('providers'); }}
 						>
 							{m.quota_configure()}
 						</button>

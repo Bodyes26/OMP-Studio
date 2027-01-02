@@ -14,6 +14,7 @@ import { requestPreview } from '#lib/backend/remotePreview.svelte.ts';
 import { canvasColors, onThemeChange } from '#lib/theme.ts';
 import { settingsStore } from '#lib/stores/settings.svelte.ts';
 import { terminalFontFamily } from './terminalFont.ts';
+import { ringBell } from './bell.ts';
 import {
 	isShortcutsHelpKey,
 	isGlobalShellShortcut,
@@ -977,15 +978,7 @@ export class TerminalSession {
 		if (this.disposed || !settingsStore.terminal.bell) return;
 		try {
 			if (!this.audioCtx) this.audioCtx = new AudioContext();
-			const ctx = this.audioCtx;
-			const oscillator = ctx.createOscillator();
-			const gain = ctx.createGain();
-			oscillator.type = 'sine';
-			oscillator.frequency.value = 880;
-			gain.gain.value = 0.05;
-			oscillator.connect(gain).connect(ctx.destination);
-			oscillator.start();
-			oscillator.stop(ctx.currentTime + 0.08);
+			ringBell(this.audioCtx);
 		} catch (error) {
 			console.warn(msg.ui_ts_terminal_campanello_terminale_08e4(), error);
 		}

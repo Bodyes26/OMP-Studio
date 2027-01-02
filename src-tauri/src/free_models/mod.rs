@@ -506,7 +506,6 @@ pub struct FreeModelRow {
     #[serde(flatten)]
     pub entry: FreeModelEntry,
     pub status: RowStatus,
-    pub pinned: bool,
     /// Voce del catalogo dei provider a cui appartiene il modello.
     pub catalog_provider: Option<String>,
 }
@@ -542,6 +541,8 @@ pub struct FreeModelsView {
     pub catalog_generated_at: String,
     pub models: Vec<FreeModelRow>,
     pub pool: Vec<String>,
+    /// Idonei oltre il tetto del pool, in ordine.
+    pub reserve: Vec<String>,
     pub conflict: Option<Vec<ConflictItem>>,
     pub config: Option<ConfigInfo>,
     pub config_error: Option<String>,
@@ -592,7 +593,6 @@ async fn build_view(
             status: statuses
                 .remove(&entry.candidate.selector)
                 .unwrap_or(RowStatus::Untested),
-            pinned: settings.pinned.contains(&entry.candidate.selector),
             catalog_provider: catalog
                 .provider_for_omp(&entry.candidate.provider)
                 .map(|p| p.id.clone()),
@@ -624,6 +624,7 @@ async fn build_view(
         catalog_generated_at: catalog.generated_at.clone(),
         models,
         pool: state.pool.clone(),
+        reserve: plan.reserve,
         conflict: state.conflict.clone(),
         config,
         config_error,
@@ -726,7 +727,15 @@ async fn run_cycle(app: &AppHandle, discover: bool, force: bool) -> Result<(), S
             }
         }
         save_state_in(&dir, &state)?;
-        probe_plan(&state.models, Utc::now().timestamp_millis(), force)
+        // A un provider escluso non si mandano nemmeno le prove.
+        let excluded = settings::load_in(&dir).excluded_providers;
+        let mut plan = probe_plan(&state.models, Utc::now().timestamp_millis(), force);
+        plan.retain(|selectors| {
+            !selectors.iter().any(|selector| {
+                selector.split_once('/').is_some_and(|(provider, _)| excluded.iter().any(|e| e == provider))
+            })
+        });
+        plan
     };
 
     let records = run_probes(plan).await;
@@ -803,7 +812,11 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
     if stale {
         return run_cycle(app, true, false).await;
     }
-    if state.models.iter().any(|e| e.needs_probe(now, false)) {
+    if state
+        .models
+        .iter()
+        .any(|e| !settings.excluded_providers.contains(&e.candidate.provider) && e.needs_probe(now, false))
+    {
         return run_cycle(app, false, false).await;
     }
     reapply(app, false).await
@@ -1111,6 +1124,46 @@ pub async fn free_models_set_settings(
     reapply(&app, false).await?;
     if first_discovery {
         spawn_cycle(&app, true, false);
+    }
+    current_view(&app).await
+}
+
+/// Ordine dei modelli scelto a mano; vuoto torna all'ordine di Studio.
+#[command]
+pub async fn free_models_set_order(app: AppHandle, order: Vec<String>) -> Result<FreeModelsView, String> {
+    let dir = data_dir(&app)?;
+    {
+        let _state_lock = STATE_LOCK.lock().await;
+        let mut settings = settings::load_in(&dir);
+        settings.order = order;
+        settings::save(&app, &settings.normalized())?;
+    }
+    reapply(&app, false).await?;
+    current_view(&app).await
+}
+
+/// «Usa i modelli gratuiti di X»: toglie o rimette un intero provider da pool e riserve.
+#[command]
+pub async fn free_models_set_provider_excluded(
+    app: AppHandle,
+    provider: String,
+    excluded: bool,
+) -> Result<FreeModelsView, String> {
+    let dir = data_dir(&app)?;
+    let enabled = {
+        let _state_lock = STATE_LOCK.lock().await;
+        let mut settings = settings::load_in(&dir);
+        settings.excluded_providers.retain(|p| *p != provider);
+        if excluded {
+            settings.excluded_providers.push(provider);
+        }
+        settings::save(&app, &settings.clone().normalized())?;
+        settings.enabled
+    };
+    reapply(&app, false).await?;
+    // Le prove saltate mentre era escluso si recuperano subito.
+    if enabled && !excluded {
+        spawn_cycle(&app, false, false);
     }
     current_view(&app).await
 }

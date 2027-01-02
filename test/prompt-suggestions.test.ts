@@ -61,7 +61,7 @@ describe('Suggerimenti prompt: validazione del catalogo', () => {
 
 describe('Suggerimenti prompt: tolleranza dello schema su disco', () => {
 	it('un file assente o malformato ricade sui preset di fabbrica', () => {
-		for (const input of [undefined, null, 'non un array', 42, {}, []]) {
+		for (const input of [undefined, null, 'non un array', 42, {}]) {
 			const out = sanitizeSuggestionsCatalog(input);
 			assert.equal(out.length, FACTORY_SUGGESTIONS.length, `input ${JSON.stringify(input)}`);
 		}
@@ -83,14 +83,12 @@ describe('Suggerimenti prompt: tolleranza dello schema su disco', () => {
 		);
 	});
 
-	it('reinserisce i preset di fabbrica mancanti', () => {
-		const out = sanitizeSuggestionsCatalog([suggestion({ id: 'solo-custom' })]);
-		for (const preset of FACTORY_SUGGESTIONS) {
-			assert.ok(
-				out.some((s) => s.factoryKey === preset.factoryKey),
-				`preset perso dopo la sanitizzazione: ${preset.factoryKey}`
-			);
-		}
+	it("rispetta un elenco salvato: i preset eliminati non tornano, anche se e' vuoto", () => {
+		assert.deepEqual(sanitizeSuggestionsCatalog([]), []);
+		assert.deepEqual(
+			sanitizeSuggestionsCatalog([suggestion({ id: 'solo-custom' })]).map((s) => s.id),
+			['solo-custom']
+		);
 	});
 
 	it('tronca le etichette a 28 caratteri e rinormalizza gli order a passo 10', () => {

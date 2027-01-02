@@ -38,6 +38,22 @@ Per tutte le righe: **approvazione** = questionario del 2026-11-24 e conferma de
 
 **Precisazione del 2026-11-28 (IMP-007):** richiesta dell'utente: «quando premo invio, comunque il messaggio deve partire subito […] in chat scrivere controllo origin con anche gli stati […] aspetto info da GitHub, aspetto info dal computer PIE-CN-LTC13». Il controllo del primo messaggio non precede più la bolla: la bolla compare all'Invio e il composer si svuota, sotto compare «Controllo origin» con un passo per copia (aspetto GitHub / aspetto l'altra macchina, lettura del branch, aggiornata / indietro / non verificata) e l'esito; l'agente parte solo dopo il via libera. Le copie si interrogano in parallelo. Se l'avvio viene annullato, la bolla sparisce e il testo torna nel composer. Avviso e scelta «Aggiorna prima / Avvia comunque» restano invariati. Stato: implementato, verifica sul percorso reale da fare dopo la Nightly.
 
+## Rifacimento del modal (2027-01-02)
+
+**Approvazione:** lavagna `impostazioni-prototipo-completo`, V2 congelata, e risposta dell'utente in chat: «ok sì secondo me ci siamo, procedi pure con l'implementazione completa» (2027-01-02). Le scelte di ogni pagina sono in [decisioni.md](../progetto/decisioni.md). **Implementazione:** fatta il 2027-01-02 su `main`, non committata. **Verifica nell'app:** da fare; la pagina Modelli gratuiti non si e' vista a schermo.
+
+| ID | Requisito | Scenario di accettazione |
+|---|---|---|
+| IMP-012 | Ventuno pagine in sei gruppi, con ricerca (⌘/Ctrl+K), tasto indietro, «Vedi anche» e numero degli avvisi solo su Ruoli e Studio Doctor. I nomi storici portano alla pagina che ha preso la funzione. | Cercare «accessibilita» e aprire Aspetto; tornare indietro; aprire dalle Novità una voce che puntava a Companion e arrivare in Generale. |
+| IMP-013 | Nessuna funzione persa nel passaggio alle nuove pagine; i valori salvati e i predefiniti non cambiano. | Con le impostazioni di oggi, aprire ogni pagina dopo l'aggiornamento e ritrovare gli stessi valori. |
+| IMP-014 | Ruoli, Provider e Modelli gratuiti si salvano subito, con «Annulla»; se il salvataggio fallisce torna il valore di prima. | Cambiare il modello di Veloce, premere Annulla, controllare il file di omp; ripetere con il file non scrivibile. |
+| IMP-015 | Accesso ai provider dentro Studio, compresa la chiave API in un campo; il terminale resta il ripiego. Cambia SET-040. | Collegare un provider con chiave e uno con accesso dal browser senza aprire il terminale; la chiave non compare nei log. |
+| IMP-016 | Modelli nascosti solo nei selettori di Studio: omp continua a vederli. | Nascondere un modello: sparisce dal selettore, resta assegnato dove era in uso e funziona da terminale. |
+| IMP-017 | Ordine manuale dei modelli gratuiti al posto del solo modello fissato. | Un modello fissato prima dell'aggiornamento è il primo dell'elenco; trascinarne un altro in testa e avviare un subagente. |
+| IMP-018 | Selettore dei modelli della chat separato dalle Impostazioni; un modello è una voce sola anche con più account. | Aprire `/model` e Ctrl+Alt+M: le Impostazioni non si aprono. |
+
+**Verifica del 2027-01-02 (sviluppo):** le pagine aperte una a una nel browser con Vite e un backend finto: tutte disegnano testata e contenuto tranne Modelli gratuiti, che chiede lo stato completo del backend. Scoperti e corretti due cicli reattivi che avrebbero bloccato la finestra: l'anteprima della pagina Aggiornamenti e il caricamento di Ruoli. Ricerca, gruppi, «Vedi anche» e «Ripristina» presenti. Un test Rust di Studio Doctor, fuori dal bundle dell'app, chiudeva il processo interrogando i permessi: ora i permessi rispondono «sconosciuto» fuori dall'app.
+
 ## Cutover dell'interfaccia
 
 | Requisiti | Esito | Destinazione |
@@ -46,6 +62,9 @@ Per tutte le righe: **approvazione** = questionario del 2026-11-24 e conferma de
 | IMP-003, R-MI-09, R-MI-16/17, R-MI-29/30, R-MI-34, R-MI-43, R-MI-52…56 | Mantenuti | Dispositivi: Panoramica, dettaglio, Aggiungi dispositivo e Mappa. Codice lungo, scoperta LAN, telefoni, permessi, recupero chiave e revoca restano accessibili. |
 | IMP-004, R-MI-38 | Mantenuto / esteso; dal 2026-12-23 nella finestra unica (AGG-007) | L'aggiornamento remoto si raggiunge anche dalla schermata Aggiornamenti; restano gli ingressi contestuali e la conferma prima di installare. |
 | IMP-005…011, R-MI-15, R-MI-49…51 | Mantenuti / estesi | Barra di stato e pannello Macchine, Mappa, Statistiche e scorciatoie per le superfici aperte dall'altra macchina. Nessun redesign della PWA. |
+| Voce «Modelli» (IMP-001), dal 2027-01-02 | Spostata | Scelta del modello nel selettore della chat e dei ruoli; modelli visibili e nascosti in Provider. |
+| Accessibilità, Companion, Uso di Studio, dal 2027-01-02 | Spostate | Aspetto, Generale e Statistiche. |
+| Canale di aggiornamento, invio e coda, cache, dal 2027-01-02 | Spostati | Aggiornamenti e Chat. |
 
 ## Sequenza per la prova dopo la Nightly
 
