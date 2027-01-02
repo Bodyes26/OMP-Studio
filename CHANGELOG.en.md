@@ -29,6 +29,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Settings: Free models in your own order** — Drag pool and fallback models into the order you want; manual order replaces «Pin», with «Back to Studio's order». You can also leave a whole provider out of free models (IMP-017, FREE-031, FREE-032). <!-- mostra: settings/models/free -->
 - **Settings: Pick the chat model without opening Settings** — `/model`, an exhausted quota and Ctrl+Alt+M open the picker on its own: one model is one entry even across accounts, filterable by cost, vision and reasoning (IMP-018). <!-- mostra: settings/roles -->
 - **Settings: Devices as a map, with a server guide** — Computers, phones and server in one map, guided pairing with codes, QR and ready-made server files. Agent access and Updates live in the same window (IMP-003, IMP-004, IMP-009).
+- **Settings: Guided server update** — In Devices, Studio tells you when the connection server is still on an earlier version, even if it keeps working. Copy the command to run on the server, or the instructions for an agent (R-MI-104). <!-- mostra: settings/devices -->
 - **Settings: Editor and terminal with your system fonts** — Choose among the installed fixed-width fonts and watch the preview while you change size, tab or minimap (IMP-013).
 - **Settings: Studio Doctor shows permissions** — On macOS it says what to allow and opens the System pane; the report can be copied or handed to an agent with one click (IMP-013).
 

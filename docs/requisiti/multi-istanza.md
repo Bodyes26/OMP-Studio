@@ -874,6 +874,18 @@ Se un altro computer apre una chat in una corsia di questa macchina, la finestra
 
 **Implementazione 2026-12-31:** `liveChat.svelte.ts` e comando locale `rpc_remote_chats`. Prove: `test/live-chat.test.ts`, test Rust `le_chat_aperte_da_un_altra_macchina_si_distinguono_da_quelle_locali`. Due computer reali da provare.
 
+## R-MI-104 — Aggiornamento guidato del server
+
+**Fonte e stato:** attivo, approvato il 2027-01-02 («sì implementiamo l'aggiornamento guidato») sulla domanda «nelle impostazioni gestione macchine col server diamo la possibilità di aggiornare l'immagine del server in modo rapido?». Precisa R-MI-56; resta valido il punto 14 del Gate R44 in `docs/DECISIONS.md`: il server non si aggiorna da solo e Studio non esegue nulla sul server.
+
+In Impostazioni › Dispositivi, la sezione del server dice quando l'immagine è indietro anche se il protocollo è ancora compatibile, con versione attuale e da raggiungere. Offre «Copia comando» e «Copia istruzioni per un agente». Senza un aggiornamento noto gli stessi comandi restano nel gruppo chiuso «Aggiorna il server». Un server stabile si confronta con l'ultima stabile, anche se Studio è una Nightly.
+
+**Scenario:** server 1.12.0 e Studio 2.0.0: la sezione mostra «1.12.0 → 2.0.0»; eseguito il comando sul server, alla riconnessione l'avviso sparisce.
+
+**Limite:** le immagini `nightly` portano la data invece del progressivo; un server Nightly si segnala solo quando la sua base è superata.
+
+**Implementazione 2027-01-02:** `serverUpdate.ts` e `ServerUpdate.svelte`. Prova delle regole: `test/settings-devices.test.ts`. Aggiornamento di un server reale da provare.
+
 ## R-MI-63 — Le modifiche non committate seguono il cambio di macchina
 
 **Fonti:** F32. Cambia R-MI-28 («Studio offre»).

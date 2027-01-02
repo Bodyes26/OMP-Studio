@@ -78,7 +78,7 @@ docker compose pull && docker compose up -d
 
 Il pulsante di aggiornamento del tuo gestore di stack fa lo stesso. Immagini: `latest` e `X.Y.Z` seguono i rilasci stabili, `nightly` segue il ramo principale.
 
-Le funzioni nuove si negoziano: un relay più vecchio nasconde soltanto i comandi che non conosce. Quando un rilascio cambia il protocollo, il relay continua ad accettare la versione precedente per almeno un rilascio stabile, così le macchine aggiornate in momenti diversi restano collegate. In Studio, *Impostazioni > Controllo remoto* mostra la versione del relay e, se le versioni non combaciano, dice se va aggiornato il relay o Studio.
+Le funzioni nuove si negoziano: un relay più vecchio nasconde soltanto i comandi che non conosce. Quando un rilascio cambia il protocollo, il relay continua ad accettare la versione precedente per almeno un rilascio stabile, così le macchine aggiornate in momenti diversi restano collegate. In Studio, *Impostazioni > Dispositivi* mostra la versione del relay, avvisa quando è indietro con il comando da copiare e, se le versioni non combaciano, dice se va aggiornato il relay o Studio.
 
 Il relay non si aggiorna da solo: gli servirebbe il socket Docker, che sul server equivale ad accesso amministrativo.
 

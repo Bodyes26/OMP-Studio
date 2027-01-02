@@ -78,7 +78,7 @@ docker compose pull && docker compose up -d
 
 Your stack manager's update button does the same. Images: `latest` and `X.Y.Z` follow stable releases, `nightly` follows the main branch.
 
-New features are negotiated: an older relay simply hides the commands it does not know. When a release changes the protocol, the relay keeps accepting the previous version for at least one stable release, so machines updated at different times stay connected. Studio's *Remote control* settings show the relay version and, if versions do not match, say whether the relay or Studio needs updating.
+New features are negotiated: an older relay simply hides the commands it does not know. When a release changes the protocol, the relay keeps accepting the previous version for at least one stable release, so machines updated at different times stay connected. In Studio, *Settings > Devices* shows the relay version, tells you when it is behind with the command to copy and, if versions do not match, says whether the relay or Studio needs updating.
 
 The relay never updates itself: it would need the Docker socket, which is administrator access to your server.
 

@@ -7,6 +7,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { computerStatus, phoneStatus, mapLayout, STALE_AFTER_MS } from '../src/lib/components/settings/devices/deviceStatus.ts';
 import { buildServerFiles, maskKeys, normalizeDomain, validDomain } from '../src/lib/components/settings/devices/serverFiles.ts';
+import { serverUpdate, stableBehind } from '../src/lib/components/settings/devices/serverUpdate.ts';
 import { kindOf, levelOf, setupCommand, toggleScope } from '../src/lib/components/settings/agent-access/agentSetup.ts';
 import type { AgentScope } from '../src/lib/agentAccess/protocol.ts';
 
@@ -93,6 +94,34 @@ describe('File del server', () => {
 		const masked = maskKeys('RELAY_ADMIN_TOKEN=' + 'a'.repeat(64));
 		assert.ok(!masked.includes('a'.repeat(64)));
 		assert.match(masked, /•/);
+	});
+});
+
+describe('Aggiornamento del server (R-MI-104)', () => {
+	it('un server stabile indietro indica la stabile da raggiungere', () => {
+		assert.deepEqual(serverUpdate('1.12.0', '2.0.1'), { from: '1.12.0', to: '2.0.1' });
+		assert.equal(serverUpdate('2.0.1', '2.0.1'), null);
+		assert.equal(serverUpdate('2.1.0', '2.0.1'), null, 'server piu nuovo di Studio');
+	});
+
+	it('con Studio Nightly un server stabile si confronta con l ultima stabile', () => {
+		assert.equal(stableBehind('2.0.1-nightly.5'), '2.0.0');
+		assert.equal(stableBehind('2.1.0-nightly.3'), '2.0.0', 'schema precedente');
+		assert.equal(serverUpdate('2.0.0', '2.0.1-nightly.5'), null);
+		assert.deepEqual(serverUpdate('1.12.0', '2.0.1-nightly.5'), { from: '1.12.0', to: '2.0.0' });
+	});
+
+	it('un server Nightly si segnala solo se la sua base e superata', () => {
+		const old = '1.12.1-nightly.1787753960479';
+		assert.deepEqual(serverUpdate(old, '2.0.1-nightly.5'), { from: old, to: null });
+		assert.equal(serverUpdate('2.0.1-nightly.1798000000000', '2.0.1-nightly.5'), null);
+		assert.equal(serverUpdate('2.0.1-nightly.1798000000000', '2.0.0'), null);
+	});
+
+	it('versioni assenti o illeggibili non avvisano', () => {
+		assert.equal(serverUpdate(null, '2.0.1'), null);
+		assert.equal(serverUpdate('2.0.0', null), null);
+		assert.equal(serverUpdate('dev', '2.0.1'), null);
 	});
 });
 

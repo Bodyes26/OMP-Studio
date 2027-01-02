@@ -11,6 +11,7 @@
 	import { IconServer } from '#lib/icons.ts';
 	import SettingsBlock from '../parts/SettingsBlock.svelte';
 	import Fold from './Fold.svelte';
+	import ServerUpdate from './ServerUpdate.svelte';
 
 	let { onGuide }: { onGuide: (have: boolean) => void } = $props();
 
@@ -154,6 +155,8 @@
 						: m.devices_relay_update_relay({ version: remoteStore.status.relayVersion ?? '—' })}
 				</p>
 			{/if}
+
+			<ServerUpdate />
 
 			<Fold title={m.devices_advanced()} bind:open={advancedOpen}>
 				<p class="dv-text">{m.devices_advanced_hint()}</p>

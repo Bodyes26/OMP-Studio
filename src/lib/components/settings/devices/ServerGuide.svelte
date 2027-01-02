@@ -196,7 +196,7 @@
 	<p class="dv-warn">{m.stg_devices_keys_note()}</p>
 	<h5>2. {m.stg_devices_run_title()}</h5>
 	<p class="dv-text">{m.stg_devices_run_text()}</p>
-	<div class="command">
+	<div class="dv-command">
 		<code>docker compose up -d</code>
 		<button type="button" class="ui-button ui-button-ghost" aria-label={m.stg_devices_copy()} onclick={() => void copy('docker compose up -d', 'run')}>{#if copied === 'run'}<IconCheck />{:else}<IconCopy />{/if}</button>
 	</div>
@@ -219,7 +219,7 @@
 	</ol>
 	{#if check && check.passed < 4}
 		<p class="dv-text">{m.stg_devices_check_logs()}</p>
-		<div class="command">
+		<div class="dv-command">
 			<code>docker compose logs --tail 30</code>
 			<button type="button" class="ui-button ui-button-ghost" aria-label={m.stg_devices_copy()} onclick={() => void copy('docker compose logs --tail 30', 'logs')}>{#if copied === 'logs'}<IconCheck />{:else}<IconCopy />{/if}</button>
 		</div>
@@ -251,8 +251,6 @@
 	dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 0; font-size: var(--text-label); }
 	dd { margin: 0; color: var(--ink-muted); }
 	pre { margin: 0; padding: 10px; border-radius: var(--radius-md); background: var(--bg-sunken); font-family: var(--font-mono); font-size: var(--text-caption); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-	.command { display: flex; align-items: center; gap: var(--space-2); padding: 4px 4px 4px 12px; border-radius: var(--radius-md); background: var(--bg-sunken); }
-	.command code { flex: 1; font-family: var(--font-mono); font-size: var(--text-caption); }
 	.browser { border: 1px solid var(--line); border-radius: var(--radius-md); overflow: hidden; }
 	.next { display: flex; justify-content: flex-end; }
 </style>
