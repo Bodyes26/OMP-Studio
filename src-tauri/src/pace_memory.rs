@@ -211,19 +211,16 @@ mod platform {
         }
         let available_kib = match value_kib(&fields, "MemAvailable") {
             Some(value) => value,
-            None => {
-                let fallback = match (
-                    value_kib(&fields, "MemFree"),
-                    value_kib(&fields, "Buffers"),
-                    value_kib(&fields, "Cached"),
-                ) {
-                    (Some(free), Some(buffers), Some(cached)) => {
-                        free.saturating_add(buffers).saturating_add(cached)
-                    }
-                    _ => return (0, 0),
-                };
-                fallback
-            }
+            None => match (
+                value_kib(&fields, "MemFree"),
+                value_kib(&fields, "Buffers"),
+                value_kib(&fields, "Cached"),
+            ) {
+                (Some(free), Some(buffers), Some(cached)) => {
+                    free.saturating_add(buffers).saturating_add(cached)
+                }
+                _ => return (0, 0),
+            },
         };
         (
             total_kib.saturating_mul(1024),

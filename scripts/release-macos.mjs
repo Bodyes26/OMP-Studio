@@ -134,7 +134,7 @@ function dispatchRelease(fields) {
 }
 
 /** Carica nella release del tag il DMG e la sua prova, creando la bozza se manca. */
-function uploadDmg({ tag, version, files }) {
+function uploadDmg({ tag, version, commit, files }) {
 	// Le bozze non compaiono in `releases/tags/<tag>`: si cercano nell'elenco.
 	const findReleases = () =>
 		capture('gh', [
@@ -158,6 +158,8 @@ function uploadDmg({ tag, version, files }) {
 	runCommand('gh', [
 		'release', 'create', tag, ...files,
 		'--draft',
+		// Il tag esiste solo in locale e parte per ultimo: senza `--target` gh si rifiuta.
+		'--target', commit,
 		'--title', tag,
 		'--notes', 'Bozza in attesa degli installer Windows e Linux: la pubblica release.yml.',
 		...(version.includes('-') ? ['--prerelease'] : [])
@@ -224,7 +226,7 @@ async function release({ buildOnly }) {
 		});
 
 		console.log(`Carico il DMG nella release ${tag}...`);
-		uploadDmg({ tag, version, files: [made.dmg, made.proof] });
+		uploadDmg({ tag, version, commit, files: [made.dmg, made.proof] });
 		if (plan === 'push') runCommand('git', ['push', 'origin', `refs/tags/${tag}`]);
 		else run = dispatchRelease([`tag=${tag}`]);
 		tagPushed = true;
