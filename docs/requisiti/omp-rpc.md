@@ -10,7 +10,7 @@ Fonte comune, 2026-12-22: «Ok, procedi con l'implementazione completa, non ferm
 | OMP-03 | Loop, obiettivo, intervista e piano hanno un solo gestore; ripresa nativa senza duplicazioni, guardie Studio mantenute. |
 | OMP-04 | Cambiando modello Fast distingue preferenza, effetto e disponibilità. |
 | OMP-05 | L'utente può togliere il vincolo del padre senza modificare il tetto assoluto (SUB-004…006). |
-| OMP-06 | Registrazione locale con livello, annullamento e testo nella sola bozza d'origine, senza invio. |
+| OMP-06 | **Rimosso il 2027-01-02.** Registrazione locale con livello, annullamento e testo nella sola bozza d'origine, senza invio. |
 | OMP-07 | Un riepilogo è salvato senza compattazione, chiamate al provider o cambio chat. |
 
 Fonte OMP-08…10, 2026-12-30: «farei l'aggiornamento del pannello del contesto per avere già i dati strutturati visto che ci sono, e anche le altre migliorie facoltative li farei». Attivi.
@@ -27,7 +27,11 @@ Fonte OMP-11, 2026-12-31: «Ok, adesso mi è chiaro, allora si serve applicare q
 |---|---|
 | OMP-11 | Quando scatta una regola automatica di omp (`ttsr_triggered`), la chat mostra «Regola applicata» con il nome di ogni regola, mai «nessuna». |
 
+Rimozione OMP-06, 2027-01-02, richiesta e confermata dall'utente: «togliamolo, è una funzione che non voglio per il momento». Tolti pulsante e indicatore nel composer, comandi RPC, permesso Microfono dell'app e relativa riga in Studio Doctor. Nessuna sostituzione. Il ruolo `dictation` resta riconosciuto perché appartiene alla configurazione di omp.
+
 ## Verifiche
+
+- 2027-01-02, rimozione OMP-06: `npm run verify:changed` (272 file di test, tipi, Cargo check) e test Rust `rpc::hub` e `mac_permissions` superati; nessun riferimento alla cattura vocale nel codice di Studio. App desktop non provata.
 
 - 2026-12-31, OMP-11: sessione simulata con il formato `Rule[]` documentato da omp 19.9.1 (`test/agent-session-recovery.test.ts`). App desktop non provata.
 

@@ -63,6 +63,10 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 - **Chat: Scorciatoie leggibili** — Il tasto indicato dentro i pulsanti colorati ora si legge.
 - **Chat: Nome della regola applicata** — Quando una regola automatica richiama l'agente, la chat ne mostra il nome invece di «Regole di contesto: nessuna» (OMP-11).
 
+### Removed
+
+- **Composer: Dettatura** — Il pulsante del microfono non c'è più e Studio non chiede più l'accesso al microfono (OMP-06).
+
 
 ## [2.0.2] - 2026-12-30
 

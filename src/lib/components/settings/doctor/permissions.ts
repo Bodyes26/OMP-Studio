@@ -2,7 +2,7 @@
 import { m } from '#lib/paraglide/messages.js';
 import type { Component } from 'svelte';
 import {
-	IconBell, IconHardDrive, IconInspect, IconMic, IconMonitor, IconWifi
+	IconBell, IconHardDrive, IconInspect, IconMonitor, IconWifi
 } from '#lib/icons.ts';
 import type { PermissionState } from '#lib/stores/doctor.svelte.ts';
 
@@ -34,11 +34,6 @@ export const PERMISSIONS: PermissionMeta[] = [
 		detail: () => m.stg_dr_pm_ax_desc()
 	},
 	{
-		id: 'microphone', icon: IconMic, recommended: false, restart: false,
-		label: m.stg_dr_pm_mic,
-		detail: () => m.stg_dr_pm_mic_desc()
-	},
-	{
 		id: 'notifications', icon: IconBell, recommended: false, restart: false,
 		label: m.stg_dr_pm_notif,
 		detail: () => m.stg_dr_pm_notif_desc()
@@ -61,8 +56,7 @@ export function shownState(id: string, state: PermissionState, restartNeeded: re
 export function stateLabel(shown: ShownState): string {
 	return shown === 'granted' ? m.stg_dr_pm_granted()
 		: shown === 'denied' ? m.stg_dr_pm_denied()
-			: shown === 'ask' ? m.stg_dr_pm_ask()
-				: shown === 'restart' ? m.stg_dr_pm_restart()
-					: shown === 'skipped' ? m.stg_dr_pm_skipped()
-						: m.stg_dr_pm_unknown();
+			: shown === 'restart' ? m.stg_dr_pm_restart()
+				: shown === 'skipped' ? m.stg_dr_pm_skipped()
+					: m.stg_dr_pm_unknown();
 }

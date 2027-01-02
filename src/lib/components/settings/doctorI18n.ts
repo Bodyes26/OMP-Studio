@@ -39,8 +39,6 @@ export function getDoctorCheckName(item: DoctorItem): string {
 			return m.stg_dr_pm_disk();
 		case 'permission_accessibility':
 			return m.stg_dr_pm_ax();
-		case 'permission_microphone':
-			return m.stg_dr_pm_mic();
 		case 'permission_notifications':
 			return m.stg_dr_pm_notif();
 		case 'permission_network':

@@ -65,7 +65,6 @@ export const FEATURE_LABELS: Record<UsageFeature, Label> = {
 	chat_fork: m.usage_f_chat_fork,
 	chat_compact: m.usage_f_chat_compact,
 	chat_handoff: m.usage_f_chat_handoff,
-	chat_dictation: m.usage_f_chat_dictation,
 	chat_capture: m.usage_f_chat_capture,
 	chat_review: m.usage_f_chat_review,
 	file_open: m.usage_f_file_open,

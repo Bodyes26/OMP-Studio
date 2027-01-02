@@ -35,9 +35,7 @@
 		IconPrewalk,
 		IconRefresh,
 		IconWarning,
-		IconAt,
-		IconMic,
-		IconClose
+		IconAt
 	} from '#lib/icons.ts';
 	import { m } from '#lib/paraglide/messages.js';
 	import { getLocale } from '#lib/paraglide/runtime.js';
@@ -159,34 +157,12 @@
 	 * condividono misura e overflow. Gli id con `__` non collidono con i comandi.
 	 */
 	const BACKGROUND_ID = '__background';
-	const DICTATION_ID = '__dictation';
 	const EXT_PREFIX = '__ext:';
 	const extStatus = $derived(statusEntries(session.extensionStatus));
 	const extStatusText = $derived(new Map(extStatus.map((entry) => [entry.key, entry.text])));
-	// Dettatura locale: fase, livello (0-1) e anteprima sono effimeri e vivono
-	// solo nell'indicatore della cattura corrente.
-	const dictationPct = $derived(
-		Math.round(Math.min(1, Math.max(0, session.dictationLevel)) * 100)
-	);
-	const dictationStateLabel = $derived(
-		session.dictationPhase === 'starting'
-			? m.dictation_state_starting()
-			: session.dictationPhase === 'recording'
-				? m.dictation_state_recording()
-				: session.dictationPhase === 'transcribing'
-					? m.dictation_state_transcribing()
-					: ''
-	);
-	const dictationTooltip = $derived.by(() => {
-		const preview = session.dictationPreview.trim();
-		if (preview) return m.dictation_preview_title({ text: preview });
-		if (dictationStateLabel) return `${m.dictation_title()} · ${dictationStateLabel}`;
-		return `${m.dictation_title()}: ${m.dictation_desc()}`;
-	});
 	const sessionItems = $derived.by((): PinnedCommand[] => {
 		const items: PinnedCommand[] = [];
 		const synthetic = (id: string): PinnedCommand => ({ id, zone: 'statusLine', form: 'chip', order: 0 });
-		if (session.dictationPhase !== 'idle') items.push(synthetic(DICTATION_ID));
 		if (session.backgroundPending) items.push(synthetic(BACKGROUND_ID));
 		for (const entry of extStatus) items.push(synthetic(`${EXT_PREFIX}${entry.key}`));
 		return items;
@@ -319,7 +295,6 @@
 			session.plan.planFilePath ?? '',
 			session.plan.review !== null,
 			session.isStreaming,
-			session.dictationPhase,
 			getLocale()
 		].join('~');
 	});
@@ -456,15 +431,6 @@
 	</span>
 {/snippet}
 
-{#snippet dictationMeter()}
-	{#if session.dictationPhase === 'recording'}
-		<span class="dictation-meter" aria-hidden="true">
-			<span class="dictation-level" style={`width: ${dictationPct}%`}></span>
-		</span>
-		<span class="dictation-percent font-mono tabular-nums">{dictationPct}%</span>
-	{/if}
-{/snippet}
-
 {#snippet contextMenu(overflow: boolean)}
 	{@const open = overflow ? overflowContextOpen : contextMenuOpen}
 	<MenuButton
@@ -552,7 +518,6 @@
 			<span
 				class="status-entry"
 				class:status-cost={pin.id === 'ctl.cost'}
-				class:status-dictation={pin.id === DICTATION_ID}
 				data-pin-id={pin.id}
 				animate:flip={{ duration: motionReduced() ? 0 : 180 }}
 				in:scale={{ duration: motionReduced() ? 0 : 140, start: 0.85 }}
@@ -631,29 +596,6 @@
 							</button>
 						</Tooltip>
 					{/if}
-				{:else if pin.id === DICTATION_ID}
-					<Tooltip text={dictationTooltip} placement="top" offset={6}>
-						<span
-							class="status-item dictation-item"
-							role="status"
-							aria-live="polite"
-							aria-label={`${m.dictation_title()}: ${dictationStateLabel}`}
-						>
-							<span class="status-icon"><IconMic /></span>
-							<span class="dictation-label">{dictationStateLabel}</span>
-							{@render dictationMeter()}
-						</span>
-					</Tooltip>
-					<Tooltip text={m.dictation_cancel_aria()} placement="top" offset={6}>
-						<button
-							type="button"
-							class="status-item dictation-cancel ui-press"
-							aria-label={m.dictation_cancel_aria()}
-							onclick={() => session.cancelDictation()}
-						>
-							<IconClose />
-						</button>
-					</Tooltip>
 				{:else if pin.id === BACKGROUND_ID}
 					<Tooltip text={m.chat_v2_composer_status_background_tooltip()} placement="top" offset={6}>
 						<span class="status-item background" role="status">
@@ -774,23 +716,6 @@
 							>
 								<IconPrewalk />
 								<span class="overflow-label">{m.chat_v2_composer_prewalk_title()}</span>
-							</button>
-						{:else if pin.id === DICTATION_ID}
-							<div class="overflow-menu-item dictation-overflow" role="status" aria-live="polite" title={dictationTooltip}>
-								<span class="status-icon"><IconMic /></span>
-								<span class="overflow-label">{dictationStateLabel}</span>
-								{@render dictationMeter()}
-							</div>
-							<button
-								type="button"
-								class="overflow-menu-item"
-								onclick={() => {
-									closeOverflow();
-									session.cancelDictation();
-								}}
-							>
-								<IconClose />
-								<span class="overflow-label">{m.dictation_cancel_aria()}</span>
 							</button>
 						{:else if pin.id === BACKGROUND_ID}
 							<div class="overflow-menu-item" role="presentation" title={m.chat_v2_composer_status_background_tooltip()}>
@@ -987,49 +912,6 @@
 	   cache, e il testo in `--ink-muted`. Discreto: non e' un'attenzione. */
 	.status-item.background {
 		color: var(--ink-muted);
-	}
-
-	/* Dettatura locale: barra del livello e percentuale sono statiche (nessuna
-	   animazione); lo stato resta scritto nell'etichetta. */
-	.dictation-item {
-		color: var(--ink);
-		gap: 5px;
-	}
-	.dictation-item .status-icon {
-		color: var(--brand-ink);
-	}
-	.dictation-label {
-		color: var(--ink-muted);
-	}
-	.dictation-meter {
-		display: inline-block;
-		width: 44px;
-		height: 5px;
-		border-radius: var(--radius-full);
-		background: var(--line);
-		overflow: hidden;
-	}
-	.dictation-level {
-		display: block;
-		height: 100%;
-		border-radius: inherit;
-		background: var(--brand-ink);
-	}
-	.dictation-percent {
-		min-width: 4ch;
-		text-align: right;
-		font-size: var(--text-caption);
-		color: var(--ink-muted);
-	}
-	.dictation-cancel {
-		--icon-size: 11px;
-		padding: 2px 4px;
-	}
-	.dictation-overflow .dictation-meter {
-		width: 36px;
-	}
-	.dictation-overflow .dictation-percent {
-		flex-shrink: 0;
 	}
 
 	.background-dot {

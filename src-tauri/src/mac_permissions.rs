@@ -12,8 +12,6 @@ use tauri::command;
 pub enum PermissionState {
     Granted,
     Denied,
-    /// macOS lo chiede alla prima richiesta.
-    Ask,
     Unknown,
 }
 
@@ -25,11 +23,10 @@ pub struct PermissionDto {
 
 /// Ordine di presentazione nell'interfaccia.
 #[cfg(any(target_os = "macos", test))]
-pub const PERMISSION_IDS: [&str; 6] = [
+pub const PERMISSION_IDS: [&str; 5] = [
     "screen",
     "disk",
     "accessibility",
-    "microphone",
     "notifications",
     "network",
 ];
@@ -41,9 +38,6 @@ pub fn pane_url(id: &str) -> Option<&'static str> {
         "disk" => "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
         "accessibility" => {
             "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-        }
-        "microphone" => {
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
         }
         "notifications" => "x-apple.systempreferences:com.apple.Notifications-Settings.extension",
         "network" => {
@@ -63,17 +57,7 @@ fn disk_state_from_probe(result: Result<(), std::io::ErrorKind>) -> PermissionSt
     }
 }
 
-/// Valori di `AVAuthorizationStatus` e `UNAuthorizationStatus`.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn microphone_state(status: isize) -> PermissionState {
-    match status {
-        0 => PermissionState::Ask,
-        1 | 2 => PermissionState::Denied,
-        3 => PermissionState::Granted,
-        _ => PermissionState::Unknown,
-    }
-}
-
+/// Valori di `UNAuthorizationStatus`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn notification_state(status: isize) -> PermissionState {
     match status {
@@ -102,18 +86,15 @@ mod mac {
         fn dlopen(path: *const std::ffi::c_char, mode: std::ffi::c_int) -> *mut std::ffi::c_void;
     }
 
-    /// Carica i framework prima di chiederne una classe: un blocco `link` vuoto
+    /// Carica il framework prima di chiederne una classe: un blocco `link` vuoto
     /// non aggiunge nulla al binario, e la classe assente lancia un'eccezione
     /// Objective-C che chiude il processo. Il caricamento riesce anche dalla
     /// cache dei framework di sistema.
-    fn load_frameworks() {
+    fn load_user_notifications() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
-            for path in ["AVFoundation", "UserNotifications"] {
-                let full = std::ffi::CString::new(format!("/System/Library/Frameworks/{path}.framework/{path}"))
-                    .expect("percorso senza zeri");
-                unsafe { dlopen(full.as_ptr(), 2) };
-            }
+            let path = c"/System/Library/Frameworks/UserNotifications.framework/UserNotifications";
+            unsafe { dlopen(path.as_ptr(), 2) };
         });
     }
 
@@ -131,7 +112,7 @@ mod mac {
     }
 
     /// Vero solo dentro l'app confezionata. Fuori (prove, strumenti) chiedere
-    /// i permessi di registrazione a macOS lancia un'eccezione che chiude il
+    /// i permessi a macOS lancia un'eccezione che chiude il
     /// processo: senza Info.plist non c'e' nulla da leggere.
     fn in_app_bundle() -> bool {
         autoreleasepool(|_| {
@@ -142,25 +123,6 @@ mod mac {
         })
     }
 
-    fn microphone() -> PermissionState {
-        if !in_app_bundle() {
-            return PermissionState::Unknown;
-        }
-        load_frameworks();
-        // Il tipo di media si costruisce come NSString: AVFoundation lo
-        // confronta per contenuto con AVMediaTypeAudio.
-        autoreleasepool(|_| {
-            let media: Retained<AnyObject> = unsafe {
-                let c = c"audio";
-                msg_send![class!(NSString), stringWithUTF8String: c.as_ptr()]
-            };
-            let status: isize = unsafe {
-                msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: &*media]
-            };
-            microphone_state(status)
-        })
-    }
-
     fn notifications() -> PermissionState {
         autoreleasepool(|_| {
             // Senza bundle (test, sviluppo) `currentNotificationCenter` lancia
@@ -168,7 +130,7 @@ mod mac {
             if !in_app_bundle() {
                 return PermissionState::Unknown;
             }
-            load_frameworks();
+            load_user_notifications();
             let center: Retained<AnyObject> = unsafe {
                 msg_send![class!(UNUserNotificationCenter), currentNotificationCenter]
             };
@@ -198,7 +160,6 @@ mod mac {
             "screen" => flag(crate::capture::screen_recording_granted()),
             "disk" => disk(),
             "accessibility" => flag(unsafe { AXIsProcessTrusted() } != 0),
-            "microphone" => microphone(),
             "notifications" => notifications(),
             _ => PermissionState::Unknown,
         }
@@ -271,13 +232,6 @@ mod tests {
             disk_state_from_probe(Err(std::io::ErrorKind::NotFound)),
             PermissionState::Unknown
         );
-    }
-
-    #[test]
-    fn microfono_non_chiesto_non_e_negato() {
-        assert_eq!(microphone_state(0), PermissionState::Ask);
-        assert_eq!(microphone_state(2), PermissionState::Denied);
-        assert_eq!(microphone_state(3), PermissionState::Granted);
     }
 
     #[test]
