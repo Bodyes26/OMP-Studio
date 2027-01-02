@@ -157,6 +157,8 @@ function initializeFields(task: ProjectTask, at: number): void {
 	task.updatedAt = Math.max(task.updatedAt, at);
 }
 
+// Copia di `src/lib/stores/taskDirectives.ts`: l'estensione gira dentro omp e non
+// puo' importare l'app. Testi e revisioni devono coincidere (test/tasks-store.test.ts).
 export const FACTORY_DIRECTIVES: readonly TaskDirectiveSnapshot[] = [
 	{
 		id: "dir_factory_plan",
@@ -164,10 +166,10 @@ export const FACTORY_DIRECTIVES: readonly TaskDirectiveSnapshot[] = [
 		name: "Modalità Piano",
 		tag: "/plan",
 		prompt:
-			"[Modalita Piano: formula prima un piano di esecuzione dettagliato passo-passo ed esponilo per approvazione prima di procedere con modifiche.]",
+			"[Modalità Piano: analizza la richiesta e il codice coinvolto, poi presenta un piano e attendi la mia approvazione prima di modificare file o eseguire comandi che cambiano lo stato. Nel piano indica risultato atteso, passi in ordine con i file interessati, rischi, decisioni che spettano a me e come verificherai il risultato. Dopo l'approvazione porta a termine il lavoro.]",
 		placement: "before",
 		order: 10,
-		revision: 1
+		revision: 2
 	},
 	{
 		id: "dir_factory_discussion",
@@ -175,10 +177,10 @@ export const FACTORY_DIRECTIVES: readonly TaskDirectiveSnapshot[] = [
 		name: "Discussione & Requisiti",
 		tag: "/grill-me",
 		prompt:
-			"[Modalita Discussione: NON modificare codice subito. Analizza il progetto e usa la skill /grill-me o interroga l'utente con domande mirate per chiarire decisioni, vincoli e architettura prima di procedere.]",
+			"[Modalità Discussione: chiarisci con me la richiesta prima di realizzarla e non modificare file finché restano decisioni aperte. Leggi prima codice e documentazione collegati, poi chiedimi solo ciò che non puoi ricavarne e che cambierebbe il risultato: obiettivi, vincoli, scelte di architettura. Per ogni domanda indica le alternative e quella che consigli. Se è disponibile la skill grill-me, usala. Chiuse le decisioni, riassumile prima di procedere.]",
 		placement: "before",
 		order: 20,
-		revision: 1
+		revision: 2
 	},
 	{
 		id: "dir_factory_minimal",
@@ -186,10 +188,10 @@ export const FACTORY_DIRECTIVES: readonly TaskDirectiveSnapshot[] = [
 		name: "Soluzione Minimale",
 		tag: "/ponytail",
 		prompt:
-			"[Modalita Minimale: applica la soluzione piu pigra, semplice e minimale possibile (/ponytail). Evita astrazioni premature, boilerplate o nuove dipendenze se non indispensabili.]",
+			"[Modalità Minimale: realizza tutto ciò che è richiesto con la modifica più piccola e semplice che funziona. Riusa codice, convenzioni e dipendenze già presenti; aggiungi astrazioni, opzioni, file o dipendenze solo se senza non puoi soddisfare la richiesta. Non includere refactoring o migliorie non richiesti: segnalali alla fine. La semplicità non riduce sicurezza, gestione degli errori reali e verifiche previste dal progetto. Se è disponibile la skill ponytail, usala.]",
 		placement: "before",
 		order: 30,
-		revision: 1
+		revision: 2
 	},
 	{
 		id: "dir_factory_research",
@@ -197,10 +199,10 @@ export const FACTORY_DIRECTIVES: readonly TaskDirectiveSnapshot[] = [
 		name: "Ricerca Web Online",
 		tag: "Web",
 		prompt:
-			"[Direttiva Ricerca Online: Dopo aver analizzato al completo la richiesta e tutto il codice collegato nel progetto, effettua ricerche online approfondite sull'ambito e sulla richiesta (documentazione, riferimenti, librerie e best practice) prima di procedere con l'implementazione o le modifiche.]",
+			"[Direttiva Ricerca Online: prima di proporre o realizzare una soluzione, leggi la richiesta e il codice collegato, individua cosa dipende da informazioni esterne o aggiornate e cercalo online. Parti da documentazione ufficiale e fonti primarie, riferite alle versioni usate nel progetto; confronta più fonti sui punti decisivi o controversi. Fermati quando ogni punto ha una fonte affidabile. Nella risposta cita i link con data o versione, distingui i fatti dalle tue deduzioni e indica cosa non hai potuto confermare.]",
 		placement: "after",
 		order: 40,
-		revision: 1
+		revision: 2
 	}
 ] as const;
 

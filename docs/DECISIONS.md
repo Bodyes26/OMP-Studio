@@ -2503,3 +2503,34 @@ Il velo del cambio macchina vive nel corpo della colonna destra, sotto le schede
 3. **`get_webview_window("main")` non vale più.** Con una figlia aperta Tauri restituisce `None`: si usa `main_window::window` o `main_window::webview`.
 4. **Copia di wry 0.55.1 in `src-tauri/vendor/wry`, con una sola modifica.** Creare una WebView figlia chiamava `NSApplication.activate`: un agente che apriva un design portava Studio davanti al programma in uso. Uscita: togliere la copia e la riga in `[patch.crates-io]` quando wry attiva l'app solo per le finestre nuove.
 5. **Ritorno.** `perfLegacy.stage` in `settings.json` riporta alla vista nella pagina. I design nascosti restano vivi (SD-042).
+
+## Direttive iniziali dei task riscritte sulle guide dei provider
+
+**Data:** 2027-01-02
+**Esito:** richiesta dell'utente («Rivedi e aggiorna le direttive predefinite dei task […] secondo le raccomandazioni di prompting più recenti dei provider supportati […] conserva lo scopo e la posizione di ciascuna direttiva […] Preserva le personalizzazioni degli utenti»).
+
+1. **Un testo solo per tutti i provider.** Le guide concordano sui punti che servono qui: istruzioni dirette, confini espliciti, criterio di fine, niente enfasi. Varianti per modello andrebbero mantenute e uno snapshot in coda può partire con un modello diverso.
+2. **Piano:** dice cosa attende l'approvazione (file e comandi che cambiano lo stato), cosa contiene il piano e che dopo l'approvazione il lavoro si porta a termine.
+3. **Discussione:** chiede solo ciò che il codice non dice e che cambia il risultato, con alternative e consiglio. Finisce con il riepilogo delle decisioni, non con una seconda approvazione: insieme a Piano resta una conferma sola.
+4. **Minimale:** «più pigra» diventa la modifica più piccola che soddisfa tutta la richiesta. Sicurezza, errori reali e verifiche del progetto restano fuori dal taglio.
+5. **Ricerca:** cerca solo ciò che dipende da informazioni esterne, parte dalle fonti primarie, si ferma quando ogni punto è coperto, cita link con data o versione. Vale prima di proporre, quindi anche prima di un piano o delle domande.
+6. **Fuori dai testi** ciò che dicono già il prompt di Studio o i file del progetto: raggruppamento delle ricerche, deleghe, numero di verifiche, commit. `grill-me` e `ponytail` si usano solo se installate.
+7. **Forma invariata:** parentesi quadre e prefisso `[Modalità …`, che `promptLine` toglie dalla cronologia dei design. Nei testi non ci sono altre `]`. Posizione, ordine, tag e id non cambiano.
+8. **Personalizzazioni:** il catalogo salva il testo per intero. Si aggiorna solo quello identico a un vecchio testo di fabbrica (`SUPERSEDED_FACTORY_PROMPTS`, per ora una sola versione), con revisione aumentata; nome, tag, posizione, ordine e visibilità restano. Testi modificati, copie e preset eliminati non si toccano. I task in coda tengono il loro snapshot e propongono «Aggiorna». Limite accettato: chi rimettesse a mano nel preset il vecchio testo identico lo vedrebbe aggiornato; in una copia resta.
+
+**Fonti, consultate il 2027-01-02:**
+
+| Provider | Guida | Data | Cosa se ne ricava |
+|---|---|---|---|
+| Anthropic | [Prompting best practices](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices) | pagina senza data | Enfasi da ridurre, confini contro l'eccesso di modifiche, criteri di successo e fonti verificate nella ricerca |
+| Anthropic | [Claude Sonnet 5.6](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-sonnet-5-6) e [Opus 5.6](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6) | modelli del 2026-12-21 | «Smallest change that fully does what the user asked»; fermare la ricerca quando ogni parte ha una buona fonte |
+| Anthropic | [Claude Fable 5.2](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-2) | modello del 2026-11-09 | Dire con precisione quali azioni attendono approvazione; «never» viene preso alla lettera |
+| OpenAI | [GPT-6.3 Astra](https://developers.openai.com/api/docs/guides/latest-model/gpt-6.3-astra.md) e [GPT-6 Astra](https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra.md) | pagine senza data | Togliere istruzioni generiche; approvazione su un risultato concreto; skill e file in conflitto possono bloccare il lavoro |
+| Google | [Prompt design strategies](https://ai.google.dev/gemini-api/docs/prompting-strategies) (Gemini 3) | pagina senza data | Precisione senza enfasi, delimitatori coerenti, vincoli di comportamento all'inizio, quando chiedere e quando procedere |
+| xAI | [Best practices guide](https://docs.grok.com/developers/model-capabilities/text/best-practices) | aggiornata il 2026-12-31 | Compito, vincoli e formato detti direttamente |
+| Moonshot | [Best practices for web search](https://platform.kimi.ai/docs/guide/best-practices-for-web-search) | aggiornata il 2026-11-12 | Ricerche specifiche, fonti tracciabili, niente ripetizioni |
+| Z.ai | [Best practice per agenti di codice](https://docs.z.ai/devpack/resources/best-practice) | pagina senza data | Piano prima dei lavori complessi; regole durature nei file del progetto, non nel prompt |
+
+Per DeepSeek non è stata trovata una guida ufficiale al prompting: nessuna scelta si basa su articoli di terzi.
+
+**Verifica 2027-01-02:** `test/tasks-store.test.ts` (aggiornamento, personalizzazioni, 16 combinazioni uguali in app ed estensione). Prove reali con omp 19.9.2 su un repository temporaneo, una per caso, con `claude-sonnet-5-6` e `gpt-6.1-terra`: quattro direttive singole, Piano+Ricerca, Piano+Discussione e tutte insieme. Nelle dieci prove con Piano o Discussione nessun file modificato; Minimale ha modificato solo il modulo e il suo test (Claude ha anche installato `zod`, già dichiarato); Ricerca ha citato fonti ufficiali, ma GPT da sola non ha indicato le date. Gemini, Grok, Kimi, GLM e DeepSeek non provati.

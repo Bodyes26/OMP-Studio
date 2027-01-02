@@ -53,10 +53,10 @@ export const FACTORY_DIRECTIVES: readonly TaskDirective[] = [
 		},
 		tag: '/plan',
 		prompt:
-			'[Modalita Piano: formula prima un piano di esecuzione dettagliato passo-passo ed esponilo per approvazione prima di procedere con modifiche.]',
+			"[Modalità Piano: analizza la richiesta e il codice coinvolto, poi presenta un piano e attendi la mia approvazione prima di modificare file o eseguire comandi che cambiano lo stato. Nel piano indica risultato atteso, passi in ordine con i file interessati, rischi, decisioni che spettano a me e come verificherai il risultato. Dopo l'approvazione porta a termine il lavoro.]",
 		placement: 'before',
 		order: 10,
-		revision: 1
+		revision: 2
 	},
 	{
 		id: 'dir_factory_discussion',
@@ -69,10 +69,10 @@ export const FACTORY_DIRECTIVES: readonly TaskDirective[] = [
 		},
 		tag: '/grill-me',
 		prompt:
-			"[Modalita Discussione: NON modificare codice subito. Analizza il progetto e usa la skill /grill-me o interroga l'utente con domande mirate per chiarire decisioni, vincoli e architettura prima di procedere.]",
+			"[Modalità Discussione: chiarisci con me la richiesta prima di realizzarla e non modificare file finché restano decisioni aperte. Leggi prima codice e documentazione collegati, poi chiedimi solo ciò che non puoi ricavarne e che cambierebbe il risultato: obiettivi, vincoli, scelte di architettura. Per ogni domanda indica le alternative e quella che consigli. Se è disponibile la skill grill-me, usala. Chiuse le decisioni, riassumile prima di procedere.]",
 		placement: 'before',
 		order: 20,
-		revision: 1
+		revision: 2
 	},
 	{
 		id: 'dir_factory_minimal',
@@ -85,10 +85,10 @@ export const FACTORY_DIRECTIVES: readonly TaskDirective[] = [
 		},
 		tag: '/ponytail',
 		prompt:
-			'[Modalita Minimale: applica la soluzione piu pigra, semplice e minimale possibile (/ponytail). Evita astrazioni premature, boilerplate o nuove dipendenze se non indispensabili.]',
+			"[Modalità Minimale: realizza tutto ciò che è richiesto con la modifica più piccola e semplice che funziona. Riusa codice, convenzioni e dipendenze già presenti; aggiungi astrazioni, opzioni, file o dipendenze solo se senza non puoi soddisfare la richiesta. Non includere refactoring o migliorie non richiesti: segnalali alla fine. La semplicità non riduce sicurezza, gestione degli errori reali e verifiche previste dal progetto. Se è disponibile la skill ponytail, usala.]",
 		placement: 'before',
 		order: 30,
-		revision: 1
+		revision: 2
 	},
 	{
 		id: 'dir_factory_research',
@@ -101,12 +101,44 @@ export const FACTORY_DIRECTIVES: readonly TaskDirective[] = [
 		},
 		tag: 'Web',
 		prompt:
-			"[Direttiva Ricerca Online: Dopo aver analizzato al completo la richiesta e tutto il codice collegato nel progetto, effettua ricerche online approfondite sull'ambito e sulla richiesta (documentazione, riferimenti, librerie e best practice) prima di procedere con l'implementazione o le modifiche.]",
+			"[Direttiva Ricerca Online: prima di proporre o realizzare una soluzione, leggi la richiesta e il codice collegato, individua cosa dipende da informazioni esterne o aggiornate e cercalo online. Parti da documentazione ufficiale e fonti primarie, riferite alle versioni usate nel progetto; confronta più fonti sui punti decisivi o controversi. Fermati quando ogni punto ha una fonte affidabile. Nella risposta cita i link con data o versione, distingui i fatti dalle tue deduzioni e indica cosa non hai potuto confermare.]",
 		placement: 'after',
 		order: 40,
-		revision: 1
+		revision: 2
 	}
 ] as const;
+
+/**
+ * Testi di fabbrica delle versioni precedenti. Il catalogo salva il testo per
+ * intero: chi lo ha ancora identico non lo ha personalizzato e riceve quello
+ * nuovo. Quando cambia un testo qui sopra, il vecchio si aggiunge a questo elenco.
+ */
+const SUPERSEDED_FACTORY_PROMPTS: Record<FactoryDirectiveKey, readonly string[]> = {
+	plan: [
+		"[Modalita Piano: formula prima un piano di esecuzione dettagliato passo-passo ed esponilo per approvazione prima di procedere con modifiche.]"
+	],
+	discussion: [
+		"[Modalita Discussione: NON modificare codice subito. Analizza il progetto e usa la skill /grill-me o interroga l'utente con domande mirate per chiarire decisioni, vincoli e architettura prima di procedere.]"
+	],
+	minimal: [
+		"[Modalita Minimale: applica la soluzione piu pigra, semplice e minimale possibile (/ponytail). Evita astrazioni premature, boilerplate o nuove dipendenze se non indispensabili.]"
+	],
+	research: [
+		"[Direttiva Ricerca Online: Dopo aver analizzato al completo la richiesta e tutto il codice collegato nel progetto, effettua ricerche online approfondite sull'ambito e sulla richiesta (documentazione, riferimenti, librerie e best practice) prima di procedere con l'implementazione o le modifiche.]"
+	]
+};
+
+/** Aggiorna il solo testo di un preset mai personalizzato; il resto resta dell'utente. */
+function upgradeFactoryPrompt(directive: TaskDirective): TaskDirective {
+	const factory = FACTORY_DIRECTIVES.find((f) => f.id === directive.id || f.factoryKey === directive.factoryKey);
+	if (!factory?.factoryKey || !SUPERSEDED_FACTORY_PROMPTS[factory.factoryKey].includes(directive.prompt)) return directive;
+	return {
+		...directive,
+		prompt: factory.prompt,
+		// Oltre la revisione salvata: i task in coda con il testo vecchio propongono «Aggiorna».
+		revision: Math.max(directive.revision + 1, factory.revision)
+	};
+}
 
 /**
  * Crea uno snapshot congelato da una direttiva di catalogo.
@@ -247,7 +279,7 @@ export function isTaskDirectiveSnapshot(value: unknown): value is TaskDirectiveS
 /**
  * Sanitizza e normalizza il catalogo delle direttive salvato su disco.
  * Reinserisce i preset di fabbrica mancanti, tranne quelli che l'utente ha eliminato
- * (`removed`), e che l'ordinamento sia valido.
+ * (`removed`), aggiorna quelli rimasti a un testo di fabbrica superato e ordina.
  */
 export function sanitizeDirectivesCatalog(input: unknown, removed: readonly string[] = []): TaskDirective[] {
 	const result: TaskDirective[] = [];
@@ -257,7 +289,7 @@ export function sanitizeDirectivesCatalog(input: unknown, removed: readonly stri
 		for (const item of input) {
 			if (isTaskDirective(item) && !seenIds.has(item.id)) {
 				seenIds.add(item.id);
-				result.push({
+				result.push(upgradeFactoryPrompt({
 					id: item.id.trim(),
 					factoryKey: item.factoryKey,
 					name: item.name.trim(),
@@ -268,7 +300,7 @@ export function sanitizeDirectivesCatalog(input: unknown, removed: readonly stri
 					order: typeof item.order === 'number' ? item.order : result.length * 10,
 					revision: typeof item.revision === 'number' && item.revision > 0 ? item.revision : 1,
 					hidden: item.hidden === true
-				});
+				}));
 			}
 		}
 	}

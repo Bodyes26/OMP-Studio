@@ -36,6 +36,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Changed
 
+- **Coda: Direttive iniziali più precise** — Modalità Piano, Discussione & Requisiti, Soluzione Minimale e Ricerca Web Online seguono le indicazioni più recenti dei provider: dicono cosa aspetta la tua approvazione, chiedono solo ciò che il codice non chiarisce e citano le fonti con data. I testi che hai modificato restano i tuoi; i task già in coda propongono «Aggiorna».
 - **Prestazioni: Comandi pesanti in fila** — Compilazioni, controlli dei tipi e test avviati dagli agenti non si accavallano più: gli altri aspettano il loro turno e partono comunque dopo un tempo massimo. Scegli quanti insieme in Impostazioni → Processi in background (PERF-023). <!-- mostra: settings/backgroundJobs -->
 - **Prestazioni: Chat ferme** — Una chat nascosta e senza lavori da 30 minuti chiude il suo processo e libera memoria. Si riapre da sola quando ci torni o le scrivi. Il tempo si cambia, o si disattiva, in Impostazioni → Processi in background (PERF-026). <!-- mostra: settings/backgroundJobs -->
 - **Prestazioni: Git dentro Studio** — Stato, differenze e file ignorati si leggono senza avviare ogni volta il programma `git`. Commit, push e merge restano a Git (PERF-028).

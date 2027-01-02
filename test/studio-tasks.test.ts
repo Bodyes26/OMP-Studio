@@ -9,6 +9,7 @@ import {
 	loadProjectTasks,
 	saveProjectTasks,
 	composeTaskPrompt,
+	FACTORY_DIRECTIVES,
 	normalizeTaskOptions,
 	resolveTaskRoot,
 	type ProjectTask,
@@ -216,13 +217,9 @@ describe('Estensione studio-tasks: I/O atomico e gestione task', () => {
 			researchMode: true
 		});
 
-		assert.ok(composed.startsWith('[Direttiva Sicurezza]\n\n[Modalita Piano:'));
+		assert.ok(composed.startsWith('[Direttiva Sicurezza]\n\n[Modalità Piano:'));
 		assert.ok(composed.includes('\n\nImplementa autenticazione\n\n'));
-		assert.ok(
-			composed.endsWith(
-				"[Direttiva Ricerca Online: Dopo aver analizzato al completo la richiesta e tutto il codice collegato nel progetto, effettua ricerche online approfondite sull'ambito e sulla richiesta (documentazione, riferimenti, librerie e best practice) prima di procedere con l'implementazione o le modifiche.]"
-			)
-		);
+		assert.ok(composed.endsWith(FACTORY_DIRECTIVES.find((d) => d.factoryKey === 'research')!.prompt));
 	});
 
 	it('composeTaskPrompt non duplica direttive di fabbrica se gia presenti negli snapshot', () => {
