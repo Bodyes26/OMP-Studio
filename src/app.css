@@ -1,4 +1,5 @@
 @import "./lib/styles/studio.css";
+@import "./lib/agent/components/composerControls.css";
 
 /* Font Nerd bundlato per il terminale: WebKit 27 non risolve i glifi
    Private Use dai font di sistema dentro il canvas (li disegna come tofu).

@@ -24,6 +24,7 @@ pub struct PermissionDto {
 }
 
 /// Ordine di presentazione nell'interfaccia.
+#[cfg(any(target_os = "macos", test))]
 pub const PERMISSION_IDS: [&str; 6] = [
     "screen",
     "disk",

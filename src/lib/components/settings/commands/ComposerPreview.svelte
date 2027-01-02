@@ -10,7 +10,6 @@
 	import Meter from '#lib/ui/Meter.svelte';
 	import { formatTokens } from '#lib/utils/format.ts';
 	import { IconArrowUp, IconMonitor, IconMore } from '#lib/icons.ts';
-	import '#lib/agent/components/composerControls.css';
 	import PreviewControl from './PreviewControl.svelte';
 	import type { DragState } from './drag.ts';
 

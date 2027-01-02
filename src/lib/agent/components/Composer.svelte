@@ -122,7 +122,6 @@
 	import PathBrowser from '#lib/ui/PathBrowser.svelte';
 	import PrewalkCard from './PrewalkCard.svelte';
 	import ComposerStatusLine from './ComposerStatusLine.svelte';
-	import './composerControls.css';
 	import MachineIndicator from './MachineIndicator.svelte';
 	import { switchBlock, switchBlockText } from '#lib/agent/sessionMove.ts';
 	import type { MachineChoice } from '../machineChoice.ts';
