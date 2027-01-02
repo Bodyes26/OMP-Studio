@@ -347,3 +347,5 @@ Impostazioni, 09 Modelli: Maurizio conferma di togliere la voce Modelli dal menu
 **Impostazioni: prototipo completo approvato V2 e implementazione avviata.** Riferimento unico: lavagna impostazioni-prototipo-completo. Fonte: utente in chat, «ok sì secondo me ci siamo, procedi pure con l’implementazione completa». [sessione 01a2d127]
 
 2027-01-02 — Impostazioni: il lavoro si fa su main e l'utente decide commit e pubblicazione. L'utente chiede che le implementazioni passino da subagenti; il guscio (menu, navigazione, componenti condivisi, modelSettings) resta al principale e le pagine vanno a un agente ciascuna, con file assegnati. A fine lavoro i controlli pesanti li esegue il principale una volta. [sessione 01a2d127]
+
+**Dettatura rimossa da Studio (OMP-06).** Tolti pulsante e indicatore nel composer, comandi RPC, permesso Microfono e riga in Studio Doctor. Il ruolo dictation di omp resta riconosciuto. Fonte: utente in chat, «togliamolo, è una funzione che non voglio per il momento». [sessione 01a2d643]
