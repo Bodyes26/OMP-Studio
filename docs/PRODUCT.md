@@ -134,11 +134,7 @@ veloci, altri non supportano il cambio. In Modelli → Ruoli si può permettere
 ai subagenti di ragionare più a lungo del padre senza togliere il limite
 massimo configurato.
 
-La dettatura è disponibile nelle chat locali quando il motore offre il
-riconoscimento vocale. Usa il microfono della macchina su cui stai scrivendo
-e il servizio di trascrizione configurato in omp. Il testo resta in bozza:
-interrompi per inserirlo, annulla per scartarlo. Il riepilogo locale, invece,
-salva nella sessione un file con richieste e attività senza chiamare il modello
+Il riepilogo locale salva nella sessione un file con richieste e attività senza chiamare il modello
 né accorciare la conversazione. Il file può contenere dati del progetto:
 controllalo prima di condividerlo.
 

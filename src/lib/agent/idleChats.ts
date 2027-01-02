@@ -40,7 +40,6 @@ export type SleepBlockReason =
 	| 'automation'
 	| 'btw'
 	| 'branch'
-	| 'dictation'
 	| 'terminal-surface'
 	| 'remote-owner'
 	| 'lab-work'
@@ -92,7 +91,6 @@ export interface SleepSnapshot {
 	automation: boolean;
 	btwActive: boolean;
 	branchBusy: boolean;
-	dictationActive: boolean;
 	terminalSurface: boolean;
 	remoteOwner: boolean;
 	labWithWork: boolean;
@@ -148,7 +146,6 @@ export function sleepBlockReason(snapshot: SleepSnapshot, now: number): SleepBlo
 	if (snapshot.automation) return 'automation';
 	if (snapshot.btwActive) return 'btw';
 	if (snapshot.branchBusy) return 'branch';
-	if (snapshot.dictationActive) return 'dictation';
 	if (snapshot.terminalSurface) return 'terminal-surface';
 	if (snapshot.remoteOwner) return 'remote-owner';
 	if (snapshot.labWithWork) return 'lab-work';

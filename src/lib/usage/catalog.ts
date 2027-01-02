@@ -58,7 +58,6 @@ export const USAGE_FEATURES = {
 	chat_fork: 'chat',
 	chat_compact: 'chat',
 	chat_handoff: 'chat',
-	chat_dictation: 'chat',
 	chat_capture: 'chat',
 	chat_review: 'chat',
 
@@ -182,6 +181,5 @@ export const RPC_FEATURES: Readonly<Record<string, UsageFeature | undefined>> = 
 	fork: 'chat_fork',
 	branch: 'chat_fork',
 	compact: 'chat_compact',
-	handoff: 'chat_handoff',
-	dictation_start: 'chat_dictation'
+	handoff: 'chat_handoff'
 };

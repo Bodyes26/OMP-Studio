@@ -16,10 +16,6 @@ export type SubagentSubscription = 'off' | 'progress' | 'events';
 export type QueuedMessageQueue = 'steering' | 'followUp';
 export type CacheWarmingMode = 'off' | 'streaming' | 'idle';
 export type GoalOp = 'get' | 'create' | 'resume' | 'pause' | 'drop';
-/** Stati emessi da omp per una cattura di dettatura locale (`dictation_state`). */
-export type DictationState = 'starting' | 'recording' | 'transcribing';
-/** Fase lato Studio: `idle` quando non c'e' una cattura legata a questa sessione. */
-export type DictationPhase = 'idle' | DictationState;
 
 /** Immagine sul filo: `data` e' base64 **nudo**, non un data-URL. */
 export interface ImageContent {
@@ -66,9 +62,6 @@ export type RpcCommand =
 	| { type: 'set_session_name'; name: string }
 	| { type: 'bash'; command: string }
 	| { type: 'abort_bash' }
-	// Dettatura locale (omp 19.8.9+): il microfono lo apre il processo della sessione.
-	| { type: 'dictation_start'; captureId: string }
-	| { type: 'dictation_stop' }
 	| { type: 'steer'; message: string; images?: ImageContent[] }
 	| { type: 'follow_up'; message: string; images?: ImageContent[] }
 	| { type: 'remove_queued_message'; message: string; queue: QueuedMessageQueue }
@@ -195,8 +188,6 @@ export interface RpcSessionState {
 	hasPendingAsyncWork?: boolean;
 	/** omp 18.8+: stesso predicato di `session_settled` (nessun run, coda vuota, nessun job). */
 	isSettled?: boolean;
-	/** omp 19.8.9+: `dictation_start` puo' partire (stt attivo e modello compatibile). Assente sui motori precedenti. */
-	dictationAvailable?: boolean;
 	/** omp 19.9.2+: pausa chiesta dall'utente. Assente sui motori precedenti. */
 	paused?: boolean;
 	/** omp 19.9+: preset salvati e quello della sessione. */
@@ -256,10 +247,6 @@ export interface AbortAndRestoreQueueResult {
 export interface FastModeResult {
 	enabled: boolean;
 	active: boolean;
-}
-
-export interface DictationStopResult {
-	text: string;
 }
 
 export interface CancelSubagentResult {
@@ -574,8 +561,6 @@ export interface AgentSessionEvent {
 	awaitingAsyncWork?: boolean;
 	/** `prompt_result` (omp 18.8+): la sessione era gia' quieta al momento dello yield. */
 	sessionSettled?: boolean;
-	/** `dictation_state`, `dictation_transcript`, `dictation_levels`, `dictation_end` (omp 19.8.9+): cattura di riferimento. */
-	captureId?: string;
 	/** `tool_execution_*` */
 	toolCallId?: string;
 	toolName?: string;

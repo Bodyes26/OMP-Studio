@@ -32,7 +32,7 @@ export interface DoctorReport {
 }
 
 /** Stato di un permesso di macOS, letto dal sistema. */
-export type PermissionState = 'granted' | 'denied' | 'ask' | 'unknown';
+export type PermissionState = 'granted' | 'denied' | 'unknown';
 
 export interface PermissionItem {
 	id: string;

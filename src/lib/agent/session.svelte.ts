@@ -1,4 +1,3 @@
-import { randomUUID } from '../utils/randomId.ts';
 import { attachEditorContext, splitMessageAndEditorContext, stripEditorContext } from '#lib/editor/editorContext.ts';
 import { branchDrafts } from '#lib/lanes/branchDrafts.svelte.ts';
 import { GIT_CONTEXT_MARKER } from '#lib/editor/editorContextParsing.ts';
@@ -48,22 +47,6 @@ import { imagesOf, textOf } from './tools/types';
 import { authenticationFailureOutcome } from './providerAuthentication';
 
 let firstComposerReadyMarked = false;
-/** Intervallo minimo tra due aggiornamenti visibili del livello del microfono. */
-const DICTATION_LEVEL_INTERVAL_MS = 100;
-
-function readDictationState(event: AgentSessionEvent): DictationPhase | null {
-	if (!('state' in event)) return null;
-	const state: unknown = event.state;
-	if (state === 'starting' || state === 'recording' || state === 'transcribing') return state;
-	return null;
-}
-
-function readDictationLevel(event: AgentSessionEvent): number | null {
-	// `level` e' anche il livello dei notice: qui conta solo se e' numerico.
-	if (!('level' in event)) return null;
-	const level: unknown = event.level;
-	return typeof level === 'number' && Number.isFinite(level) ? level : null;
-}
 // Stato della superficie GUI: un'istanza per progetto.
 //
 // Il riduttore e' esplicito e volutamente noioso: ogni frame del protocollo
@@ -218,8 +201,6 @@ import {
 	type ThinkingLevel,
 	type TodoPhase,
 	type FastModeResult,
-	type DictationPhase,
-	type DictationStopResult,
 	type GoalModeState,
 	type GoalResult,
 	type UsageLimitState,
@@ -914,195 +895,6 @@ export class AgentSession {
 			handler(text);
 		}
 		return this.composerInsertHandlers.size > 0;
-	}
-
-	/**
-	 * Dettatura locale (OMP-06): la cattura e' del processo omp della sessione,
-	 * non del microfono della finestra. Livello e anteprima sono solo stato
-	 * effimero dell'indicatore: niente audio, livelli o trascrizioni persistiti
-	 * o messi in cronologia; il testo entra una sola volta nella bozza all'esito.
-	 */
-	dictationAvailable = $state<boolean | null>(null);
-	dictationPhase = $state<DictationPhase>('idle');
-	dictationLevel = $state(0);
-	dictationPreview = $state('');
-	private dictationCaptureId: string | null = null;
-	private dictationSessionId: string | null = null;
-	private dictationEpoch = -1;
-	private dictationLevelAt = 0;
-	private dictationPendingLevel: number | null = null;
-	private dictationLevelTimer: number | null = null;
-
-	/** Disponibile solo se omp lo dichiara e il microfono e' su questa macchina. */
-	get canDictate(): boolean {
-		return this.machineId === LOCAL_MACHINE && this.dictationAvailable === true && this.isReady;
-	}
-
-	get dictationActive(): boolean {
-		return this.dictationPhase !== 'idle';
-	}
-
-	/** Avvia la cattura RPC locale; ignora doppi avvii e macchine remote. */
-	async startDictation(): Promise<void> {
-		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
-		if (this.dictationCaptureId !== null || !this.canDictate) return;
-		const captureId = randomUUID() ?? `dictation-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-		this.dictationCaptureId = captureId;
-		this.dictationSessionId = this.sessionId;
-		this.dictationEpoch = this.client.epoch;
-		this.resetDictationLevel();
-		this.dictationPhase = 'starting';
-		this.dictationPreview = '';
-		try {
-			await this.client.send({ type: 'dictation_start', captureId });
-			if (this.dictationCaptureId !== captureId) return;
-			if (this.dictationPhase === 'starting') this.dictationPhase = 'recording';
-		} catch (error) {
-			if (this.dictationCaptureId !== captureId) return;
-			this.finishDictation(captureId, '', this.reason(error));
-			// Un timeout non annulla la cattura lato omp: si ferma esplicitamente.
-			void this.client.send({ type: 'dictation_stop' }).catch(() => {});
-		}
-	}
-
-	/** Ferma il microfono e attende il testo; l'inserimento avviene una volta. */
-	async stopDictation(): Promise<void> {
-		const captureId = this.dictationCaptureId;
-		if (captureId === null) return;
-		if (this.dictationPhase === 'starting') {
-			this.cancelDictation();
-			return;
-		}
-		if (this.dictationPhase === 'transcribing') return;
-		this.dictationPhase = 'transcribing';
-		this.resetDictationLevel();
-		try {
-			const result = await this.client.send<DictationStopResult>({ type: 'dictation_stop' });
-			if (this.dictationCaptureId !== captureId) return;
-			this.finishDictation(captureId, typeof result?.text === 'string' ? result.text : '', undefined);
-		} catch (error) {
-			if (this.dictationCaptureId !== captureId) return;
-			this.finishDictation(captureId, '', this.reason(error));
-		}
-	}
-
-	/** Annulla la cattura corrente e scarta il testo; gli eventi tardivi restano fuori. */
-	cancelDictation(): void {
-		if (this.dictationCaptureId === null) return;
-		this.stopDictationCapture();
-	}
-
-	/**
-	 * Ferma la cattura lato omp prima di azzerare lo stato locale, perche'
-	 * cambiare sessione o processo non deve lasciare il microfono acceso.
-	 */
-	private stopDictationCapture(): void {
-		const active = this.dictationCaptureId !== null || this.dictationPhase !== 'idle';
-		this.resetDictationState();
-		if (active && this.isOpen) {
-			void this.client.send<DictationStopResult>({ type: 'dictation_stop' }).catch(() => {});
-		}
-	}
-
-	private finishDictation(captureId: string, text: string, error: string | undefined): void {
-		if (this.dictationCaptureId !== captureId) return;
-		if (this.dictationSessionId !== null && this.sessionId !== this.dictationSessionId) {
-			this.stopDictationCapture();
-			return;
-		}
-		this.resetDictationState();
-		if (error) {
-			if (/no speech/i.test(error)) this.flashNotice('warning', messages.dictation_no_speech());
-			else this.flashNotice('error', messages.dictation_failed({ error }));
-			return;
-		}
-		if (text.trim().length === 0) {
-			this.flashNotice('warning', messages.dictation_no_speech());
-			return;
-		}
-		// Solo la bozza: nessun invio, e il testo vi entra una volta sola.
-		this.insertComposerText(text);
-	}
-
-	private resetDictationState(): void {
-		this.resetDictationLevel();
-		this.dictationCaptureId = null;
-		this.dictationSessionId = null;
-		this.dictationEpoch = -1;
-		this.dictationPhase = 'idle';
-		this.dictationPreview = '';
-	}
-
-	private resetDictationLevel(): void {
-		if (this.dictationLevelTimer !== null) {
-			window.clearTimeout(this.dictationLevelTimer);
-			this.dictationLevelTimer = null;
-		}
-		this.dictationPendingLevel = null;
-		this.dictationLevelAt = 0;
-		this.dictationLevel = 0;
-	}
-
-	/** Riduce i soli frame effimeri della cattura corrente; i ritardatari si scartano. */
-	private reduceDictation(event: AgentSessionEvent): void {
-		const captureId = typeof event.captureId === 'string' ? event.captureId : '';
-		if (!captureId || captureId !== this.dictationCaptureId) return;
-		if (this.client.epoch !== this.dictationEpoch) return;
-		if (this.dictationSessionId !== null && this.sessionId !== this.dictationSessionId) {
-			this.stopDictationCapture();
-			return;
-		}
-		switch (event.type) {
-			case 'dictation_state': {
-				const state = readDictationState(event);
-				if (state === null || state === 'idle') return;
-				if (state === 'starting' && this.dictationPhase !== 'starting') return;
-				if (state === 'recording' && this.dictationPhase !== 'starting' && this.dictationPhase !== 'recording') {
-					return;
-				}
-				if (state === 'transcribing' && this.dictationPhase === 'idle') return;
-				this.dictationPhase = state;
-				if (state !== 'recording') this.resetDictationLevel();
-				return;
-			}
-			case 'dictation_transcript':
-				if (typeof event.text === 'string' && event.text !== this.dictationPreview) {
-					this.dictationPreview = event.text;
-				}
-				return;
-			case 'dictation_levels': {
-				if (this.dictationPhase !== 'recording') return;
-				const raw = readDictationLevel(event);
-				if (raw === null) return;
-				const level = Math.min(1, Math.max(0, raw));
-				const now = Date.now();
-				const elapsed = now - this.dictationLevelAt;
-				if (this.dictationLevelAt === 0 || elapsed >= DICTATION_LEVEL_INTERVAL_MS) {
-					this.dictationLevelAt = now;
-					this.dictationLevel = level;
-					this.dictationPendingLevel = null;
-					return;
-				}
-				this.dictationPendingLevel = level;
-				if (this.dictationLevelTimer !== null) return;
-				this.dictationLevelTimer = window.setTimeout(() => {
-					this.dictationLevelTimer = null;
-					const pending = this.dictationPendingLevel;
-					this.dictationPendingLevel = null;
-					if (pending === null || this.dictationPhase !== 'recording') return;
-					this.dictationLevelAt = Date.now();
-					this.dictationLevel = pending;
-				}, DICTATION_LEVEL_INTERVAL_MS - elapsed);
-				return;
-			}
-			case 'dictation_end': {
-				const text = typeof event.text === 'string' ? event.text : '';
-				const error =
-					typeof event.error === 'string' && event.error.trim() ? event.error : undefined;
-				this.finishDictation(captureId, text, error);
-				return;
-			}
-		}
 	}
 
 	get sessionKey(): string {
@@ -2427,7 +2219,6 @@ export class AgentSession {
 			automation: Boolean(this.automationConfig),
 			btwActive: this.btw.open || this.btw.busy || this.btw.draft.trim().length > 0,
 			branchBusy: this.branchBusy || this.branchPanelOpen,
-			dictationActive: this.dictationActive || this.dictationCaptureId !== null,
 			terminalSurface: this.terminalSurfaceOwner(),
 			remoteOwner: this.remoteOwnerBlocksSleep(),
 			// Il Laboratorio ha una sola chat continua legata al prototipo:
@@ -3451,7 +3242,6 @@ export class AgentSession {
 			// I messaggi trattenuti appartengono alla conversazione di prima:
 			// tornano al composer invece di partire nella sessione nuova.
 			this.returnHeldPrompts();
-			this.stopDictationCapture();
 			this.pendingCompletion = null;
 			this.invalidateContextReport();
 			this.contextProbedStamp = '';
@@ -3583,9 +3373,6 @@ export class AgentSession {
 		if ('slowModeEnabled' in state) this.slowModeEnabled = Boolean(state.slowModeEnabled);
 		if ('slowModeScope' in state) this.slowModeScope = state.slowModeScope ?? null;
 		if ('usageLimit' in state) this.usageLimit = state.usageLimit ?? null;
-		if ('dictationAvailable' in state) this.dictationAvailable = state.dictationAvailable === true;
-		else this.dictationAvailable = null;
-		if (this.dictationAvailable !== true && this.dictationCaptureId !== null) this.cancelDictation();
 		if ('goal' in state && revision >= this.lastGoalRevision) {
 			this.lastGoalRevision = revision;
 			this.goal = state.goal ?? null;
@@ -4390,12 +4177,6 @@ export class AgentSession {
 			// torna in coda (D2, ARCHITECTURE §5.3).
 			this.dropStartupPrompts('cambio sessione');
 			void this.attach();
-			return;
-		}
-		// Frame effimeri di dettatura: non entrano nella cronologia, non
-		// passano agli ascoltatori della sessione e non toccano l'attivita'.
-		if (event.type.startsWith('dictation_')) {
-			this.reduceDictation(event);
 			return;
 		}
 
@@ -5264,7 +5045,6 @@ export class AgentSession {
 			case 'studio_error': {
 				this.flushPendingToolUpdates();
 				this.flushRefreshWaitContexts();
-				this.stopDictationCapture();
 				this.clearStreamAsk();
 				this.liveBuild.clear();
 				const msg = typeof event.message === 'string' ? event.message : messages.ui_ts_session_errore_del_trasporto_rpc_b9d7();
@@ -5952,9 +5732,7 @@ export class AgentSession {
 		this.handoffLocalSupported = false;
 		this.localHandoffBusy = false;
 		this.resetFastModeState();
-		this.dictationAvailable = null;
 		this.returnHeldPrompts();
-		this.stopDictationCapture();
 	}
 
 	/** Invalida lo stato Fast quando il processo o la sessione cambiano. */
@@ -8650,8 +8428,6 @@ export class AgentSession {
 		this.handoffLocalSupported = false;
 		this.localHandoffBusy = false;
 		this.resetFastModeState();
-		this.dictationAvailable = null;
-		this.stopDictationCapture();
 		this.renderedCustomKeys.clear();
 		this.parallelRows.clear();
 		this.clearQueueState();

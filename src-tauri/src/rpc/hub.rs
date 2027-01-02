@@ -42,8 +42,6 @@ pub(crate) trait FrameSink: Send {
     fn deliver_shared(&mut self, seq: u64, kind: &str, frame: &Arc<String>) -> bool {
         self.deliver(seq, kind, frame)
     }
-    /// Solo la finestra locale riceve la bozza vocale, mai il collegamento.
-    fn deliver_dictation(&mut self, _kind: &str, _frame: &str) -> bool { true }
     fn caught_up(&mut self, _seq: u64) -> bool { true }
     /// Contatori del `Channel` di questa superficie, quando ne ha uno: la
     /// diagnosi li legge per la finestra che la chiede.
@@ -68,10 +66,6 @@ impl ChannelSink {
 impl FrameSink for ChannelSink {
     fn deliver(&mut self, _seq: u64, kind: &str, frame: &str) -> bool {
         self.stats.send(&self.channel, kind, frame.to_owned())
-    }
-
-    fn deliver_dictation(&mut self, kind: &str, frame: &str) -> bool {
-        self.deliver(0, kind, frame)
     }
 
     fn sink_stats(&self) -> Option<Arc<SinkStats>> {
@@ -106,8 +100,7 @@ struct Backlogged {
 }
 
 /// Traffico di una sessione dall'avvio: solo conteggi, mai contenuti.
-/// `sent` conta una consegna per ogni consumatore, riprese comprese; la
-/// dettatura resta fuori.
+/// `sent` conta una consegna per ogni consumatore, riprese comprese.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Traffic {
     pub frames: u64,
@@ -222,16 +215,6 @@ impl SessionHub {
     /// Consegna e coda stanno sotto lo stesso lock di `attach`: un consumatore
     /// che si aggancia vede ogni frame una volta sola.
     pub(crate) fn publish(&self, kind: &str, frame: String) {
-        // Anche la risposta a dictation_stop contiene il testo. Nessuna copia
-        // nella coda di ripresa e nessun buco nella sequenza dei peer.
-        if kind.starts_with("dictation_") || kind.starts_with("response:dictation_") {
-            let mut inner = self.inner.lock();
-            inner.consumers.retain_mut(|consumer| consumer.sink.deliver_dictation(kind, &frame));
-            if inner.consumers.is_empty() && inner.orphaned_since.is_none() {
-                inner.orphaned_since = Some(Instant::now());
-            }
-            return;
-        }
         self.track_run(kind, &frame);
         // FREE-015: ogni frame di ogni sessione passa di qui, quindi e' il posto
         // giusto per accorgersi di un modello del pool che fallisce. Il lock del
@@ -675,23 +658,6 @@ mod tests {
     }
 
     #[test]
-    fn la_dettatura_non_esce_sul_collegamento_ne_nella_ripresa() {
-        let hub = SessionHub::new();
-        let (peer, live, _) = recorder();
-        hub.attach(peer, None, Resume::Fresh).unwrap();
-        hub.publish("ready", "ready".into());
-        let seq = live.lock().last().unwrap().0;
-        hub.publish("dictation_levels", "volume".into());
-        hub.publish("dictation_transcript", "bozza".into());
-        hub.publish("response:dictation_stop#1", "testo".into());
-        hub.publish("todo_updated", "attivita".into());
-        let (again, replay, _) = recorder();
-        assert!(hub.attach(again, None, Resume::After(seq)).unwrap().continued);
-        assert_eq!(frames(&live), vec!["ready", "attivita"]);
-        assert_eq!(*replay.lock(), vec![(seq + 1, "attivita".to_owned())]);
-    }
-
-    #[test]
     fn due_consumatori_ricevono_gli_stessi_frame_e_la_ripresa_non_lascia_buchi_ne_doppioni() {
         let hub = SessionHub::new();
         let (first, first_received, _) = recorder();
@@ -843,7 +809,7 @@ mod tests {
     }
 
     #[test]
-    fn il_traffico_conta_ogni_consegna_riprese_comprese_e_non_la_dettatura() {
+    fn il_traffico_conta_ogni_consegna_riprese_comprese() {
         let hub = SessionHub::new();
         hub.publish("ready", "ready".into());
         let (first, _, _) = recorder();
@@ -851,7 +817,6 @@ mod tests {
         hub.attach(first, None, Resume::Fresh).unwrap();
         hub.attach(second, None, Resume::Fresh).unwrap();
         hub.publish("message_end", "uno".into());
-        hub.publish("dictation_levels", "volume".into());
         second_alive.store(false, std::sync::atomic::Ordering::SeqCst);
         // La consegna rifiutata non conta.
         hub.publish("message_end", "due".into());

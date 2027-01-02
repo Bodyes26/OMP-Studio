@@ -140,14 +140,12 @@ fn permission_items() -> Vec<DoctorItemDto> {
                 "screen" => crate::tr!("Registrazione schermo", "Screen Recording"),
                 "disk" => crate::tr!("Accesso completo al disco", "Full Disk Access"),
                 "accessibility" => crate::tr!("Accessibilità", "Accessibility"),
-                "microphone" => crate::tr!("Microfono", "Microphone"),
                 "notifications" => crate::tr!("Notifiche", "Notifications"),
                 _ => crate::tr!("Rete locale", "Local network"),
             };
             let value = match permission.state {
                 PermissionState::Granted => crate::tr!("Attivo", "On"),
                 PermissionState::Denied => crate::tr!("Non attivo", "Off"),
-                PermissionState::Ask => crate::tr!("Non ancora chiesto", "Not asked yet"),
                 PermissionState::Unknown => {
                     crate::tr!("macOS non lo comunica", "macOS does not say")
                 }

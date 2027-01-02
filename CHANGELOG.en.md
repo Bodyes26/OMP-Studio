@@ -68,6 +68,10 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Chat: Readable shortcuts** — The key shown inside coloured buttons is now legible.
 - **Chat: Name of the applied rule** — When an automatic rule sends the agent a reminder, the chat shows its name instead of “Context rules: none” (OMP-11).
 
+### Removed
+
+- **Composer: Dictation** — The microphone button is gone and Studio no longer asks for microphone access (OMP-06).
+
 
 ## [2.0.2] - 2026-12-30
 

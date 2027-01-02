@@ -51,7 +51,7 @@
 	import { refreshCommandUses } from '#lib/usage/loadCommandUses.ts';
 	import type { PathBrowserSelection } from '#lib/stores/pathBrowser.svelte.ts';
 	import { anchoredPopover } from '#lib/anchoredPopover.ts';
-	import { badgeReveal, chatReveal } from '#lib/agent/motion.ts';
+	import { chatReveal } from '#lib/agent/motion.ts';
 	import Meter from '#lib/ui/Meter.svelte';
 	import {
 		MAX_STAGED_ATTACHMENT_BYTES,
@@ -142,7 +142,6 @@
 	import {
 		IconAttach,
 		IconAt,
-		IconMic,
 		IconArrowUp,
 		IconStop,
 		IconWarning,
@@ -524,41 +523,6 @@
 		stopControl.settle();
 	});
 	$effect(() => () => stopControl.settle());
-	// Dettatura locale (OMP-06): il pulsante compare solo con disponibilita'
-	// confermata da omp e microfono su questa macchina; mai sulla remota.
-	const dictationPhase = $derived(session.dictationPhase);
-	const dictationActive = $derived(dictationPhase !== 'idle');
-	const showDictation = $derived(session.canDictate || dictationActive);
-	const dictationLabel = $derived.by(() => {
-		switch (dictationPhase) {
-			case 'starting':
-				return m.dictation_cancel_aria();
-			case 'recording':
-				return m.dictation_stop_aria();
-			case 'transcribing':
-				return m.dictation_state_transcribing();
-			default:
-				return m.dictation_start_aria();
-		}
-	});
-	const dictationTooltip = $derived(
-		dictationPhase === 'idle'
-			? `${m.dictation_title()}: ${m.dictation_desc()}`
-			: dictationLabel
-	);
-	function toggleDictation() {
-		switch (session.dictationPhase) {
-			case 'idle':
-				void session.startDictation();
-				break;
-			case 'starting':
-				session.cancelDictation();
-				break;
-			case 'recording':
-				void session.stopDictation();
-				break;
-		}
-	}
 	// Un turno nuovo riparte dal primo stadio: senza, uno stato armato rimasto
 	// dal turno precedente (abort chiuso dal timer di sicurezza, senza agent_end)
 	// farebbe uccidere omp al primo clic invece di tentare l'interruzione.
@@ -1351,7 +1315,7 @@ $effect(() => {
 		void [
 			toolbarLeftPins, toolbarCenterPins, spillPins, nearSendPins,
 			activeRole, activeModelName, session.model?.provider,
-			session.isStreaming, canStop, stopArmed, showDictation, standardChat,
+			session.isStreaming, canStop, stopArmed, standardChat,
 			session.plan.active, session.btw.open, session.btw.busy,
 			session.paused, showPause
 		];
@@ -1763,18 +1727,6 @@ $effect(() => {
 		return target.registerComposerInsertHandler((text: string) => {
 			editorRef?.insertPlainText(text, isSkillCommand);
 		});
-	});
-
-	// Microfono locale: chiudere o nascondere il composer annulla la cattura,
-	// cosi' nessun risultato tardi entra in un'altra bozza.
-	$effect(() => {
-		const target = session;
-		return () => target.cancelDictation();
-	});
-	$effect(() => {
-		if (!visible || suspended) {
-			if (session.dictationPhase !== 'idle') session.cancelDictation();
-		}
 	});
 
 	// L'input ritirato dalla coda (Stop, modifica di un chip) torna qui: la
@@ -2464,22 +2416,6 @@ $effect(() => {
 						{@render pinContent(pin)}
 					</span>
 				{/each}
-				{#if showDictation}
-					<span class="toolbar-pin-item" transition:badgeReveal={{ duration: GESTURE_MS }} onoutroend={fitToolbar}>
-						<Tooltip text={dictationTooltip} placement="top" offset={6}>
-							<button
-								type="button"
-								class="composer-icon-btn dictation-btn"
-								aria-label={dictationLabel}
-								aria-pressed={dictationActive}
-								disabled={dictationPhase === 'transcribing'}
-								onclick={toggleDictation}
-							>
-								<IconMic />
-							</button>
-						</Tooltip>
-					</span>
-				{/if}
 			</div>
 
 			<!-- Controlli della sessione: ruolo, modello, thinking e gli altri comandi
