@@ -1,3 +1,4 @@
+// @ts-nocheck: gira in Node, e il tsconfig dell'app non ne include i tipi.
 // Scritture di Paraglide con un tetto, e con gli errori visibili.
 //
 // In produzione Paraglide genera un file per messaggio (oltre 17.000 con le
