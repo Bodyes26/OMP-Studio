@@ -2678,6 +2678,9 @@ pub(crate) fn open_main_session(
         .env("OMP_SKIP_SETUP", "1")
         // Posti per i comandi pesanti degli agenti (PERF-023).
         .env("OMP_STUDIO_HEAVY", crate::pty::heavy_command_mode());
+    if let Some(path) = crate::pty::settings_file() {
+        command.env("OMP_STUDIO_SETTINGS", path);
+    }
     if let Some(lane) = &lane_id {
         command.env("OMP_LANE_ID", lane);
     }
@@ -3178,6 +3181,9 @@ pub(crate) fn open_lab_session(
         &mut command,
         crate::desktop_presence::get_current_locale().as_deref(),
     );
+    if let Some(path) = crate::pty::settings_file() {
+        command.env("OMP_STUDIO_SETTINGS", path);
+    }
 
     // Token del bridge solo per un prototipo di progetto: la bozza libera non
     // ha una corsia da segnare come finita. Il proprietario dentro una corsia

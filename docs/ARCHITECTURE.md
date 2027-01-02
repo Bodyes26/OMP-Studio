@@ -409,7 +409,7 @@ Al momento del dispatch, la funzione `formatTaskPrompt` arricchisce il prompt ap
   - `discussionMode`: sollecitazione all'interrogazione proattiva dei requisiti (`/grill-me`).
   - `minimalMode`: prioritizzazione delle soluzioni minimali YAGNI e rimozione complessità (`/ponytail`).
   - `researchMode`: direttiva all'approfondimento della documentazione online e best practice.
-- I testi iniziali stanno in `taskDirectives.ts`, con una copia in `extensions/studio-tasks.ts` (un test le tiene uguali). Quando un testo cambia, quello vecchio va in `SUPERSEDED_FACTORY_PROMPTS`: `sanitizeDirectivesCatalog` aggiorna solo i cataloghi che lo hanno ancora identico. Fonti e criteri in `DECISIONS.md`, «Direttive iniziali dei task riscritte sulle guide dei provider».
+- I testi iniziali stanno in `messages/*.json` (`directive_factory_*_prompt`, italiano e inglese), con una copia in `extensions/studio-tasks.ts` (un test le tiene uguali). Quando un testo cambia, quello vecchio va in `SUPERSEDED_FACTORY_PROMPTS`: `sanitizeDirectivesCatalog` aggiorna solo i cataloghi che lo hanno ancora identico. L'estensione legge i testi personalizzati da `settings.json`, percorso in `OMP_STUDIO_SETTINGS`. Fonti e criteri in `DECISIONS.md`, «Direttive iniziali dei task riscritte sulle guide dei provider».
 
 ### 5.3 Meccanismo di Auto-Dispatch
 L'avvio automatico dei task in coda è configurabile per singolo progetto (`autoDispatch: true`). Un task parte solo quando la sessione e' ferma **e stabile**:

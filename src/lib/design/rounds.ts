@@ -67,8 +67,9 @@ export function promptLine(text: string, max = 80): string {
 	const clean = text
 		.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, ' ')
 		.replace(/\n\s*\[(?:Git Context|Source Hints|Merged Requests)\][\s\S]*$/, '')
-		.replace(/^\s*\[Modalit[aà] [^\]]*\]/, '')
-		.replace(/^\s*\[[A-Z][\w ]* mode:[^\]]*\]/, '')
+		// Le direttive dei task, anche piu' d'una: prima della richiesta o in coda (Ricerca).
+		.replace(/^(?:\s*\[(?:Modalit[aà] |[A-Z][\w ]* mode:|Direttiva Ricerca Online:|Online research directive:)[^\]]*\])+/, '')
+		.replace(/(?:\s*\[(?:Direttiva Ricerca Online|Online research directive):[^\]]*\])+\s*$/, '')
 		.replace(/\s+/g, ' ')
 		.trim();
 	return clean.length > max ? `${clean.slice(0, max - 1).trimEnd()}…` : clean;

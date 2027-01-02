@@ -55,6 +55,9 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Fixed
 
+- **Queue: Directives in your language** — The built-in directive texts, names and descriptions follow the interface language. Those you edited stay as you wrote them.
+- **Queue: Your directives in tasks created by agents too** — When an agent adds a task with Plan, Discussion, Minimal or Research, the text you customized applies.
+- **Design: Readable history with several directives** — The version list shows your request without the built-in directive texts, even when there are several.
 - **Remote: Chat cursor** — When the keyboard opens, the field scrolls to keep the line you're typing visible, even in long drafts (R-REM-04, R-REM-29).
 - **Git: New branch while main is working** — The “New branch” tab opens even while the agent on main is working. Before, you were sent straight back to main (RAM-029).
 - **Git: Delete a branch whose folder is gone** — The branch is deleted even if its folder was already removed by hand. If Git refuses, you see why and the branch doesn't show up among closed ones (RAM-043).

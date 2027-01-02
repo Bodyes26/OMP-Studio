@@ -9,6 +9,7 @@
 	import {
 		directiveDisplayDescription,
 		directiveDisplayName,
+		directivePrompt,
 		FACTORY_DIRECTIVES,
 		getFactoryDirective,
 		type TaskDirective
@@ -147,7 +148,7 @@
 				<button type="button" class="label" onclick={() => guard(() => open(draftFrom(d)))}>
 					<strong>{directiveDisplayName(d)}</strong>
 					{#if d.tag}<code>{d.tag}</code>{/if}
-					<small>{d.hidden ? `${m.stg_tasks_dir_hidden()} · ` : ''}{directiveDisplayDescription(d) || d.prompt}</small>
+					<small>{d.hidden ? `${m.stg_tasks_dir_hidden()} · ` : ''}{directiveDisplayDescription(d) || directivePrompt(d)}</small>
 				</button>
 				<span class="slot">{d.placement === 'before' ? m.stg_tasks_dir_before() : m.stg_tasks_dir_after()}</span>
 				{@render rowActions(d, false)}

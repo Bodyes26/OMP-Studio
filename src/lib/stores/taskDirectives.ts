@@ -11,7 +11,7 @@
 import { m } from '#lib/paraglide/messages.js';
 
 /** Un messaggio Paraglide senza parametri, invocabile per lingua. */
-type LocalizedMessage = (options: { locale: 'en' | 'it' }) => string;
+type LocalizedMessage = (inputs?: Record<string, never>, options?: { locale?: 'en' | 'it' }) => string;
 export type DirectivePlacement = 'before' | 'after';
 export type FactoryDirectiveKey = 'plan' | 'discussion' | 'minimal' | 'research';
 
@@ -44,7 +44,7 @@ export const FACTORY_DIRECTIVES: readonly TaskDirective[] = [
 	{
 		id: 'dir_factory_plan',
 		factoryKey: 'plan',
-		// Nome e descrizione sono mostrati nella UI: nascono nella lingua attiva.
+		// Nome, descrizione e testo nascono nella lingua attiva.
 		get name() {
 			return m.directive_factory_plan_name();
 		},
@@ -52,8 +52,9 @@ export const FACTORY_DIRECTIVES: readonly TaskDirective[] = [
 			return m.directive_factory_plan_desc();
 		},
 		tag: '/plan',
-		prompt:
-			"[Modalità Piano: analizza la richiesta e il codice coinvolto, poi presenta un piano e attendi la mia approvazione prima di modificare file o eseguire comandi che cambiano lo stato. Nel piano indica risultato atteso, passi in ordine con i file interessati, rischi, decisioni che spettano a me e come verificherai il risultato. Dopo l'approvazione porta a termine il lavoro.]",
+		get prompt() {
+			return m.directive_factory_plan_prompt();
+		},
 		placement: 'before',
 		order: 10,
 		revision: 2
@@ -68,8 +69,9 @@ export const FACTORY_DIRECTIVES: readonly TaskDirective[] = [
 			return m.directive_factory_discussion_desc();
 		},
 		tag: '/grill-me',
-		prompt:
-			"[Modalità Discussione: chiarisci con me la richiesta prima di realizzarla e non modificare file finché restano decisioni aperte. Leggi prima codice e documentazione collegati, poi chiedimi solo ciò che non puoi ricavarne e che cambierebbe il risultato: obiettivi, vincoli, scelte di architettura. Per ogni domanda indica le alternative e quella che consigli. Se è disponibile la skill grill-me, usala. Chiuse le decisioni, riassumile prima di procedere.]",
+		get prompt() {
+			return m.directive_factory_discussion_prompt();
+		},
 		placement: 'before',
 		order: 20,
 		revision: 2
@@ -84,8 +86,9 @@ export const FACTORY_DIRECTIVES: readonly TaskDirective[] = [
 			return m.directive_factory_minimal_desc();
 		},
 		tag: '/ponytail',
-		prompt:
-			"[Modalità Minimale: realizza tutto ciò che è richiesto con la modifica più piccola e semplice che funziona. Riusa codice, convenzioni e dipendenze già presenti; aggiungi astrazioni, opzioni, file o dipendenze solo se senza non puoi soddisfare la richiesta. Non includere refactoring o migliorie non richiesti: segnalali alla fine. La semplicità non riduce sicurezza, gestione degli errori reali e verifiche previste dal progetto. Se è disponibile la skill ponytail, usala.]",
+		get prompt() {
+			return m.directive_factory_minimal_prompt();
+		},
 		placement: 'before',
 		order: 30,
 		revision: 2
@@ -100,8 +103,9 @@ export const FACTORY_DIRECTIVES: readonly TaskDirective[] = [
 			return m.directive_factory_research_desc();
 		},
 		tag: 'Web',
-		prompt:
-			"[Direttiva Ricerca Online: prima di proporre o realizzare una soluzione, leggi la richiesta e il codice collegato, individua cosa dipende da informazioni esterne o aggiornate e cercalo online. Parti da documentazione ufficiale e fonti primarie, riferite alle versioni usate nel progetto; confronta più fonti sui punti decisivi o controversi. Fermati quando ogni punto ha una fonte affidabile. Nella risposta cita i link con data o versione, distingui i fatti dalle tue deduzioni e indica cosa non hai potuto confermare.]",
+		get prompt() {
+			return m.directive_factory_research_prompt();
+		},
 		placement: 'after',
 		order: 40,
 		revision: 2
@@ -152,7 +156,7 @@ export function createDirectiveSnapshot(
 		name: directive.name,
 		description: directive.description,
 		tag: directive.tag,
-		prompt: directive.prompt,
+		prompt: directivePrompt(directive),
 		placement: directive.placement,
 		order: directive.order,
 		revision: directive.revision
@@ -166,64 +170,43 @@ export function getFactoryDirective(key: FactoryDirectiveKey): TaskDirective | u
 	return FACTORY_DIRECTIVES.find((d) => d.factoryKey === key);
 }
 
-/**
- * Restituisce il nome localizzato della direttiva di catalogo.
- * Se e' un preset di fabbrica (non modificato dall'utente), ritorna il messaggio Paraglide.
- */
-export function directiveDisplayName(directive: {
+const FACTORY_MESSAGES: Record<FactoryDirectiveKey, Record<'name' | 'description' | 'prompt', LocalizedMessage>> = {
+	plan: { name: m.directive_factory_plan_name, description: m.directive_factory_plan_desc, prompt: m.directive_factory_plan_prompt },
+	discussion: { name: m.directive_factory_discussion_name, description: m.directive_factory_discussion_desc, prompt: m.directive_factory_discussion_prompt },
+	minimal: { name: m.directive_factory_minimal_name, description: m.directive_factory_minimal_desc, prompt: m.directive_factory_minimal_prompt },
+	research: { name: m.directive_factory_research_name, description: m.directive_factory_research_desc, prompt: m.directive_factory_research_prompt }
+};
+
+interface DirectiveIdentity {
 	factoryKey?: FactoryDirectiveKey | null;
 	id?: string;
-	name: string;
-}): string {
-	const key = directive.factoryKey ?? (directive.id?.replace(/^dir_factory_/, '') as FactoryDirectiveKey | undefined);
-	const name = directive.name ?? '';
-	// Lo snapshot salvato porta il nome nella lingua in cui e' nato: entrambe
-	// le varianti contano come "non personalizzato".
-	const isFactory = (message: LocalizedMessage) =>
-		!name || name === message({ locale: 'it' }) || name === message({ locale: 'en' });
-	if (key === 'plan' && isFactory(m.directive_factory_plan_name)) {
-		return m.directive_factory_plan_name();
-	}
-	if (key === 'discussion' && isFactory(m.directive_factory_discussion_name)) {
-		return m.directive_factory_discussion_name();
-	}
-	if (key === 'minimal' && isFactory(m.directive_factory_minimal_name)) {
-		return m.directive_factory_minimal_name();
-	}
-	if (key === 'research' && isFactory(m.directive_factory_research_name)) {
-		return m.directive_factory_research_name();
-	}
-	return name;
 }
 
 /**
- * Restituisce la descrizione localizzata della direttiva di catalogo.
- * Se e' un preset di fabbrica (non modificato dall'utente), ritorna il messaggio Paraglide.
+ * Testo di un preset nella lingua attiva. Il catalogo e gli snapshot salvano il
+ * testo nella lingua in cui sono nati: entrambe le varianti contano come «non
+ * personalizzato», qualunque altro testo e' dell'utente e resta com'e'.
  */
-export function directiveDisplayDescription(directive: {
-	factoryKey?: FactoryDirectiveKey | null;
-	id?: string;
-	description?: string;
-}): string {
+function localizedText(directive: DirectiveIdentity, field: 'name' | 'description' | 'prompt', saved = ''): string {
 	const key = directive.factoryKey ?? (directive.id?.replace(/^dir_factory_/, '') as FactoryDirectiveKey | undefined);
-	const desc = directive.description ?? '';
-	// Il catalogo salvato porta il testo della lingua in cui e' nato: si
-	// riconosce il preset confrontando entrambe le varianti.
-	const isFactory = (message: LocalizedMessage) =>
-		!desc || desc === message({ locale: 'it' }) || desc === message({ locale: 'en' });
-	if (key === 'plan' && isFactory(m.directive_factory_plan_desc)) {
-		return m.directive_factory_plan_desc();
-	}
-	if (key === 'discussion' && isFactory(m.directive_factory_discussion_desc)) {
-		return m.directive_factory_discussion_desc();
-	}
-	if (key === 'minimal' && isFactory(m.directive_factory_minimal_desc)) {
-		return m.directive_factory_minimal_desc();
-	}
-	if (key === 'research' && isFactory(m.directive_factory_research_desc)) {
-		return m.directive_factory_research_desc();
-	}
-	return desc;
+	const message = key && FACTORY_MESSAGES[key]?.[field];
+	if (!message) return saved;
+	return !saved || saved === message({}, { locale: 'it' }) || saved === message({}, { locale: 'en' }) ? message() : saved;
+}
+
+/** Nome della direttiva, localizzato se e' un preset non modificato. */
+export function directiveDisplayName(directive: DirectiveIdentity & { name: string }): string {
+	return localizedText(directive, 'name', directive.name);
+}
+
+/** Descrizione della direttiva, localizzata se e' un preset non modificato. */
+export function directiveDisplayDescription(directive: DirectiveIdentity & { description?: string }): string {
+	return localizedText(directive, 'description', directive.description);
+}
+
+/** Testo inviato all'agente, localizzato se e' un preset non modificato. */
+export function directivePrompt(directive: DirectiveIdentity & { prompt: string }): string {
+	return localizedText(directive, 'prompt', directive.prompt);
 }
 
 /**

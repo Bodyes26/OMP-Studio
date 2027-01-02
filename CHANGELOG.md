@@ -55,6 +55,9 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Fixed
 
+- **Coda: Direttive nella tua lingua** — I testi iniziali delle direttive, con nome e descrizione, seguono la lingua dell'interfaccia. Quelli che hai modificato restano come li hai scritti.
+- **Coda: Direttive tue anche nei task creati dagli agenti** — Quando un agente aggiunge un task con Piano, Discussione, Minimale o Ricerca, vale il testo che hai personalizzato.
+- **Design: Cronologia leggibile con più direttive** — L'elenco delle versioni mostra la tua richiesta senza i testi delle direttive iniziali, anche quando sono più di una.
 - **Remote: Cursore nella chat** — Quando si apre la tastiera, il campo scorre per mantenere visibile la riga che stai scrivendo, anche nelle bozze lunghe (R-REM-04, R-REM-29).
 - **Git: Nuovo ramo mentre main lavora** — La scheda «Nuovo ramo» si apre anche se l'agente di main sta lavorando. Prima tornavi subito su main (RAM-029).
 - **Git: Elimina ramo con cartella sparita** — Il ramo si elimina anche se la sua cartella è già stata cancellata a mano. Se Git rifiuta, leggi il motivo e il ramo non compare tra quelli chiusi (RAM-043).

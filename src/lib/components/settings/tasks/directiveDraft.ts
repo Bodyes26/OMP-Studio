@@ -1,5 +1,11 @@
 // Bozza dell'editor di una direttiva e proposte AI.
-import type { DirectivePlacement, TaskDirective } from '#lib/stores/taskDirectives.ts';
+import {
+	directiveDisplayDescription,
+	directiveDisplayName,
+	directivePrompt,
+	type DirectivePlacement,
+	type TaskDirective
+} from '#lib/stores/taskDirectives.ts';
 
 export interface DirectiveDraft {
 	/** `null` finche' la direttiva non e' nel catalogo. */
@@ -28,5 +34,12 @@ export function newDirectiveId(): string {
 }
 
 export function draftFrom(d: TaskDirective): DirectiveDraft {
-	return { id: d.id, name: d.name, description: d.description, tag: d.tag, prompt: d.prompt, placement: d.placement };
+	return {
+		id: d.id,
+		name: directiveDisplayName(d),
+		description: directiveDisplayDescription(d),
+		tag: d.tag,
+		prompt: directivePrompt(d),
+		placement: d.placement
+	};
 }
