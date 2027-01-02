@@ -2675,9 +2675,10 @@ pub(crate) fn open_main_session(
         // Abilita ask HTML in RPC
         .env("OMP_STUDIO_ASK", "1")
         // Come per il PTY: nessun wizard dentro una sessione di lavoro.
-        .env("OMP_SKIP_SETUP", "1")
-        // Posti per i comandi pesanti degli agenti (PERF-023).
-        .env("OMP_STUDIO_HEAVY", crate::pty::heavy_command_mode());
+        .env("OMP_SKIP_SETUP", "1");
+    if !is_read_only {
+        command.envs(crate::pace::environment("agent", rpc_id, project_id.as_deref()));
+    }
     if let Some(lane) = &lane_id {
         command.env("OMP_LANE_ID", lane);
     }
@@ -3164,7 +3165,6 @@ pub(crate) fn open_lab_session(
         .env("OMP_STUDIO_PLAN", "gui")
         .env("OMP_STUDIO_ASK", "1")
         .env("OMP_SKIP_SETUP", "1")
-        .env("OMP_STUDIO_HEAVY", crate::pty::heavy_command_mode())
         .env("OMP_LAB_SESSION", "1")
         .env("OMP_LAB_WORKSPACE", &resolved_ws_str)
         .env("OMP_LAB_PROJECT_PATH", effective_project_path)

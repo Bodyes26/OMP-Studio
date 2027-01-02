@@ -777,6 +777,8 @@ class SettingsStore {
 		this.notifyCaptureSync();
 	}
 
+	private paceChanged = false;
+
 	private save = debounce(async () => {
 		if (!this.initialized || !this.store) return;
 		const snapshot: StudioSettings = {
@@ -812,6 +814,10 @@ class SettingsStore {
 		}
 		this.saveError = null;
 		cacheSnapshot(snapshot);
+		if (this.paceChanged && snapshot.performance.heavyCommands === this.performance.heavyCommands) {
+			this.paceChanged = false;
+			void invoke('pace_snapshot').catch((error) => console.warn('pace_snapshot', error));
+		}
 		// Le altre finestre non rileggono il file: la modifica va annunciata.
 		// Un annuncio fallito non tocca il disco appena scritto: resta un
 		// avviso, non una promessa rifiutata.
@@ -1198,6 +1204,7 @@ class SettingsStore {
 	}
 
 	patchPerformance(patch: Partial<PerformanceSettings>) {
+		if (patch.heavyCommands !== undefined) this.paceChanged = true;
 		Object.assign(this.performance, patch);
 		this.save();
 	}
@@ -1244,6 +1251,7 @@ class SettingsStore {
 				this.projectBar = { ...d.projectBar };
 				break;
 			case 'backgroundJobs':
+				this.paceChanged = true;
 				this.performance = { ...d.performance };
 				break;
 		}

@@ -33,6 +33,8 @@ mod link;
 mod lanes_store;
 use lanes_store::{lanes_store_backup, lanes_store_read, lanes_store_write_atomic};
 pub mod lane_bridge;
+mod pace;
+mod pace_memory;
 use lane_bridge::lane_bridge_respond;
 mod github;
 use github::{
@@ -270,6 +272,10 @@ fn enforce_main_min_size(window: &tauri::Window) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Il custode del posto non inizializza Tauri, plugin o finestre.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--studio-pace-lease")) {
+        return pace::helper();
+    }
     // PF-0.1: l'origine della colonna «+secondi dall'avvio» si fissa qui, prima
     // di qualunque modulo di `setup`; il sink delle righe nasce con
     // `perf_trace::init` poche righe dopo, quindi le misure del setup trovano
@@ -362,6 +368,8 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             system_fonts::list_monospace_fonts,
+            pace::pace_snapshot,
+            pace::pace_action,
             link::link_status,
             link::link_reset_identity,
             link::link_activity,
@@ -913,6 +921,7 @@ pub fn run() {
             {
                 let _span = perf_trace::span("startup", "lane_bridge");
                 lane_bridge::start(app.handle().clone());
+                pace::start(app.handle().clone());
             }
             {
                 let _span = perf_trace::span("startup", "free_models");

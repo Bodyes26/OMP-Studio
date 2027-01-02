@@ -354,8 +354,7 @@ pub const STUDIO_SYSTEM_PROMPT: &str = "Round-trip economy. Batch every already-
 
 /// Modalita' dei comandi pesanti scelta nelle impostazioni (PERF-023):
 /// `auto`, `one`, `two` o `off`. Lo store del frontend scrive `settings.json`
-/// nella cartella dati dell'app: si legge a ogni avvio di sessione, cosi' un
-/// cambio in Impostazioni vale per le sessioni successive. Qualunque lettura
+/// nella cartella dati dell'app: la coda lo rilegge al salvataggio. Qualunque lettura
 /// fallita riporta ad `auto`, il default sicuro.
 pub fn heavy_command_mode() -> String {
     const MODES: [&str; 4] = ["auto", "one", "two", "off"];
@@ -381,13 +380,13 @@ pub fn heavy_command_mode() -> String {
 
 /// Cartella dati dell'app dove `tauri-plugin-store` scrive `settings.json`.
 #[cfg(target_os = "windows")]
-fn settings_app_data_dir() -> Option<std::path::PathBuf> {
+pub(crate) fn settings_app_data_dir() -> Option<std::path::PathBuf> {
     std::env::var_os("APPDATA").map(|base| std::path::PathBuf::from(base).join("sh.omp.studio"))
 }
 
 /// `~/Library/Application Support/sh.omp.studio` su macOS.
 #[cfg(target_os = "macos")]
-fn settings_app_data_dir() -> Option<std::path::PathBuf> {
+pub(crate) fn settings_app_data_dir() -> Option<std::path::PathBuf> {
     std::env::var_os("HOME").map(|home| {
         std::path::PathBuf::from(home)
             .join("Library")
@@ -398,7 +397,7 @@ fn settings_app_data_dir() -> Option<std::path::PathBuf> {
 
 /// `$XDG_DATA_HOME/sh.omp.studio`, altrimenti `~/.local/share/sh.omp.studio`.
 #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-fn settings_app_data_dir() -> Option<std::path::PathBuf> {
+pub(crate) fn settings_app_data_dir() -> Option<std::path::PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(std::path::PathBuf::from)
         .filter(|dir| dir.is_absolute())
@@ -935,9 +934,9 @@ pub(crate) fn open_session(
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("OMP_STUDIO", "1");
-    // Posti per i comandi pesanti degli agenti (PERF-023): letti a ogni
-    // avvio di sessione, quindi un cambio in Impostazioni vale subito.
-    cmd.env("OMP_STUDIO_HEAVY", heavy_command_mode());
+    for (key, value) in crate::pace::environment("terminal", pty_id, project_id.as_deref()) {
+        cmd.env(key, value);
+    }
     // Identifica il terminale per `omp`: senza, niente breadcrumb e nessun
     // modo di sapere quale sessione appartiene a questa scheda.
     cmd.env("WT_SESSION", terminal_id(pty_id));

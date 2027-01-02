@@ -11,11 +11,13 @@
 	import { machinesChipSummary } from '#lib/stores/machineStatus.ts';
 	import { pendingCalls, pendingCommandLabel, pendingSeconds, PENDING_STILL_RUNNING_MS } from '#lib/backend/pendingCalls.svelte.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
+	import { pace, type PaceJob } from '#lib/stores/pace.svelte.ts';
 	import { contextMenu } from '#lib/contextMenu.svelte.ts';
 	import Tooltip from '#lib/ui/Tooltip.svelte';
 	import MachineGlyph from '#lib/ui/MachineGlyph.svelte';
 	import { badgeReveal } from '#lib/agent/motion.ts';
 	import MachinesPopover from './machines/MachinesPopover.svelte';
+	import PacePopover from './pace/PacePopover.svelte';
 	import { stateLabel } from './machines/machineStateLabel.ts';
 	import FileToolsHost from './FileToolsHost.svelte';
 	import { IconPin, IconRemote, IconMonitor, IconTerminal, IconRefresh } from '#lib/icons.ts';
@@ -24,12 +26,26 @@
 	// progetto attivo: stanno nella barra di stato cosi' la barra superiore
 	// resta alle tessere dei progetti.
 	let {
-		onQueueClick
+		onQueueClick,
+		onOpenPaceJob
 	}: {
 		onQueueClick?: (anchor: HTMLElement) => void;
+		onOpenPaceJob?: (job: PaceJob) => void | Promise<void>;
 	} = $props();
 
 	const totalQueued = $derived(projectOrder.totalQueued);
+	// Comandi pesanti in attesa (PERF-034): l'indicatore esiste solo mentre
+	// qualcuno aspetta il proprio turno; a coda vuota sparisce.
+	const paceWaiting = $derived(pace.jobs.filter((job) => job.startedAt === null).length);
+	const paceVisible = $derived(pace.ready && paceWaiting > 0);
+	let paceOpen = $state(false);
+	let paceAnchor = $state<HTMLElement | null>(null);
+	$effect(() => { if (!paceVisible && paceOpen) paceOpen = false; });
+	function togglePace(event: MouseEvent): void {
+		event.stopPropagation();
+		paceAnchor = event.currentTarget as HTMLElement;
+		paceOpen = !paceOpen;
+	}
 	const controlledMachine = $derived(linkStore.machineFor(projectStore.activeProject?.machineId));
 	// Un'altra macchina sta eseguendo un comando qui (R-MI-36): deve restare
 	// visibile cosa gira e chi l'ha chiesto, anche senza aprire le impostazioni.
@@ -126,6 +142,30 @@
 	</Tooltip>
 	</span>
 {/if}
+
+{#if paceVisible}
+	<span class="slot" transition:badgeReveal|global>
+		<Tooltip text={m.pace_chip_title()} placement="top">
+			<button
+				type="button"
+				class="statusbar-chip pace-chip"
+				aria-expanded={paceOpen}
+				aria-haspopup="dialog"
+				onclick={togglePace}
+				aria-label={m.pace_chip_aria({ count: paceWaiting, running: pace.jobs.length - paceWaiting })}
+			>
+				<span class="pace-dot" aria-hidden="true"></span>
+				{m.stg_perf_counts({ running: pace.jobs.length - paceWaiting, waiting: paceWaiting })}
+			</button>
+		</Tooltip>
+	</span>
+{/if}
+<PacePopover
+	open={paceOpen && paceVisible}
+	anchor={paceAnchor}
+	onClose={() => (paceOpen = false)}
+	onOpenJob={onOpenPaceJob}
+/>
 
 {#if summary.visible}
 	<span class="slot" transition:badgeReveal|global>
@@ -373,6 +413,16 @@
 	@keyframes machines-spin {
 		to { transform: rotate(360deg); }
 	}
+	/* Comandi pesanti in attesa (PERF-034): un punto che dice «sto aspettando»,
+	   non una rotella; il testo accanto porta lo stesso conto. */
+	.pace-chip .pace-dot {
+		flex: none;
+		width: 5px;
+		height: 5px;
+		border-radius: var(--radius-full);
+		background: var(--brand);
+		animation: machines-pulse 1100ms ease-in-out infinite;
+	}
 	/* Un gesto aspetta un'altra macchina (D-TM3): punto che pulsa, non una
 	   rotella: la rotella dice «sto lavorando», il punto dice «sto aspettando». */
 	.machines-chip .pending-dot {
@@ -389,9 +439,13 @@
 	@media (prefers-reduced-motion: reduce) {
 		.sync-mark { animation: none; }
 		.machines-chip .pending-dot { animation: none; opacity: 1; }
+		.pace-chip .pace-dot { animation: none; }
 	}
 	:global(:root[data-animations="false"]) .machines-chip .pending-dot {
 		animation: none;
 		opacity: 1;
+	}
+	:global(:root[data-animations="false"]) .pace-chip .pace-dot {
+		animation: none;
 	}
 </style>

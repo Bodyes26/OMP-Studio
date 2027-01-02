@@ -14,6 +14,16 @@
 	import SettingsPage from './parts/SettingsPage.svelte';
 	import SettingsRow from './parts/SettingsRow.svelte';
 	import HeavyExample from './performance/HeavyExample.svelte';
+	import { pace } from '#lib/stores/pace.svelte.ts';
+
+	const running = $derived(pace.jobs.filter((job) => job.startedAt !== null).length);
+	const gib = (bytes: number) => String(Math.round(bytes / 2 ** 30));
+
+	$effect(() => {
+		void pace.refresh();
+		const timer = setInterval(() => { if (!document.hidden) void pace.refresh(); }, 5000);
+		return () => clearInterval(timer);
+	});
 
 	let confirming = $state(false);
 
@@ -80,6 +90,16 @@
 		</SettingsRow>
 	</div>
 
+	{#if pace.ready}
+		<section class="live" aria-label={m.stg_perf_live()}>
+			<strong>{m.stg_perf_live()}</strong>
+			<span>{m.stg_perf_counts({ running, waiting: pace.jobs.length - running })}</span>
+			<span>{pace.limit ? m.stg_perf_limit({ count: pace.limit }) : m.stg_perf_heavy_off()}</span>
+			{#if pace.totalBytes}
+				<span>{m.stg_perf_memory({ free: gib(pace.availableBytes), total: gib(pace.totalBytes) })}</span>
+			{/if}
+		</section>
+	{/if}
 	<HeavyExample mode={heavy} />
 </SettingsPage>
 
@@ -91,3 +111,18 @@
 	onConfirm={() => { settingsStore.reset('backgroundJobs'); confirming = false; }}
 	onCancel={() => (confirming = false)}
 />
+
+<style>
+	.live {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 6px 16px;
+		padding-block: 12px;
+		border-block-end: 1px solid var(--line);
+		color: var(--ink-muted);
+		font-size: var(--text-label);
+		font-variant-numeric: tabular-nums;
+	}
+	.live strong { color: var(--ink); }
+</style>

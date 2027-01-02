@@ -16,7 +16,7 @@
 	import { untrack } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import type { AssistantEntry, ToolEntry } from '../session.svelte';
-	import { IconChevronRight, IconClose, IconQuote } from '#lib/icons.ts';
+	import { IconChevronRight, IconClose, IconQuote, IconSchedule } from '#lib/icons.ts';
 	import { rendererFor } from './registry';
 	import { stopwatchNow, subscribeStopwatch } from './stopwatch.svelte';
 	import { chatReveal } from '../motion';
@@ -48,6 +48,10 @@
 	import { LOCAL_MACHINE } from '#lib/backend/ipc.ts';
 	import { isRemoteOrigin } from '#lib/agent/origin.ts';
 	import OriginSeal from '#lib/ui/OriginSeal.svelte';
+	import StatusMark from '#lib/ui/StatusMark.svelte';
+	import { pace, paceDuration } from '#lib/stores/pace.svelte.ts';
+	import { paceStateForTool, type PaceEntryState } from './paceWait';
+	import PaceWaitLine from './parts/PaceWaitLine.svelte';
 
 	export type ToolGroupEntry = ToolEntry | AssistantEntry;
 
@@ -121,15 +125,47 @@
 		return formatElapsed(Math.max(0, end - start));
 	});
 
+	// Attesa del custode dei comandi pesanti per ogni chiamata (PERF-033).
+	const paceStates = $derived.by(() => {
+		const states = new Map<number, PaceEntryState>();
+		for (const entry of toolEntries) {
+			const state = paceStateForTool(entry.toolCallId, entry.running, pace);
+			if (state) states.set(entry.id, state);
+		}
+		return states;
+	});
+
 	// Modello puro: righe, batch, riepilogo e finestra dal vivo.
-	const rowItems = $derived(buildToolGroupRows(entries, activeAssistantId));
+	const baseRowItems = $derived(buildToolGroupRows(entries, activeAssistantId));
+	// Un annullamento in coda non e' un errore: niente icona di fallimento ne' conteggio fra i falliti.
+	const rowItems = $derived(
+		baseRowItems.map((row) =>
+			row.kind === 'tool' && row.fail && paceStates.get(row.entry.id)?.cancelled
+				? { ...row, fail: false }
+				: row
+		)
+	);
+	const waitingRows = $derived(
+		rowItems.filter((row) => row.entry.kind === 'tool' && paceStates.get(row.entry.id)?.waiting === true)
+	);
+	const waitingCount = $derived(waitingRows.length);
+	const waitingStates = $derived(
+		waitingRows.flatMap((row) => {
+			const state = row.entry.kind === 'tool' ? paceStates.get(row.entry.id) : undefined;
+			return state ? [{ row, state }] : [];
+		})
+	);
+	const isWaitingRow = (row: ToolGroupRow) =>
+		row.entry.kind === 'tool' && paceStates.get(row.entry.id)?.waiting === true;
 
 	// Stato dell'apertura del gruppo: storico chiuso, dal vivo aperto;
 	// la scelta manuale dell'utente vince sempre.
 	let manualExpanded = $state<boolean | null>(null);
 	let showAllLive = $state(false);
 	const bodyOpen = $derived(isGroupOpen(isLive, manualExpanded));
-	const windowed = $derived(visibleGroupRows(rowItems, { live: isLive, showAllLive }));
+	const windowed = $derived(
+		visibleGroupRows(rowItems, { live: isLive, showAllLive, pinned: isWaitingRow })
+	);
 	const visibleBatches = $derived(batchRows(windowed.visible));
 
 	const runningItems = $derived(rowItems.filter((item) => item.running));
@@ -137,7 +173,15 @@
 		!isStreamingThinking && runningItems.length > 0 &&
 		runningItems.every((item) => item.summary.category === 'wait')
 	);
-	const liveLabel = $derived(waitingOnly ? runningItems[0].summary.label : m.chat_v2_tools_working());
+	const liveLabel = $derived(
+		waitingCount > 0
+			? waitingCount === 1
+				? m.chat_pace_waiting()
+				: m.chat_pace_waiting_many({ count: waitingCount })
+			: waitingOnly
+				? runningItems[0].summary.label
+				: m.chat_v2_tools_working()
+	);
 
 	// Conteggi aggregati per il riepilogo finale
 	const categoryOrder: ToolCategory[] = ['read', 'search', 'web', 'run', 'edit', 'think', 'wait', 'other'];
@@ -230,9 +274,14 @@
 {#snippet renderRow(item: ToolGroupRow)}
 	{@const isExpanded = expandedRows.has(item.id)}
 	{@const isWait = item.summary.category === 'wait'}
+	{@const paceState = item.entry.kind === 'tool' ? paceStates.get(item.entry.id) : undefined}
+	{@const paceWaiting = paceState?.waiting === true}
+	{@const paceCancelled = paceState?.cancelled === true}
+	{@const showWaitLine = paceWaiting || (paceCancelled && item.running)}
+	{@const showPaceBreak = paceState !== undefined && !paceWaiting && paceState.showWait}
 	{@const intent = !isWait && item.entry.kind === 'tool' ? item.entry.intent : undefined}
 	{@const citation = item.entry.kind === 'tool' && !item.running ? commandCitation(item.entry) : undefined}
-	<div class="row-container" class:compact={!isExpanded && !item.running} class:wait-row={isWait} class:waiting={isWait && item.running}>
+	<div class="row-container" class:compact={!isExpanded && !item.running && !showWaitLine} class:wait-row={isWait || paceWaiting} class:waiting={(isWait || paceWaiting) && item.running}>
 		<button
 			type="button"
 			class="tool-row ui-press"
@@ -240,7 +289,11 @@
 			onclick={() => toggleRow(item.id)}
 		>
 			<span class="row-icon-slot">
-				{#if item.running && isWait}
+				{#if item.running && paceWaiting}
+					<span class="wait-mark"><IconSchedule /></span>
+				{:else if paceCancelled}
+					<StatusMark status="aborted" label={m.chat_pace_cancelled_short()} />
+				{:else if item.running && isWait}
 					<span class="wait-mark"><CategoryIcon category="wait" /></span>
 				{:else if item.fail}
 					<span class="fail-icon"><IconClose /></span>
@@ -249,35 +302,53 @@
 				{/if}
 			</span>
 
-			<span class="row-label" class:running={item.running} class:intent={intent} title={intent || item.summary.label}>{intent || item.summary.label}</span>
-			{#if item.running && !isWait}<span class="sr-only">{m.chat_v2_tools_running_aria()}</span>{/if}
+			<span class="row-label" class:running={item.running && !paceWaiting} class:intent={intent} title={intent || item.summary.label}>{intent || item.summary.label}</span>
+			{#if item.running && !isWait && !paceWaiting}<span class="sr-only">{m.chat_v2_tools_running_aria()}</span>{/if}
 
 			{#if item.summary.detail}
 				<span class="row-detail" title={item.summary.detail}>{item.summary.detail}</span>
 			{/if}
 
-			{#if item.fail && item.summary.errorReason}
+			{#if item.fail && item.summary.errorReason && !paceCancelled}
 				<span class="row-error" title={item.summary.errorReason}>{item.summary.errorReason}</span>
 			{/if}
 
-			{#if isWait || (!item.running && (item.summary.meta || item.summary.diff))}
+			{#if isWait || paceWaiting || paceCancelled || showPaceBreak || (!item.running && (item.summary.meta || item.summary.diff))}
 				<span class="row-tail tabular-nums">
 					{#if isWait && item.entry.kind === 'tool'}
 						<span class="row-meta tabular-nums">{formatElapsed(Math.max(0, (item.entry.running ? elapsedNow() : item.entry.endedAt ?? item.entry.startedAt) - item.entry.startedAt))}</span>
+					{:else if paceWaiting && paceState}
+						<span class="row-meta pace-timer">{paceDuration(paceState.waitMs)}</span>
+					{:else if paceCancelled}
+						<span class="row-meta pace-cancelled">{m.chat_pace_cancelled_short()}</span>
+					{:else if showPaceBreak && paceState}
+						<span class="row-meta pace-meta">{m.chat_pace_short_wait({ time: paceDuration(paceState.waitMs) })}</span>
+						{#if !item.running}
+							<span class="row-meta pace-sep" aria-hidden="true">·</span>
+							<span class="row-meta pace-meta">{m.chat_pace_short_run({ time: paceDuration(paceState.executionMs) })}</span>
+						{/if}
 					{/if}
-					{#if item.summary.meta}
-						<span class="row-meta" class:meta-fail={item.fail}>{item.summary.meta}</span>
-					{/if}
-					{#if item.summary.diff}
-						<span class="row-diff">
-							<span class="diff-add">+{item.summary.diff[0]}</span>
-							<span class="diff-del">−{item.summary.diff[1]}</span>
-						</span>
+					{#if !paceWaiting && !paceCancelled}
+						{#if item.summary.meta && !(showPaceBreak && !item.summary.meta.startsWith('exit '))}
+							<span class="row-meta" class:meta-fail={item.fail}>{item.summary.meta}</span>
+						{/if}
+						{#if item.summary.diff}
+							<span class="row-diff">
+								<span class="diff-add">+{item.summary.diff[0]}</span>
+								<span class="diff-del">−{item.summary.diff[1]}</span>
+							</span>
+						{/if}
 					{/if}
 				</span>
 			{/if}
 			<span class="row-chevron" class:expanded={isExpanded}><IconChevronRight /></span>
 		</button>
+
+		{#if showWaitLine && paceState}
+			<div class="pace-row-line">
+				<PaceWaitLine info={paceState} />
+			</div>
+		{/if}
 
 		{#if isExpanded}
 			<div class="inline-body" transition:chatReveal={{ duration: 210, blur: 4, distance: 2 }}>
@@ -303,6 +374,7 @@
 							toolCallId={item.entry.toolCallId}
 							origin={item.entry.origin}
 							waitContext={item.entry.waitContext}
+							pace={paceState ?? null}
 						/>
 					</RowBoundary>
 					{#if citation}
@@ -358,7 +430,11 @@
 		title={summaryTitle}
 	>
 		{#if isLive}
-			{#if !waitingOnly}<CharWave active={onScreen()} />{/if}
+			{#if waitingCount > 0}
+				<span class="summary-wait-mark" aria-hidden="true"><IconSchedule /></span>
+			{:else if !waitingOnly}
+				<CharWave active={onScreen()} />
+			{/if}
 			<span class="live-status">{liveLabel}</span>
 			<span class="summary-time">{durationLabel}</span>
 		{:else}
@@ -382,6 +458,15 @@
 			<IconChevronRight />
 		</span>
 	</button>
+
+	{#if !bodyOpen && waitingStates.length > 0}
+		<!-- Gruppo collassato: l'attesa resta visibile con le sue azioni, senza doverlo aprire. -->
+		<div class="pace-wait-strip">
+			{#each waitingStates as item (item.row.id)}
+				<PaceWaitLine info={item.state} />
+			{/each}
+		</div>
+	{/if}
 
 	{#if bodyOpen}
 		<!-- Elenco nel flusso del transcript: niente altezza massima né scroll interno. -->
@@ -783,5 +868,35 @@
 	.batch,
 	.group-list {
 		min-width: 0;
+	}
+
+	.pace-wait-strip {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		margin: 2px 0 var(--space-1) 26px;
+		min-width: 0;
+	}
+
+	.pace-row-line {
+		margin: 2px 0 var(--space-1) 26px;
+		min-width: 0;
+	}
+
+	.summary-wait-mark {
+		display: inline-flex;
+		align-items: center;
+		color: var(--ink-muted);
+		--icon-size: 13px;
+	}
+
+	.pace-timer {
+		color: var(--ink);
+	}
+
+	.pace-meta,
+	.pace-sep,
+	.pace-cancelled {
+		color: var(--ink-faint);
 	}
 </style>

@@ -11,6 +11,7 @@ import { getLocale } from '#lib/paraglide/runtime.js';
 import { m } from '#lib/paraglide/messages.js';
 import type { ContentBlock } from '../wire';
 import type { WaitContext } from './wait';
+import type { PaceEntryState } from './paceWait';
 
 export interface ToolRenderProps {
 	name: string;
@@ -23,6 +24,8 @@ export interface ToolRenderProps {
 	/** Id della chiamata: lo usano le card interattive (proposta di corsia). */
 	toolCallId?: string;
 	waitContext?: WaitContext;
+	/** Attesa del custode dei comandi pesanti legata a questa chiamata (PERF-033). */
+	pace?: PaceEntryState | null;
 	/** Il corpo espandibile e' l'unica vista renderizzata dal componente (Gate R32 - C10). */
 }
 

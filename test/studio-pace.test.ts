@@ -354,6 +354,31 @@ describe("studio-pace: attesa, timeout e modalita'", () => {
 });
 
 describe("studio-pace: esecuzione reale", () => {
+	it("la decisione riguarda solo la chiamata corrente e conserva la shell", { skip: !HAS_BASH }, async () => {
+		const env = { OMP_STUDIO_PACE: "lease", OMP_STUDIO_LOCALE: "it", OMP_STUDIO_HEAVY: "off" };
+		const command = "npm test && export PACE_RESULT='è partito'";
+		const input = prepareBashCall({ command }, env, { toolCallId: "call-1" });
+		const script = String(input?.command);
+		assert.equal(originalCommand(script), command);
+		assert.equal(originalCommandView(script), command);
+		assert.equal(input?.timeout, 900);
+		assert.equal(prepareBashCall({ command: "git status" }, env), undefined);
+		assert.equal(prepareBashCall({ command: script }, env), undefined);
+		const run = (decision: string) => runBash(`OMP_STUDIO_PACE=lease
+lease() { printf '\\n%s\\n' '${decision}'; }
+npm() { echo run; }
+${script}
+printf '%s:%s' "$?" "$PACE_RESULT"`);
+		const cancelled = await run("cancelled");
+		assert.equal(cancelled.stdout, "130:");
+		assert.match(cancelled.stderr, /annullato/);
+		for (const reason of ["normal", "forced", "timeout"]) {
+			const result = await run(reason);
+			assert.equal(result.stdout, "run\n0:è partito");
+			assert.equal(result.stderr.includes("attesa scaduta"), reason === "timeout");
+		}
+	});
+
 	it("senza flock nel PATH il comando parte comunque (fail-open)", { skip: !HAS_BASH ? "bash non disponibile" : false }, async () => {
 		const lockDir = tempLockDir();
 		const workDir = tempLockDir();

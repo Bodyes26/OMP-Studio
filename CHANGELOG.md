@@ -36,7 +36,7 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ### Changed
 
-- **Prestazioni: Comandi pesanti in fila** — Compilazioni, controlli dei tipi e test avviati dagli agenti non si accavallano più: gli altri aspettano il loro turno e partono comunque dopo un tempo massimo. Scegli quanti insieme in Impostazioni → Processi in background (PERF-023). <!-- mostra: settings/backgroundJobs -->
+- **Prestazioni: Compilazioni e test in coda** — In chat puoi vedere perché un comando aspetta, avviarlo subito o annullarlo. Dalla barra di stato raggiungi le chat coinvolte. In Impostazioni → Prestazioni vedi il carico e cambi il limite anche per le sessioni aperte. Automatico tiene conto della RAM disponibile. Alla scadenza il comando parte comunque (PERF-023, PERF-031…034). <!-- mostra: settings/backgroundJobs -->
 - **Prestazioni: Chat ferme** — Una chat nascosta e senza lavori da 30 minuti chiude il suo processo e libera memoria. Si riapre da sola quando ci torni o le scrivi. Il tempo si cambia, o si disattiva, in Impostazioni → Processi in background (PERF-026). <!-- mostra: settings/backgroundJobs -->
 - **Prestazioni: Git dentro Studio** — Stato, differenze e file ignorati si leggono senza avviare ogni volta il programma `git`. Commit, push e merge restano a Git (PERF-028).
 - **Prestazioni: Progetti su un'altra macchina** — Il pannello Git si apre con una richiesta sola e fra i computer viaggiano solo le parti cambiate (PERF-029).

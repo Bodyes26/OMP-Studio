@@ -1,9 +1,8 @@
 // Estensione OMP: passo dei comandi pesanti (PERF-023) e promemoria di
 // raggruppamento delle letture (PERF-025).
 //
-// PERF-023: i comandi pesanti (`cargo build`, `npm test`, `tsc`, ...) prendono
-// uno dei pochi posti della macchina (`flock` su file in ~/.omp-studio/locks,
-// `%LOCALAPPDATA%/omp-studio/locks` su Windows). Il blocco vive quanto il
+// PERF-023, PERF-031: Studio assegna il primo posto libero tramite il custode
+// nativo. Fuori da Studio resta disponibile il blocco flock. Il posto vive quanto il
 // comando: omp puo' spostarlo in sottofondo dopo 60 s, quindi rilasciarlo a
 // `tool_result` sarebbe sbagliato; lo tiene la shell che ha aperto il
 // descrittore, e il sistema lo libera se il processo muore. Il wrapper usa le
@@ -42,6 +41,7 @@ export interface BashInput {
 }
 
 export interface PaceDeps {
+	toolCallId?: string;
 	platform?: string;
 	/** Memoria totale in byte; i test la fissano per non dipendere dalla macchina. */
 	memoryBytes?: number;
@@ -1039,6 +1039,8 @@ const HEAD_TWO =
 const TAIL_ONE = /\n\} 9>&-; \} 9>"(?:[^"\\]|\\.)+"$/;
 const TAIL_TWO = /\n\} 8>&- 9>&-; \} 9>"(?:[^"\\]|\\.)+" 8>"(?:[^"\\]|\\.)+"$/;
 
+const LEASE = /^\{ __studio_pace=; while [^\n]+\n([\s\S]+)\n\} 9<&-; fi; \} 9< <\("\$OMP_STUDIO_PACE" --studio-pace-lease [A-Za-z0-9_-]+\)$/;
+
 /**
  * Toglie l'involucro esatto di `wrapLocked`, se presente; altrimenti
  * restituisce il testo com'e'. Usata dall'estensione (per non avvolgere due
@@ -1046,6 +1048,8 @@ const TAIL_TWO = /\n\} 8>&- 9>&-; \} 9>"(?:[^"\\]|\\.)+" 8>"(?:[^"\\]|\\.)+"$/;
  */
 export function originalCommand(command: string): string {
 	if (typeof command !== "string") return command;
+	const lease = LEASE.exec(command);
+	if (lease) return lease[1]!;
 	const headTwo = HEAD_TWO.exec(command);
 	if (headTwo) {
 		const tail = TAIL_TWO.exec(command);
@@ -1114,16 +1118,29 @@ export function prepareBashCall(
 	// Servizi e PTY sono processi lunghi o interattivi: mai bloccati da un lock.
 	if (typeof input.name === "string" && input.name.trim() !== "") return undefined;
 	if (input.pty === true) return undefined;
-	const mode = parseHeavyMode(env.OMP_STUDIO_HEAVY);
-	const memory = deps.memoryBytes ?? (typeof totalmem === "function" ? totalmem() : RAM_TWO_SLOTS_BYTES);
-	const slots = slotsFor(mode, memory);
-	if (slots === 0) return undefined;
 	const command = input.command;
 	const kind = classifyCommand(command);
 	if (!kind) return undefined;
 	// Il modello rilegge il comando avvolto e puo' ricopiarlo dentro uno piu'
 	// lungo: un secondo blocco aspetterebbe il primo, cioe' se stesso.
-	if (command.includes("flock -n 9 ")) return undefined;
+	if (command.includes("flock -n 9 ") || command.includes("--studio-pace-lease ")) return undefined;
+	const waitSeconds = HEAVY_WAIT_SECONDS[kind];
+	if (env.OMP_STUDIO_PACE) {
+		// Anche con limite disattivato: la decisione corrente spetta a Studio.
+		const data = Buffer.from(JSON.stringify([deps.toolCallId ?? "", command.slice(0, 512), waitSeconds])).toString("base64url");
+		const locale = localeFrom(env);
+		const cancelled = locale === "it" ? "Comando annullato prima dell’avvio." : "Command cancelled before starting.";
+		const timeout = shSingleQuote(MESSAGES[locale].timeout);
+		const wrapped = `{ __studio_pace=; while IFS= read -r __studio_pace <&9 && [ -z "$__studio_pace" ]; do :; done; ` +
+			`if [ "$__studio_pace" = cancelled ]; then unset __studio_pace; printf '%s\\n' ${shSingleQuote(cancelled)} >&2; (exit 130); ` +
+			`else if [ "$__studio_pace" = timeout ]; then printf '%s\\n' ${timeout} >&2; fi; unset __studio_pace; {\n` +
+			`${command}\n} 9<&-; fi; } 9< <("$OMP_STUDIO_PACE" --studio-pace-lease ${data})`;
+		return { ...input, command: wrapped, timeout: adjustedTimeout(input.timeout, waitSeconds) };
+	}
+	const mode = parseHeavyMode(env.OMP_STUDIO_HEAVY);
+	const memory = deps.memoryBytes ?? (typeof totalmem === "function" ? totalmem() : RAM_TWO_SLOTS_BYTES);
+	const slots = slotsFor(mode, memory);
+	if (slots === 0) return undefined;
 	let platform = deps.platform;
 	let home = deps.home;
 	if (platform === undefined) {
@@ -1138,7 +1155,6 @@ export function prepareBashCall(
 	}
 	const lockDir = deps.lockDir !== undefined ? deps.lockDir : lockDirectory(env, platform, home);
 	if (!lockDir) return undefined;
-	const waitSeconds = HEAVY_WAIT_SECONDS[kind];
 	const wrapped = wrapLocked(command, { slots, waitSeconds, lockDir, locale: localeFrom(env) });
 	if (wrapped === command) return undefined;
 	const revised: BashInput = { ...input, command: wrapped };
@@ -1236,7 +1252,7 @@ export default function studioPaceExtension(pi: ExtensionApi): void {
 		const result: ToolCallResponse = {};
 		if (event.toolName === "bash" && event.input) {
 			const host = globalThis as { process?: { env?: PaceEnvironment } };
-			const revised = prepareBashCall(event.input as BashInput, host.process?.env ?? {});
+			const revised = prepareBashCall(event.input as BashInput, host.process?.env ?? {}, { toolCallId: event.toolCallId });
 			if (revised) result.input = revised;
 		}
 		if (!event.parentToolCallId && counter.takeReminder()) {

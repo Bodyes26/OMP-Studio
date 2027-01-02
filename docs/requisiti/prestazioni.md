@@ -94,6 +94,17 @@ Raccolte il 2026-12-10 con `macchina_esegui` (D-P6): copia di `%LOCALAPPDATA%\sh
 | PERF-029 | attivo (P5, opzione 7) | Fra due computer il pannello Git si apre con una richiesta sola e lo stato condiviso viaggia per differenze. Con una versione precedente resta il percorso attuale. | Apertura del pannello di un progetto del PC: una riga `link invoke` invece di 6–8. Cambia una corsia: viaggia solo quella parte. |
 | PERF-030 | attivo (P5, opzione 8) | Tavole di Studio Design e prototipi del Laboratorio girano in una WebView separata da chat ed editor. Menu, finestre, tastiera e ridimensionamento restano usabili. Se la vista separata non si apre, resta quella attuale. | Con 70 tavole aperte il ritardo dei tasti in chat resta sotto i 50 ms. |
 
+### Coda dei comandi (2027-01-02)
+
+Fonte PERF-031…034: proposta sulla limitazione di compilazioni e test, approvata dall’utente «sono d'accordo con tutto quello che hai detto, implementa pure tutti gli step». Approvazione distinta dalle prove sotto.
+
+| ID | Stato | Requisito | Scenario |
+|---|---|---|---|
+| PERF-031 | attivo | Coordinamento Rust, eventi di stato e protezione locale multipiattaforma senza modificare omp. Ordine di arrivo, primo posto libero. | Con due posti, finisce il secondo: parte il terzo prima del quarto. Se manca il coordinatore resta la protezione locale. |
+| PERF-032 | attivo | Limite modificabile nelle sessioni aperte, automatico secondo RAM e pressione corrente. | Passando da uno a due parte il primo in attesa; riducendo non si interrompe chi lavora. |
+| PERF-033 | attivo | In chat motivo, progetto, attesa distinta dall’esecuzione, avvio forzato e annullamento della singola attesa. | Annullare un test non lo esegue e non ferma la compilazione. Forzarlo non cambia il limite. |
+| PERF-034 | attivo | Indicatore solo durante le attese, elenco con tempi e accesso alle chat e al limite. In Prestazioni stato reale distinto dall’esempio. | Da un progetto si raggiunge la chat dell’altro; a coda svuotata sparisce l’indicatore. |
+
 ## Cutover
 
 Nessun requisito di altri registri viene rimosso. Precisazioni approvate (P2):
@@ -104,8 +115,15 @@ Nessun requisito di altri registri viene rimosso. Precisazioni approvate (P2):
 | ANT-009, ANT-010 | mantenuti | Stesso esito, errori e snapshot. La conferma è ancora atomica su file: il watcher la rileva senza attendere il prossimo poll, che resta come ripiego. |
 | D-P4 (tutte le sessioni pronte all'avvio) | mantenuto, precisato da PERF-026 | All'avvio si aprono tutte come oggi; si chiude solo il processo di una chat rimasta ferma e nascosta oltre il tempo scelto. |
 | PERF-012, PERF-013 | mantenuti | PERF-030 sposta dove girano tavole e prototipi, non tempi, esiti o errori. |
+| PERF-023 | mantenuto, coordinamento spostato | PERF-031…034 estendono la protezione locale: restano classificazione, esclusione dei comandi leggeri, rilascio alla morte e scadenze di 90/600 secondi. |
 
 ## Verifiche
+
+### 2027-01-02 — Coda di compilazioni e test
+
+- PERF-023, PERF-031: su macOS due shell Bash con il blocco nativo locale senza `flock`: il secondo comando aspetta e parte sia all’uscita sia dopo SIGKILL della prima shell. Una prima prova con `poll` rimaneva bloccata; prova superata dopo la correzione. Con due connessioni TCP vere, la disconnessione della prima libera la seconda (`pace::tests::disconnect_releases_the_next_shell`).
+- PERF-031…033: superati i test Rust di FIFO, secondo posto liberato, cambio di limite, scadenze a 90/600 s, avvio singolo e annullamento, soglie di memoria (`pace::tests`, `pace_memory::tests`). In `test/studio-pace.test.ts` il wrapper Bash esegue il comando solo quando autorizzato e conserva la shell.
+- PERF-033…034: su WebKit con Vite e dati di prova, osservati i componenti reali di Prestazioni, riga di attesa e pannello con due progetti; Esc chiude il pannello. `npm run verify:changed` superato (266 file di test, tipi, Cargo check). Non verificati due agenti desktop dal vivo, i clic fino alla chat di destinazione e la piattaforma Windows.
 
 ### 2026-12-29 — Studio in uso, Mac e Windows
 

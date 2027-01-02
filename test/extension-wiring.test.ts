@@ -68,10 +68,6 @@ describe('Estensioni incluse nel binario e avviate con -e', () => {
 			RPC.includes('("studio-pace.ts", crate::pty::PACE_EXTENSION_TS)'),
 			'rpc/mod.rs: la GUI non carica studio-pace.ts'
 		);
-		assert.ok(
-			PTY.includes('OMP_STUDIO_HEAVY') && RPC.includes('OMP_STUDIO_HEAVY'),
-			'OMP_STUDIO_HEAVY non arriva alle sessioni'
-		);
 	});
 
 	it('la sessione del Laboratorio carica studio-lab e studio-plan, che condivide gli helper', () => {

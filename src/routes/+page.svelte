@@ -126,6 +126,7 @@
 	import { resolveSettingsSection } from '#lib/settings/navigation.ts';
 	import { settingsStore } from '#lib/stores/settings.svelte.ts';
 	import { backgroundJobs } from '#lib/stores/backgroundJobs.svelte.ts';
+	import { pace, type PaceJob } from '#lib/stores/pace.svelte.ts';
 	import { projectOrder } from '#lib/stores/projectOrder.svelte.ts';
 	import { secondaryCopyIds, startupRemoteLane } from '#lib/stores/projectCopies.ts';
 	import { linkStore } from '#lib/backend/link.svelte.ts';
@@ -644,6 +645,9 @@
 	});
 	$effect(() => copySyncStore.start());
 	$effect(() => idleChats.start());
+	// PERF-034: lo stato dei comandi pesanti in attesa vive nella barra di
+	// stato globale; qui si apre il canale e si chiude con il componente.
+	$effect(() => pace.connect());
 	// Istantanee rimaste da un'operazione git interrotta (RV-G4, S11-G2): una
 	// volta per worktree locale aperto, principale o corsia, anche se si apre
 	// dopo l'avvio. Ogni cartella recupera solo i propri riferimenti.
@@ -3944,6 +3948,27 @@
 	function openProjectFromQueue(projectId: string) {
 		if (projectStore.activeId !== projectId) projectStore.setActive(projectId);
 		queueOpen = false;
+	}
+
+	/**
+	 * Dalla coda dei comandi pesanti al proprietario (PERF-034): progetto,
+	 * corsia e superficie. Mai convertire una chat in terminale (o viceversa):
+	 * un comando puo' essere finito mentre l'utente cliccava sulla riga.
+	 */
+	async function openPaceJob(job: PaceJob): Promise<void> {
+		const project = projectStore.projects.find((candidate) => candidate.id === job.projectId);
+		if (!project) return;
+		const lanes = laneOrchestrator.getMountedLanes(project);
+		const ownerLane = lanes.find((lane) =>
+			job.ownerKind === 'terminal'
+				? lane.ptyId === job.ownerId
+				: laneOrchestrator.getLaneSession(project.id, lane.laneId)?.client.id === job.ownerId
+		);
+		const lane = ownerLane ?? lanes.find((item) => item.laneId === job.laneId);
+		if (projectStore.activeId !== project.id) projectStore.setActive(project.id);
+		if (lane && project.lane.laneId !== lane.laneId) {
+			await laneOrchestrator.switchLane(project.id, lane.laneId);
+		}
 	}
 
 	interface RunTaskOptions {
@@ -8286,6 +8311,7 @@
 			<AutomationIndicator onOpenView={() => openAutomations()} onOpenSession={(id) => void openAutomationSession(id, LOCAL_MACHINE)} />
 			<StatusBarChips
 				onQueueClick={(anchor) => { queueAnchor = anchor; queueOpen = !queueOpen; }}
+				onOpenPaceJob={openPaceJob}
 			/>
 		</div>
 		<div class="statusbar-right">

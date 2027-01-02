@@ -36,7 +36,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ### Changed
 
-- **Performance: Heavy commands take turns** — Builds, type checks and tests started by agents no longer overlap: the others wait their turn and still start after a maximum time. Choose how many run together in Settings → Background jobs (PERF-023). <!-- mostra: settings/backgroundJobs -->
+- **Performance: Queued builds and tests** — See why a command is waiting in chat, start it now or cancel it. Open the affected chats from the status bar. Settings → Performance shows current activity and lets you change the limit for open sessions. Automatic mode accounts for available RAM. Commands still start when their wait expires (PERF-023, PERF-031…034). <!-- mostra: settings/backgroundJobs -->
 - **Performance: Idle chats** — A hidden chat with no work for 30 minutes closes its process and frees memory. It reopens on its own when you return or write to it. Change the time, or turn this off, in Settings → Background jobs (PERF-026). <!-- mostra: settings/backgroundJobs -->
 - **Performance: Git inside Studio** — Status, diffs and ignored files are read without starting the `git` program each time. Commits, pushes and merges still use Git (PERF-028).
 - **Performance: Projects on another machine** — The Git panel opens with a single request, and only changed parts travel between computers (PERF-029).

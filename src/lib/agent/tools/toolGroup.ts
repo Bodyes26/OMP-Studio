@@ -190,15 +190,36 @@ export interface ToolGroupWindow {
 	hiddenCallCount: number;
 }
 
-/** Ultime `limit` attività; il conteggio nascosto segue le righe, non solo le chiamate. */
-export function sliceLiveWindow(rows: ToolGroupRow[], limit = LIVE_WINDOW_SIZE): ToolGroupWindow {
+/**
+ * Ultime `limit` attività; il conteggio nascosto segue le righe, non solo le
+ * chiamate. Le righe `pinned` (per esempio un'attesa da annullare) restano
+ * visibili anche se piu' vecchie della finestra.
+ */
+export function sliceLiveWindow(
+	rows: ToolGroupRow[],
+	limit = LIVE_WINDOW_SIZE,
+	pinned?: (row: ToolGroupRow) => boolean
+): ToolGroupWindow {
 	if (rows.length <= limit) {
 		return { visible: rows, hiddenCount: 0, hiddenCallCount: 0 };
 	}
 	const start = rows.length - limit;
-	const hidden = rows.slice(0, start);
+	if (!pinned) {
+		const hidden = rows.slice(0, start);
+		return {
+			visible: rows.slice(start),
+			hiddenCount: hidden.length,
+			hiddenCallCount: hidden.filter((row) => row.kind === 'tool').length
+		};
+	}
+	const visible: ToolGroupRow[] = [];
+	const hidden: ToolGroupRow[] = [];
+	for (let i = 0; i < rows.length; i += 1) {
+		if (i >= start || pinned(rows[i])) visible.push(rows[i]);
+		else hidden.push(rows[i]);
+	}
 	return {
-		visible: rows.slice(start),
+		visible,
 		hiddenCount: hidden.length,
 		hiddenCallCount: hidden.filter((row) => row.kind === 'tool').length
 	};
@@ -212,12 +233,12 @@ export function isGroupOpen(live: boolean, manual: boolean | null): boolean {
 /** Righe mostrate: ultime cinque dal vivo, tutte quando lo storico è aperto o si espande. */
 export function visibleGroupRows(
 	rows: ToolGroupRow[],
-	options: { live: boolean; showAllLive: boolean; limit?: number }
+	options: { live: boolean; showAllLive: boolean; limit?: number; pinned?: (row: ToolGroupRow) => boolean }
 ): ToolGroupWindow {
 	if (!options.live || options.showAllLive) {
 		return { visible: rows, hiddenCount: 0, hiddenCallCount: 0 };
 	}
-	return sliceLiveWindow(rows, options.limit ?? LIVE_WINDOW_SIZE);
+	return sliceLiveWindow(rows, options.limit ?? LIVE_WINDOW_SIZE, options.pinned);
 }
 
 /**

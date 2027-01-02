@@ -4,6 +4,8 @@
 	"studio_log_append": ["local", "local"],
 	"studio_log_path": ["local", "local"],
 	"list_monospace_fonts": ["local", "local"],
+	"pace_snapshot": ["local", "local"],
+	"pace_action": ["local", "local"],
 
 	"pty_open": ["stream", "terminal"],
 	"pty_write": ["routed", "terminal"],

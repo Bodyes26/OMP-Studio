@@ -18,8 +18,12 @@ const HEAD_TWO =
 const TAIL_ONE = /\n\} 9>&-; \} 9>"(?:[^"\\]|\\.)+"$/;
 const TAIL_TWO = /\n\} 8>&- 9>&-; \} 9>"(?:[^"\\]|\\.)+" 8>"(?:[^"\\]|\\.)+"$/;
 
+const LEASE = /^\{ __studio_pace=; while [^\n]+\n([\s\S]+)\n\} 9<&-; fi; \} 9< <\("\$OMP_STUDIO_PACE" --studio-pace-lease [A-Za-z0-9_-]+\)$/;
+
 export function originalCommand(command: string | null | undefined): string | undefined {
 	if (typeof command !== "string") return undefined;
+	const lease = LEASE.exec(command);
+	if (lease) return lease[1]!;
 	const headTwo = HEAD_TWO.exec(command);
 	if (headTwo) {
 		const tail = TAIL_TWO.exec(command);
