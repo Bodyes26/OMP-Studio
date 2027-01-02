@@ -4338,6 +4338,8 @@
   "corsia_proposal_chosen_worktree": "Chosen: isolated branch “{title}”",
   "corsia_proposal_error": "Isolated branch not opened: {error}",
   "corsia_proposal_closed": "Proposal closed without an answer",
+  "lane_request_dock_aria": "Agent requests waiting for your choice",
+  "lane_request_expired": "The agent is no longer waiting for your choice, so the request was closed: {title}",
   "corsia_review_title": "Brief review waiting",
   "corsia_review_desc": "The Lab agent prepared the brief for “{title}” and is waiting for your decision. Nothing is approved without your click.",
   "corsia_review_document": "Brief to review",

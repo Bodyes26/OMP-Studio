@@ -4338,6 +4338,8 @@
   "corsia_proposal_chosen_worktree": "Scelto: ramo isolato «{title}»",
   "corsia_proposal_error": "Ramo isolato non aperto: {error}",
   "corsia_proposal_closed": "Proposta chiusa senza risposta",
+  "lane_request_dock_aria": "Richieste dell'agente in attesa di una scelta",
+  "lane_request_expired": "L'agente non aspetta più la tua scelta, la richiesta è stata chiusa: {title}",
   "corsia_review_title": "Revisione del brief in attesa",
   "corsia_review_desc": "L'agente del Laboratorio ha preparato il brief per «{title}» e aspetta la tua decisione. Nulla viene approvato senza il tuo clic.",
   "corsia_review_document": "Brief da rivedere",

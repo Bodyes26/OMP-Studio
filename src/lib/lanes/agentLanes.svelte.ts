@@ -16,6 +16,7 @@
 //   nessun limite di agenti simultanei (RAM-002, RAM-018);
 // - scartare lavoro mai integrato chiede sempre conferma nella finestra della GUI.
 
+import { untrack } from 'svelte';
 import { invoke } from '#lib/backend/ipc.ts';
 import { trackUsage } from '#lib/usage/track.ts';
 import { laneStore, type LaneRecord } from '#lib/stores/lanes.svelte.ts';
@@ -159,6 +160,11 @@ export interface ResolvedPlanReview {
 	warning?: string;
 }
 
+/** Richiesta in attesa di un clic che nessuna card della chat sta mostrando. */
+export type LooseLaneRequest =
+	| { kind: 'proposal'; key: string; createdAt: number; proposal: PendingLaneProposal }
+	| { kind: 'review'; key: string; createdAt: number; review: PendingPlanReview };
+
 /** Richiesta alla GUI di aprire un dialogo esistente su una corsia. */
 export interface LaneUiRequest {
 	projectId: string;
@@ -193,6 +199,8 @@ class AgentLaneService {
 	planReviews = $state<Record<string, PendingPlanReview>>({});
 	/** Esiti gia' cliccati: la card resta come riepilogo. */
 	resolvedPlanReviews = $state<Record<string, ResolvedPlanReview>>({});
+	/** Card montate nelle trascrizioni, per chiave: le altre richieste vanno nel riquadro della pagina. */
+	private cards = $state<Record<string, number>>({});
 	/** La pagina apre `LaneReviewModal` su questa corsia (conflitti da `corsia_integra`). */
 	reviewRequest = $state<LaneUiRequest | null>(null);
 	/** La `LaneStrip` del progetto apre il suo dialogo di eliminazione (`corsia_scarta`). */
@@ -211,6 +219,68 @@ class AgentLaneService {
 
 	requestDelete(projectId: string, laneId: string): void {
 		this.deleteRequest = { projectId, laneId, nonce: ++this.nonce };
+	}
+
+	/** Una card della chat mostra questa richiesta finche' resta montata. */
+	attachCard(key: string): () => void {
+		const add = (delta: number) => untrack(() => {
+			const { [key]: current = 0, ...rest } = this.cards;
+			this.cards = current + delta > 0 ? { ...rest, [key]: current + delta } : rest;
+		});
+		add(1);
+		return () => add(-1);
+	}
+
+	/**
+	 * Richieste del progetto senza una card in chat. La card nasce dal nome del
+	 * tool nella trascrizione, quindi manca quando la chiamata parte da `bash`,
+	 * da `eval`, da un subagente o da un omp nel terminale: l'agente aspetta lo
+	 * stesso, e la domanda deve vedersi comunque.
+	 */
+	looseRequests(projectId: string): LooseLaneRequest[] {
+		const out: LooseLaneRequest[] = [];
+		for (const proposal of Object.values(this.proposals)) {
+			if (proposal.projectId === projectId && !this.cards[proposal.key]) {
+				out.push({ kind: 'proposal', key: proposal.key, createdAt: proposal.createdAt, proposal });
+			}
+		}
+		for (const review of Object.values(this.planReviews)) {
+			if (review.projectId === projectId && !this.cards[review.key]) {
+				out.push({ kind: 'review', key: review.key, createdAt: review.createdAt, review });
+			}
+		}
+		return out.sort((a, b) => a.createdAt - b.createdAt);
+	}
+
+	/**
+	 * Il bridge ha chiuso la richiesta senza un clic: attesa scaduta, tool
+	 * annullato o sessione terminata (`lane-bridge://closed`). La scheda sparisce,
+	 * perche' il clic non arriverebbe a nessuno; se l'utente ha gia' scelto,
+	 * l'esito lo racconta chi sta rispondendo.
+	 */
+	handleBridgeClosed(requestId: string): void {
+		const proposal = Object.values(this.proposals).find((item) => item.requestId === requestId);
+		if (proposal && !proposal.resolving) {
+			const { [proposal.key]: _closed, ...rest } = this.proposals;
+			this.proposals = rest;
+			this.noticeWithoutCard(proposal, 'info', m.lane_request_expired({ title: proposal.motivo }));
+		}
+		const review = Object.values(this.planReviews).find((item) => item.requestId === requestId);
+		if (review && !review.resolving) {
+			const { [review.key]: _closed, ...rest } = this.planReviews;
+			this.planReviews = rest;
+			this.noticeWithoutCard(review, 'info', m.lane_request_expired({ title: review.laneTitle }));
+		}
+	}
+
+	/** La card in chat racconta da sola com'e' finita; senza card lo dice un avviso. */
+	private noticeWithoutCard(
+		request: { key: string; projectId: string },
+		level: 'info' | 'warning',
+		message: string
+	): void {
+		if (this.cards[request.key]) return;
+		sessionRegistry.getMainSession(request.projectId)?.pushNotice(level, message, 'studio');
 	}
 
 	async handleBridgeRequest(payload: CorsieBridgePayload): Promise<void> {
@@ -1083,6 +1153,13 @@ class AgentLaneService {
 			// la scelta resta visibile, ma l'agente non la ricevera'.
 			resolved = { ...resolved, error: m.l10n_state_lane_agent_no_longer_waiting() };
 		}
+		if (resolved.error) {
+			this.noticeWithoutCard(
+				proposal,
+				'warning',
+				resolved.laneId || choice === 'main' ? resolved.error : m.corsia_proposal_error({ error: resolved.error })
+			);
+		}
 		const { [key]: _done, ...rest } = this.proposals;
 		this.proposals = rest;
 		this.resolvedProposals = { ...this.resolvedProposals, [key]: resolved };
@@ -1334,6 +1411,11 @@ class AgentLaneService {
 		if (!delivered && resolved.ok) {
 			// La decisione resta valida: il bridge non ascolta piu' (attesa scaduta o agente fermato).
 			resolved = { ...resolved, warning: m.l10n_state_lane_agent_no_longer_waiting() };
+		}
+		if (!resolved.ok) {
+			this.noticeWithoutCard(pending, 'warning', m.corsia_review_error({ error: resolved.error ?? '—' }));
+		} else if (resolved.warning) {
+			this.noticeWithoutCard(pending, 'warning', resolved.warning);
 		}
 		const { [key]: _done, ...rest } = this.planReviews;
 		this.planReviews = rest;

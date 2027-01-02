@@ -20,7 +20,12 @@
 
 	type ReviewMode = 'keep' | 'compact';
 
-	let { args, result, running, toolCallId }: ToolRenderProps = $props();
+	/** `docked`: mostrata dal riquadro della pagina, fuori dalla trascrizione. */
+	let { args, result, running, toolCallId, docked = false }: ToolRenderProps & { docked?: boolean } = $props();
+
+	$effect(() => {
+		if (toolCallId && !docked) return agentLanes.attachCard(toolCallId);
+	});
 
 	const pending = $derived(toolCallId ? agentLanes.planReviews[toolCallId] : undefined);
 	const resolved = $derived(toolCallId ? agentLanes.resolvedPlanReviews[toolCallId] : undefined);

@@ -118,10 +118,16 @@ impl CorsiaRoute {
     /// dell'utente, che puo' essere lontano dalla tastiera: tre minuti
     /// farebbero fallire la proposta mentre la card e' ancora a schermo.
     pub fn response_timeout(self) -> Duration {
-        match self {
-            CorsiaRoute::Proponi | CorsiaRoute::Revisione => Duration::from_secs(30 * 60),
-            _ => Duration::from_secs(180),
+        if self.waits_for_user() {
+            Duration::from_secs(30 * 60)
+        } else {
+            Duration::from_secs(180)
         }
+    }
+
+    /// Verbi che si chiudono solo con un clic dell'utente in Studio.
+    pub fn waits_for_user(self) -> bool {
+        matches!(self, CorsiaRoute::Proponi | CorsiaRoute::Revisione)
     }
 }
 
@@ -327,15 +333,60 @@ pub async fn lane_bridge_respond(
     response: serde_json::Value,
 ) -> Result<(), String> {
     let sender = PENDING_REQUESTS.lock().remove(&request_id);
-    match sender {
-        Some(tx) => {
-            let _ = tx.send(response);
-            Ok(())
-        }
-        None => Err(crate::tr!(
-            format!("Richiesta bridge '{}' non trovata o gia' scaduta", request_id),
-            format!("Bridge request '{}' not found or already expired", request_id)
-        )),
+    // Un invio fallito vuol dire che chi aspettava se n'e' appena andato: per
+    // il frontend e' come una richiesta scaduta, non una consegna.
+    if sender.is_some_and(|tx| tx.send(response).is_ok()) {
+        return Ok(());
+    }
+    Err(crate::tr!(
+        format!("Richiesta bridge '{}' non trovata o gia' scaduta", request_id),
+        format!("Bridge request '{}' not found or already expired", request_id)
+    ))
+}
+
+/// Com'e' finita l'attesa della risposta del frontend.
+#[derive(Debug, PartialEq)]
+enum BridgeOutcome {
+    Answered(serde_json::Value),
+    /// Il frontend ha lasciato cadere la richiesta.
+    Dropped,
+    TimedOut,
+    /// Chi chiedeva ha chiuso la connessione: tool annullato, job fermato o
+    /// processo omp terminato. Nessuno leggerebbe piu' la risposta.
+    CallerGone,
+}
+
+/// Aspetta la risposta del frontend sorvegliando la connessione: senza, una
+/// chiamata annullata lasciava la scheda aperta fino al timeout e il clic
+/// dell'utente cadeva nel vuoto.
+async fn wait_for_answer<R: tokio::io::AsyncRead + Unpin>(
+    caller: &mut R,
+    answer: oneshot::Receiver<serde_json::Value>,
+    limit: Duration,
+) -> BridgeOutcome {
+    let caller_gone = async {
+        let mut extra = [0u8; 64];
+        // Byte oltre il corpo dichiarato si ignorano: conta solo la chiusura.
+        while matches!(caller.read(&mut extra).await, Ok(read) if read > 0) {}
+    };
+    tokio::select! {
+        biased;
+        value = answer => value.map_or(BridgeOutcome::Dropped, BridgeOutcome::Answered),
+        _ = caller_gone => BridgeOutcome::CallerGone,
+        _ = tokio::time::sleep(limit) => BridgeOutcome::TimedOut,
+    }
+}
+
+/// Testo per l'agente quando l'attesa scade. Dove serviva un clic deve essere
+/// chiaro che il silenzio non vale come consenso.
+fn timeout_text(route: CorsiaRoute) -> &'static str {
+    if route.waits_for_user() {
+        crate::tr!(
+            "L'utente non ha scelto entro 30 minuti: la richiesta e' scaduta e Studio l'ha tolta dallo schermo. Non vale come consenso: non eseguire l'operazione e riferisci all'utente",
+            "The user did not choose within 30 minutes: the request expired and Studio removed it from the screen. This is not consent: do not run the operation and report back to the user"
+        )
+    } else {
+        crate::tr!("Studio non ha risposto in tempo", "Studio did not answer in time")
     }
 }
 
@@ -968,11 +1019,16 @@ async fn handle_connection(mut stream: TcpStream, app: AppHandle) -> Result<(), 
 
             // Il frontend risponde sempre con `lane_bridge_respond`; il timeout copre
             // solo una finestra ricaricata o bloccata (o, per `proponi`, un utente assente).
-            let outcome = tokio::time::timeout(route.response_timeout(), rx).await;
+            let outcome = wait_for_answer(&mut stream, rx, route.response_timeout()).await;
             PENDING_REQUESTS.lock().remove(&request_id);
+            if matches!(outcome, BridgeOutcome::TimedOut | BridgeOutcome::CallerGone) {
+                // La scheda ancora a schermo non ha piu' nessuno che ascolta il clic.
+                let _ = app.emit("lane-bridge://closed", serde_json::json!({ "requestId": request_id }));
+            }
             match outcome {
-                Ok(Ok(value)) => send_response(&mut stream, 200, "OK", &value).await,
-                Ok(Err(_)) => {
+                BridgeOutcome::Answered(value) => send_response(&mut stream, 200, "OK", &value).await,
+                BridgeOutcome::CallerGone => Ok(()),
+                BridgeOutcome::Dropped => {
                     let body = serde_json::json!({
                         "ok": false,
                         "text": crate::tr!(
@@ -982,14 +1038,8 @@ async fn handle_connection(mut stream: TcpStream, app: AppHandle) -> Result<(), 
                     });
                     send_response(&mut stream, 500, "Internal Server Error", &body).await
                 }
-                Err(_) => {
-                    let body = serde_json::json!({
-                        "ok": false,
-                        "text": crate::tr!(
-                            "Studio non ha risposto in tempo",
-                            "Studio did not answer in time"
-                        )
-                    });
+                BridgeOutcome::TimedOut => {
+                    let body = serde_json::json!({ "ok": false, "text": timeout_text(route) });
                     send_response(&mut stream, 504, "Gateway Timeout", &body).await
                 }
             }
@@ -1109,6 +1159,55 @@ mod tests {
 
     fn code(result: Result<BridgeRequest, Rejection>) -> Option<u16> {
         result.err().map(|(code, _, _)| code)
+    }
+
+    /// Coppia di socket loopback veri: (lato di chi chiede, lato del bridge).
+    async fn sockets() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        (client, server)
+    }
+
+    #[tokio::test]
+    async fn la_chiamata_annullata_chiude_subito_l_attesa() {
+        let (mut client, mut server) = sockets().await;
+        let (tx, rx) = oneshot::channel();
+        // Byte in piu' non valgono come chiusura: solo la connessione chiusa.
+        client.write_all(b"\r\n").await.unwrap();
+        let waiting = tokio::spawn(async move {
+            wait_for_answer(&mut server, rx, Duration::from_secs(30)).await
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished(), "con la connessione aperta si aspetta ancora");
+        drop(client);
+        assert_eq!(waiting.await.unwrap(), BridgeOutcome::CallerGone);
+        // Il clic arrivato dopo non risulta consegnato.
+        assert!(tx.send(serde_json::json!({ "ok": true })).is_err());
+    }
+
+    #[tokio::test]
+    async fn la_risposta_arriva_e_il_silenzio_scade() {
+        let (_client, mut server) = sockets().await;
+        let (tx, rx) = oneshot::channel();
+        tx.send(serde_json::json!({ "ok": true })).unwrap();
+        assert_eq!(
+            wait_for_answer(&mut server, rx, Duration::from_secs(30)).await,
+            BridgeOutcome::Answered(serde_json::json!({ "ok": true }))
+        );
+        let (_tx, rx) = oneshot::channel();
+        assert_eq!(
+            wait_for_answer(&mut server, rx, Duration::from_millis(20)).await,
+            BridgeOutcome::TimedOut
+        );
+    }
+
+    #[tokio::test]
+    async fn rispondere_a_chi_se_n_e_andato_e_un_errore() {
+        let (tx, rx) = oneshot::channel();
+        PENDING_REQUESTS.lock().insert("req_sparito".into(), tx);
+        drop(rx);
+        assert!(lane_bridge_respond("req_sparito".into(), serde_json::json!({})).await.is_err());
     }
 
     #[tokio::test]

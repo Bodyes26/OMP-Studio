@@ -62,6 +62,12 @@ interface ToolDefinition<TParams> {
 	description: string;
 	parameters: ZodType;
 	approval: "read" | "write" | "exec";
+	/**
+	 * Senza, omp tratta il tool come `discoverable` e con `bash` attivo lo
+	 * offre SOLO come comando di shell: un'attesa del clic finirebbe in
+	 * background dopo 60 secondi e il turno proseguirebbe senza la risposta.
+	 */
+	loadMode?: "essential";
 	execute(
 		toolCallId: string,
 		params: TParams,
@@ -196,8 +202,12 @@ async function postBridge(
 				"Content-Type": "application/json"
 			},
 			body: JSON.stringify(body),
-			signal
-		});
+			signal,
+			// Bun chiude da solo una fetch ferma da 5 minuti: un clic
+			// dell'utente o un job remoto durano di piu'. Il limite vero e' del
+			// bridge, che risponde con un esito leggibile.
+			timeout: false
+		} as RequestInit);
 		let data: BridgeReply;
 		try {
 			data = (await response.json()) as BridgeReply;
@@ -438,7 +448,7 @@ export default function studioLanesExtension(pi: StudioLanesApi, envOverride?: C
 			"Studio mostra una card con due scelte e il tool ATTENDE il clic: 'Apri un ramo isolato' crea la corsia e ci sposta il lavoro " +
 			"(ricevi l'id; con 'obiettivo' l'agente della corsia parte subito, senza la corsia si apre vuota all'utente: in entrambi i casi " +
 			"tu NON esegui l'operazione nella copia principale), 'No, resta qui' rifiuta e prosegui dove sei. " +
-			"Non creare mai corsie in silenzio: questa e' la strada per proporle. " +
+			"Non creare mai corsie in silenzio: questa e' la strada per proporle. Chiamalo come tool diretto, mai da bash o eval. " +
 			NO_GIT,
 		parameters: z.object({
 			motivo: z.string().describe("Perche' l'operazione e' rischiosa, in una o due frasi per l'utente."),
@@ -448,6 +458,7 @@ export default function studioLanesExtension(pi: StudioLanesApi, envOverride?: C
 				.describe("Compito completo da affidare all'agente della corsia se l'utente accetta. Fortemente consigliato.")
 		}),
 		approval: "read",
+		loadMode: "essential",
 		async execute(toolCallId, params, signal) {
 			const motivo = cleanText(params?.motivo);
 			if (!motivo) return errorResult(tr("Il parametro 'motivo' e' obbligatorio.", "The 'motivo' parameter is required."));
@@ -469,11 +480,13 @@ export default function studioLanesExtension(pi: StudioLanesApi, envOverride?: C
 			"Non approva mai da solo: l'approvazione e' un clic dell'utente in Studio e passa dalla guardia del brief. " +
 			"Non risponde ad altre domande del prototipo (ask, conferme): quelle restano all'utente nella chat del prototipo. " +
 			"Usalo quando l'agente Lab e' fermo sulla revisione del brief e l'utente vuole gestirla senza cambiare chat. " +
+			"Chiamalo come tool diretto, mai da bash o eval. " +
 			NO_GIT,
 		parameters: z.object({
 			prototipo: z.string().describe("Id del prototipo (p-AAAAMMGG-xxxxxx), della sua corsia (lab-...) o titolo.")
 		}),
 		approval: "write",
+		loadMode: "essential",
 		async execute(toolCallId, params, signal) {
 			const prototipo = cleanText(params?.prototipo);
 			if (!prototipo) return errorResult(tr("Il parametro 'prototipo' e' obbligatorio.", "The 'prototipo' parameter is required."));

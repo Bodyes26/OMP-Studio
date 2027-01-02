@@ -18,6 +18,11 @@ export async function resolve(specifier, context, nextResolve) {
 }
 
 export async function load(url, context, nextLoad) {
+	// Come Vite: `?raw` e' il testo del file, non il suo modulo.
+	if (url.endsWith('?raw')) {
+		const text = await readFile(fileURLToPath(url.slice(0, -'?raw'.length)), 'utf8');
+		return { format: 'module', shortCircuit: true, source: `export default ${JSON.stringify(text)};` };
+	}
 	if (url.endsWith('.svelte.ts') || url.endsWith('.svelte')) {
 		const filename = fileURLToPath(url);
 		const source = await readFile(filename, 'utf8');

@@ -1942,7 +1942,7 @@ L'agente poteva solo integrare una corsia (`studio_lane_integrate`). Per aprirne
 
 ### Rischi accettati
 
-- Una proposta lasciata senza risposta tiene il turno dell'agente fermo fino a 30 minuti. Se l'agente viene fermato prima del clic la card perde le pillole e mostra la proposta come chiusa; le proposte aperte non accendono l'anello d'attenzione del progetto.
+- Una proposta lasciata senza risposta tiene il turno dell'agente fermo fino a 30 minuti. Se l'agente viene fermato prima del clic la card perde le pillole e mostra la proposta come chiusa (dal 2027-01-02, RAM-044, vale anche per le richieste senza card, mostrate sopra la conversazione); le proposte aperte non accendono l'anello d'attenzione del progetto.
 - Il riassunto di `corsia_fatto` e' quello che l'agente scrive: Studio non lo verifica contro il diff, che `corsia_risultato` mostra accanto.
 - Il conflitto risolto dall'agente della corsia su richiesta dell'utente (pulsante della revisione) usa ancora `git add` nel worktree, perche' `worktree_land` lo richiede per chiudere il merge.
 

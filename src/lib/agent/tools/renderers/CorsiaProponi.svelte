@@ -15,7 +15,12 @@
 	import type { LaneId, ProjectId } from '#lib/types/lanes.ts';
 	import { asRecord, resultText, str, type ToolRenderProps } from '../types';
 
-	let { args, result, running, toolCallId }: ToolRenderProps = $props();
+	/** `docked`: mostrata dal riquadro della pagina, fuori dalla trascrizione. */
+	let { args, result, running, toolCallId, docked = false }: ToolRenderProps & { docked?: boolean } = $props();
+
+	$effect(() => {
+		if (toolCallId && !docked) return agentLanes.attachCard(toolCallId);
+	});
 
 	const motivo = $derived(str(args.motivo) ?? '');
 	const obiettivo = $derived(str(args.obiettivo) ?? '');

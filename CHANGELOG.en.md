@@ -57,6 +57,7 @@ released: items are closed into a version via `npm run release -- <version>`.
 - **Remote: Chat cursor** — When the keyboard opens, the field scrolls to keep the line you're typing visible, even in long drafts (R-REM-04, R-REM-29).
 - **Git: New branch while main is working** — The “New branch” tab opens even while the agent on main is working. Before, you were sent straight back to main (RAM-029).
 - **Git: Delete a branch whose folder is gone** — The branch is deleted even if its folder was already removed by hand. If Git refuses, you see why and the branch doesn't show up among closed ones (RAM-043).
+- **Agents: Agent requests always visible** — The proposal to open an isolated branch and the brief review appear above the conversation even when the chat has no card to show them in. Before, the agent waited without you seeing the question. You really have 30 minutes to answer, not 5; if the agent is stopped, the request closes and a notice tells you (RAM-044, R-LAB-09).
 - **Agents: Stop also stops subagents** — They used to look stopped but kept working and changing files (VSUB-024).
 - **Updates: No computer goes back** — When you open updates, Studio first checks the computer you are using. Another computer on a newer version is no longer taken back to the old one (AGG-015).
 - **Updates: No more 403 error** — Studio checks for and downloads updates with your GitHub account when connected. Without it, when GitHub limits requests from your network, you see what time to try again (AGG-016).

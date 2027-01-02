@@ -54,6 +54,7 @@
 	import AutomationIndicator from '#lib/components/automations/AutomationIndicator.svelte';
 	import StatusBarChips from '#lib/components/StatusBarChips.svelte';
 	import RemoteBuildAsk from '#lib/components/RemoteBuildAsk.svelte';
+	import LaneRequestDock from '#lib/components/LaneRequestDock.svelte';
 	import UpdateStatusButton from '#lib/components/updates/UpdateStatusButton.svelte';
 	import { ompUpdater } from '#lib/stores/ompUpdater.svelte.ts';
 	import { updateCenter } from '#lib/stores/updateCenter.svelte.ts';
@@ -1453,6 +1454,9 @@
 			if (!e.payload) return;
 			void agentLanes.handleBridgeRequest(e.payload);
 		});
+		const unlistenBridgeClosed = listen<{ requestId: string }>('lane-bridge://closed', (e) => {
+			if (e.payload) agentLanes.handleBridgeClosed(e.payload.requestId);
+		});
 
 		return () => {
 			stopLiveOpen();
@@ -1460,6 +1464,7 @@
 			void unlistenPreview.then((un) => un());
 			void unlistenSurface.then((un) => un());
 			void unlistenBridge.then((un) => un());
+			void unlistenBridgeClosed.then((un) => un());
 			laneLanding.dispose();
 			agentLanes.setHost(null);
 		};
@@ -8222,6 +8227,9 @@
 					</ProjectScope>
 				{/each}
 				</div>
+				{#if projectStore.activeId}
+					<LaneRequestDock projectId={projectStore.activeId} />
+				{/if}
 				{#if activeTaskEditor && projectStore.activeProject}
 					{@const active = projectStore.activeProject}
 					{#key activeTaskEditor.id}
