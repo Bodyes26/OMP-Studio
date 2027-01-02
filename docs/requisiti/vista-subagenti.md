@@ -62,3 +62,7 @@ Scelte nel modulo `ask` dello stesso giorno: livello di ragionamento, avviso di 
 **VSUB-027 · attivo · 2027-01-02.** Stessa approvazione. Con il Piano di Studio attivo `/tan` non parte e un avviso dice perché: omp controlla solo il proprio Piano. Scenario: Piano attivo, `/tan scrivi il test`: nessun subagente, avviso sopra il composer.
 
 **VSUB-028 · attivo · 2027-01-02.** Conseguenza di VSUB-013: il riquadro di un `/tan` mostra solo il suo lavoro, non la conversazione ereditata dalla chat che omp copia nella sua trascrizione. Scenario: chat con file già scritti, `/tan`: passaggi, file e risposta sono solo i suoi.
+
+**VSUB-029 · attivo · 2027-01-02.** Studio Design «Lavoro parallelo e Pausa» V2, S-04 e S-05: «sì ok implementa tutto». Ogni lavoro parallelo ha una riga in chat appena parte, anche a turno in corso: stato, nome, richiesta e «Ferma» finché lavora. Fine e arresto sono la riga di VSUB-021. Scenario: `/tan` durante un turno, la riga compare subito e non si ripete quando omp manda il messaggio a fine turno.
+
+**VSUB-030 · attivo · 2027-01-02.** Stessa approvazione, S-13. Per omp la chat è ferma anche se un `/tan` lavora: Studio lo considera al lavoro per lo spostamento fra computer (aspetta o interrompi, R-MI-101) e per la coda automatica. Una chat ferma spostata così non riceve la richiesta di continuare. Scenario: solo un `/tan` attivo, il task successivo della coda non parte e lo spostamento chiede cosa fare.

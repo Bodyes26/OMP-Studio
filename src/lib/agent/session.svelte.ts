@@ -301,7 +301,8 @@ const TEXT_INDEPENDENT_EVENTS: Record<string, true> = {
 	tool_execution_update: true,
 	cache_warming_start: true,
 	cache_warming_end: true,
-	available_commands_update: true
+	available_commands_update: true,
+	paused_changed: true
 };
 
 /**
@@ -500,6 +501,14 @@ export interface SubagentResultEntry {
 	at?: number;
 }
 
+/** Lavoro parallelo avviato con `/tan` (VSUB-029). */
+export interface ParallelWorkEntry {
+	id: number;
+	kind: 'parallel-work';
+	agentId: string;
+	work: string;
+}
+
 /** Messaggio del protocollo IRC tra agenti o auto-risposta. */
 export interface IrcEntry {
 	id: number;
@@ -572,6 +581,7 @@ export type TranscriptEntry =
 	| RetryEntry
 	| TtsrEntry
 	| SubagentResultEntry
+	| ParallelWorkEntry
 	| IrcEntry
 	| SystemChipEntry
 	| LaneLandingEntry
@@ -1433,6 +1443,11 @@ export class AgentSession {
 	private loopResetFor: string | null = null;
 	private nativeLoopPrompt: string | null = null;
 	private lastLoopRevision = 0;
+	/** Pausa chiesta dall'utente (CMP-096); vale per tutto il processo omp. */
+	paused = $state(false);
+	/** Falso finche' omp non riporta `paused` (prima della 19.9.2). */
+	pauseSupported = $state(false);
+	private lastPauseRevision = 0;
 	private lastGoalRevision = 0;
 	private goalCreateBusy = false;
 	seededPrompt = $state<SeededPrompt | null>(null);
@@ -1513,6 +1528,8 @@ export class AgentSession {
 	 *  non piu' in `toolEntries` si tolgono pigramente al giro successivo. */
 	private readonly liveWaits = new Set<string>();
 	private renderedCustomKeys = new Set<string>();
+	/** Lavori `/tan` gia' in chat: l'evento dal vivo precede il messaggio, che arriva a fine turno. */
+	private parallelRows = new Set<string>();
 	/** Cambia una volta sola, quando la bozza di un ramo riceve la sua cartella. */
 	cwd = $state('');
 	private stateRefresh: Promise<void> | null = null;
@@ -1754,7 +1771,8 @@ export class AgentSession {
 			retrying: this.isRetrying,
 			compacting: this.isCompacting,
 			nativeQueue: this.queuedMessageCount > 0,
-			subagentsRunning:
+			// Un `/tan` non conta per la quiete di omp, ma una chat nuova lo annullerebbe.
+			subagentsRunning: this.parallelRunning ||
 				!this.settle.aware && this.subagents.some((sub) => sub.status === 'running' || sub.status === 'pending'),
 			blockingQuestion: this.pendingUi ? askQuestionText(this.pendingUi) : null,
 			goalHold: this.goalHoldsSession,
@@ -1795,6 +1813,16 @@ export class AgentSession {
 	}
 
 	/** Nessun lavoro che possa ancora risvegliare la sessione (vedi `settle.ts`). */
+	/** omp esegue `/tan` da RPC (19.9.2+). */
+	get parallelSupported(): boolean {
+		return this.availableCommands.some((command) => command.name === 'tan' && command.source === 'builtin');
+	}
+
+	/** Un `/tan` lavora ancora: omp considera la chat ferma lo stesso. */
+	get parallelRunning(): boolean {
+		return this.subagents.some((sub) => sub.agent === TAN_AGENT && (sub.status === 'running' || sub.status === 'pending'));
+	}
+
 	get settled(): boolean {
 		return this.settle.settled;
 	}
@@ -3570,6 +3598,11 @@ export class AgentSession {
 			this.lastLoopRevision = revision;
 			this.applyNativeLoop(state.loop ?? null, 'snapshot');
 		}
+		if ('paused' in state && revision >= this.lastPauseRevision) {
+			this.lastPauseRevision = revision;
+			this.pauseSupported = true;
+			this.paused = state.paused === true;
+		}
 		if ('planModeEnabled' in state) {
 			this.plan.applyNativeState(state.planModeEnabled === true);
 		}
@@ -4145,6 +4178,7 @@ export class AgentSession {
 	/** Contesto nuovo per una lettura completa dello storico. */
 	private newHistoryContext(previous: TranscriptEntry[]): HistoryContext {
 		this.renderedCustomKeys.clear();
+		this.parallelRows.clear();
 		this.toolEntries.clear();
 		return {
 			tools: new Map(),
@@ -4919,11 +4953,8 @@ export class AgentSession {
 					}
 					return;
 				}
-				const tan = /^Dispatched background tan (\S+)$/.exec(output);
-				if (tan) {
-					this.flashNotice('info', messages.tan_started({ name: tan[1] }));
-					return;
-				}
+				// La riga in chat c'e' gia' (VSUB-029).
+				if (/^Dispatched background tan \S+$/.test(output)) return;
 				// Come gli esiti dei comandi di Studio: etichetta sopra il composer,
 				// non voce del transcript.
 				if (output) this.flashNotice('info', output);
@@ -5141,6 +5172,10 @@ export class AgentSession {
 				this.applyNativeLoop('loop' in event ? (event.loop ?? null) : null, 'event');
 				return;
 			}
+
+			case 'paused_changed':
+				this.applyPaused(event.paused === true);
+				return;
 
 			case 'goal_updated': {
 				this.lastGoalRevision = ++this.stateRevision;
@@ -5578,6 +5613,13 @@ export class AgentSession {
 			};
 		}
 
+		if (message.customType === 'background-tan-dispatch' && message.display !== false) {
+			if (dedupKey) this.renderedCustomKeys.add(dedupKey);
+			const details = message.details as { agentId?: unknown } | undefined;
+			const agentId = typeof details?.agentId === 'string' ? details.agentId : null;
+			if (agentId) return this.parallelWorkEntry(agentId, textOf(message.content));
+		}
+
 		const text = textOf(message.content);
 		const classified = classifySystemMessage({
 			role: message.role,
@@ -5651,6 +5693,13 @@ export class AgentSession {
 				return null;
 			}
 		}
+	}
+
+	/** Riga di un lavoro parallelo, una sola volta. */
+	private parallelWorkEntry(agentId: string, work: string): ParallelWorkEntry | null {
+		if (this.parallelRows.has(agentId)) return null;
+		this.parallelRows.add(agentId);
+		return { id: this.nextEntryId++, kind: 'parallel-work', agentId, work: stripEditorContext(work).trim() };
 	}
 
 	/** Un `/tan` fermato dall'utente arriva da omp come riuscito: lo stato vero e' quello gia' visto qui. */
@@ -5881,6 +5930,9 @@ export class AgentSession {
 
 	/** Quiete e voci delle estensioni appartengono al processo omp, non alla chat. */
 	private resetProcessScopedState() {
+		this.lastPauseRevision = ++this.stateRevision;
+		this.paused = false;
+		this.pauseSupported = false;
 		this.clearNativeLoop();
 		this.extensionStatus = {};
 		this.extensionWidgets = {};
@@ -6188,6 +6240,12 @@ export class AgentSession {
 		const key = progress.id ?? payload.id;
 		if (!key) return;
 		this.subagentTouchSeq.set(key, ++this.subagentEventSeq);
+		// Il primo evento porta solo il nome: la riga aspetta il testo del lavoro.
+		if (progress.agent === TAN_AGENT && progress.status === 'running' && progress.task && !this.parallelRows.has(key)) {
+			this.deltaBatcher.flush();
+			const row = this.parallelWorkEntry(key, progress.task);
+			if (row) this.push(row);
+		}
 		const existing = this.subagents.findIndex((candidate) => candidate.id === key);
 		if (existing === -1) this.subagents.push({ ...progress, id: key });
 		// `retryState` assente nel progress vuol dire retry concluso: il merge per
@@ -7467,6 +7525,57 @@ export class AgentSession {
 		return attachEditorContext(message, this.cwd);
 	}
 
+	private applyPaused(paused: boolean): void {
+		this.lastPauseRevision = ++this.stateRevision;
+		this.pauseSupported = true;
+		this.paused = paused;
+	}
+
+	/** Sospende o riprende agente, subagenti e lavori paralleli; cio' che e' gia' partito finisce. */
+	async setPaused(paused: boolean): Promise<boolean> {
+		try {
+			const result = await this.client.send<{ paused?: boolean } | undefined>({ type: 'set_paused', paused });
+			this.applyPaused(result?.paused ?? paused);
+			return true;
+		} catch (error) {
+			this.flashNotice('error', messages.pause_failed({ error: this.reason(error) }));
+			return false;
+		}
+	}
+
+	/**
+	 * Avvia un lavoro parallelo (`/tan`) senza toccare il turno in corso. Come
+	 * `prompt` e non `steer`: uno steer porterebbe il testo al modello.
+	 */
+	async startParallel(work: string, images: ImageContent[] = []): Promise<boolean> {
+		const text = work.trim();
+		if (!text) return false;
+		if (this.sleeping || this.wakeAwaitingReady) await this.wakeIfSleeping();
+		if (!this.isReady || !this.parallelSupported) {
+			this.flashNotice('warning', messages.tan_unavailable());
+			return false;
+		}
+		const guard = this.isStreaming ? null : await guardSessionStart(this);
+		if (guard && !guard.allow) {
+			if (guard.notice) this.pushNotice('warning', guard.notice, 'studio');
+			return false;
+		}
+		try {
+			await this.client.send({
+				type: 'prompt',
+				message: `/tan ${text}`,
+				images: images.length > 0 ? images : undefined,
+				streamingBehavior: this.isStreaming ? 'steer' : undefined
+			});
+			return true;
+		} catch (error) {
+			this.flashNotice('error', messages.tan_failed({ error: this.reason(error) }));
+			return false;
+		} finally {
+			void guard?.release?.();
+		}
+	}
+
 	async prompt(
 		message: string,
 		images: ImageContent[] = [],
@@ -8160,6 +8269,8 @@ export class AgentSession {
 			// Dopo l'abort, non prima: un subagente annullato a turno vivo
 			// consegna il suo esito al principale e lo fa ripartire.
 			await this.cancelRunningSubagents(knownSubagents, keepParallel);
+			// L'abort di omp lascia la pausa: il messaggio dopo resterebbe fermo.
+			if (this.paused) await this.setPaused(false);
 		}
 	}
 
@@ -8542,6 +8653,7 @@ export class AgentSession {
 		this.dictationAvailable = null;
 		this.stopDictationCapture();
 		this.renderedCustomKeys.clear();
+		this.parallelRows.clear();
 		this.clearQueueState();
 		this.isStreaming = false;
 		this.turnStartedAt = null;
@@ -9117,6 +9229,7 @@ export class AgentSession {
 				this.todoPhases = [];
 				this.todoReminder = null;
 				this.renderedCustomKeys.clear();
+		this.parallelRows.clear();
 				this.clearQueueState();
 				this.visibleCount = RENDER_WINDOW;
 

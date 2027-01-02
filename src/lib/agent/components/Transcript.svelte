@@ -44,6 +44,8 @@
 	import { TurnSpeed } from '../turnStats';
 	import TtsrRow from './TtsrRow.svelte';
 	import UserMessage from './UserMessage.svelte';
+	import ParallelWorkRow from './ParallelWorkRow.svelte';
+	import { IconPause } from '#lib/icons.ts';
 	import SubagentResultCard from './SubagentResultCard.svelte';
 	import TodoTraceRow from './TodoTraceRow.svelte';
 	import SubagentTrace from './SubagentTrace.svelte';
@@ -1176,6 +1178,8 @@
 					<SystemChip entry={item.entry} fresh={!disableAnimations} />
 				{:else if item.entry.kind === 'notice'}
 					<NoticeRow entry={item.entry} fresh={!disableAnimations} />
+				{:else if item.entry.kind === 'parallel-work'}
+					<RowBoundary name="parallel-work"><ParallelWorkRow entry={item.entry} {session} {outcomes} readOnly={!uiHooks.branch} /></RowBoundary>
 				{:else if item.entry.kind === 'compaction'}
 					<CompactionRow entry={item.entry} fresh={!disableAnimations} />
 				{:else if item.entry.kind === 'retry'}
@@ -1264,6 +1268,11 @@
 				startedAt={session.seededPrompt?.createdAt}
 				label={m.chat_session_starting_label()}
 			/>
+		</div>
+	{:else if session.paused}
+		<div class="agent-activity in-turn-idle" role="status">
+			<IconPause size={13} aria-hidden="true" />
+			<span>{hasRunningTool ? m.pause_row_finishing() : m.pause_row()}</span>
 		</div>
 	{:else if showInTurnIdle}
 		<div class="agent-activity in-turn-idle rv-blur" role="status" aria-live="polite">

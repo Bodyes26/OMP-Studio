@@ -156,6 +156,8 @@
 		IconCamera,
 		IconListTodo,
 		IconColumns3,
+		IconPause,
+		IconPlay,
 		IconViewPreview
 	} from '#lib/icons.ts';
 	import BranchStartMenu from './BranchStartMenu.svelte';
@@ -576,10 +578,29 @@
 	$effect(() => {
 		sendBehaviorChoice = settingsStore.general.defaultStreamingBehavior;
 	});
+	// «Esegui in parallelo» vale per un messaggio: poi torna la scelta abituale.
+	let parallelOnce = $state(false);
+	const canRunParallel = $derived(session.isStreaming && session.parallelSupported);
+	$effect(() => {
+		if (!canRunParallel || session.plan.active) parallelOnce = false;
+	});
+	const showPause = $derived(session.pauseSupported && !session.paused && (session.isStreaming || session.backgroundPending));
+	let pauseBusy = $state(false);
+	async function togglePause() {
+		if (pauseBusy) return;
+		pauseBusy = true;
+		try {
+			await session.setPaused(!session.paused);
+		} finally {
+			pauseBusy = false;
+		}
+	}
 	// Testo unico del pulsante Invio: il tooltip accessibile e la spiegazione
 	// della modalita' di streaming restano allineati quando la scelta cambia.
 	const sendTooltip = $derived(
-		sendBehaviorChoice === 'steer'
+		parallelOnce
+			? `${m.chat_v2_composer_send_tooltip()} — ${m.tan_send()}`
+			: sendBehaviorChoice === 'steer'
 			? `${m.chat_v2_composer_send_tooltip()} — ${m.chat_v2_composer_send_steer()}`
 			: `${m.chat_v2_composer_send_tooltip()} — ${m.chat_v2_composer_send_followup()}`
 	);
@@ -660,7 +681,7 @@ $effect(() => {
 		// La seconda riga si decide contando sempre Stop (34 px) e la scelta di invio
 		// (23 px): il composer non cambia altezza quando il turno parte o finisce.
 		// Stop in uscita occupa ancora il suo posto: conta il DOM, non lo stato.
-		const reserve = (bar.querySelector('.stop-slot') ? 0 : 34) + (session.isStreaming ? 0 : 23);
+		const reserve = (bar.querySelector('.stop-slot') ? 0 : 34) + (session.pauseSupported && !bar.querySelector('.pause-slot') ? 34 : 0) + (session.isStreaming ? 0 : 23);
 		strip.style.marginInlineEnd = `${reserve}px`;
 		const oneRow = fits(tightest);
 		strip.style.marginInlineEnd = '';
@@ -1331,7 +1352,8 @@ $effect(() => {
 			toolbarLeftPins, toolbarCenterPins, spillPins, nearSendPins,
 			activeRole, activeModelName, session.model?.provider,
 			session.isStreaming, canStop, stopArmed, showDictation, standardChat,
-			session.plan.active, session.btw.open, session.btw.busy
+			session.plan.active, session.btw.open, session.btw.busy,
+			session.paused, showPause
 		];
 		fitToolbar();
 	});
@@ -1596,6 +1618,7 @@ $effect(() => {
 			}
 			let behavior: StreamingBehavior = sendBehaviorChoice;
 			if (isAlt) behavior = behavior === 'steer' ? 'followUp' : 'steer';
+			const parallel = parallelOnce && !isAlt;
 			// In Piano la bolla prende il badge «Piano».
 			if (session.plan.active) session.plan.notePlanPrompt(wireText);
 			let cleared = false;
@@ -1609,7 +1632,10 @@ $effect(() => {
 				if (quote && session.btw.quote === quote) session.btw.clearQuote();
 				sentNotes?.clear();
 			};
-			const result = await session.prompt(wireText, imagesToSend, behavior, { gate, onShown: clearSent });
+			const result = parallel
+				? (await session.startParallel(session.withEditorContext(wireText), imagesToSend)) ? 'sent' : 'failed'
+				: await session.prompt(wireText, imagesToSend, behavior, { gate, onShown: clearSent });
+			if (parallel && result === 'sent') parallelOnce = false;
 			if (result === 'sent' || result === 'deferred') {
 				trackMessage({ attachments: sent.length > 0 });
 				// L'istantanea fissata ha accompagnato questo invio: si toglie solo
@@ -1804,7 +1830,7 @@ $effect(() => {
 		session.plan.active
 			? (isLab ? m.plan_lab_composer_placeholder() : m.plan_composer_placeholder())
 			: session.isStreaming
-				? m.chat_v2_composer_placeholder_busy()
+				? session.paused ? m.pause_placeholder() : m.chat_v2_composer_placeholder_busy()
 				: m.chat_v2_composer_placeholder_idle()
 	);
 	const planActive = $derived(session.plan.active);
@@ -2513,6 +2539,23 @@ $effect(() => {
 				{/if}
 				<!-- Stop resta disponibile anche durante il lavoro in background, senza bloccare l'invio.
 				     Se l'abort non ferma l'agente, il pulsante si arma come «Forza arresto». -->
+				{#if showPause || session.paused}
+					{@const pauseLabel = session.paused ? m.pause_resume() : m.pause_start()}
+					<span class="pause-slot">
+						<Tooltip text={pauseLabel} placement="top" offset={6}>
+							<button
+								type="button"
+								class="composer-send-btn send-btn pause"
+								class:resume={session.paused}
+								aria-label={pauseLabel}
+								disabled={pauseBusy}
+								onclick={() => void togglePause()}
+							>
+								{#if session.paused}<IconPlay /><span class="resume-text">{m.pause_resume()}</span>{:else}<IconPause />{/if}
+							</button>
+						</Tooltip>
+					</span>
+				{/if}
 				{#if canStop}
 					{@const stopLabel = stopArmed ? m.force_kill_session_btn() : m.chat_v2_composer_stop_tooltip()}
 					<span class="stop-slot" transition:scale={{ duration: motionReduced() ? 0 : GESTURE_MS, start: 0.85 }} onoutroend={fitToolbar}>
@@ -2575,10 +2618,11 @@ $effect(() => {
 									<button
 										type="button"
 										role="menuitemradio"
-										aria-checked={sendBehaviorChoice === 'steer'}
+										aria-checked={!parallelOnce && sendBehaviorChoice === 'steer'}
 										class="send-mode-option ui-press"
-										class:selected={sendBehaviorChoice === 'steer'}
+										class:selected={!parallelOnce && sendBehaviorChoice === 'steer'}
 										onclick={() => {
+											parallelOnce = false;
 											sendBehaviorChoice = 'steer';
 											activeMenu = null;
 										}}
@@ -2589,10 +2633,11 @@ $effect(() => {
 									<button
 										type="button"
 										role="menuitemradio"
-										aria-checked={sendBehaviorChoice === 'followUp'}
+										aria-checked={!parallelOnce && sendBehaviorChoice === 'followUp'}
 										class="send-mode-option ui-press"
-										class:selected={sendBehaviorChoice === 'followUp'}
+										class:selected={!parallelOnce && sendBehaviorChoice === 'followUp'}
 										onclick={() => {
+											parallelOnce = false;
 											sendBehaviorChoice = 'followUp';
 											activeMenu = null;
 										}}
@@ -2600,6 +2645,24 @@ $effect(() => {
 										<span class="mode-title">{m.chat_v2_composer_send_followup()}</span>
 										<span class="mode-sub">{m.chat_v2_composer_send_mode_alt_hint({ modifier: IS_MAC ? '⌥' : 'Alt' })}</span>
 									</button>
+									{#if canRunParallel}
+										<button
+											type="button"
+											role="menuitemradio"
+											aria-checked={parallelOnce}
+											aria-disabled={session.plan.active ? 'true' : undefined}
+											class="send-mode-option ui-press"
+											class:selected={parallelOnce}
+											onclick={() => {
+												if (session.plan.active) return;
+												parallelOnce = true;
+												activeMenu = null;
+											}}
+										>
+											<span class="mode-title">{m.tan_send()}</span>
+											<span class="mode-sub">{session.plan.active ? m.tan_plan_blocked() : m.tan_send_hint()}</span>
+										</button>
+									{/if}
 								</div>
 							{/snippet}
 						</MenuButton>
@@ -2887,7 +2950,7 @@ $effect(() => {
 
 
 
-	.stop-slot { display: inline-flex; }
+	.stop-slot, .pause-slot { display: inline-flex; }
 	.send-arrow {
 		display: inline-flex;
 	}
@@ -3209,6 +3272,34 @@ $effect(() => {
 		color: var(--on-danger);
 		--icon-size: 15px;
 	}
+
+	.send-btn.pause {
+		border: 1px solid var(--line-strong);
+		border-radius: var(--radius-full);
+		background: transparent;
+		color: var(--ink);
+		--icon-size: 14px;
+	}
+	.send-btn.pause:hover:not(:disabled) { background: var(--bg-hover); }
+	.send-btn.pause.resume {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		width: auto;
+		padding: 0 12px 0 10px;
+		border-color: transparent;
+		background: var(--brand-ink);
+		color: var(--bg-sunken);
+	}
+	.send-btn.pause.resume:hover:not(:disabled) { background: color-mix(in oklch, var(--brand-ink) 90%, var(--ink)); }
+	.resume-text { font: 600 var(--text-sm) var(--font-ui); }
+	.composer-toolbar[data-fit~='labels']:not([data-fit~='rows']) .resume-text { display: none; }
+	.composer-toolbar[data-fit~='labels']:not([data-fit~='rows']) .send-btn.pause.resume { width: 28px; padding: 0; justify-content: center; }
+	@container (max-width: 300px) {
+		.resume-text { display: none; }
+		.send-btn.pause.resume { width: 28px; padding: 0; justify-content: center; }
+	}
+	.send-mode-option[aria-disabled='true'] { opacity: 0.5; cursor: not-allowed; }
 
 	/* Armato: pillola con il testo del secondo clic e contorno cremisi che pulsa. */
 	.send-btn.stop.armed {

@@ -1351,6 +1351,20 @@ describe('Interrompi, sposta e riprendi (R-MI-101)', () => {
 		assert.equal(chat.aborts, 0);
 	});
 
+	it('con il solo /tan al lavoro chiede, e interrotto non rilancia la chat (VSUB-030)', async (t) => {
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		const chat: Record<string, unknown> = workingChat({ settle: { running: false, settled: true }, parallelRunning: true });
+		const abort = chat.abort as () => Promise<void>;
+		chat.abort = async () => { await abort(); chat.parallelRunning = false; };
+		const resumed: { continueWork: boolean }[] = [];
+		const id = await begin(chat, resumed);
+		await pump(t, () => false);
+		assert.ok(!commands().includes('session_move_export'), 'aspetta il lavoro parallelo');
+		void interruptAndMove(id);
+		await pump(t, () => resumed.length > 0);
+		assert.equal(resumed[0]?.continueWork, false);
+	});
+
 	it('un subagente che non si ferma blocca lo spostamento e lo dice', async (t) => {
 		t.mock.timers.enable({ apis: ['setTimeout'] });
 		const chat = workingChat({ left: ['Alfa'] });

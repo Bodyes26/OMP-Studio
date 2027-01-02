@@ -33,6 +33,8 @@ export interface ImageContent {
 export type RpcCommand =
 	| { type: 'prompt'; message: string; images?: ImageContent[]; streamingBehavior?: StreamingBehavior }
 	| { type: 'abort' }
+	// Pausa di agente, subagenti e lavori paralleli (omp 19.9.2+).
+	| { type: 'set_paused'; paused: boolean }
 	| { type: 'new_session'; parentSession?: string }
 	// Diramazioni (omp 18.8): `fork` copia la sessione intera o fino a `entryId`,
 	// `branch` riparte dal genitore di un messaggio utente; entrambi aprono un file nuovo.
@@ -195,6 +197,8 @@ export interface RpcSessionState {
 	isSettled?: boolean;
 	/** omp 19.8.9+: `dictation_start` puo' partire (stt attivo e modello compatibile). Assente sui motori precedenti. */
 	dictationAvailable?: boolean;
+	/** omp 19.9.2+: pausa chiesta dall'utente. Assente sui motori precedenti. */
+	paused?: boolean;
 	/** omp 19.9+: preset salvati e quello della sessione. */
 	modelPresets?: ModelPresetsState;
 	/** omp 19.9+: dove scatta la compattazione automatica; `null` se non scatterebbe. */
@@ -627,6 +631,8 @@ export interface AgentSessionEvent {
 	/** `goal_updated` */
 	goal?: Goal | null;
 	state?: GoalModeState;
+	/** `paused_changed` */
+	paused?: boolean;
 	/** `loop_updated`: stato del loop nativo, `null` quando finisce. */
 	loop?: RpcLoopState | null;
 	[key: string]: unknown;

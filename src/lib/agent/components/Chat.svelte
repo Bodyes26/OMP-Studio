@@ -2221,7 +2221,13 @@
 				</div>
 			{/if}
 			{#if session.btw.open && visible}
-				<BtwPopover btw={session.btw} onUseInMessage={focusComposerSoon} onClose={focusComposerSoon} />
+				<BtwPopover
+					btw={session.btw}
+					onUseInMessage={focusComposerSoon}
+					onClose={focusComposerSoon}
+					onDelegate={session.parallelSupported ? (work) => session.startParallel(work) : undefined}
+					delegateBlocked={session.plan.active ? m.tan_plan_blocked() : null}
+				/>
 			{/if}
 			<!-- Sopra il vassoio: vassoio e composer restano un blocco unico. -->
 			<SuggestionChips

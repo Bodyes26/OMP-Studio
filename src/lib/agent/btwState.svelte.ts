@@ -287,6 +287,14 @@ export class SessionBtw {
 		return true;
 	}
 
+	/** «Fallo fare»: il lavoro parallelo non vede lo scambio a margine, quindi lo riceve nel testo. */
+	delegationText(): string | null {
+		const record = this.selected;
+		const answer = record ? btwLatestTurn(record).answer.trim() : '';
+		if (!record || !answer) return null;
+		return `${messages.tan_from_aside()}\n\n${btwQuoteMarkdown(messages.btw_title(), record.question, answer)}`;
+	}
+
 	clearQuote(): void {
 		this.quote = null;
 	}

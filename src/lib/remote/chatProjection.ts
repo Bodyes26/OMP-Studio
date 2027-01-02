@@ -323,6 +323,16 @@ export function entryToRemoteMessage(
 		};
 	}
 
+	if (entry.kind === 'parallel-work') {
+		return {
+			id: durableId,
+			role: 'system',
+			text: `${entry.agentId} · ${m.tan_label()}\n${entry.work}`.slice(0, MAX_META_TEXT_CHARS),
+			toolName: null,
+			timestamp: null
+		};
+	}
+
 	if (entry.kind === 'irc') {
 		const text = `${entry.direction === 'out' ? '→ ' : ''}${entry.peer}: ${entry.body}`;
 		return {

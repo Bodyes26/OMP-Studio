@@ -868,6 +868,69 @@ describe('Stop esplicito (S4-08, D2)', () => {
 		await session.close();
 	});
 
+	it('Pausa: stato da omp, e lo Stop la toglie (CMP-096)', async () => {
+		const { session, client } = openSession('/tmp/pausa');
+		client.isOpen = true;
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached, 'la sessione deve insediarsi');
+		assert.equal(session.pauseSupported, false, 'omp che non riporta la pausa non la offre');
+		client.emit({ type: 'paused_changed', paused: true } as never);
+		await flush();
+		assert.equal(session.paused, true);
+		const sent: unknown[] = [];
+		client.abortAndRestoreQueue = async () => null;
+		const answer = client.send.bind(client);
+		client.send = async <T,>(command: { type: string; paused?: boolean }) => {
+			if (command.type === 'set_paused') {
+				sent.push(command.paused);
+				return { paused: command.paused } as T;
+			}
+			return answer<T>(command);
+		};
+		await session.abort({ keepParallel: true });
+		assert.deepEqual(sent, [false]);
+		assert.equal(session.paused, false);
+		await session.close();
+	});
+
+	it('lavoro parallelo: parte come prompt, una riga sola, e occupa la coda (CMP-094, VSUB-029, VSUB-030)', async () => {
+		const { session, client } = openSession('/tmp/parallelo');
+		client.isOpen = true;
+		client.emit({ type: 'ready' });
+		await until(() => session.isAttached, 'la sessione deve insediarsi');
+		assert.equal(await session.startParallel('scrivi il test'), false, 'senza /tan non parte nulla');
+		client.emit({ type: 'available_commands_update', commands: [{ name: 'tan', source: 'builtin' }] } as never);
+		client.emit({ type: 'agent_start' });
+		await flush();
+		const prompts: Record<string, unknown>[] = [];
+		const answer = client.send.bind(client);
+		client.send = async <T,>(command: { type: string }) => {
+			if (command.type === 'prompt') {
+				prompts.push(command as Record<string, unknown>);
+				return { agentInvoked: false } as T;
+			}
+			return answer<T>(command);
+		};
+		assert.equal(await session.startParallel('scrivi il test'), true);
+		assert.equal(prompts[0].message, '/tan scrivi il test');
+		assert.equal(prompts[0].streamingBehavior, 'steer');
+
+		const progress = { id: 'Prova', agent: 'tan', status: 'running', task: 'scrivi il test' };
+		for (let i = 0; i < 2; i++) client.emit({ type: 'subagent_progress', payload: { id: 'Prova', agent: 'tan', task: 'scrivi il test', index: 0, progress } } as never);
+		const dispatch = { role: 'custom', customType: 'background-tan-dispatch', display: true, content: 'scrivi il test', details: { agentId: 'Prova' }, timestamp: 5 };
+		client.emit({ type: 'message_start', message: dispatch } as never);
+		client.emit({ type: 'message_end', message: dispatch } as never);
+		await flush();
+		const rows = session.entries.filter((entry) => entry.kind === 'parallel-work');
+		assert.equal(rows.length, 1);
+		assert.equal(session.parallelRunning, true);
+		assert.equal(session.automationSnapshot.subagentsRunning, true);
+		client.emit({ type: 'subagent_lifecycle', payload: { id: 'Prova', agent: 'tan', status: 'completed', index: 0 } } as never);
+		await flush();
+		assert.equal(session.parallelRunning, false);
+		await session.close();
+	});
+
 	it('lo Stop scarta il prompt in attesa dell’insediamento senza rimetterlo in coda', async () => {
 		const { session } = openSession('/tmp/stop-startup');
 		let requeued = 0;

@@ -428,7 +428,8 @@ export async function interruptAndMove(id: number): Promise<void> {
 		if (entry.cancelled) return;
 		// Se nel frattempo ha finito da solo non c'e' nulla da riprendere.
 		if (!failure && (chatWorking(session) || session.pendingUi)) {
-			entry.continueWork = true;
+			// Un `/tan` fermato non riparte: la chat ferma non va spinta a continuare.
+			entry.continueWork = mainWorking(session) || Boolean(session.pendingUi);
 			studioLog.info('session', `spostamento verso ${entry.request.toMachine}: lavoro interrotto su richiesta`);
 			await session.abort();
 			if ((await session.runningSubagentIds()).length > 0) {
@@ -651,6 +652,11 @@ function isLaneMove(from: Project): boolean {
  * e a meta' lavoro non si sposta nulla.
  */
 function chatWorking(session: AgentSession): boolean {
+	return mainWorking(session) || session.parallelRunning;
+}
+
+/** Il turno principale, senza i lavori `/tan`: solo lui riprende da solo all'arrivo. */
+function mainWorking(session: AgentSession): boolean {
 	return session.isStreaming || session.agentState === 'working' || session.settle.running || session.backgroundPending;
 }
 
@@ -862,7 +868,7 @@ async function waitForTurnEnd(session: AgentSession, entry: MoveDecisionEntry, c
 		// Durante un'interruzione il principale risulta fermo prima dei suoi
 		// subagenti: si aspetta che siano fermi tutti.
 		if (entry.request.interrupt !== 'stopping' && !session.isStreaming && !session.pendingUi && !session.isCompacting
-			&& !session.settle.running && !session.backgroundPending) return true;
+			&& !session.settle.running && !session.backgroundPending && !session.parallelRunning) return true;
 		if (session.isStreaming) {
 			await session.waitForIdle(60_000);
 			continue;

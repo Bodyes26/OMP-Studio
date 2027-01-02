@@ -335,3 +335,15 @@ Riferimenti consultati il 2026-12-16: [OpenCode Go](https://opencode.ai/docs/go#
 - Queste prove non chiudono i requisiti: non coprono il riavvio nativo, i permessi di cattura, la consegna al provider, le tecnologie assistive o la frequenza dei fotogrammi.
 
 **CMP-091 · attivo · 2026-12-30** (estende CMP-032 a tutti i composer). Utente: «nel composer della companion la gestione delle immagini non è ancora come nel composer in chat, mi mette il badge ma mi mette anche l'immagine in anteprima sopra, se cancello il badge non mi rimuove l'anteprima sopra voglio un unico modo ovunque». Companion (nuovo task e risposta), editor del task e Studio Remote: badge nel testo, nessuna riga di miniature, raccolta `ComposerCollection` solo quando serve. Come in chat, cancellare il badge non elimina l'allegato (CMP-030): resta la voce discreta «1 allegato». Scenario: incollare un'immagine nel Companion: compare solo il badge.
+
+## Lavoro parallelo e Pausa — 2027-01-02
+
+Studio Design «Lavoro parallelo e Pausa» V2, proposta A, S-01…S-12. Utente: «sì ok implementa tutto». Con omp precedente alla 19.9.2 i comandi non compaiono.
+
+**CMP-094 · attivo.** A turno in corso il menu di invio offre «Esegui in parallelo», valido per un solo messaggio. Nel Piano è disattivato e dice perché. Scenario: scelgo la voce e invio; parte un lavoro parallelo, il turno continua e l'invio successivo torna alla modalità abituale.
+
+**CMP-095 · attivo.** In A margine, a risposta pronta, «Fallo fare» avvia un lavoro parallelo con domanda e risposta, che la copia dell'agente altrimenti non vede. Scenario: il riquadro si chiude e in chat compare la riga del lavoro.
+
+**CMP-096 · attivo.** Pausa accanto a Stop sospende agente, subagenti e lavori paralleli; «Riprendi» la toglie. Un comando già partito finisce e la chat lo dice. I messaggi inviati in pausa partono alla ripresa. Stop resta visibile, ferma il turno e toglie la pausa. Scenario: pausa durante un comando, messaggio, Stop: il messaggio torna nel composer e quello dopo parte subito.
+
+Verifica CMP-094…096, 2027-01-02: `Chat` reale in WebKit con IPC simulato a 340, 480 e 630 px (invio in parallelo, Piano, A margine, pausa, Stop in pausa, fine del lavoro, omp precedente); omp 19.9.2 reale con modello finto per coda, Stop e ripresa in pausa. `agent-session-recovery.test.ts`. App desktop da provare.

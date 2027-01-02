@@ -26,20 +26,28 @@
 		IconFollowUp,
 		IconHistory,
 		IconPlus,
-		IconQuote
+		IconQuote,
+		IconSubagents
 	} from '#lib/icons.ts';
 
 	let {
 		btw,
 		onUseInMessage,
-		onClose
+		onClose,
+		onDelegate,
+		delegateBlocked = null
 	} = $props<{
 		btw: SessionBtw;
 		/** Dopo «Usa nel messaggio»: il fuoco torna al composer. */
 		onUseInMessage?: () => void;
 		/** Dopo la chiusura (Esc, X, Ctrl+B): il fuoco torna al composer. */
 		onClose?: () => void;
+		/** «Fallo fare»: avvia il lavoro parallelo; assente se omp non lo supporta. */
+		onDelegate?: (work: string) => Promise<boolean>;
+		/** Perche' «Fallo fare» non e' disponibile adesso. */
+		delegateBlocked?: string | null;
 	}>();
+	let delegating = $state(false);
 
 	let inputEl = $state<HTMLTextAreaElement | null>(null);
 	let bodyEl = $state<HTMLElement | null>(null);
@@ -164,6 +172,17 @@
 	function useInMessage() {
 		if (!latest?.answer) return;
 		if (btw.useInMessage()) onUseInMessage?.();
+	}
+
+	async function delegate() {
+		const work = btw.delegationText();
+		if (!work || !onDelegate || delegateBlocked || delegating) return;
+		delegating = true;
+		try {
+			if (await onDelegate(work)) close();
+		} finally {
+			delegating = false;
+		}
 	}
 
 	function statusLabel(turn: BtwTurn): string | null {
@@ -301,6 +320,19 @@
 					{m.btw_cancel()}
 				</button>
 			{:else}
+				{#if onDelegate}
+					<Tooltip text={delegateBlocked ?? m.tan_delegate_hint()} placement="top" offset={6}>
+						<button
+							type="button"
+							class="ui-button ui-button-primary btw-sm btw-delegate"
+							aria-disabled={latest?.answer && !delegateBlocked && !delegating ? undefined : 'true'}
+							onclick={() => void delegate()}
+						>
+							<IconSubagents aria-hidden="true" />
+							{m.tan_delegate()}
+						</button>
+					</Tooltip>
+				{/if}
 				<button
 					type="button"
 					class="ui-button ui-button-secondary btw-sm"
@@ -444,6 +476,13 @@
 		border-color: var(--line);
 		opacity: 0.45;
 		cursor: not-allowed;
+	}
+	.btw-delegate,
+	.btw-delegate:hover:not(:disabled):not([aria-disabled='true']) {
+		background: var(--brand-ink);
+		border-color: transparent;
+		color: var(--bg-sunken);
+		font-weight: 600;
 	}
 	.btw-sm.on {
 		background: var(--bg-active);
