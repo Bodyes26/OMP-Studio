@@ -11,6 +11,8 @@ released: items are closed into a version via `npm run release -- <version>`.
 
 ## [Unreleased]
 
+## [2.1.0] - 2027-01-02
+
 ### Added
 
 - **Design: Browser path** — In Settings → General, you can also follow new screenshots in Studio Design and view them alongside the prototype. The card stays in chat (BRW-013, SD-052). <!-- mostra: settings/general -->
@@ -37,9 +39,9 @@ released: items are closed into a version via `npm run release -- <version>`.
 ### Changed
 
 - **Queue: Sharper built-in directives** — Plan Mode, Discussion & Requirements, Minimal Solution and Online Web Research follow the providers' latest guidance: they say what waits for your approval, ask only what the code can't answer and cite dated sources. Texts you edited stay yours; tasks already queued offer “Update”.
-- **Performance: Heavy commands take turns** — Builds, type checks and tests started by agents no longer overlap: the others wait their turn and still start after a maximum time. Choose how many run together in Settings → Background jobs (PERF-023). <!-- mostra: settings/backgroundJobs -->
+- **Performance: Heavy commands take turns** — Builds, type checks and tests started by agents no longer overlap: the others wait their turn and still start after a maximum time. Choose how many run together in Settings → Performance (PERF-023). <!-- mostra: settings/backgroundJobs -->
 - **Performance: Queued builds and tests** — See why a command is waiting in chat, start it now or cancel it. Open the affected chats from the status bar. Settings → Performance shows current activity and lets you change the limit for open sessions. Automatic mode accounts for available RAM. Commands still start when their wait expires (PERF-023, PERF-031…034). <!-- mostra: settings/backgroundJobs -->
-- **Performance: Idle chats** — A hidden chat with no work for 30 minutes closes its process and frees memory. It reopens on its own when you return or write to it. Change the time, or turn this off, in Settings → Background jobs (PERF-026). <!-- mostra: settings/backgroundJobs -->
+- **Performance: Idle chats** — A hidden chat with no work for 30 minutes closes its process and frees memory. It reopens on its own when you return or write to it. Change the time, or turn this off, in Settings → Performance (PERF-026). <!-- mostra: settings/backgroundJobs -->
 - **Performance: Git inside Studio** — Status, diffs and ignored files are read without starting the `git` program each time. Commits, pushes and merges still use Git (PERF-028).
 - **Performance: Projects on another machine** — The Git panel opens with a single request, and only changed parts travel between computers (PERF-029).
 - **Performance: Designs and prototypes apart from chat** — On macOS, boards and Lab prototypes run in a separate view and no longer slow down typing in chat (PERF-030).
@@ -76,8 +78,6 @@ released: items are closed into a version via `npm run release -- <version>`.
 ### Removed
 
 - **Composer: Dictation** — The microphone button is gone and Studio no longer asks for microphone access (OMP-06).
-
-
 ## [2.0.2] - 2026-12-30
 
 ### Added

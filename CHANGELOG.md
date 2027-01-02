@@ -11,6 +11,8 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 
 ## [Unreleased]
 
+## [2.1.0] - 2027-01-02
+
 ### Added
 
 - **Design: Percorso nel browser** — In Impostazioni → Generale puoi scegliere di seguire i nuovi screenshot anche in Studio Design e affiancarli al prototipo. La scheda resta in chat (BRW-013, SD-052). <!-- mostra: settings/general -->
@@ -37,9 +39,9 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ### Changed
 
 - **Coda: Direttive iniziali più precise** — Modalità Piano, Discussione & Requisiti, Soluzione Minimale e Ricerca Web Online seguono le indicazioni più recenti dei provider: dicono cosa aspetta la tua approvazione, chiedono solo ciò che il codice non chiarisce e citano le fonti con data. I testi che hai modificato restano i tuoi; i task già in coda propongono «Aggiorna».
-- **Prestazioni: Comandi pesanti in fila** — Compilazioni, controlli dei tipi e test avviati dagli agenti non si accavallano più: gli altri aspettano il loro turno e partono comunque dopo un tempo massimo. Scegli quanti insieme in Impostazioni → Processi in background (PERF-023). <!-- mostra: settings/backgroundJobs -->
+- **Prestazioni: Comandi pesanti in fila** — Compilazioni, controlli dei tipi e test avviati dagli agenti non si accavallano più: gli altri aspettano il loro turno e partono comunque dopo un tempo massimo. Scegli quanti insieme in Impostazioni → Prestazioni (PERF-023). <!-- mostra: settings/backgroundJobs -->
 - **Prestazioni: Compilazioni e test in coda** — In chat puoi vedere perché un comando aspetta, avviarlo subito o annullarlo. Dalla barra di stato raggiungi le chat coinvolte. In Impostazioni → Prestazioni vedi il carico e cambi il limite anche per le sessioni aperte. Automatico tiene conto della RAM disponibile. Alla scadenza il comando parte comunque (PERF-023, PERF-031…034). <!-- mostra: settings/backgroundJobs -->
-- **Prestazioni: Chat ferme** — Una chat nascosta e senza lavori da 30 minuti chiude il suo processo e libera memoria. Si riapre da sola quando ci torni o le scrivi. Il tempo si cambia, o si disattiva, in Impostazioni → Processi in background (PERF-026). <!-- mostra: settings/backgroundJobs -->
+- **Prestazioni: Chat ferme** — Una chat nascosta e senza lavori da 30 minuti chiude il suo processo e libera memoria. Si riapre da sola quando ci torni o le scrivi. Il tempo si cambia, o si disattiva, in Impostazioni → Prestazioni (PERF-026). <!-- mostra: settings/backgroundJobs -->
 - **Prestazioni: Git dentro Studio** — Stato, differenze e file ignorati si leggono senza avviare ogni volta il programma `git`. Commit, push e merge restano a Git (PERF-028).
 - **Prestazioni: Progetti su un'altra macchina** — Il pannello Git si apre con una richiesta sola e fra i computer viaggiano solo le parti cambiate (PERF-029).
 - **Prestazioni: Design e prototipi separati dalla chat** — Su macOS le tavole e i prototipi del Laboratorio girano in una vista a parte e non rallentano più la scrittura in chat (PERF-030).
@@ -76,8 +78,6 @@ rilasciati: vengono chiusi in una versione con `npm run release -- <versione>`.
 ### Removed
 
 - **Composer: Dettatura** — Il pulsante del microfono non c'è più e Studio non chiede più l'accesso al microfono (OMP-06).
-
-
 ## [2.0.2] - 2026-12-30
 
 ### Added
